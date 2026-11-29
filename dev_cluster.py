@@ -11,31 +11,34 @@ import sys
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 from tempfile import gettempdir
 from time import monotonic, sleep
 
 import psutil
 
+from bot_profiles import BotProfileName as ClusterMember
+from env_files import ENV_FILE_VARIABLE, environment_file_path, load_dotenv_values
+
 _STOP_TIMEOUT_SECONDS = 10.0
 _TERMINAL_WIDTH = 88
 _STATE_DIRECTORY = Path(gettempdir()) / "yukibot-dev-cluster"
-
-
-class ClusterMember(StrEnum):
-    YUKI = "yuki"
-    ERIN = "erin"
-    PORTAL = "portal"
+_DEFAULT_BIND_HOST = "127.0.0.1"
+_DEFAULT_PORTAL_PORT = 3180
+_DEFAULT_AUTHORITY_PORT = 8081
+_DEFAULT_YUKI_NODE_API_PORT = 8082
+_DEFAULT_ERIN_NODE_API_PORT = 8083
+_DEFAULT_REINA_NODE_API_PORT = 8084
 
 
 @dataclass(frozen=True, slots=True)
 class ClusterPorts:
-    bind_host: str
-    portal_port: int
-    authority_port: int
-    yuki_node_api_port: int
-    erin_node_api_port: int
+    bind_host: str = _DEFAULT_BIND_HOST
+    portal_port: int = _DEFAULT_PORTAL_PORT
+    authority_port: int = _DEFAULT_AUTHORITY_PORT
+    yuki_node_api_port: int = _DEFAULT_YUKI_NODE_API_PORT
+    erin_node_api_port: int = _DEFAULT_ERIN_NODE_API_PORT
+    reina_node_api_port: int = _DEFAULT_REINA_NODE_API_PORT
 
     @property
     def portal_base_url(self) -> str:
@@ -45,23 +48,69 @@ class ClusterPorts:
     def authority_base_url(self) -> str:
         return f"http://{self.bind_host}:{self.authority_port}"
 
-    def node_api_base_url(self, member: ClusterMember) -> str:
+    def node_api_port(self, member: ClusterMember) -> int:
         if member is ClusterMember.YUKI:
-            return f"http://{self.bind_host}:{self.yuki_node_api_port}"
+            return self.yuki_node_api_port
         if member is ClusterMember.ERIN:
-            return f"http://{self.bind_host}:{self.erin_node_api_port}"
+            return self.erin_node_api_port
+        if member is ClusterMember.REINA:
+            return self.reina_node_api_port
         raise ValueError(f"{member.value} does not expose a dedicated node API port.")
+
+    def node_api_base_url(self, member: ClusterMember) -> str:
+        return f"http://{self.bind_host}:{self.node_api_port(member)}"
 
 
 @dataclass(frozen=True, slots=True)
 class ClusterSettings:
-    env_file: Path
+    env_file: Path | None
     ports: ClusterPorts
     authority_token: str
     yuki_token: str
     erin_token: str
     yuki_started_channel: str | None = None
     erin_started_channel: str | None = None
+    reina_token: str | None = None
+    reina_started_channel: str | None = None
+
+    def __post_init__(self) -> None:
+        bindings = (
+            ("portal", self.ports.portal_port),
+            ("authority", self.ports.authority_port),
+            *((member.value, self.ports.node_api_port(member)) for member in self.members if member.has_discord_bot),
+        )
+        used_ports: dict[int, str] = {}
+        for label, port in bindings:
+            previous = used_ports.get(port)
+            if previous is not None:
+                raise ValueError(f"Dev cluster services {previous} and {label} must not share port {port}.")
+            used_ports[port] = label
+
+    @property
+    def members(self) -> tuple[ClusterMember, ...]:
+        return tuple(
+            member for member in ClusterMember if member is not ClusterMember.REINA or self.reina_token is not None
+        )
+
+    def bot_token(self, member: ClusterMember) -> str:
+        if member is ClusterMember.YUKI:
+            return self.yuki_token
+        if member is ClusterMember.ERIN:
+            return self.erin_token
+        if member is ClusterMember.REINA:
+            if self.reina_token is None:
+                raise ValueError(f"The Reina bot token must be set in {member.token_environment_variables[0]}.")
+            return self.reina_token
+        raise ValueError(f"{member.value} does not run a Discord bot.")
+
+    def started_channel(self, member: ClusterMember) -> str | None:
+        if member is ClusterMember.YUKI:
+            return self.yuki_started_channel
+        if member is ClusterMember.ERIN:
+            return self.erin_started_channel
+        if member is ClusterMember.REINA:
+            return self.reina_started_channel
+        return None
 
 
 @dataclass(slots=True)
@@ -88,36 +137,12 @@ class ClusterProcessRecord:
         raw_pid = payload.get("pid")
         if not isinstance(raw_member, str):
             raise ValueError("Process record member must be a string.")
-        if not isinstance(raw_pid, int):
-            raise ValueError("Process record pid must be an integer.")
+        if isinstance(raw_pid, bool) or not isinstance(raw_pid, int) or raw_pid <= 0:
+            raise ValueError("Process record pid must be a positive integer.")
         return cls(member=ClusterMember(raw_member), pid=raw_pid)
 
 
-def load_dotenv_values(path: Path) -> dict[str, str]:
-    if not path.exists():
-        return {}
-
-    values: dict[str, str] = {}
-    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.startswith("export "):
-            stripped = stripped[7:].lstrip()
-        key, separator, value = stripped.partition("=")
-        if separator != "=":
-            raise ValueError(f"{path}:{line_number} must use KEY=VALUE syntax.")
-        resolved_key = key.strip()
-        if not resolved_key:
-            raise ValueError(f"{path}:{line_number} is missing an environment variable name.")
-        resolved_value = value.strip()
-        if len(resolved_value) >= 2 and resolved_value[0] == resolved_value[-1] and resolved_value[0] in {'"', "'"}:
-            resolved_value = resolved_value[1:-1]
-        values[resolved_key] = resolved_value
-    return values
-
-
-def merged_environment(*, env_file: Path) -> dict[str, str]:
+def merged_environment(*, env_file: Path | None) -> dict[str, str]:
     env = load_dotenv_values(env_file)
     env.update(os.environ)
     return env
@@ -151,18 +176,19 @@ def _required_env_value(env: Mapping[str, str], *, names: tuple[str, ...], label
     value = _optional_env_value(env, *names)
     if value is None:
         expected = ", ".join(names)
-        raise ValueError(f"{label} must be set in the environment or .env ({expected}).")
+        raise ValueError(f"{label} must be set in the environment or selected env file ({expected}).")
     return value
 
 
-def settings_from_environment(*, env: Mapping[str, str], env_file: Path) -> ClusterSettings:
-    bind_host = _optional_env_value(env, "DEV_CLUSTER_BIND_HOST") or "127.0.0.1"
+def settings_from_environment(*, env: Mapping[str, str], env_file: Path | None) -> ClusterSettings:
+    bind_host = _optional_env_value(env, "DEV_CLUSTER_BIND_HOST") or _DEFAULT_BIND_HOST
     ports = ClusterPorts(
         bind_host=bind_host,
-        portal_port=_env_port(env, "DEV_CLUSTER_PORTAL_PORT", 3180),
-        authority_port=_env_port(env, "DEV_CLUSTER_AUTHORITY_PORT", 8081),
-        yuki_node_api_port=_env_port(env, "DEV_CLUSTER_YUKI_NODE_API_PORT", 8082),
-        erin_node_api_port=_env_port(env, "DEV_CLUSTER_ERIN_NODE_API_PORT", 8083),
+        portal_port=_env_port(env, "DEV_CLUSTER_PORTAL_PORT", _DEFAULT_PORTAL_PORT),
+        authority_port=_env_port(env, "DEV_CLUSTER_AUTHORITY_PORT", _DEFAULT_AUTHORITY_PORT),
+        yuki_node_api_port=_env_port(env, "DEV_CLUSTER_YUKI_NODE_API_PORT", _DEFAULT_YUKI_NODE_API_PORT),
+        erin_node_api_port=_env_port(env, "DEV_CLUSTER_ERIN_NODE_API_PORT", _DEFAULT_ERIN_NODE_API_PORT),
+        reina_node_api_port=_env_port(env, "DEV_CLUSTER_REINA_NODE_API_PORT", _DEFAULT_REINA_NODE_API_PORT),
     )
     return ClusterSettings(
         env_file=env_file,
@@ -174,16 +200,18 @@ def settings_from_environment(*, env: Mapping[str, str], env_file: Path) -> Clus
         ),
         yuki_token=_required_env_value(
             env,
-            names=("YUKI_BOT_TOKEN", "BOT_TOKEN"),
+            names=ClusterMember.YUKI.token_environment_variables,
             label="The Yuki bot token",
         ),
         erin_token=_required_env_value(
             env,
-            names=("ERIN_BOT_TOKEN", "BOT_TOKEN_ERIN"),
+            names=ClusterMember.ERIN.token_environment_variables,
             label="The Erin bot token",
         ),
-        yuki_started_channel=_optional_env_value(env, "YUKI_STARTED_CHANNEL", "STARTED_CHANNEL"),
-        erin_started_channel=_optional_env_value(env, "ERIN_STARTED_CHANNEL"),
+        yuki_started_channel=_optional_env_value(env, *ClusterMember.YUKI.started_channel_environment_variables),
+        erin_started_channel=_optional_env_value(env, *ClusterMember.ERIN.started_channel_environment_variables),
+        reina_token=_optional_env_value(env, *ClusterMember.REINA.token_environment_variables),
+        reina_started_channel=_optional_env_value(env, *ClusterMember.REINA.started_channel_environment_variables),
     )
 
 
@@ -194,18 +222,17 @@ def build_process_environment(
     member: ClusterMember,
 ) -> dict[str, str]:
     env = dict(base_env)
+    # The launcher has already merged the selected file and applied member overrides.
+    env[ENV_FILE_VARIABLE] = ""
     env["DEV_CLUSTER_NODE_LINKS_JSON"] = json.dumps(
         [
             {
-                "node_name": ClusterMember.YUKI.value,
-                "label": "Yuki",
-                "node_api_public_base_url": settings.ports.node_api_base_url(ClusterMember.YUKI),
-            },
-            {
-                "node_name": ClusterMember.ERIN.value,
-                "label": "Erin",
-                "node_api_public_base_url": settings.ports.node_api_base_url(ClusterMember.ERIN),
-            },
+                "node_name": bot_member.value,
+                "label": bot_member.value.title(),
+                "node_api_public_base_url": settings.ports.node_api_base_url(bot_member),
+            }
+            for bot_member in settings.members
+            if bot_member.has_discord_bot
         ]
     )
     env["BOT_PROFILE"] = member.value
@@ -219,24 +246,15 @@ def build_process_environment(
     env["DATA_AUTHORITY_PORT"] = ""
     env["DATA_AUTHORITY_TOKEN"] = settings.authority_token
 
-    if member is ClusterMember.YUKI:
-        env["BOT_TOKEN"] = settings.yuki_token
-        env["NODE_API_BIND_HOST"] = settings.ports.bind_host
-        env["NODE_API_PORT"] = str(settings.ports.yuki_node_api_port)
-        env["NODE_API_PUBLIC_BASE_URL"] = settings.ports.node_api_base_url(member)
-        env["DATA_AUTHORITY_BIND_HOST"] = settings.ports.bind_host
-        env["DATA_AUTHORITY_BIND_PORT"] = str(settings.ports.authority_port)
-        env["STARTED_CHANNEL"] = settings.yuki_started_channel or ""
-        return env
+    is_authority = member is ClusterMember.YUKI
+    env["DATA_AUTHORITY_BIND_HOST"] = settings.ports.bind_host if is_authority else ""
+    env["DATA_AUTHORITY_BIND_PORT"] = str(settings.ports.authority_port) if is_authority else ""
+    env["STARTED_CHANNEL"] = settings.started_channel(member) or ""
 
-    env["DATA_AUTHORITY_BIND_HOST"] = ""
-    env["DATA_AUTHORITY_BIND_PORT"] = ""
-    env["STARTED_CHANNEL"] = settings.erin_started_channel or ""
-
-    if member is ClusterMember.ERIN:
-        env["BOT_TOKEN"] = settings.erin_token
+    if member.has_discord_bot:
+        env["BOT_TOKEN"] = settings.bot_token(member)
         env["NODE_API_BIND_HOST"] = settings.ports.bind_host
-        env["NODE_API_PORT"] = str(settings.ports.erin_node_api_port)
+        env["NODE_API_PORT"] = str(settings.ports.node_api_port(member))
         env["NODE_API_PUBLIC_BASE_URL"] = settings.ports.node_api_base_url(member)
         return env
 
@@ -279,14 +297,18 @@ class DevClusterManager:
         self._printer = printer or _ConsolePrinter()
         self._processes: dict[ClusterMember, RunningProcess] = {}
 
+    @property
+    def members(self) -> tuple[ClusterMember, ...]:
+        return self._settings.members
+
     def start(self, member: ClusterMember) -> None:
+        env = build_process_environment(base_env=self._base_env, settings=self._settings, member=member)
         self._cleanup_member_record(member)
         current = self._processes.get(member)
         if current is not None and current.process.poll() is None:
             self._printer.line(f"{member.value} is already running (pid {current.process.pid}).")
             return
 
-        env = build_process_environment(base_env=self._base_env, settings=self._settings, member=member)
         process = subprocess.Popen(  # noqa: S603
             list(self._command),
             cwd=self._cwd,
@@ -303,9 +325,10 @@ class DevClusterManager:
             name=f"dev-cluster-{member.value}-stdout",
             daemon=True,
         )
+        # An early child exit must clear an existing record, never race its creation.
+        self._write_process_record(ClusterProcessRecord(member=member, pid=process.pid))
         output_thread.start()
         self._processes[member] = RunningProcess(member=member, env=env, process=process, output_thread=output_thread)
-        self._write_process_record(ClusterProcessRecord(member=member, pid=process.pid))
         self._printer.line(f"Started {member.value} (pid {process.pid}).")
 
     def stop(self, member: ClusterMember) -> None:
@@ -329,11 +352,13 @@ class DevClusterManager:
         self._processes.pop(member, None)
 
     def restart(self, member: ClusterMember) -> None:
+        if member.has_discord_bot:
+            self._settings.bot_token(member)
         self.stop(member)
         self.start(member)
 
     def start_all(self) -> None:
-        for member in ClusterMember:
+        for member in self.members:
             self.start(member)
 
     def stop_all(self) -> None:
@@ -443,9 +468,13 @@ class DevClusterManager:
         self._clear_process_record(member, expected_pid=record.pid)
 
 
-def _parse_command_target(token: str) -> tuple[ClusterMember, ...]:
+def _parse_command_target(
+    token: str,
+    *,
+    members: tuple[ClusterMember, ...] = tuple(ClusterMember),
+) -> tuple[ClusterMember, ...]:
     if token == "all":
-        return tuple(ClusterMember)
+        return members
     try:
         return (ClusterMember(token),)
     except ValueError as xcp:
@@ -456,11 +485,12 @@ def _parse_command_target(token: str) -> tuple[ClusterMember, ...]:
 def _print_banner(printer: _ConsolePrinter, settings: ClusterSettings, *, debug: bool) -> None:
     printer.line("=" * _TERMINAL_WIDTH)
     printer.line("Yukibot Dev Cluster")
-    printer.line(f"env file: {settings.env_file}")
+    printer.line(f"env file: {settings.env_file or 'disabled (environment only)'}")
     printer.line(f"portal: {settings.ports.portal_base_url}")
     printer.line(f"authority: {settings.ports.authority_base_url}")
-    printer.line(f"node api: yuki={settings.ports.node_api_base_url(ClusterMember.YUKI)}")
-    printer.line(f"node api: erin={settings.ports.node_api_base_url(ClusterMember.ERIN)}")
+    for member in settings.members:
+        if member.has_discord_bot:
+            printer.line(f"node api: {member.value}={settings.ports.node_api_base_url(member)}")
     printer.line(f"debug logging: {'enabled' if debug else 'disabled'}")
     printer.line("commands: status | start <name|all> | stop <name|all> | restart <name|all> | quit")
     printer.line("=" * _TERMINAL_WIDTH)
@@ -503,9 +533,9 @@ def _run_repl(manager: DevClusterManager, printer: _ConsolePrinter) -> int:
         if not command_text:
             continue
 
-        parts = shlex.split(command_text)
-        action = parts[0].casefold()
         try:
+            parts = shlex.split(command_text)
+            action = parts[0].casefold()
             if action in {"quit", "exit"}:
                 manager.stop_all()
                 return 0
@@ -516,7 +546,8 @@ def _run_repl(manager: DevClusterManager, printer: _ConsolePrinter) -> int:
             if action in {"start", "stop", "restart"}:
                 if len(parts) != 2:
                     raise ValueError(f"{action} requires a target.")
-                for target in _parse_command_target(parts[1].casefold()):
+                members = tuple(ClusterMember) if action == "stop" else manager.members
+                for target in _parse_command_target(parts[1].casefold(), members=members):
                     if action == "start":
                         manager.start(target)
                     elif action == "stop":
@@ -530,11 +561,12 @@ def _run_repl(manager: DevClusterManager, printer: _ConsolePrinter) -> int:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run Yuki, Erin, and Portal as separate local dev processes.")
+    parser = argparse.ArgumentParser(description="Run Discord bots and Portal as separate local dev processes.")
     parser.add_argument(
         "--env-file",
-        default=".env",
-        help="Path to the env file used to seed launcher settings. Defaults to .env.",
+        type=Path,
+        default=environment_file_path(),
+        help="Override YUKIBOT_ENV_FILE (defaults to .env; an empty environment value disables dotenv).",
     )
     parser.add_argument(
         "--no-start",
@@ -551,7 +583,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    env_file = Path(args.env_file).resolve()
+    env_file = None if args.env_file is None else Path(args.env_file).expanduser().resolve()
     base_env = merged_environment(env_file=env_file)
     settings = settings_from_environment(env=base_env, env_file=env_file)
     printer = _ConsolePrinter()

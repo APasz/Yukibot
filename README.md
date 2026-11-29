@@ -16,6 +16,7 @@ uv sync
 
 `uv` will create `.venv` automatically. The project requires Python `3.14+`.
 Set `BOT_PROFILE` in `.env` before running anything. Startup now fails if it is missing.
+Set `YUKIBOT_ENV_FILE` in the process environment to select another dotenv file; an empty value disables dotenv loading. The dev launcher follows the same setting, with `--env-file` taking precedence. It merges its selected file once, then disables dotenv loading in its child processes so cleared settings stay cleared.
 
 ### Platform compatibility
 
@@ -92,7 +93,10 @@ BOT_PROFILE=yuki uv run pytest checks/network_bandwidth_check.py checks/network_
 
 - `yuki` is the full bot profile.
 - `erin` enables game-control command groups, game chat relay, and `/ops logs`/`/ops restart`.
+- `reina` has the same commands and services as `erin`, with its own Discord bot identity. Both use Yuki's shared data authority.
 - `portal` runs the NiceGUI web portal without starting a Discord gateway bot. It is the standalone dashboard deployment and should be pointed at Yuki's authority endpoint.
+
+Update existing instances before starting Reina so they recognise its profile in the shared bot registry.
 
 ### Data Authority
 
@@ -129,7 +133,7 @@ Sister bots also push a typed bot-metadata snapshot to Yuki through the same aut
 - The Discord OAuth redirect defaults to `{MOD_WEB_PUBLIC_BASE_URL}/auth/discord/callback`; override it with `MOD_WEB_AUTH_REDIRECT_URL` only when Discord is configured with a different public callback.
 - `MOD_WEB_SESSION_CACHE_DIR` defaults to `.cache/mod_web_sessions`; Portal persists browser sessions and pending OAuth state there so Portal restarts do not force users to sign in again. The cache directory must be private to the service account; group- or world-writable directories are rejected.
 - `/mod-web/mirrors` is available only on the standalone Portal profile to `user` access and above. It can publish validated snapshots from public GitHub/GitLab repositories or uploaded ZIP archives; owners manage their own mirrors and `admin` access can manage all of them.
-- `MIRROR_STORAGE_DIR` defaults to `mirror_data` on Portal only. It holds the mirror catalogue, immutable upload sources, and the currently published snapshots, so it must be persistent storage on the Portal host. Yuki and Erin neither create this storage nor expose mirror routes.
+- `MIRROR_STORAGE_DIR` defaults to `mirror_data` on Portal only. It holds the mirror catalogue, immutable upload sources, and the currently published snapshots, so it must be persistent storage on the Portal host. Discord bot profiles neither create this storage nor expose mirror routes.
 - ComputerCraft clients fetch a public Portal mirror at `/mirror/v1/projects/<mirror-id>/manifest.json` and `/mirror/v1/projects/<mirror-id>/files/<path>?revision=<manifest-revision>`. Manifest responses revalidate on every check; revision-qualified files are immutable and Portal retains the latest four snapshots for a safe update retry.
 - Each published mirror has a **ComputerCraft setup** action with a recommended `wget run` bootstrap command. When its snapshot has a top-level `startup.lua`, it creates a Yukibot-managed root `startup.lua` only when the computer has no existing startup file; on every boot it attempts to update, then starts the mirrored app even if Yukibot is unavailable. The dialog provides a shared dispatcher snippet for integrating with an existing startup.lua instead. The bootstrapper records its managed files under `/.yukibot_mirrors`, only replaces files it installed, and retries once if a snapshot changes during an update.
 - Portal checks branch-tracking Git mirrors daily. Initial checks are deterministically staggered across the day, and the Portal scheduler handles one due mirror every 15 seconds. It resolves the branch first and only downloads an archive when the published revision has changed.
@@ -146,14 +150,13 @@ Sister bots also push a typed bot-metadata snapshot to Yuki through the same aut
 - Mods with a `download_block_reason` in their mod DB entry are listed in the web UI but excluded from downloads; 7D2D built-in mods are marked this way automatically.
 - Downloadable mods may define `client_pack.policy` as `required` (the default), `optional`, or `alternative`. Optional mods start selected in the client-pack dialog.
 - Alternative mods must share a non-empty `client_pack.choice_group`; every group requires at least two mods and exactly one entry with `client_pack.default_choice` set to `true`.
-- For local multi-node testing, use `uv run python dev_cluster.py`. It launches Yuki, Erin, and Portal as separate processes with local loopback ports and gives you `start` / `stop` / `restart` controls in one terminal. Add `--debug` to enable project debug logging for every member.
+- For local multi-node testing, use `uv run python dev_cluster.py`. It launches Yuki, Erin, and Portal as separate processes with local loopback ports and gives you `start` / `stop` / `restart` controls in one terminal. It requires `YUKI_BOT_TOKEN` (or `BOT_TOKEN`) and `ERIN_BOT_TOKEN`; set `REINA_BOT_TOKEN` to include Reina. The legacy aliases `BOT_TOKEN_ERIN` and `BOT_TOKEN_REINA` are accepted by both the launcher and `reset_gcmds.py`, with the preferred names taking precedence in the launcher. Node API ports default to `8082` for Yuki, `8083` for Erin, and `8084` for Reina; override them with `DEV_CLUSTER_<PROFILE>_NODE_API_PORT`. Each bot supports `<PROFILE>_STARTED_CHANNEL`, falling back to the shared `STARTED_CHANNEL`. Add `--debug` to enable project debug logging for every member.
 
 All other bot profiles act as clients.
 
 The `portal` profile also acts as a remote client.
 
 - `BOT_TOKEN` is not required for `portal`.
-- `ERIN_BOT_TOKEN` is required by `dev_cluster.py`; `YUKI_BOT_TOKEN` is optional and otherwise falls back to `BOT_TOKEN`.
 - Set `DATA_AUTHORITY_HOST` to Yuki's public authority host.
 - `PUBLIC_BASE_URL` / `MOD_WEB_PUBLIC_BASE_URL` should point at the portal host, not Yuki.
 - The portal home page lists remote nodes from the shared bot registry; app and chat pages should be reached through `/mod-web/nodes/{node_name}/...`.

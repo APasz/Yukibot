@@ -8,7 +8,9 @@ import config
 # Tiny bot to scrub any lingering commands from server
 
 TOKEN_FILE: Path = Path(__file__).with_name("token.reset")
-TOKEN_ENVIRONMENT_VARIABLES: frozenset[str] = frozenset({"BOT_TOKEN", "YUKI_BOT_TOKEN", "ERIN_BOT_TOKEN"})
+TOKEN_ENVIRONMENT_VARIABLES: frozenset[str] = frozenset(
+    name for profile in config.BotProfileName for name in profile.token_environment_variables
+)
 
 
 def load_reset_token(token_file: Path = TOKEN_FILE) -> str:

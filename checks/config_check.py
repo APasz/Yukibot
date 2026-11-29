@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import logging
 import json
+import logging
+import os
 import sys
 import unittest
+from contextlib import chdir
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,8 +17,8 @@ from modmux.models import Provider
 
 import config
 from apps._config import (
-    AppVersion,
     App_Config,
+    AppVersion,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackModSnapshot,
@@ -25,6 +27,7 @@ from apps._config import (
     mod_capabilities_for_scope,
     next_client_pack_version,
 )
+from dev_cluster import ClusterMember, build_process_environment, load_dotenv_values, settings_from_environment
 from restart_targets import RestartTarget
 
 
@@ -46,6 +49,56 @@ class ConfigEnvFlagTests(unittest.TestCase):
             config._resolve_node_api_token_secret("node-api-secret", "authority-secret"),
             "node-api-secret",
         )
+
+
+class ConfigEnvLoadingTests(unittest.TestCase):
+    def test_cluster_overrides_do_not_reload_values_from_the_root_env_file(self) -> None:
+        base_env = {
+            "BOT_TOKEN": "yuki-token",
+            "ERIN_BOT_TOKEN": "erin-token",
+            "REINA_BOT_TOKEN": "reina-token",
+            "DATA_AUTHORITY_TOKEN": "authority-token",
+            "STARTED_CHANNEL": "123456789012345678",
+            "NODE_API_PORT": "9999",
+            "DATA_AUTHORITY_PORT": "9998",
+        }
+        with TemporaryDirectory() as temporary:
+            env_file = Path(temporary) / ".env"
+            env_file.write_text("\n".join(f"{key}={value}" for key, value in base_env.items()), encoding="utf-8")
+            settings = settings_from_environment(env=base_env, env_file=env_file)
+            for member in ClusterMember:
+                env = build_process_environment(base_env=base_env, settings=settings, member=member)
+                with self.subTest(member=member), chdir(temporary), patch.dict(os.environ, env, clear=True):
+                    loaded = config._load_env_settings()
+                    self.assertEqual(loaded.bot_profile, member.value)
+                    self.assertEqual(loaded.started_channel, env["STARTED_CHANNEL"] or None)
+                    self.assertEqual(loaded.node_api_port, env["NODE_API_PORT"] or None)
+                    self.assertIsNone(loaded.data_authority_port)
+                    self.assertEqual(config._load_dotenv_env_vars(), {})
+
+    def test_both_env_loaders_use_the_selected_file(self) -> None:
+        with TemporaryDirectory() as temporary:
+            env_file = Path(temporary) / "custom.env"
+            env_file.write_text("BOT_PROFILE=reina\nREINA_BOT_TOKEN=custom-token\n", encoding="utf-8")
+            with patch.dict(os.environ, {"YUKIBOT_ENV_FILE": str(env_file)}, clear=True):
+                self.assertEqual(config._load_env_settings().bot_profile, "reina")
+                self.assertEqual(config._load_dotenv_env_vars()["reina_bot_token"], "custom-token")
+
+    def test_application_and_launcher_parse_the_same_dotenv_values(self) -> None:
+        with TemporaryDirectory() as temporary:
+            env_file = Path(temporary) / "custom.env"
+            env_file.write_text(
+                'HOST=example.test\nPUBLIC_BASE_URL=https://${HOST} # comment\nERIN_BOT_TOKEN="erin#token" # comment\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"YUKIBOT_ENV_FILE": str(env_file)}, clear=True):
+                launcher_values = load_dotenv_values(env_file)
+                self.assertEqual(
+                    config._load_dotenv_env_vars(),
+                    {key.casefold(): value for key, value in launcher_values.items()},
+                )
+                self.assertEqual(config._load_env_settings().public_base_url, launcher_values["PUBLIC_BASE_URL"])
+
 
 class AppModCapabilitiesTests(unittest.TestCase):
     def test_minecraft_supports_launcher_client_packs(self) -> None:
@@ -761,11 +814,32 @@ class ConfigProfileTests(unittest.TestCase):
             config._parse_bot_profile(None)
 
     def test_parse_bot_profile_rejects_unknown_value(self) -> None:
-        with self.assertRaisesRegex(ValueError, "BOT_PROFILE must be one of: erin, portal, yuki"):
+        with self.assertRaisesRegex(ValueError, "BOT_PROFILE must be one of: erin, portal, reina, yuki"):
             config._parse_bot_profile("nope")
+
+    def test_parse_reina_profile(self) -> None:
+        self.assertIs(config._parse_bot_profile(" Reina "), config.BotProfileName.REINA)
+
+    def test_reina_has_the_same_capabilities_as_erin(self) -> None:
+        reina = config.BOT_PROFILES[config.BotProfileName.REINA]
+        erin = config.BOT_PROFILES[config.BotProfileName.ERIN]
+
+        self.assertIs(reina.name, config.BotProfileName.REINA)
+        self.assertEqual(reina.command_groups, erin.command_groups)
+        self.assertEqual(reina.services, erin.services)
 
 
 class ConfigDataAuthorityTests(unittest.TestCase):
+    def test_only_yuki_owns_the_data_authority(self) -> None:
+        for profile_name, expected in (
+            (config.BotProfileName.YUKI, config.DataAuthorityMode.LOCAL),
+            (config.BotProfileName.ERIN, config.DataAuthorityMode.REMOTE),
+            (config.BotProfileName.REINA, config.DataAuthorityMode.REMOTE),
+            (config.BotProfileName.PORTAL, config.DataAuthorityMode.REMOTE),
+        ):
+            with self.subTest(profile=profile_name):
+                self.assertIs(config._data_authority_mode(config.BOT_PROFILES[profile_name]), expected)
+
     def test_erin_profile_includes_activity_service(self) -> None:
         self.assertTrue(config.BOT_PROFILES[config.BotProfileName.ERIN].has_service(config.BotService.ACTIVITY))
 
@@ -781,10 +855,10 @@ class ConfigDataAuthorityTests(unittest.TestCase):
         self.assertIs(config._data_authority_mode(profile), config.DataAuthorityMode.REMOTE)
 
     def test_mirror_hosting_is_restricted_to_the_portal_profile(self) -> None:
-        with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.PORTAL]):
-            self.assertTrue(config.mirror_hosting_enabled())
-        with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.YUKI]):
-            self.assertFalse(config.mirror_hosting_enabled())
+        for profile_name in config.BotProfileName:
+            with self.subTest(profile=profile_name):
+                with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[profile_name]):
+                    self.assertEqual(config.mirror_hosting_enabled(), profile_name is config.BotProfileName.PORTAL)
 
     def test_resolve_data_authority_endpoint_defaults_to_https_for_bare_host_without_public_hint(self) -> None:
         endpoint = config.resolve_data_authority_endpoint(

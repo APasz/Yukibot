@@ -27,8 +27,8 @@ from starlette.types import Message
 from yarl import URL
 
 import config
-from _minecraft_heads import minecraft_dev_bypass_head_data_uri
 from _manager import AppInstallInput
+from _minecraft_heads import minecraft_dev_bypass_head_data_uri
 from _security import Access_Control, Power_Level
 from apps._app import (
     AppRuntimeFault,
@@ -65,12 +65,12 @@ from apps._config import (
     SteamUpdateBranch,
     is_client_pack_candidate,
 )
+from apps._console import ConsoleResponseSource
 from apps._mod_catalog import (
     ModAction,
     ModSourceKind,
 )
 from apps._steam import SteamGameServerLoginTokenStatus
-from apps._console import ConsoleResponseSource
 from apps._updater import (
     AppUpdateBranchState,
     AppUpdateInfo,
@@ -123,9 +123,25 @@ from currency_conversion import CurrencyConversionBatch, CurrencyRateProvider
 from deployment_metadata import DeploymentMetadata
 from font_assets import FontAssetEntry, font_assets
 from mod_web_auth import ModWebUser
+from node_api.app_installer import (
+    NodeAppInstallBranch,
+    NodeAppInstallCatalog,
+    NodeAppInstallerSettingsState,
+    NodeAppInstallField,
+    NodeAppInstallInputKind,
+    NodeAppInstallPreflight,
+    NodeAppInstallProfile,
+    NodeAppInstallRecipe,
+    NodeAppInstallRequest,
+    NodeAppInstallScopeOption,
+    NodeAppInstallState,
+    NodeAppInstallStatus,
+)
 from node_api.app_state import (
+    ClientPackFilePreview,
     NodeAppActivityProviderEntry,
     NodeAppEntry,
+    NodeAppMutationAction,
     NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
@@ -139,8 +155,10 @@ from node_api.chat import (
     NodeChatStreamEventKind,
 )
 from node_api.console import (
+    NodeConsoleActionEntry,
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
+    NodeConsoleActionParameter,
     NodeConsoleStdoutSnapshot,
 )
 from node_api.files import (
@@ -150,10 +168,23 @@ from node_api.files import (
     NodeSaveList,
     NodeSaveRootEntry,
 )
+from node_api.mod import (
+    NodeGmodWorkshopSourceState,
+    NodeModEntry,
+    NodeModList,
+    NodeModMutationAction,
+    NodeModMutationResult,
+    NodeModSourceStatus,
+    NodeModSummary,
+    NodeModUploadBatchResult,
+)
 from node_api.node import (
     NodeDiskEntry,
     NodeDiskManagementState,
 )
+from node_api.operation_service import NodeOperationView
+from node_api.operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
+from node_api.route_contracts import DiscordServiceState
 from node_api.settings import NodeSettingChoice, NodeSettingEntry, NodeSettingForcedState, NodeSettingList
 from node_api.system import (
     NodeRestartRecord,
@@ -168,38 +199,6 @@ from node_api.system import (
     NodeSystemSample,
     NodeSystemSummary,
 )
-from node_api.app_state import (
-    ClientPackFilePreview,
-    NodeAppMutationAction,
-)
-from node_api.app_installer import (
-    NodeAppInstallBranch,
-    NodeAppInstallCatalog,
-    NodeAppInstallField,
-    NodeAppInstallInputKind,
-    NodeAppInstallPreflight,
-    NodeAppInstallProfile,
-    NodeAppInstallRequest,
-    NodeAppInstallRecipe,
-    NodeAppInstallScopeOption,
-    NodeAppInstallState,
-    NodeAppInstallStatus,
-    NodeAppInstallerSettingsState,
-)
-from node_api.console import NodeConsoleActionEntry, NodeConsoleActionParameter
-from node_api.mod import (
-    NodeGmodWorkshopSourceState,
-    NodeModEntry,
-    NodeModList,
-    NodeModSourceStatus,
-    NodeModMutationAction,
-    NodeModMutationResult,
-    NodeModSummary,
-    NodeModUploadBatchResult,
-)
-from node_api.operation_service import NodeOperationView
-from node_api.operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
-from node_api.route_contracts import DiscordServiceState
 from node_auth import NodeApiScope, verify_node_token
 from relay_notices import (
     AppLifecycleNotice,
@@ -215,14 +214,6 @@ from relay_notices import (
     RelayNoticeSource,
 )
 from restart_state import RestartKind
-from web_dash.app_page import (
-    _MinecraftRecipeDragPayload,
-    _MinecraftRecipeEditorIngredientKind,
-    _MinecraftRecipeEditorIngredientState,
-    _MinecraftRecipeEditorOperation,
-    _MinecraftRecipeEditorSelection,
-    _MinecraftRecipeEditorState,
-)
 from web_dash.app_installer import (
     _AppInstallerPageState,
     _notify_in_page_client,
@@ -230,12 +221,13 @@ from web_dash.app_installer import (
     _redact_install_error_detail,
     _validate_preflight_result,
 )
-from web_dash.ui_helpers import distinct_status_detail
-from web_dash.portal_app_installer import (
-    PORTAL_APP_INSTALL_CONFLICT_MESSAGE,
-    PortalAppInstallConflictError,
-    PortalAppInstallCoordinator,
-    PortalAppInstallOperation,
+from web_dash.app_page import (
+    _MinecraftRecipeDragPayload,
+    _MinecraftRecipeEditorIngredientKind,
+    _MinecraftRecipeEditorIngredientState,
+    _MinecraftRecipeEditorOperation,
+    _MinecraftRecipeEditorSelection,
+    _MinecraftRecipeEditorState,
 )
 from web_dash.app_page_factorio import (
     _ENEMY_EXPANSION_SETTINGS,
@@ -273,13 +265,17 @@ from web_dash.home import (
 from web_dash.links import current_node_app_url, mod_web_node_system_path
 from web_dash.nicegui_protocols import ModWebRouteUi, ModWebUi
 from web_dash.operation_stream import ModWebNodeOperationSnapshot
+from web_dash.portal_app_installer import (
+    PORTAL_APP_INSTALL_CONFLICT_MESSAGE,
+    PortalAppInstallConflictError,
+    PortalAppInstallCoordinator,
+    PortalAppInstallOperation,
+)
 from web_dash.remote_node_monitor import RemoteNodeAvailability, RemoteNodeMonitor, RemoteNodeMonitorSnapshot
 from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
 from web_dash.stream_broker import RemoteNodeStreamKey, SharedAsyncStreamBroker
 from web_dash.types import (
-    ModWebConsoleConnectionState,
-    ModWebConsoleStdoutUpdate,
     ModDownloadKind,
     ModWebAppLink,
     ModWebAppSectionKind,
@@ -288,6 +284,8 @@ from web_dash.types import (
     ModWebAppTabLoadResult,
     ModWebBasePageModel,
     ModWebConfigEditorShape,
+    ModWebConsoleConnectionState,
+    ModWebConsoleStdoutUpdate,
     ModWebDirectUploadTarget,
     ModWebFileSortOrder,
     ModWebHomeNodeSummary,
@@ -324,6 +322,7 @@ from web_dash.types import (
     _ModWebNotificationTrayItem,
     _ModWebTabActionSpec,
 )
+from web_dash.ui_helpers import distinct_status_detail
 from web_dash.user_plate import user_plate_action_options
 from web_dash.user_settings import (
     ModWebAppearanceSettings,
@@ -6147,6 +6146,57 @@ class ModWebTests(unittest.TestCase):
             links[1].presence_stream_url,
             "http://erin.example:3180/api/node/presence/stream",
         )
+
+    def test_reina_is_discovered_as_a_discord_node_and_default_fallback(self) -> None:
+        snapshot = config.BotMetadataSnapshot(
+            profile=config.BotMetadataProfile(
+                id="987654321098765432",
+                label="Reina",
+                bot_profile=config.BotProfileName.REINA,
+            ),
+            features=config.BotMetadataFeatures(
+                mod_web=config.BotMetadataModWeb(
+                    node_name="reina",
+                    public_base_url="https://reina.example",
+                    node_api_base_url="https://reina.example/api/node",
+                )
+            ),
+        )
+        service = ModWebService()
+        with (
+            patch.object(config, "env_opt", return_value=None),
+            patch.object(ModWebService, "_known_bot_snapshots", return_value=(snapshot,)),
+        ):
+            links = [link for link in service._node_links() if not link.is_current]
+            self.assertEqual([link.node_name for link in links], ["reina"])
+            self.assertEqual(links[0].api_url, "/api/node-proxy/reina/apps")
+            self.assertTrue(service._node_has_discord_bot(links[0]))
+            self.assertEqual(service._portal_default_node_name(), "reina")
+
+    def test_default_node_profile_preference_is_independent_of_registry_order(self) -> None:
+        snapshots = tuple(
+            config.BotMetadataSnapshot(
+                profile=config.BotMetadataProfile(id=str(index), bot_profile=profile_name),
+                features=config.BotMetadataFeatures(
+                    mod_web=config.BotMetadataModWeb(
+                        node_name=f"custom-{profile_name.value}",
+                        public_base_url=f"https://{profile_name.value}.example",
+                        node_api_base_url=f"https://{profile_name.value}.example/api/node",
+                    )
+                ),
+            )
+            for index, profile_name in enumerate(
+                (config.BotProfileName.REINA, config.BotProfileName.ERIN, config.BotProfileName.YUKI),
+                start=1,
+            )
+        )
+        for count, expected in ((3, "custom-yuki"), (2, "custom-erin"), (1, "custom-reina")):
+            with (
+                self.subTest(expected=expected),
+                patch.object(config, "env_opt", return_value=None),
+                patch.object(ModWebService, "_known_bot_snapshots", return_value=snapshots[:count]),
+            ):
+                self.assertEqual(ModWebService._portal_default_node_name(), expected)
 
     def test_node_links_ignore_registry_nodes_without_dashboard_profiles(self) -> None:
         profiled_snapshot = config.BotMetadataSnapshot(

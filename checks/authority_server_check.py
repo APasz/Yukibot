@@ -33,6 +33,33 @@ def _response_payload(response: object) -> dict[str, object]:
 
 
 class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reina_registry_sync_and_fetch_preserve_erin(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "configuration.json"
+            cache_path = Path(temporary) / "bot_registry.json"
+            server = AuthorityServer(cast(config.Name_Cache, cast(object, SimpleNamespace())))
+            snapshots = tuple(
+                config.build_local_bot_metadata_snapshot(
+                    bot_id=str(index),
+                    label=profile.value.title(),
+                    bot_profile=profile,
+                    oauth=config.PersistedOAuthLinks(),
+                )
+                for index, profile in enumerate((config.BotProfileName.ERIN, config.BotProfileName.REINA), start=1)
+            )
+            with (
+                patch.object(server, "_bot_configuration_path", path),
+                patch.object(config, "authority_cache_path", return_value=cache_path),
+            ):
+                for snapshot in snapshots:
+                    request = _FakeJsonRequest({"data": snapshot.model_dump(mode="json")})
+                    await server._handle_bots_sync(cast(web.Request, cast(object, request)))
+                response = await server._handle_bots(cast(web.Request, cast(object, SimpleNamespace())))
+
+            expected = {snapshot.profile.id: snapshot.model_dump(mode="json") for snapshot in snapshots}
+            self.assertEqual(_response_payload(response), {"data": expected})
+            self.assertEqual(json.loads(cache_path.read_text(encoding="utf-8")), expected)
+
     async def test_handle_bots_sync_persists_snapshot_to_known_bots(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "configuration.json"

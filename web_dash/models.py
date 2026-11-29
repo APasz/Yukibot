@@ -24,6 +24,8 @@ from apps.sevendays import SevenDays, SevenDaysSandboxOptionsSnapshot
 
 from .constants import (
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
+    _PORTAL_HEALTH_PATH,
+    _PORTAL_NODE_LATENCIES_PATH,
     _REMOTE_NODE_CIRCUIT_BREAK_SECONDS,
     _REMOTE_NODE_GET_MAX_ATTEMPTS,
     _REMOTE_NODE_GET_RETRY_DELAY_SECONDS,
@@ -31,8 +33,6 @@ from .constants import (
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
     _REMOTE_NODE_STREAM_CHUNK_SIZE_BYTES,
     _REMOTE_NODE_TOKEN_TTL_SECONDS,
-    _PORTAL_HEALTH_PATH,
-    _PORTAL_NODE_LATENCIES_PATH,
     _SAME_ORIGIN_NODE_PROXY_BASE,
     _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
     log,
@@ -74,7 +74,6 @@ from .runtime_imports import (
     NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
     NodeAppTransitionState,
-    SteamGameServerLoginTokenStatus,
     NodeBlueprintList,
     NodeBlueprintMutationResult,
     NodeConfigContent,
@@ -111,6 +110,7 @@ from .runtime_imports import (
     Request,
     Response,
     StarletteResponse,
+    SteamGameServerLoginTokenStatus,
     Timer,
     Utilities,
     aiohttp,
@@ -130,7 +130,6 @@ from .runtime_imports import (
     urlsplit,
     urlunsplit,
 )
-
 
 _DEVELOPMENT_UNAUTHENTICATED_NODE_TOKEN = "development-unauthenticated"
 from .service_base import ModWebServiceSupport
@@ -226,9 +225,6 @@ class _KnownBotSnapshotCache:
 
 
 class ModWebModelsMixin(ModWebServiceSupport):
-    _ALLOWED_DASHBOARD_NODE_PROFILES: frozenset[config.BotProfileName] = frozenset(
-        {config.BotProfileName.YUKI, config.BotProfileName.ERIN, config.BotProfileName.PORTAL}
-    )
     _known_bot_snapshot_cache: _KnownBotSnapshotCache | None = None
 
     def _remote_sync_http_client(self) -> requests.Session:
@@ -345,20 +341,18 @@ class ModWebModelsMixin(ModWebServiceSupport):
 
     @staticmethod
     def _dashboard_node_snapshot_allowed(snapshot: config.BotMetadataSnapshot) -> bool:
-        return snapshot.profile.bot_profile in ModWebModelsMixin._ALLOWED_DASHBOARD_NODE_PROFILES
+        return snapshot.profile.bot_profile is not None
 
     @classmethod
     def _portal_default_node_snapshot(cls) -> config.BotMetadataSnapshot | None:
+        """Prefer Yuki, then sister profiles in declaration order."""
         snapshots = cls._known_bot_snapshots()
-        for snapshot in snapshots:
-            if snapshot.profile.bot_profile is config.BotProfileName.YUKI and snapshot.features.mod_web is not None:
-                return snapshot
-        for snapshot in snapshots:
-            if (
-                snapshot.profile.bot_profile is config.BotProfileName.ERIN
-                and snapshot.features.mod_web is not None
-            ):
-                return snapshot
+        for profile in config.BotProfileName:
+            if not profile.has_discord_bot:
+                continue
+            for snapshot in snapshots:
+                if snapshot.profile.bot_profile is profile and snapshot.features.mod_web is not None:
+                    return snapshot
         return None
 
     @classmethod
@@ -1269,12 +1263,13 @@ class ModWebModelsMixin(ModWebServiceSupport):
 
     def _node_has_discord_bot(self, node: ModWebNodeLink) -> bool:
         if node.is_current:
-            return config.ACTIVE_BOT_PROFILE.name in {config.BotProfileName.YUKI, config.BotProfileName.ERIN}
+            return config.ACTIVE_BOT_PROFILE.name.has_discord_bot
         snapshot = self._known_bot_snapshot_for_node(node_name=node.node_name)
-        return snapshot is not None and snapshot.profile.bot_profile in {
-            config.BotProfileName.YUKI,
-            config.BotProfileName.ERIN,
-        }
+        return (
+            snapshot is not None
+            and snapshot.profile.bot_profile is not None
+            and snapshot.profile.bot_profile.has_discord_bot
+        )
 
     def _portal_node_link(self) -> ModWebNodeLink | None:
         for snapshot in self._known_bot_snapshots():

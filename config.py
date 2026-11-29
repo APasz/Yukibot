@@ -24,7 +24,7 @@ import psutil
 import requests
 from hikari.snowflakes import Snowflake
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 from pydantic_settings.sources import DotEnvSettingsSource
 
 from _authority import (
@@ -38,7 +38,9 @@ from _authority import (
     write_json_object,
 )
 from archive_safety import ZipArchiveLimits
+from bot_profiles import BotProfileName
 from deployment_metadata import DeploymentMetadata, load_deployment_metadata, parse_optional_deployment_revision
+from env_files import environment_file_path as _environment_file_path
 from logging_support import HumanLogFormatter, MachineJsonFormatter, SessionRotatingFileHandler
 from restart_targets import RestartTarget
 
@@ -91,7 +93,6 @@ warnings.filterwarnings(
 
 class EnvSettings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
@@ -153,6 +154,17 @@ class EnvSettings(BaseSettings):
     modio_user_id: str | None = None
     steam_web_api_key: str | None = None
     app_comm_pass: str | None = None
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return init_settings, env_settings, _dotenv_settings_source(settings_cls), file_secret_settings
 
 
 class SuppressKnownWarningsFilter(logging.Filter):
@@ -626,14 +638,17 @@ def _load_env_settings() -> EnvSettings:
     return EnvSettings()
 
 
-def _load_dotenv_env_vars() -> dict[str, str]:
-    source: DotEnvSettingsSource = DotEnvSettingsSource(
-        EnvSettings,
-        env_file=EnvSettings.model_config.get("env_file"),
-        env_file_encoding=EnvSettings.model_config.get("env_file_encoding"),
-        env_ignore_empty=EnvSettings.model_config.get("env_ignore_empty"),
+def _dotenv_settings_source(settings_cls: type[BaseSettings]) -> DotEnvSettingsSource:
+    return DotEnvSettingsSource(
+        settings_cls,
+        env_file=_environment_file_path(),
+        env_file_encoding=settings_cls.model_config.get("env_file_encoding"),
+        env_ignore_empty=settings_cls.model_config.get("env_ignore_empty"),
     )
-    raw_env_vars: Mapping[str, str | None] = source._load_env_vars()
+
+
+def _load_dotenv_env_vars() -> dict[str, str]:
+    raw_env_vars: Mapping[str, str | None] = _dotenv_settings_source(EnvSettings).env_vars
     return {key.casefold(): value for key, value in raw_env_vars.items() if value is not None}
 
 
@@ -1715,12 +1730,6 @@ class BotService(enum.StrEnum):
     VOICE_TTS = enum.auto()
 
 
-class BotProfileName(enum.StrEnum):
-    YUKI = enum.auto()
-    ERIN = enum.auto()
-    PORTAL = enum.auto()
-
-
 class DataAuthorityMode(enum.StrEnum):
     LOCAL = enum.auto()
     REMOTE = enum.auto()
@@ -1919,21 +1928,24 @@ BOT_PROFILES: dict[BotProfileName, BotProfileConfig] = {
         command_groups=ALL_COMMAND_GROUPS,
         services=ALL_BOT_SERVICES,
     ),
-    BotProfileName.ERIN: BotProfileConfig(
-        name=BotProfileName.ERIN,
-        command_groups=(
-            CommandGroup.APP,
-            CommandGroup.DASHBOARD,
-            CommandGroup.OPS,
-        ),
-        services=frozenset(
-            {
-                BotService.ACTIVITY,
-                BotService.FILE_CLEANER,
-                BotService.GAME_RELAY,
-            }
-        ),
-    ),
+    **{
+        name: BotProfileConfig(
+            name=name,
+            command_groups=(
+                CommandGroup.APP,
+                CommandGroup.DASHBOARD,
+                CommandGroup.OPS,
+            ),
+            services=frozenset(
+                {
+                    BotService.ACTIVITY,
+                    BotService.FILE_CLEANER,
+                    BotService.GAME_RELAY,
+                }
+            ),
+        )
+        for name in (BotProfileName.ERIN, BotProfileName.REINA)
+    },
     BotProfileName.PORTAL: BotProfileConfig(
         name=BotProfileName.PORTAL,
         command_groups=(),

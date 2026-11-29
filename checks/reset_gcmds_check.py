@@ -17,7 +17,14 @@ class ResetGcmdsTokenTests(unittest.TestCase):
     def test_load_reset_token_resolves_supported_environment_variable(self) -> None:
         with TemporaryDirectory() as temporary_directory:
             token_file = Path(temporary_directory) / "token.reset"
-            for variable_name in ("BOT_TOKEN", "YUKI_BOT_TOKEN", "ERIN_BOT_TOKEN"):
+            for variable_name in (
+                "BOT_TOKEN",
+                "YUKI_BOT_TOKEN",
+                "ERIN_BOT_TOKEN",
+                "REINA_BOT_TOKEN",
+                "BOT_TOKEN_ERIN",
+                "BOT_TOKEN_REINA",
+            ):
                 with self.subTest(variable_name=variable_name):
                     token_file.write_text(variable_name, encoding="utf-8")
                     with patch("reset_gcmds.config.env_req", return_value="configured-token") as env_req:

@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from io import BytesIO
-from collections.abc import Collection, Mapping
 import json
 import struct
 import unittest
 import zipfile
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -104,8 +104,8 @@ from apps._settings import (
     ForcedSettingState,
     IntSettingSpec,
     Setting,
-    SettingStateForceRule,
     Settings_Manager,
+    SettingStateForceRule,
     StringSettingSpec,
 )
 from apps._steam import SteamGameServerLoginTokenStatus
@@ -126,8 +126,6 @@ from apps.factorio import (
     FactorioModPortalReleaseOption,
     FactorioModPortalResolution,
 )
-from apps.gmod import Gmod
-from apps.gmod.workshop import GmodWorkshopSource
 from apps.factorio.node_api import (
     NodeFactorioModSettings,
     NodeModPortalInstallRequest,
@@ -140,19 +138,21 @@ from apps.factorio.node_api import (
     NodeModUpdateRequest,
     NodeModUpdateStatus,
 )
-from apps.minecraft.node_api import (
-    NodeMinecraftRecipeMutationAction,
-    NodeMinecraftRecipeMutationRequest,
-    NodeMinecraftRecipeMutationResult,
-)
+from apps.gmod import Gmod
+from apps.gmod.workshop import GmodWorkshopSource
 from apps.minecraft import (
     Minecraft,
+    Minecraft_Setting_Group,
     MinecraftItemRegistrySnapshot,
     MinecraftRecipeBook,
     MinecraftRecipeIngredient,
     MinecraftRecipeItemStack,
     MinecraftShapelessRecipe,
-    Minecraft_Setting_Group,
+)
+from apps.minecraft.node_api import (
+    NodeMinecraftRecipeMutationAction,
+    NodeMinecraftRecipeMutationRequest,
+    NodeMinecraftRecipeMutationResult,
 )
 from apps.minecraft.pack_export import MinecraftPackExportError, PackFormat, PackPurpose
 from apps.satisfactory import (
@@ -160,8 +160,11 @@ from apps.satisfactory import (
     SatisfactoryBlueprintOwnershipStore,
     SatisfactoryServerState,
 )
+from apps.satisfactory.node_api import NodeBlueprintList, NodeBlueprintMutationResult
 from apps.sevendays import (
     Players as SevenDaysPlayers,
+)
+from apps.sevendays import (
     SevenDays,
     SevenDaysSandboxOption,
     SevenDaysSandboxOptionsSnapshot,
@@ -178,15 +181,24 @@ from chat_hub import (
 from deployment_metadata import DeploymentMetadata
 from maintenance import MaintenanceService
 from map_annotations import MapAnnotationDraft
-from node_api.service import NodeApiService
+from node_api.app_installer import (
+    NodeAppInstallerSettingsMutationResult,
+    NodeAppInstallerSettingsState,
+    NodeAppInstallScopeOption,
+)
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
     NodeAppEntry,
+    NodeAppMutationAction,
+    NodeAppMutationRequest,
+    NodeAppMutationResult,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
     NodeAppTransitionState,
     NodeStateStreamEvent,
     NodeStateTopic,
+    required_app_mutation_level,
+    required_app_mutation_scope,
 )
 from node_api.chat import (
     NodeChatInjectionRequest,
@@ -195,6 +207,7 @@ from node_api.chat import (
     NodeChatStreamEventKind,
     NodeWebChatRequest,
 )
+from node_api.client_pack import NodeClientPackService
 from node_api.console import (
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
@@ -209,6 +222,34 @@ from node_api.files import (
     NodeSaveList,
     NodeSaveMutationResult,
 )
+from node_api.mod import (
+    NodeBulkLauncherMetadataApplyRequest,
+    NodeBulkLauncherMetadataApplyResult,
+    NodeBulkLauncherMetadataRequest,
+    NodeClientPackConfigUpdateRequest,
+    NodeClientPackModConfigUpdate,
+    NodeClientPackPublishRequest,
+    NodeDownloadRequest,
+    NodeGmodWorkshopAutoUpdateRequest,
+    NodeGmodWorkshopClientContentAddRequest,
+    NodeGmodWorkshopClientContentUpdateRequest,
+    NodeGmodWorkshopClientRequirementUpdateRequest,
+    NodeGmodWorkshopSourceState,
+    NodeModEntry,
+    NodeModList,
+    NodeModMetadataFetchRequest,
+    NodeModMetadataResolveRequest,
+    NodeModMutationAction,
+    NodeModMutationResult,
+    NodeModPageResolveRequest,
+    NodeModPropertiesUpdateRequest,
+    NodeModSourceStatus,
+    NodeModSummary,
+    NodeModUploadBatchResult,
+    NodeModUploadResult,
+    required_mod_mutation_level,
+)
+from node_api.mod_service import NodeModService
 from node_api.node import (
     NodeCapacityMutationResult,
     NodeDiscordSettingsMutationResult,
@@ -217,7 +258,14 @@ from node_api.node import (
     NodeDiskSettingsMutationResult,
     NodeFontSourceSettingsMutationResult,
 )
+from node_api.operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
+from node_api.realtime_service import NodeRealtimeService
+from node_api.relay import NodeRelayTTSRequest, RemoteRelayTTSForwarder
+from node_api.request_auth import NodeRequestAuth, NodeRequestContext
+from node_api.route_contracts import DiscordHealthComponentState, DiscordHealthSnapshot, DiscordServiceState
+from node_api.service import NodeApiService
 from node_api.settings import NodeSettingEntry, NodeSettingForcedState, NodeSettingList
+from node_api.storage_routes import FACTORIO_MOD_SETTINGS_ACCESS_LEVEL
 from node_api.system import (
     NodeRestartRecord,
     NodeRestartScheduleState,
@@ -229,54 +277,6 @@ from node_api.system import (
     NodeSystemSample,
     NodeSystemSummary,
 )
-from node_api.storage_routes import FACTORIO_MOD_SETTINGS_ACCESS_LEVEL
-from node_api.app_installer import (
-    NodeAppInstallScopeOption,
-    NodeAppInstallerSettingsMutationResult,
-    NodeAppInstallerSettingsState,
-)
-from apps.satisfactory.node_api import NodeBlueprintList, NodeBlueprintMutationResult
-from node_api.app_state import (
-    NodeAppMutationAction,
-    NodeAppMutationRequest,
-    NodeAppMutationResult,
-    required_app_mutation_level,
-    required_app_mutation_scope,
-)
-from node_api.client_pack import NodeClientPackService
-from node_api.realtime_service import NodeRealtimeService
-from node_api.mod import (
-    NodeBulkLauncherMetadataApplyResult,
-    NodeBulkLauncherMetadataApplyRequest,
-    NodeBulkLauncherMetadataRequest,
-    NodeClientPackConfigUpdateRequest,
-    NodeClientPackModConfigUpdate,
-    NodeClientPackPublishRequest,
-    NodeDownloadRequest,
-    NodeGmodWorkshopAutoUpdateRequest,
-    NodeGmodWorkshopClientContentAddRequest,
-    NodeGmodWorkshopClientRequirementUpdateRequest,
-    NodeGmodWorkshopSourceState,
-    NodeGmodWorkshopClientContentUpdateRequest,
-    NodeModEntry,
-    NodeModList,
-    NodeModSourceStatus,
-    NodeModSummary,
-    NodeModMetadataFetchRequest,
-    NodeModMetadataResolveRequest,
-    NodeModMutationAction,
-    NodeModMutationResult,
-    NodeModPageResolveRequest,
-    NodeModPropertiesUpdateRequest,
-    NodeModUploadBatchResult,
-    NodeModUploadResult,
-    required_mod_mutation_level,
-)
-from node_api.mod_service import NodeModService
-from node_api.operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
-from node_api.relay import NodeRelayTTSRequest, RemoteRelayTTSForwarder
-from node_api.request_auth import NodeRequestAuth, NodeRequestContext
-from node_api.route_contracts import DiscordHealthComponentState, DiscordHealthSnapshot, DiscordServiceState
 from node_auth import NodeAccessGrant, NodeApiScope, verify_node_token
 from restart_state import RestartKind, RestartRecord
 from restart_targets import RestartTarget
@@ -5454,10 +5454,37 @@ class NodeApiTests(unittest.TestCase):
     def test_discord_heartbeat_latency_is_reported_for_bot_nodes(self) -> None:
         service = NodeApiService()
         service._manager = cast(Any, SimpleNamespace(bot=SimpleNamespace(heartbeat_latency=0.042)))
-        yuki_profile = config.BOT_PROFILES[config.BotProfileName.YUKI]
+        for profile_name in config.BotProfileName:
+            with self.subTest(profile=profile_name):
+                profile = config.BOT_PROFILES[profile_name]
+                with patch.object(config, "ACTIVE_BOT_PROFILE", profile):
+                    expected = None if profile_name is config.BotProfileName.PORTAL else 42
+                    self.assertEqual(service._discord_heartbeat_latency_ms(), expected)
 
-        with patch.object(config, "ACTIVE_BOT_PROFILE", yuki_profile):
-            self.assertEqual(service._discord_heartbeat_latency_ms(), 42)
+    def test_portal_latency_targets_include_all_discord_bot_profiles(self) -> None:
+        snapshots = tuple(
+            config.BotMetadataSnapshot(
+                profile=config.BotMetadataProfile(id=str(index), bot_profile=profile_name),
+                features=config.BotMetadataFeatures(
+                    mod_web=config.BotMetadataModWeb(
+                        node_name=profile_name.value,
+                        public_base_url=f"https://{profile_name.value}.example",
+                        node_api_base_url=f"https://{profile_name.value}.example/api/node",
+                    )
+                ),
+            )
+            for index, profile_name in enumerate(config.BotProfileName, start=1)
+        )
+        unprofiled = snapshots[0].model_copy(update={"profile": config.BotMetadataProfile(id="999", bot_profile=None)})
+        with patch.object(config, "load_known_bot_snapshots", return_value=(*snapshots, unprofiled)):
+            self.assertEqual(
+                NodeApiService._portal_node_latency_targets(),
+                (
+                    ("yuki", "https://yuki.example/api/node/ping"),
+                    ("erin", "https://erin.example/api/node/ping"),
+                    ("reina", "https://reina.example/api/node/ping"),
+                ),
+            )
 
     def test_node_ping_headers_include_bot_discord_latency(self) -> None:
         service = NodeApiService()

@@ -23,25 +23,6 @@ import apps.factorio.node_api as factorio_node_api
 import apps.minecraft.node_api as minecraft_node_api
 import apps.satisfactory.node_api as satisfactory_node_api
 import config
-from . import (
-    app_installer,
-    app_game_service,
-    app_operations,
-    app_state,
-    app_update_service,
-    chat_service,
-    client_pack,
-    map_service,
-    mod as mod_contracts,
-    mod_service,
-    node_service,
-    operation_service,
-    operations,
-    relay,
-    storage_service,
-    system,
-    system_service,
-)
 from _async_utils import run_blocking
 from _file import File_Utils
 from _manager import App_Manager, app_scope_from_name
@@ -56,8 +37,8 @@ from apps._config import (
     ModPageDiscovery,
     ModPlacement,
 )
-from apps._updater import AppUpdateOperationKind
 from apps._steam import SteamGameServerLoginTokenStatus
+from apps._updater import AppUpdateOperationKind
 from apps.factorio.node_api import (
     NodeFactorioGenerationState,
     NodeFactorioGenerationUpdateRequest,
@@ -70,10 +51,32 @@ from apps.satisfactory.node_api import (
     NodeBlueprintMutationResult,
 )
 from mod_web_auth import ModWebAuthService, ModWebUser
+from node_auth import NodeApiScope
 from web_api.network_bandwidth import NetworkBandwidthService
-from .app_routes import register_app_routes
-from .bandwidth_routes import register_bandwidth_routes
+
+from . import (
+    app_game_service,
+    app_installer,
+    app_operations,
+    app_state,
+    app_update_service,
+    chat_service,
+    client_pack,
+    map_service,
+    mod_service,
+    node_service,
+    operation_service,
+    operations,
+    relay,
+    storage_service,
+    system,
+    system_service,
+)
+from . import (
+    mod as mod_contracts,
+)
 from .app_installer_routes import register_app_installer_routes
+from .app_routes import register_app_routes
 from .app_state import (
     _ALL_NODE_STATE_TOPICS,
     NodeAppActivityProviderEntry,
@@ -87,6 +90,7 @@ from .app_state import (
     NodeStateTopic,
     _NodeAppPlayerSnapshot,
 )
+from .bandwidth_routes import register_bandwidth_routes
 from .chat_routes import register_chat_routes
 from .console import (
     NodeConsoleActionExecutionResult,
@@ -95,13 +99,13 @@ from .console import (
 )
 from .console_routes import register_console_routes
 from .core_routes import register_core_routes
+from .downloads import NodeDownloadStore
 from .map_routes import register_map_routes
 from .mod_routes import register_mod_routes
 from .node_routes import register_node_management_routes
 from .operations_routes import register_operation_routes
 from .realtime_service import NodeRealtimeService
 from .request_auth import NodeRequestAuth
-from .downloads import NodeDownloadStore
 from .route_contracts import (
     NODE_DISCORD_HEARTBEAT_LATENCY_HEADER,
     NODE_DISCORD_SERVICE_STATE_HEADER,
@@ -118,7 +122,6 @@ from .settings_routes import register_settings_routes
 from .storage_routes import register_storage_routes
 from .system_routes import register_system_routes
 from .upload import NodeApiRequestBodyLimitMiddleware
-from node_auth import NodeApiScope
 
 if TYPE_CHECKING:
     from _manager import App_Manager
@@ -1210,10 +1213,7 @@ class NodeApiService:
         )
 
     def _discord_heartbeat_latency_ms(self) -> int | None:
-        if config.ACTIVE_BOT_PROFILE.name not in {
-            config.BotProfileName.YUKI,
-            config.BotProfileName.ERIN,
-        }:
+        if not config.ACTIVE_BOT_PROFILE.name.has_discord_bot:
             return None
         manager = self._manager
         if manager is None or manager.bot is None:
@@ -1299,10 +1299,8 @@ class NodeApiService:
     def _portal_node_latency_targets() -> tuple[tuple[str, str], ...]:
         targets: dict[str, tuple[str, str]] = {}
         for snapshot in config.load_known_bot_snapshots():
-            if snapshot.profile.bot_profile not in {
-                config.BotProfileName.YUKI,
-                config.BotProfileName.ERIN,
-            }:
+            profile = snapshot.profile.bot_profile
+            if profile is None or not profile.has_discord_bot:
                 continue
             mod_web = snapshot.features.mod_web
             if mod_web is None:

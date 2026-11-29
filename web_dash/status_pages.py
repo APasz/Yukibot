@@ -746,7 +746,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                     with ui.column().classes("gap-1"):
                         ui.label("How it fits together").classes("text-xl font-bold mod-title-small")
                         ui.label(
-                            "This portal provides a shared dashboard for the Yuki and Erin bots' "
+                            "This portal provides a shared dashboard for the Discord bots' "
                             "own nodes. Identity is Discord backed while a separate ACL controls "
                             "what each account may view or change."
                         ).classes("text-sm mod-subtitle")
