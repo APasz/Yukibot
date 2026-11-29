@@ -100,18 +100,32 @@ _SCS_STRING_TOKEN_RE = re.compile(
 _SCS_STRING_ESCAPES: Final[Mapping[str, bytes]] = MappingProxyType(
     {"n": b"\n", "r": b"\r", "t": b"\t", '"': b'"', "\\": b"\\"}
 )
-_SCS_GAME_VERSION_RE = re.compile(r"\[MP\]\s+Game version:\s*(?P<version>\S+)", re.IGNORECASE)
-_SCS_PACKSET_VERSION_RE = re.compile(r"Loaded pack set version\s+(?P<version>\S+)", re.IGNORECASE)
+_SCS_LOG_TIMESTAMP_PATTERN: Final[str] = r"(?:\d+:\d{2}:\d{2}\.\d+\s*:\s*)?"
+_SCS_PLAYER_SESSION_PATTERN: Final[str] = r"(?P<player>.+?)\s+(?P<action>connected|disconnected)"
+_SCS_CHAT_SESSION_WAIT_SECONDS: Final[float] = 0.25
+_SCS_GAME_VERSION_RE = re.compile(
+    rf"^{_SCS_LOG_TIMESTAMP_PATTERN}\[MP\]\s+Game version:\s*(?P<version>\S+)\s*$",
+    re.IGNORECASE,
+)
+_SCS_PACKSET_VERSION_RE = re.compile(
+    rf"^{_SCS_LOG_TIMESTAMP_PATTERN}\[ufs\]\s+Loaded pack set version\s+(?P<version>\S+)",
+    re.IGNORECASE,
+)
 _SCS_GSLT_EXPIRED_RE = re.compile(
     r"(?:\*{3}\s*ERROR\s*\*{3}\s*:\s*)?"
     r"\[(?:SERVICES|MP)\]\s*(?:Error:\s*)?Steam log on failed\s*-\s*code\s+106\s*\.\s*",
     re.IGNORECASE,
 )
 _SCS_PLAYER_SESSION_RE = re.compile(
-    r"^(?:\d+:\d{2}:\d{2}\.\d+\s*:\s*)?\[MP\]\s+(?!\[Chat\]\s)"
-    r"(?P<player>.+?)\s+(?P<action>connected|disconnected),\s*client_id\s*=\s*\d+\s*$",
+    rf"^{_SCS_LOG_TIMESTAMP_PATTERN}\[MP\]\s+(?!\[Chat\]\s)"
+    rf"{_SCS_PLAYER_SESSION_PATTERN},\s*client_id\s*=\s*\d+(?:\s+.*)?$",
     re.IGNORECASE,
 )
+_SCS_CHAT_RE = re.compile(
+    rf"^{_SCS_LOG_TIMESTAMP_PATTERN}\[MP\]\s+\[Chat\]\s(?P<message>.*)$",
+    re.IGNORECASE,
+)
+_SCS_CHAT_PLAYER_SESSION_RE = re.compile(rf"{_SCS_PLAYER_SESSION_PATTERN}\s*", re.IGNORECASE)
 
 SCS_DEFAULT_CONNECTION_PORT: Final[int] = 27015
 
@@ -932,11 +946,12 @@ def detect_scs_version(
     version: AppVersion | None = None
     for pointer in _candidate_scs_logs(directory=directory, server_log=server_log, profile=profile):
         try:
-            for line in pointer.read_text(config.STR_ENCODE, errors="ignore").splitlines():
-                if match := _SCS_GAME_VERSION_RE.search(line):
-                    return AppVersion(main=match.group("version").strip())
-                if version is None and (match := _SCS_PACKSET_VERSION_RE.search(line)):
-                    version = AppVersion(main=match.group("version").strip())
+            with pointer.open(encoding=config.STR_ENCODE, errors="replace") as lines:
+                for line in lines:
+                    if match := _SCS_GAME_VERSION_RE.match(line):
+                        return AppVersion(main=match.group("version"))
+                    if version is None and (match := _SCS_PACKSET_VERSION_RE.match(line)):
+                        version = AppVersion(main=match.group("version"))
         except OSError as xcp:
             log.warning("Failed to inspect %s log %s: %s", profile.abbreviation, pointer, xcp)
     return version
@@ -1646,9 +1661,11 @@ class ScsTruckSimulator(App[App_Config]):
 
     async def _stop_tailer(self) -> None:
         tailer = self._tail
-        if tailer is None:
-            return
-        await tailer.stop()
+        try:
+            if tailer is not None:
+                await tailer.stop()
+        finally:
+            self._matchers.flush_pending_chat()
         if self._tail is tailer:
             self._tail = None
 
@@ -1742,37 +1759,70 @@ class ScsTruckSimulator(App[App_Config]):
 
 
 class ScsTruckSimulatorMatchers:
-    def __init__(self, app: ScsTruckSimulator):
+    def __init__(self, app: ScsTruckSimulator) -> None:
         self.app = app
-        app._tail_matchers.add(self.match_version)
-        app._tail_matchers.add(self.match_transient)
+        self._pending_chat: re.Match[str] | None = None
+        self._pending_chat_timer: asyncio.TimerHandle | None = None
+        app._tail_matchers.add(self.match_line)
 
-    async def match_version(self, line: str) -> None:
-        if match := _SCS_GAME_VERSION_RE.search(line):
-            self.app.apply_version(match.group("version"), persist=True)
-            return
-        if match := _SCS_PACKSET_VERSION_RE.search(line):
-            self.app.apply_version(match.group("version"), persist=True)
-
-    async def match_transient(self, line: str) -> None:
-        match = _SCS_PLAYER_SESSION_RE.fullmatch(line)
-        if match:
-            player = match.group("player")
-            if match.group("action").casefold() == "disconnected":
-                if self.app.relay_notice_player_left_enabled is False:
-                    return
-                notice_action = PlayerSessionAction.LEFT
-            else:
-                if self.app.relay_notice_player_joined_enabled is False:
-                    return
-                notice_action = PlayerSessionAction.JOINED
-            notice = self.app.player_session_notice(action=notice_action, source=RelayNoticeSource.APP_LOG)
-            app_friendly = getattr(self.app, "friendly", self.app.name)
-            DC_Relay.add(
-                DC_Bound(
-                    self.app,
-                    render_notice_text(notice, author_name=player, app_name=app_friendly),
-                    player or hikari.UNDEFINED,
-                    notice=notice,
+    async def match_line(self, line: str) -> None:
+        chat = _SCS_CHAT_RE.fullmatch(line)
+        session = _SCS_PLAYER_SESSION_RE.fullmatch(line) if chat is None else None
+        self.flush_pending_chat(session)
+        if chat is not None:
+            message = chat.group("message").strip()
+            if not message:
+                return
+            if candidate := _SCS_CHAT_PLAYER_SESSION_RE.fullmatch(message):
+                # SCS writes the chat copy immediately before its authoritative player event.
+                self._pending_chat = candidate
+                self._pending_chat_timer = asyncio.get_running_loop().call_later(
+                    _SCS_CHAT_SESSION_WAIT_SECONDS, self.flush_pending_chat
                 )
+            else:
+                self._relay_chat(message)
+            return
+        if session is not None:
+            self._relay_player_session(session)
+            return
+        if match := _SCS_GAME_VERSION_RE.match(line) or _SCS_PACKSET_VERSION_RE.match(line):
+            self.app.apply_version(match.group("version"), persist=True)
+
+    def flush_pending_chat(self, session: re.Match[str] | None = None) -> None:
+        if self._pending_chat_timer is not None:
+            self._pending_chat_timer.cancel()
+            self._pending_chat_timer = None
+        pending = self._pending_chat
+        self._pending_chat = None
+        if pending is None:
+            return
+        if session is not None and (
+            pending.group("player") == session.group("player")
+            and pending.group("action").casefold() == session.group("action").casefold()
+        ):
+            return
+        self._relay_chat(pending.string)
+
+    def _relay_chat(self, message: str) -> None:
+        # SCS logs only the message body; a name-like prefix is still user text.
+        DC_Relay.add(DC_Bound(self.app, message, hikari.UNDEFINED))
+
+    def _relay_player_session(self, match: re.Match[str]) -> None:
+        player = match.group("player")
+        if match.group("action").casefold() == "disconnected":
+            if self.app.relay_notice_player_left_enabled is False:
+                return
+            notice_action = PlayerSessionAction.LEFT
+        else:
+            if self.app.relay_notice_player_joined_enabled is False:
+                return
+            notice_action = PlayerSessionAction.JOINED
+        notice = self.app.player_session_notice(action=notice_action, source=RelayNoticeSource.APP_LOG)
+        DC_Relay.add(
+            DC_Bound(
+                self.app,
+                render_notice_text(notice, author_name=player, app_name=self.app.friendly),
+                player,
+                notice=notice,
             )
+        )

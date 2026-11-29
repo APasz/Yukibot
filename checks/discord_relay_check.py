@@ -218,6 +218,22 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         assert isinstance(event.notice, PlayerSessionNotice)
         self.assertIs(event.notice.action, PlayerSessionAction.JOINED)
 
+    def test_unknown_sender_is_not_resolved_as_a_player_name(self) -> None:
+        with patch("_discord.Name_Cache.resolve_name") as resolve_name:
+            message = DC_Bound(
+                cast(Any, SimpleNamespace(name="ets_alpha", scope="ets")),
+                "Hello convoy!",
+                hikari.UNDEFINED,
+            )
+        resolve_name.assert_not_called()
+        event = DC_Relay._event_from_dc_bound(message)
+        self.assertIsNone(message.player_id)
+        self.assertIsNone(event.author.discord_user_id)
+        self.assertIsNone(event.author.id)
+        self.assertEqual(event.author.display_name, "Unknown player")
+        self.assertEqual(DC_Relay.playerplate(message), "<Unknown player>")
+        self.assertIs(message.player_resolution.status, config.NameResolutionStatus.NOT_FOUND)
+
     def test_minecraft_dev_bypass_skin_mapping_matches_expected_levels(self) -> None:
         self.assertEqual(
             minecraft_default_skin_for_dev_bypass_user(Access_Control.dev_bypass_user_id(Power_Level.root)),
@@ -393,17 +409,21 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         thread = threading.Thread(target=relay_loop.run_forever, daemon=True)
         thread.start()
         try:
-            await relay.publish_web_chat(
-                room_id="minecraft_alpha",
-                session_id="session-1",
-                author_display_name="Tester",
-                author_id="42",
-                discord_user_id=42,
-                content="hello from web",
+            await asyncio.wait_for(
+                relay.publish_web_chat(
+                    room_id="minecraft_alpha",
+                    session_id="session-1",
+                    author_display_name="Tester",
+                    author_id="42",
+                    discord_user_id=42,
+                    content="hello from web",
+                ),
+                timeout=2,
             )
         finally:
             relay_loop.call_soon_threadsafe(relay_loop.stop)
             thread.join(timeout=2)
+            self.assertFalse(thread.is_alive(), "Discord relay event loop failed to stop.")
             relay_loop.close()
 
         self.assertEqual(delivered_loops, [relay_loop])

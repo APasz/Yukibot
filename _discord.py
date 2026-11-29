@@ -1029,19 +1029,20 @@ class DC_Bound(Message):
     ) -> None:
         super().__init__(content, player, files, relay_embed=relay_embed, notice=notice)
         self.app = app
-        if player_id is None:
+        if player_id is not None:
+            if isinstance(player_id, bool):
+                raise TypeError("DC_Bound player_id must not be a boolean.")
+            self.player_resolution = NameResolutionResult(NameResolutionStatus.UNIQUE, player_id)
+        elif player is hikari.UNDEFINED:
+            self.player_resolution = NameResolutionResult(NameResolutionStatus.NOT_FOUND)
+        else:
             self.player_resolution = Name_Cache().resolve_name(
                 str(player),
                 app.scope,
                 platforms=getattr(app, "name_platforms", ()),
                 preferred_platform=getattr(app, "preferred_name_platform", None),
             )
-            self.player_id = self.player_resolution.user_id
-        else:
-            if isinstance(player_id, bool):
-                raise TypeError("DC_Bound player_id must not be a boolean.")
-            self.player_id = player_id
-            self.player_resolution = NameResolutionResult(NameResolutionStatus.UNIQUE, player_id)
+        self.player_id = self.player_resolution.user_id
         if player_avatar_uri is None:
             self.player_avatar_uri = None
         else:
@@ -1952,13 +1953,11 @@ class DC_Relay(metaclass=Singleton):
 
     @classmethod
     def playerplate(cls, mess: DC_Bound) -> str:
-        if not mess.player:
-            return "UNDEFINED"
         if isinstance(mess.player, str) and mess.player.casefold() == "system":
             return "<<SYSTEM>>"
         if mess.player_id or isinstance(mess.player, int):
             return f"<@{mess.player_id or mess.player}>"
-        return f"<{mess.player}>"
+        return f"<{cls._event_player_name(mess.player)}>"
 
     @classmethod
     def _resolution_miss_key(cls, message: DC_Bound) -> tuple[str, str] | None:
@@ -2118,18 +2117,23 @@ class DC_Relay(metaclass=Singleton):
             return str(player)
         if isinstance(player, str) and player:
             return player
-        return "UNDEFINED"
+        return "Unknown player"
 
     @classmethod
     def _event_from_dc_bound(cls, message: DC_Bound, *, author_color_hex: str | None = None) -> ChatEvent:
         player_name = cls._event_player_name(message.player)
+        author_id: str | None = None
+        if message.player_id is not None:
+            author_id = str(message.player_id)
+        elif message.player is not hikari.UNDEFINED:
+            author_id = player_name
         author_kind = ChatAuthorKind.SYSTEM if player_name.casefold() == "system" else ChatAuthorKind.GAME_PLAYER
         return ChatEvent(
             room_id=message.app.name,
             source=ChatEndpointId.app(message.app.name),
             author=ChatAuthor(
                 kind=author_kind,
-                id=str(message.player_id) if message.player_id is not None else player_name,
+                id=author_id,
                 display_name=player_name,
                 discord_user_id=message.player_id,
                 color_hex=author_color_hex,

@@ -11,14 +11,15 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
 
-from _discord import DC_Bound
+from _discord import DC_Bound, DC_Relay
 from _async_utils import run_blocking
 from _manager import App_Manager
-from apps._app import AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind
-from apps._config import App_Config
+from apps._app import AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, ChatRelaySupport
+from apps._config import App_Config, AppVersion
 from apps._scs_truck_simulator import (
     ScsTruckSimulator,
     ScsTruckSimulatorMatchers,
+    detect_scs_version,
     scs_server_config_path,
     scs_server_log_path,
     scs_server_package_paths,
@@ -53,6 +54,7 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
         app.file_errout = directory / "errout.log"
         app._tail = None
         app._tail_matchers = set()
+        app._matchers = ScsTruckSimulatorMatchers(app)
         app._stderr_task = None
         app._stderr_capture_started = False
         config_path = scs_server_config_path(directory, profile=app.profile)
@@ -69,7 +71,7 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
         app.process = cast(subprocess.Popen[str], process)
         return process
 
-    async def test_failed_launches_do_not_multiply_player_events_after_restart(self) -> None:
+    async def test_failed_launches_do_not_multiply_player_events_or_chat_after_restart(self) -> None:
         for app_type in (ETS, ATS):
             with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
                 app = self._app(app_type, Path(tmp))
@@ -93,7 +95,6 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     self._set_process(app)
 
                 app._tail_matchers.add(match)
-                ScsTruckSimulatorMatchers(app)
                 with (
                     patch.object(app, "_std_launch", new=AsyncMock(side_effect=launch)),
                     patch("apps._scs_truck_simulator.DC_Relay.add") as relay,
@@ -116,15 +117,21 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         await app.start()
                         await asyncio.wait_for(ready.wait(), timeout=2)
                         events = (
+                            "00:02:49.426 : [MP] [Chat] APasz connected",
                             "00:02:49.426 : [MP] APasz connected, client_id = 10",
+                            "00:03:00.000 : [MP] [Chat] Hello convoy! 🚚",
+                            "00:03:30.323 : [MP] [Chat] APasz disconnected",
                             "00:03:30.323 : [MP] APasz disconnected, client_id = 10",
                         )
                         with log_path.open("a", encoding="utf-8") as handle:
                             handle.write("\n".join(events) + "\n")
                         await asyncio.wait_for(finished.wait(), timeout=2)
-                        self.assertEqual(player_lines, list(events))
+                        self.assertEqual(player_lines, [events[1], events[4]])
                         self.assertEqual(app.file_stdout.read_text().splitlines(), ["ready", *events])
-                        self.assertEqual(relay.call_count, 2)
+                        self.assertEqual(relay.call_count, 3)
+                        message = relay.call_args_list[1].args[0]
+                        self.assertIs(message.player, hikari.UNDEFINED)
+                        self.assertEqual(message.content, "Hello convoy! 🚚")
                     finally:
                         if isinstance(app.process, Mock):
                             app.process.poll.return_value = 0
@@ -370,15 +377,155 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
         for app_type in (ETS, ATS):
             with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
                 app = self._app(app_type, Path(tmp))
-                matchers = ScsTruckSimulatorMatchers(app)
+                matchers = app._matchers
                 player = "APasz [Truck Driver] 🚚"
                 with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
                     for action in ("connected", "disconnected"):
-                        await matchers.match_transient(f"00:03:30.323 : [MP] [Chat] {player} {action}")
-                        await matchers.match_transient(f"00:03:30.323 : [MP] {player} {action}, client_id = 10")
-                    await matchers.match_transient("[MP] [Chat] fake connected, client_id = 10")
+                        await matchers.match_line(f"00:03:30.323 : [MP] [Chat] {player} {action}")
+                        await matchers.match_line(
+                            f"00:03:30.323 : [MP] {player} {action}, client_id = 10 (service details)"
+                        )
                 self.assertEqual(relay.call_count, 2)
                 self.assertEqual([call.args[0].player for call in relay.call_args_list], [player, player])
+                self.assertIsNone(matchers._pending_chat_timer)
+
+    async def test_disabled_player_notices_also_suppress_their_chat_copies(self) -> None:
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                app.cfg.relay_notice_player_session = False
+                with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
+                    for action in ("connected", "disconnected"):
+                        await app._matchers.match_line(f"[MP] [Chat] APasz {action}")
+                        await app._matchers.match_line(f"[MP] APasz {action}, client_id = 10")
+                relay.assert_not_called()
+                self.assertIsNone(app._matchers._pending_chat_timer)
+
+    def test_chat_support_is_outbound_only(self) -> None:
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                self.assertIs(app.chat_relay_support, ChatRelaySupport.OUTBOUND)
+                self.assertFalse(app.supports_inbound_chat_relay)
+                self.assertFalse(app.supports_relay_system_notices)
+
+    async def test_chat_preserves_message_text_without_guessing_the_sender(self) -> None:
+        messages = ("Hello convoy! 🚚", "Alice: meet at 12:30", "@@qr_reac_001@@")
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                matchers = app._matchers
+                with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
+                    for message in messages:
+                        await matchers.match_line(f"123:03:30.323 : [MP] [Chat] {message}")
+                    await matchers.match_line("[MP] [Chat] No timestamp")
+                self.assertEqual(relay.call_count, len(messages) + 1)
+                for call, text in zip(relay.call_args_list, (*messages, "No timestamp"), strict=True):
+                    message = call.args[0]
+                    self.assertIs(message.player, hikari.UNDEFINED)
+                    self.assertIsNone(message.player_id)
+                    self.assertIsNone(message.notice)
+                    event = DC_Relay._event_from_dc_bound(message)
+                    self.assertEqual(event.room_id, app.name)
+                    self.assertEqual(event.content, text)
+                    self.assertIsNone(event.author.id)
+                    self.assertEqual(event.author.display_name, "Unknown player")
+                    self.assertIsNone(event.author.discord_user_id)
+
+    async def test_chat_ignores_empty_and_unrelated_lines(self) -> None:
+        ignored_lines = (
+            "[MP] [Chat] ",
+            "[MP] [Chat]    ",
+            "[MP] State: running; Time: 1; Players: 1",
+            "[other] [MP] [Chat] Not a chat log entry",
+        )
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                matchers = app._matchers
+                with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
+                    for line in ignored_lines:
+                        await matchers.match_line(line)
+                relay.assert_not_called()
+
+    async def test_chat_keeps_session_like_text_without_a_matching_player_event(self) -> None:
+        lines = (
+            "[MP] [Chat] My headset disconnected",
+            "[MP] [Chat] Alice connected",
+            "[MP] Bob connected, client_id = 10",
+            "[MP] [Chat] Alice disconnected",
+            "[MP] Alice connected, client_id = 11",
+            "[MP] [Chat] Alice connected",
+            "[MP] State: running; Time: 1; Players: 1",
+        )
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                app.cfg.relay_notice_player_session = False
+                with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
+                    for line in lines:
+                        await app._matchers.match_line(line)
+                self.assertEqual(
+                    [call.args[0].content for call in relay.call_args_list],
+                    ["My headset disconnected", "Alice connected", "Alice disconnected", "Alice connected"],
+                )
+
+    async def test_last_session_like_chat_is_delivered_without_waiting_for_another_line(self) -> None:
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                delivered = asyncio.Event()
+                with patch("apps._scs_truck_simulator.DC_Relay.add", side_effect=lambda _: delivered.set()) as relay:
+                    await app._matchers.match_line("[MP] [Chat] My headset disconnected")
+                    await asyncio.wait_for(delivered.wait(), timeout=1)
+                relay.assert_called_once()
+                self.assertEqual(relay.call_args.args[0].content, "My headset disconnected")
+                self.assertIsNone(app._matchers._pending_chat_timer)
+
+    async def test_stopping_the_tailer_flushes_pending_chat_once_and_cancels_its_timer(self) -> None:
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
+                    await app._matchers.match_line("[MP] [Chat] My headset disconnected")
+                    await app._stop_tailer()
+                    await app._stop_tailer()
+                relay.assert_called_once()
+                self.assertEqual(relay.call_args.args[0].content, "My headset disconnected")
+                self.assertIsNone(app._matchers._pending_chat_timer)
+
+    async def test_chat_cannot_change_the_detected_version_or_create_player_notices(self) -> None:
+        messages = (
+            "[MP] Game version: 9.99s",
+            "[ufs] Loaded pack set version 9.99.0.1 created at 1749652225",
+            "[MP] fake connected, client_id = 10",
+            "Hello\u2028[MP] Game version: 9.99s",
+        )
+        lines = tuple(f"00:03:30.323 : [MP] [Chat] {message}" for message in messages)
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                with (
+                    patch.object(app, "apply_version") as apply_version,
+                    patch("apps._scs_truck_simulator.DC_Relay.add") as relay,
+                ):
+                    for line in lines:
+                        for matcher in app._tail_matchers:
+                            await matcher(line)
+                apply_version.assert_not_called()
+                self.assertEqual(relay.call_count, len(lines))
+                self.assertTrue(all(call.args[0].notice is None for call in relay.call_args_list))
+                assert app.server_log is not None
+                for genuine_version_line, expected_version in (
+                    ("", None),
+                    ("[MP] Game version: 1.55s\n", AppVersion(main="1.55s")),
+                    ("[ufs] Loaded pack set version 1.55.0.3 created at 1749652225\n", AppVersion(main="1.55.0.3")),
+                ):
+                    app.server_log.write_text(genuine_version_line + "\n".join(lines), encoding="utf-8")
+                    self.assertEqual(
+                        detect_scs_version(directory=app.directory, server_log=app.server_log, profile=app.profile),
+                        expected_version,
+                    )
 
 
 if __name__ == "__main__":
