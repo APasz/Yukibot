@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Final
+from typing import Final, cast
 
 DEPLOYMENT_METADATA_RELATIVE_PATH: Final[Path] = Path(".yukibot/deployment.json")
 DEPLOYMENT_METADATA_SCHEMA_VERSION: Final[int] = 1
@@ -29,6 +29,22 @@ def parse_optional_deployment_revision(raw: str | None) -> str | None:
     return parse_deployment_revision(raw)
 
 
+def parse_deployment_target_name(raw: str) -> str:
+    """Normalise and validate an installation's deployment identity."""
+    value = raw.strip().lower()
+    if not _TARGET_NAME_PATTERN.fullmatch(value):
+        raise ValueError("Deployment target names must use lowercase letters, numbers, and hyphens.")
+    return value
+
+
+def parse_deployment_source_path(raw: str) -> PurePosixPath:
+    """Reject paths that cannot safely name a deployed project file."""
+    path = PurePosixPath(raw)
+    if path.is_absolute() or path == PurePosixPath(".") or ".." in path.parts or "\0" in raw:
+        raise ValueError("Deployment source paths must be safe project-relative paths.")
+    return path
+
+
 @dataclass(frozen=True, slots=True)
 class DeploymentMetadata:
     revision: str
@@ -44,10 +60,7 @@ class DeploymentMetadata:
             raise ValueError("Deployment timestamps must include a timezone.")
         object.__setattr__(self, "deployed_at", self.deployed_at.astimezone(timezone.utc))
 
-        target_name: str = self.target_name.strip().lower()
-        if not _TARGET_NAME_PATTERN.fullmatch(target_name):
-            raise ValueError("Deployment target names must use lowercase letters, numbers, and hyphens.")
-        object.__setattr__(self, "target_name", target_name)
+        object.__setattr__(self, "target_name", parse_deployment_target_name(self.target_name))
 
         if self.version is not None:
             version: str = self.version.strip()
@@ -57,10 +70,7 @@ class DeploymentMetadata:
 
         source_paths: list[PurePosixPath] = []
         for source_path in self.source_paths:
-            path: PurePosixPath = PurePosixPath(source_path)
-            if path.is_absolute() or path == PurePosixPath(".") or ".." in path.parts:
-                raise ValueError("Deployment source paths must be safe project-relative paths.")
-            source_paths.append(path)
+            source_paths.append(parse_deployment_source_path(source_path.as_posix()))
         if len(set(source_paths)) != len(source_paths):
             raise ValueError("Deployment source paths must not contain duplicates.")
         object.__setattr__(self, "source_paths", tuple(sorted(source_paths, key=lambda path: path.as_posix())))
@@ -81,19 +91,21 @@ class DeploymentMetadata:
     @classmethod
     def from_json(cls, raw: str) -> "DeploymentMetadata":
         try:
-            payload: object = json.loads(raw)
+            payload = cast(object, json.loads(raw))
         except json.JSONDecodeError as xcp:
             raise ValueError("Deployment metadata must contain valid JSON.") from xcp
         if not isinstance(payload, dict):
             raise ValueError("Deployment metadata must be a JSON object.")
-        if payload.get("schema_version") != DEPLOYMENT_METADATA_SCHEMA_VERSION:
-            raise ValueError(f"Unsupported deployment metadata schema: {payload.get('schema_version')!r}.")
+        settings = cast(dict[str, object], payload)
+        schema_version = settings.get("schema_version")
+        if type(schema_version) is not int or schema_version != DEPLOYMENT_METADATA_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported deployment metadata schema: {schema_version!r}.")
 
-        revision: object = payload.get("revision")
-        deployed_at: object = payload.get("deployed_at")
-        target_name: object = payload.get("target_name")
-        version: object = payload.get("version")
-        source_paths: object = payload.get("source_paths", [])
+        revision = settings.get("revision")
+        deployed_at = settings.get("deployed_at")
+        target_name = settings.get("target_name")
+        version = settings.get("version")
+        source_paths = settings.get("source_paths", [])
         if not isinstance(revision, str):
             raise ValueError("Deployment metadata revision must be a string.")
         if not isinstance(deployed_at, str):
@@ -102,8 +114,13 @@ class DeploymentMetadata:
             raise ValueError("Deployment metadata target_name must be a string.")
         if version is not None and not isinstance(version, str):
             raise ValueError("Deployment metadata version must be a string or null.")
-        if not isinstance(source_paths, list) or not all(isinstance(path, str) for path in source_paths):
+        if not isinstance(source_paths, list):
             raise ValueError("Deployment metadata source_paths must be a list of strings.")
+        parsed_paths: list[PurePosixPath] = []
+        for path in cast(list[object], source_paths):
+            if not isinstance(path, str):
+                raise ValueError("Deployment metadata source_paths must be a list of strings.")
+            parsed_paths.append(parse_deployment_source_path(path))
         try:
             parsed_deployed_at: datetime = datetime.fromisoformat(deployed_at.replace("Z", "+00:00"))
         except ValueError as xcp:
@@ -113,7 +130,7 @@ class DeploymentMetadata:
             deployed_at=parsed_deployed_at,
             target_name=target_name,
             version=version,
-            source_paths=tuple(PurePosixPath(path) for path in source_paths),
+            source_paths=tuple(parsed_paths),
         )
 
 

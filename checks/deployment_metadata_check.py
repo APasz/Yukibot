@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from deployment_metadata import DEPLOYMENT_METADATA_RELATIVE_PATH, DeploymentMetadata, load_deployment_metadata
@@ -38,6 +39,21 @@ class DeploymentMetadataTests(unittest.TestCase):
                 deployed_at=datetime(2026, 7, 31, 4, 30),
                 target_name="portal",
             )
+
+    def test_metadata_rejects_unsafe_source_paths(self) -> None:
+        for name in ("../source.py", "/source.py", ".", "nul\0.py"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "safe project-relative"):
+                DeploymentMetadata(
+                    revision="abcdef123456",
+                    deployed_at=datetime(2026, 7, 31, 4, 30, tzinfo=timezone.utc),
+                    target_name="node",
+                    source_paths=(PurePosixPath(name),),
+                )
+
+    def test_metadata_schema_requires_an_integer(self) -> None:
+        for version in (True, 1.0, "1"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "schema"):
+                DeploymentMetadata.from_json(json.dumps({"schema_version": version}))
 
     def test_load_metadata_returns_none_when_not_deployed(self) -> None:
         with TemporaryDirectory() as temporary_directory:

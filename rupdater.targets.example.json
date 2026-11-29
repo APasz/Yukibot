@@ -1,0 +1,27 @@
+{
+  "targets": {
+    "wakusei": {
+      "host": "wakusei.apasz.com",
+      "user": "your-ssh-user",
+      "password": null,
+      "remote_root": "/path/to/yukibot",
+      "restart_command": "sudo systemctl restart yukibot.service",
+      "restart_phase": "first"
+    },
+    "kousei": {
+      "host": "kousei.apasz.com",
+      "user": "your-ssh-user",
+      "password": null,
+      "remote_root": "/path/to/erinbot",
+      "restart_command": "sudo systemctl restart erinbot.service"
+    },
+    "portal": {
+      "host": "wakusei.apasz.com",
+      "user": "your-ssh-user",
+      "password": null,
+      "remote_root": "/path/to/yukiportal",
+      "restart_command": "sudo systemctl restart yukiportal.service",
+      "restart_phase": "last"
+    }
+  }
+}

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import io
+import json
+import subprocess
 import tarfile
 import unittest
-from argparse import Namespace
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -92,7 +93,7 @@ class RupdaterSyncPlanTests(unittest.TestCase):
             patch.object(rupdater, "release_version", return_value="v2026.07.31.1"),
         ):
             metadata = rupdater.build_deployment_metadata(
-                target_name=rupdater.TargetName.PORTAL,
+                target_name="portal",
                 source_files=(Path("rupdater.py"), Path("web_dash/status_pages.py")),
                 now=deployed_at,
             )
@@ -115,8 +116,8 @@ def _arguments(
     check: bool = False,
     dry: bool = False,
     all_tracked: bool = False,
-) -> Namespace:
-    return Namespace(
+) -> rupdater.UpdaterArguments:
+    return rupdater.UpdaterArguments(
         targets=["portal"], targets_file=Path("targets.json"), release=release, restart=restart or release,
         no_auto_restart=no_auto_restart, check=check, dry=dry, all_tracked=all_tracked,
     )
@@ -216,6 +217,7 @@ def _frontend_fixture(root: Path) -> list[Path]:
         Path("frontend/dist/assets/font.woff2"): b"\x00\xff\x01",
         Path("main.py"): b"",
         Path("rupdater.py"): b"",
+        Path("deployment_metadata.py"): b"",
         Path("config.py"): b"",
         Path("pyproject.toml"): b"",
         Path("uv.lock"): b"",
@@ -228,7 +230,144 @@ def _frontend_fixture(root: Path) -> list[Path]:
     return sorted((path for path in files if path.is_relative_to(rupdater.FRONTEND_BUILD_DIRECTORY)), key=lambda path: path.as_posix())
 
 
+def _commit_fixture(root: Path, files: dict[Path, bytes]) -> str:
+    for path, content in files.items():
+        destination = root / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+    commands = (
+        ["git", "init", "--quiet"],
+        ["git", "add", "--all"],
+        [
+            "git", "-c", "user.name=Updater checks", "-c", "user.email=checks@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={root / 'no-hooks'}",
+            "commit", "--quiet", "-m", "Fixture revision",
+        ],
+    )
+    for command in commands:
+        subprocess.run(command, cwd=root, check=True, capture_output=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
 class RupdaterFrontendTests(unittest.TestCase):
+    def test_session_cleanup_attempts_every_connection_after_a_close_failure(self) -> None:
+        targets = [
+            rupdater.RemoteTarget(name, "example.invalid", "bot", None, PurePosixPath(f"/srv/{name}"))
+            for name in ("first", "second", "third")
+        ]
+        sessions = [rupdater.RemoteSession(target, Path(f"/tmp/{target.name}.ssh")) for target in targets]
+        with (
+            patch.object(rupdater, "parse_args", return_value=_arguments()),
+            patch.object(rupdater, "require_program"),
+            patch.object(rupdater, "configured_targets", return_value=targets),
+            patch.object(rupdater, "build_frontend"),
+            patch.object(rupdater, "frontend_runtime_files", return_value=[]),
+            patch.object(rupdater, "select_sync_plan", return_value=rupdater.SyncPlan((Path("main.py"),), ())),
+            patch.object(rupdater, "planned_sync_files", return_value=[Path("main.py")]),
+            patch.object(rupdater, "build_sync_archive", return_value=b"archive"),
+            patch.object(rupdater, "open_remote_session", side_effect=sessions),
+            patch.object(rupdater, "require_remote_command_path"),
+            patch.object(rupdater, "require_remote_program"),
+            patch.object(rupdater, "sync_files"),
+            patch.object(rupdater, "delete_remote_files"),
+            patch.object(rupdater, "sync_remote_dependencies"),
+            patch.object(rupdater, "close_remote_session", side_effect=[OSError("Close failed"), None, None]) as close,
+            redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(OSError, "Close failed"):
+                rupdater.main()
+        self.assertEqual(close.call_args_list, [call(session) for session in reversed(sessions)])
+
+    def test_git_snapshot_uses_committed_bytes_and_status_handles_literal_names(self) -> None:
+        original = Path('日本語 [1] "file".py')
+        renamed = Path('renamed -> 日本語.py')
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            root = Path(directory)
+            revision = _commit_fixture(root, {original: b"committed\n"})
+            subprocess.run(["git", "mv", "--", str(original), str(renamed)], cwd=root, check=True, capture_output=True)
+            (root / renamed).write_bytes(b"modified after commit\n")
+
+            self.assertEqual(rupdater.tracked_python_files(), [renamed])
+            self.assertEqual(rupdater.changed_python_plan(), rupdater.SyncPlan((renamed,), (original,)))
+            archive = rupdater.build_sync_archive([original], revision=revision)
+            with tarfile.open(fileobj=io.BytesIO(archive)) as built:
+                source = built.extractfile(original.as_posix())
+                assert source is not None
+                self.assertEqual(source.read(), b"committed\n")
+
+    def test_release_snapshot_refuses_to_silently_omit_export_ignored_files(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            revision = _commit_fixture(Path(directory), {
+                Path("source.py"): b"source\n", Path(".gitattributes"): b"source.py export-ignore\n",
+            })
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                rupdater.build_sync_archive([Path("source.py")], revision=revision)
+
+    def test_all_nodes_receive_one_archive_and_restart_in_configured_phases(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            _frontend_fixture(root)
+            (root / "main.py").write_bytes(b"original snapshot\n")
+            phases = {"portal": "last", "erin": "normal", "reina": "normal", "yuki": "first"}
+            target_file = root / "targets.json"
+            target_file.write_text(json.dumps({"targets": {
+                name: {
+                    "host": "example.invalid", "user": "bot", "remote_root": f"/srv/{name}",
+                    "restart_command": "true", "restart_phase": phase,
+                }
+                for name, phase in phases.items()
+            }}))
+            target_file.chmod(0o600)
+            args = _arguments(restart=True)
+            args.targets = []
+            args.targets_file = target_file
+            archives: list[bytes] = []
+            connections: list[rupdater.RemoteSession] = []
+
+            def open_session(target: rupdater.RemoteTarget, control_directory: Path) -> rupdater.RemoteSession:
+                self.assertEqual(control_directory.stat().st_mode & 0o777, 0o700)
+                session = rupdater.RemoteSession(target, rupdater.ssh_control_path(target, control_directory))
+                connections.append(session)
+                return session
+
+            def transfer(_session: rupdater.RemoteSession, archive: bytes) -> None:
+                archives.append(archive)
+                (root / "main.py").write_bytes(b"edited during deployment\n")
+
+            with (
+                patch.object(rupdater, "REPO_ROOT", root),
+                patch.object(rupdater, "parse_args", return_value=args),
+                patch.object(rupdater, "require_program"),
+                patch.object(rupdater, "build_frontend"),
+                patch.object(rupdater, "select_sync_plan", return_value=rupdater.SyncPlan(
+                    (Path("main.py"),), (Path("main.py"), Path("old.py"), Path("old.py")),
+                )),
+                patch.object(rupdater, "build_sync_archive", wraps=rupdater.build_sync_archive) as build_archive,
+                patch.object(rupdater, "open_remote_session", side_effect=open_session),
+                patch.object(rupdater, "require_remote_command_path"),
+                patch.object(rupdater, "require_remote_program"),
+                patch.object(rupdater, "sync_files", side_effect=transfer),
+                patch.object(rupdater, "delete_remote_files") as delete,
+                patch.object(rupdater, "sync_remote_dependencies"),
+                patch.object(rupdater, "restart_remote") as restart,
+                patch.object(rupdater, "close_remote_session") as close,
+                patch.object(rupdater.time, "sleep") as sleep,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(rupdater.main(), 0)
+            build_archive.assert_called_once()
+            self.assertEqual(len(archives), len(phases))
+            self.assertTrue(all(archive is archives[0] for archive in archives))
+            self.assertEqual([item.args[0].target.name for item in restart.call_args_list], ["yuki", "erin", "reina", "portal"])
+            self.assertEqual(sleep.call_args_list, [call(5), call(5), call(5)])
+            self.assertEqual(close.call_args_list, [call(session) for session in reversed(connections)])
+            self.assertTrue(all(item.args[1] == [Path("old.py")] for item in delete.call_args_list))
+            self.assertFalse(connections[0].control_path.parent.exists())
+            with tarfile.open(fileobj=io.BytesIO(archives[0])) as built:
+                source = built.extractfile("main.py")
+                assert source is not None
+                self.assertEqual(source.read(), b"original snapshot\n")
+
     def test_runtime_files_include_the_complete_build_and_exclude_dependencies(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -243,7 +382,7 @@ class RupdaterFrontendTests(unittest.TestCase):
 
     def test_old_files_are_deleted_only_after_a_successful_transfer(self) -> None:
         target = rupdater.RemoteTarget(
-            name=rupdater.TargetName.PORTAL, host="example.invalid", user="test",
+            name="portal", host="example.invalid", user="test",
             password=None, remote_root=PurePosixPath("/srv/yukibot"),
         )
         session = rupdater.RemoteSession(target=target, control_path=Path("/tmp/test-ssh"))
@@ -255,7 +394,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                 _frontend_fixture(root)
                 events: list[str] = []
 
-                def sync(_session: rupdater.RemoteSession, _files: list[Path]) -> None:
+                def sync(_session: rupdater.RemoteSession, _archive: bytes) -> None:
                     events.append("transfer")
                     if fails:
                         raise RuntimeError("Transfer failed")
@@ -390,7 +529,7 @@ class RupdaterFrontendTests(unittest.TestCase):
 
     def test_previews_include_assets_for_regular_and_all_tracked_updates_without_building(self) -> None:
         target = rupdater.RemoteTarget(
-            name=rupdater.TargetName.PORTAL, host="example.invalid", user="test",
+            name="portal", host="example.invalid", user="test",
             password=None, remote_root=PurePosixPath("/srv/yukibot"),
         )
         for dry in (False, True):
