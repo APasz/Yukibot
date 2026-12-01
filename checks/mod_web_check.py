@@ -289,6 +289,7 @@ from web_dash.remote_node_monitor import (
 )
 from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
+from web_dash.page_data import AppPageData
 from web_dash.stream_broker import RemoteNodeStreamKey, SharedAsyncStreamBroker
 from web_dash.types import (
     ModDownloadKind,
@@ -6760,7 +6761,7 @@ class ModWebTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_remote_page_model_uses_same_origin_api_urls_for_current_node(self) -> None:
+    def test_mods_page_model_uses_same_origin_api_urls_for_current_node(self) -> None:
         service = ModWebService()
         current_node = ModWebNodeLink(
             node_name="yuki",
@@ -6786,44 +6787,54 @@ class ModWebTests(unittest.TestCase):
             app_stats=None,
         )
 
-        model = service._remote_page_model(
+        model = service._mods_page_model(
             node=current_node,
-            mods=mods,
-            app_scope="minecraft",
-            supports_configs=True,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            supports_save_uploads=True,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
-            configs=NodeConfigList(
-                app_name="minecraft alpha",
-                app_friendly="Minecraft Alpha",
-                node="yuki",
-                configs=(),
+            page_data=AppPageData(
+                app_entry=NodeAppEntry(
+                    name=mods.app_name,
+                    friendly=mods.app_friendly,
+                    node=mods.node,
+                    running=False,
+                    enabled=True,
+                    supports_mods=True,
+                    scope="minecraft",
+                    supports_configs=True,
+                    config_read_level=Power_Level.user,
+                    config_write_level=Power_Level.sudo,
+                    supports_save_uploads=True,
+                    supports_save_rename=False,
+                    save_write_level=Power_Level.user,
+                    map_url="https://example.invalid/map",
+                    supports_chat=True,
+                    supports_updates=False,
+                    steam_update_supported=False,
+                    update_info=None,
+                    update_status=None,
+                    color_hex="#22C55E",
+                    resource_points=None,
+                    title_font_preset=AppTitleFont.AUTO.value,
+                    notes=None,
+                    join_address="play.example.test:25565",
+                    join_direct_ip_address="203.0.113.10:25565",
+                    lifecycle_notice_started=True,
+                    lifecycle_notice_stopped=True,
+                    lifecycle_notice_crashed=True,
+                ),
+                mods=mods,
+                configs=NodeConfigList(
+                    app_name="minecraft alpha",
+                    app_friendly="Minecraft Alpha",
+                    node="yuki",
+                    configs=(),
+                ),
+                saves=None,
+                blueprints=None,
+                settings=None,
+                console_actions=None,
+                app_start_blocked=False,
             ),
-            saves=None,
-            blueprints=None,
-            settings=None,
-            console_actions=None,
-            map_url="https://example.invalid/map",
             can_write_map_annotations=True,
-            supports_chat=True,
-            supports_updates=False,
-            steam_update_supported=False,
             chat_url="/mod-web/chat/minecraft_alpha",
-            update_info=None,
-            update_status=None,
-            app_start_blocked=False,
-            app_color_hex="#22C55E",
-            resource_points=None,
-            app_title_font_preset=AppTitleFont.AUTO.value,
-            app_notes=None,
-            join_address="play.example.test:25565",
-            join_direct_ip_address="203.0.113.10:25565",
-            lifecycle_notice_started=True,
-            lifecycle_notice_stopped=True,
-            lifecycle_notice_crashed=True,
         )
 
         self.assertEqual(model.map_api_url, "/api/node/apps/minecraft%20alpha/map")
@@ -20394,7 +20405,7 @@ class ModWebTests(unittest.TestCase):
             },
         )
 
-    def test_render_node_mods_page_passes_minecraft_recipe_summaries_to_remote_page_model(
+    def test_render_node_mods_page_passes_minecraft_recipe_summaries_to_mods_page_model(
         self,
     ) -> None:
         async def exercise() -> None:
@@ -20417,6 +20428,11 @@ class ModWebTests(unittest.TestCase):
                 supports_mods=True,
                 supports_configs=False,
                 scope="minecraft",
+                rcon_requires_online_players=False,
+                client_pack_file_previews=(ClientPackFilePreview(
+                    path="config/test.cfg", display_name="Test", content_text="x=1",
+                ),),
+                client_pack_automated_changelog="Added example mod.",
             )
             mods = self._mod_list(
                 app_name="minecraft_alpha",
@@ -20454,6 +20470,9 @@ class ModWebTests(unittest.TestCase):
             model = cast(ModWebPageModel, render_page.call_args.kwargs["model"])
             self.assertEqual(model.minecraft_recipes, recipe_summary)
             self.assertEqual(model.minecraft_item_registry, item_registry_summary)
+            self.assertIs(model.rcon_requires_online_players, False)
+            self.assertEqual(model.client_pack_file_previews, app_entry.client_pack_file_previews)
+            self.assertEqual(model.client_pack_automated_changelog, "Added example mod.")
 
         asyncio.run(exercise())
 
@@ -23280,8 +23299,7 @@ class ModWebTests(unittest.TestCase):
             )
             with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
                 store.set(user_id=42, settings=existing_settings)
-                service = ModWebService()
-                service._backend = ModWebDashboardBackend(user_settings=store)
+                service = ModWebService(backend=ModWebDashboardBackend(user_settings=store))
                 ui = FakeUi()
                 user = ModWebUser(
                     discord_id=42,
@@ -23486,8 +23504,7 @@ class ModWebTests(unittest.TestCase):
                     )
                 ),
             )
-            service = ModWebService()
-            service._backend = ModWebDashboardBackend(user_settings=store)
+            service = ModWebService(backend=ModWebDashboardBackend(user_settings=store))
             ui = FakeUi()
             user = ModWebUser(discord_id=42, username="sudo", global_name="Finch", avatar_hash=None)
 

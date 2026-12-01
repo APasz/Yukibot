@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
 from typing import TYPE_CHECKING, BinaryIO
 
 import authority_service
@@ -28,29 +27,22 @@ from .constants import (
     _KNOWN_BOT_SNAPSHOT_CACHE_TTL_SECONDS,
     _PORTAL_HEALTH_PATH,
     _PORTAL_NODE_LATENCIES_PATH,
-    _REMOTE_NODE_CIRCUIT_BREAK_SECONDS,
-    _REMOTE_NODE_GET_MAX_ATTEMPTS,
-    _REMOTE_NODE_GET_RETRY_DELAY_SECONDS,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    _REMOTE_NODE_STREAM_CHUNK_SIZE_BYTES,
-    _REMOTE_NODE_TOKEN_TTL_SECONDS,
     _SAME_ORIGIN_NODE_PROXY_BASE,
     _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
     log,
     traffic_log,
 )
-from .download_progress import DOWNLOAD_TRANSFER_QUERY_PARAMETER, DownloadStreamingResponse
 from .home import ModWebHomeMixin
-from .json_helpers import _json_object, _json_request_object
+from .json_helpers import _json_object
 from .links import mod_web_node_path, mod_web_node_system_path
 from .nicegui_protocols import AsyncRefresh, ModWebUi, RefreshableValue
+from .node_access import HttpNodeAppAccess, LocalNodeAppAccess, NodeAppAccess, node_app_entries
+from .page_data import AppPageData
 from .runtime_imports import (
     App,
     App_Manager,
-    AppUpdateInfo,
-    AppUpdateStatus,
-    AsyncIterator,
     AuthorityEndpoint,
     AuthorityResource,
     Awaitable,
@@ -59,21 +51,13 @@ from .runtime_imports import (
     BotMetadataSnapshot,
     Callable,
     Card,
-    ClientPackFilePreview,
-    ClientPackKubeJsScript,
-    ClientPackMetadataConfig,
-    ClientPackRelease,
-    Iterable,
     Label,
     Literal,
     Mapping,
     ModPlacement,
     ModWebUser,
-    NodeAccessGrant,
     NodeApiScope,
-    NodeAppActivityProviderEntry,
     NodeAppEntry,
-    NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
     NodeAppTransitionState,
     NodeBlueprintList,
@@ -111,8 +95,6 @@ from .runtime_imports import (
     RedirectResponse,
     Request,
     Response,
-    StarletteResponse,
-    SteamGameServerLoginTokenStatus,
     Timer,
     Utilities,
     aiohttp,
@@ -120,7 +102,6 @@ from .runtime_imports import (
     asyncio,
     cast,
     config,
-    issue_node_token,
     json,
     quote,
     read_json_object,
@@ -133,7 +114,6 @@ from .runtime_imports import (
     urlunsplit,
 )
 
-_DEVELOPMENT_UNAUTHENTICATED_NODE_TOKEN = "development-unauthenticated"
 from .service_base import ModWebServiceSupport
 from .types import (
     ModWebBasePageModel,
@@ -152,53 +132,11 @@ from .types import (
     ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
     ModWebTitleStatLine,
-    RemoteNodeCircuitOpenError,
-    RemoteNodeCircuitState,
 )
 from .utils import _format_uptime_seconds, _http_exception, _is_executor_shutdown_error
 
 if TYPE_CHECKING:
     from nicegui.elements.upload_files import FileUpload
-
-
-@dataclass(frozen=True, slots=True)
-class _LocalAppPageData:
-    app: App
-    app_entry: NodeAppEntry
-    configs: NodeConfigList
-    saves: NodeSaveList | None
-    blueprints: NodeBlueprintList | None
-    settings: NodeSettingList | None
-    console_actions: NodeConsoleActionList | None
-    app_start_blocked: bool
-    mods: NodeModList | None
-    app_stats: NodeAppRuntimeSummary | None
-    minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
-    minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
-    sevendays_sandbox_options: ModWebSevenDaysSandboxOptionsSummary | None = None
-    factorio_generation: NodeFactorioGenerationState | None = None
-    factorio_mod_settings: NodeFactorioModSettings | None = None
-    load_warnings: tuple[ModWebPageLoadWarning, ...] = ()
-
-
-class _RemoteNodeHttpError(RuntimeError):
-    def __init__(self, *, url: str, status_code: int, detail: str) -> None:
-        self.url = url
-        self.status_code = status_code
-        self.detail = detail
-        super().__init__(f"Remote node rejected the request: url={url} status={status_code} detail={detail}")
-
-
-def _remote_map_unavailable_error(
-    *, node: ModWebNodeLink, error: Exception, automatic_retry: bool,
-) -> Exception:
-    timed_out = isinstance(error, asyncio.TimeoutError)
-    reason = "did not respond in time" if timed_out else "is temporarily unavailable"
-    recovery = (
-        "The map will retry automatically." if automatic_retry
-        else "Refresh the map to check whether the change was applied before trying again."
-    )
-    return _http_exception(504 if timed_out else 503, f"{node.label} {reason}. {recovery}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,42 +167,6 @@ class _KnownBotSnapshotCache:
 class ModWebModelsMixin(ModWebServiceSupport):
     _known_bot_snapshot_cache: _KnownBotSnapshotCache | None = None
 
-    def _remote_sync_http_client(self) -> requests.Session:
-        return self._remote_sync_http_sessions.session()
-
-    async def _remote_http_client(self, *, websocket: bool = False) -> aiohttp.ClientSession:
-        current_loop = asyncio.get_running_loop()
-        if self._remote_http_session_loop is not None and self._remote_http_session_loop is not current_loop:
-            await self._close_remote_http_client()
-        session = self._remote_websocket_session if websocket else self._remote_http_session
-        if session is None or session.closed:
-            session = aiohttp.ClientSession(
-                timeout=self._aiohttp_client_timeout(_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS, streaming=websocket),
-                connector=aiohttp.TCPConnector(limit=100, limit_per_host=20, ttl_dns_cache=300),
-            )
-            if websocket:
-                self._remote_websocket_session = session
-            else:
-                self._remote_http_session = session
-            self._remote_http_session_loop = current_loop
-        return session
-
-    async def _remote_websocket_client(self) -> aiohttp.ClientSession:
-        """Keep long-lived streams from consuming HTTP request capacity."""
-        return await self._remote_http_client(websocket=True)
-
-    async def _close_remote_http_client(self) -> None:
-        owner_loop = self._remote_http_session_loop
-        if owner_loop is not None and owner_loop is not asyncio.get_running_loop() and owner_loop.is_running():
-            raise RuntimeError("Remote HTTP clients belong to another running event loop.")
-        self._remote_sync_http_sessions.close()
-        sessions = (self._remote_http_session, self._remote_websocket_session)
-        self._remote_http_session = None
-        self._remote_websocket_session = None
-        self._remote_http_session_loop = None
-        for session in sessions:
-            if session is not None and not session.closed:
-                await session.close()
 
     _PORTAL_OWNED_PATH_PREFIXES: tuple[str, ...] = (
         "/auth/",
@@ -637,9 +539,10 @@ class ModWebModelsMixin(ModWebServiceSupport):
             snapshot=snapshot,
         )
 
-    async def _build_local_app_page_data(self, app: App, *, user: ModWebUser) -> _LocalAppPageData:
+    async def _build_local_app_page_data(self, app: App, *, user: ModWebUser) -> AppPageData:
         can_manage_app: bool = self._user_has_level(user, Power_Level.user)
-        app_entry: NodeAppEntry = self._node_api.build_app_entry(app)
+        access: NodeAppAccess = LocalNodeAppAccess(api=self._node_api, app=app, actor_user_id=user.discord_id)
+        app_entry = await access.entry()
         supports_configs: bool = app_entry.supports_configs
         config_read_level: Power_Level = app_entry.config_read_level
         load_warnings: list[ModWebPageLoadWarning] = []
@@ -651,10 +554,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         context: str = f"Local mod web app page: app={app_entry.name}"
         if supports_configs and self._user_has_level(user, config_read_level):
             try:
-                configs = self._node_api.storage.build_config_list(
-                    app=app,
-                    actor_user_id=user.discord_id,
-                )
+                configs = await access.configs()
             except Exception as xcp:
                 self._warn_page_section_load_failure(
                     context=context,
@@ -667,7 +567,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             configs = empty_configs
         if app_entry.supports_saves and can_manage_app:
             try:
-                saves = await self._node_api.storage.build_save_list(app)
+                saves = await access.saves()
             except Exception as xcp:
                 self._warn_page_section_load_failure(
                     context=context,
@@ -680,7 +580,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             saves = None
         if app_entry.supports_blueprints and can_manage_app:
             try:
-                blueprints = self._node_api.build_blueprint_list(app, actor_user_id=user.discord_id)
+                blueprints = await access.blueprints()
             except Exception as xcp:
                 self._warn_page_section_load_failure(
                     context=context,
@@ -693,7 +593,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             blueprints = None
         if app_entry.supports_settings and can_manage_app:
             try:
-                settings = self._node_api.build_setting_list(app=app, actor_user_id=user.discord_id)
+                settings = await access.settings()
             except Exception as xcp:
                 self._warn_page_section_load_failure(
                     context=context,
@@ -706,7 +606,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             settings = None
         if app_entry.supports_console_actions and can_manage_app:
             try:
-                console_actions = self._node_api.build_console_action_list(app=app, actor_user_id=user.discord_id)
+                console_actions = await access.console_actions()
             except Exception as xcp:
                 self._warn_page_section_load_failure(
                     context=context,
@@ -719,11 +619,11 @@ class ModWebModelsMixin(ModWebServiceSupport):
             console_actions = None
         app_start_blocked: bool = self._app_start_blocked_local(app)
         if app_entry.supports_mods:
-            mods: NodeModList | None = await self._node_api.build_mod_list(app)
-            app_stats: NodeAppRuntimeSummary | None = mods.app_stats
+            mods: NodeModList | None = await access.mods()
+            app_stats: NodeAppRuntimeSummary | None = None
         else:
             mods = None
-            app_stats = await self._node_api.build_app_runtime_summary(app)
+            app_stats = await access.runtime()
         minecraft_recipes = self._minecraft_recipe_summary(app)
         minecraft_item_registry = self._minecraft_item_registry_summary(app)
         sevendays_sandbox_options = self._sevendays_sandbox_options_summary(app)
@@ -731,7 +631,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         factorio_mod_settings: NodeFactorioModSettings | None = None
         if app_entry.scope == config.AppScopes.factorio.value and self._user_has_level(user, Power_Level.sudo):
             try:
-                factorio_generation = self._node_api.factorio_generation_state(app=app)
+                factorio_generation = await access.factorio_generation()
             except Exception as xcp:
                 self._warn_page_section_load_failure(
                     context=context,
@@ -741,7 +641,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 )
         if app_entry.scope == config.AppScopes.factorio.value and self._user_has_level(user, config_read_level):
             try:
-                factorio_mod_settings = self._node_api.factorio_mod_settings_state(app=app)
+                factorio_mod_settings = await access.factorio_mod_settings()
             except Exception as xcp:
                 self._warn_page_section_load_failure(
                     context=context,
@@ -749,8 +649,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     error=xcp,
                     load_warnings=load_warnings,
                 )
-        return _LocalAppPageData(
-            app=app,
+        return AppPageData(
             app_entry=app_entry,
             configs=configs,
             saves=saves,
@@ -759,7 +658,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             console_actions=console_actions,
             app_start_blocked=app_start_blocked,
             mods=mods,
-            app_stats=app_stats,
+            runtime_summary=app_stats,
             minecraft_recipes=minecraft_recipes,
             minecraft_item_registry=minecraft_item_registry,
             sevendays_sandbox_options=sevendays_sandbox_options,
@@ -770,7 +669,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
 
     def _page_model_from_local_page_data(
         self,
-        page_data: _LocalAppPageData,
+        page_data: AppPageData,
         *,
         can_manage_app: bool,
     ) -> ModWebPageModel:
@@ -780,135 +679,37 @@ class ModWebModelsMixin(ModWebServiceSupport):
         mods: NodeModList = page_data.mods
         traffic_log.info(
             "Mod web page model built: app=%s mods=%s configs=%s saves=%s blueprints=%s settings=%s",
-            page_data.app.name,
+            page_data.app_entry.name,
             mods.summary.total_count,
             len(page_data.configs.configs),
             len(page_data.saves.saves) if page_data.saves is not None else 0,
             len(page_data.blueprints.blueprints) if page_data.blueprints is not None else 0,
             len(page_data.settings.settings) if page_data.settings is not None else 0,
         )
-        return self._remote_page_model(
+        return self._mods_page_model(
             node=current_node,
-            app_scope=page_data.app_entry.scope,
-            mods=mods,
-            supports_configs=page_data.app_entry.supports_configs,
-            config_read_level=page_data.app_entry.config_read_level,
-            config_write_level=page_data.app_entry.config_write_level,
-            supports_save_uploads=page_data.app_entry.supports_save_uploads,
-            supports_save_rename=page_data.app_entry.supports_save_rename,
-            save_write_level=page_data.app_entry.save_write_level,
-            configs=page_data.configs,
-            saves=page_data.saves,
-            blueprints=page_data.blueprints,
-            settings=page_data.settings,
-            console_actions=page_data.console_actions,
-            map_url=page_data.app_entry.map_url,
-            supports_map=page_data.app_entry.supports_map,
-            can_write_map_annotations=page_data.app_entry.supports_map and can_manage_app,
-            supports_chat=page_data.app_entry.supports_chat,
-            supports_updates=page_data.app_entry.supports_updates,
-            steam_update_supported=page_data.app_entry.steam_update_supported,
-            client_pack_content_dirty=page_data.app_entry.client_pack_content_dirty,
-            client_pack_published_version=page_data.app_entry.client_pack_published_version,
-            client_pack_next_version=page_data.app_entry.client_pack_next_version,
-            client_pack_published_changelog=page_data.app_entry.client_pack_published_changelog,
-            client_pack_releases=page_data.app_entry.client_pack_releases,
-            client_pack_kubejs_scripts=page_data.app_entry.client_pack_kubejs_scripts,
-            client_pack_metadata=page_data.app_entry.client_pack_metadata,
-            client_pack_file_previews=page_data.app_entry.client_pack_file_previews,
-            client_pack_automated_changelog=page_data.app_entry.client_pack_automated_changelog,
+            page_data=page_data,
+            can_write_map_annotations=can_manage_app,
             chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
-            update_info=page_data.app_entry.update_info,
-            update_status=page_data.app_entry.update_status,
-            app_start_blocked=page_data.app_start_blocked,
-            app_color_hex=page_data.app_entry.color_hex,
-            resource_points=page_data.app_entry.resource_points,
-            app_title_font_preset=page_data.app_entry.title_font_preset,
-            app_notes=page_data.app_entry.notes,
-            join_address=page_data.app_entry.join_address,
-            join_direct_ip_address=page_data.app_entry.join_direct_ip_address,
-            lifecycle_notice_started=page_data.app_entry.lifecycle_notice_started,
-            lifecycle_notice_stopped=page_data.app_entry.lifecycle_notice_stopped,
-            lifecycle_notice_crashed=page_data.app_entry.lifecycle_notice_crashed,
-            relay_notice_player_session=page_data.app_entry.relay_notice_player_session,
-            relay_notice_player_death=page_data.app_entry.relay_notice_player_death,
-            relay_notice_progress=page_data.app_entry.relay_notice_progress,
-            relay_notice_progress_label=page_data.app_entry.relay_notice_progress_label,
-            relay_advancements_enabled=page_data.app_entry.relay_advancements_enabled,
-            relay_advancement_term=page_data.app_entry.relay_advancement_term,
-            factorio_chat_relay_use_shout=page_data.app_entry.factorio_chat_relay_use_shout,
-            rcon_requires_online_players=page_data.app_entry.rcon_requires_online_players,
-            steam_game_server_login_token_status=page_data.app_entry.steam_game_server_login_token_status,
-            activity_providers=page_data.app_entry.activity_providers,
-            load_warnings=page_data.load_warnings,
-            minecraft_recipes=page_data.minecraft_recipes,
-            minecraft_item_registry=page_data.minecraft_item_registry,
-            sevendays_sandbox_options=page_data.sevendays_sandbox_options,
-            factorio_generation=page_data.factorio_generation,
-            factorio_mod_settings=page_data.factorio_mod_settings,
         )
 
     def _overview_model_from_local_page_data(
-        self, page_data: _LocalAppPageData, *, can_manage_app: bool
+        self, page_data: AppPageData, *, can_manage_app: bool
     ) -> ModWebOverviewPageModel:
         current_node: ModWebNodeLink = self._current_node_link()
         traffic_log.info(
             "Mod web overview model built: app=%s configs=%s saves=%s blueprints=%s settings=%s",
-            page_data.app.name,
+            page_data.app_entry.name,
             len(page_data.configs.configs),
             len(page_data.saves.saves) if page_data.saves is not None else 0,
             len(page_data.blueprints.blueprints) if page_data.blueprints is not None else 0,
             len(page_data.settings.settings) if page_data.settings is not None else 0,
         )
-        return self._remote_overview_page_model(
+        return self._overview_page_model(
             node=current_node,
-            app_name=page_data.app_entry.name,
-            app_friendly=page_data.app_entry.friendly,
-            app_scope=page_data.app_entry.scope,
-            app_color_hex=page_data.app_entry.color_hex,
-            supports_configs=page_data.app_entry.supports_configs,
-            config_read_level=page_data.app_entry.config_read_level,
-            config_write_level=page_data.app_entry.config_write_level,
-            supports_save_uploads=page_data.app_entry.supports_save_uploads,
-            supports_save_rename=page_data.app_entry.supports_save_rename,
-            save_write_level=page_data.app_entry.save_write_level,
-            configs=page_data.configs,
-            saves=page_data.saves,
-            blueprints=page_data.blueprints,
-            settings=page_data.settings,
-            console_actions=page_data.console_actions,
-            map_url=page_data.app_entry.map_url,
-            supports_map=page_data.app_entry.supports_map,
-            can_write_map_annotations=page_data.app_entry.supports_map and can_manage_app,
-            supports_chat=page_data.app_entry.supports_chat,
-            supports_updates=page_data.app_entry.supports_updates,
-            steam_update_supported=page_data.app_entry.steam_update_supported,
+            page_data=page_data,
+            can_write_map_annotations=can_manage_app,
             chat_url=(self.app_chat_path(page_data.app_entry.name) if page_data.app_entry.supports_chat else None),
-            update_info=page_data.app_entry.update_info,
-            update_status=page_data.app_entry.update_status,
-            app_stats=page_data.app_stats,
-            app_start_blocked=page_data.app_start_blocked,
-            resource_points=page_data.app_entry.resource_points,
-            app_title_font_preset=page_data.app_entry.title_font_preset,
-            app_notes=page_data.app_entry.notes,
-            join_address=page_data.app_entry.join_address,
-            join_direct_ip_address=page_data.app_entry.join_direct_ip_address,
-            lifecycle_notice_started=page_data.app_entry.lifecycle_notice_started,
-            lifecycle_notice_stopped=page_data.app_entry.lifecycle_notice_stopped,
-            lifecycle_notice_crashed=page_data.app_entry.lifecycle_notice_crashed,
-            relay_notice_player_session=page_data.app_entry.relay_notice_player_session,
-            relay_notice_player_death=page_data.app_entry.relay_notice_player_death,
-            relay_notice_progress=page_data.app_entry.relay_notice_progress,
-            relay_notice_progress_label=page_data.app_entry.relay_notice_progress_label,
-            relay_advancements_enabled=page_data.app_entry.relay_advancements_enabled,
-            relay_advancement_term=page_data.app_entry.relay_advancement_term,
-            factorio_chat_relay_use_shout=page_data.app_entry.factorio_chat_relay_use_shout,
-            rcon_requires_online_players=page_data.app_entry.rcon_requires_online_players,
-            steam_game_server_login_token_status=page_data.app_entry.steam_game_server_login_token_status,
-            activity_providers=page_data.app_entry.activity_providers,
-            load_warnings=page_data.load_warnings,
-            factorio_generation=page_data.factorio_generation,
-            factorio_mod_settings=page_data.factorio_mod_settings,
         )
 
     async def _build_page_model(self, app: App, *, user: ModWebUser) -> ModWebPageModel:
@@ -925,259 +726,163 @@ class ModWebModelsMixin(ModWebServiceSupport):
             can_manage_app=self._user_has_level(user, Power_Level.user),
         )
 
-    def _remote_page_model(
+    def _mods_page_model(
         self,
         *,
         node: ModWebNodeLink,
-        app_scope: str | None,
-        mods: NodeModList,
-        supports_configs: bool,
-        config_read_level: Power_Level,
-        config_write_level: Power_Level,
-        supports_save_uploads: bool,
-        supports_save_rename: bool,
-        save_write_level: Power_Level,
-        configs: NodeConfigList,
-        saves: NodeSaveList | None,
-        blueprints: NodeBlueprintList | None,
-        settings: NodeSettingList | None,
-        console_actions: NodeConsoleActionList | None,
-        map_url: str | None,
+        page_data: AppPageData,
         can_write_map_annotations: bool,
-        supports_chat: bool,
-        supports_updates: bool,
-        steam_update_supported: bool = True,
-        supports_map: bool = False,
-        client_pack_content_dirty: bool = False,
-        client_pack_published_version: str | None = None,
-        client_pack_next_version: str | None = None,
-        client_pack_published_changelog: str | None = None,
-        client_pack_releases: tuple[ClientPackRelease, ...] = (),
-        client_pack_kubejs_scripts: tuple[ClientPackKubeJsScript, ...] = (),
-        client_pack_metadata: ClientPackMetadataConfig | None = None,
-        client_pack_file_previews: tuple[ClientPackFilePreview, ...] = (),
-        client_pack_automated_changelog: str = "",
         chat_url: str | None,
-        update_info: AppUpdateInfo | None,
-        update_status: AppUpdateStatus | None,
-        app_start_blocked: bool,
-        app_color_hex: str | None,
-        resource_points: NodeAppResourcePointSummary | None,
-        app_title_font_preset: str,
-        app_notes: str | None,
-        lifecycle_notice_started: bool,
-        lifecycle_notice_stopped: bool,
-        lifecycle_notice_crashed: bool,
-        join_address: str | None = None,
-        join_direct_ip_address: str | None = None,
-        relay_notice_player_session: bool | None = None,
-        relay_notice_player_death: bool | None = None,
-        relay_notice_progress: bool | None = None,
-        relay_notice_progress_label: str | None = None,
-        relay_advancements_enabled: bool | None = None,
-        relay_advancement_term: str | None = None,
-        factorio_chat_relay_use_shout: bool | None = None,
-        rcon_requires_online_players: bool | None = None,
-        steam_game_server_login_token_status: SteamGameServerLoginTokenStatus | None = None,
-        activity_providers: tuple[NodeAppActivityProviderEntry, ...] = (),
-        load_warnings: tuple[ModWebPageLoadWarning, ...] = (),
-        minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None,
-        minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None,
-        sevendays_sandbox_options: ModWebSevenDaysSandboxOptionsSummary | None = None,
-        factorio_generation: NodeFactorioGenerationState | None = None,
-        factorio_mod_settings: NodeFactorioModSettings | None = None,
     ) -> ModWebPageModel:
-        supports_map = supports_map or map_url is not None
-        app_api_url: str = self._node_app_api_url(node, mods.app_name)
+        if page_data.mods is None:
+            raise ValueError("Mod page data must include mods.")
+        entry = page_data.app_entry
+        app_api_url: str = self._node_app_api_url(node, page_data.mods.app_name)
         shared_changelog_draft = self._backend.client_pack_changelog_draft(
             node_name=node.node_name,
-            app_name=mods.app_name,
+            app_name=page_data.mods.app_name,
         )
         return cast(
             ModWebPageModel,
             self._page_model_with_tabs(
                 ModWebPageModel(
                     node_name=node.node_name,
-                    app_name=mods.app_name,
-                    app_friendly=mods.app_friendly,
-                    app_color_hex=app_color_hex,
-                    app_scope=app_scope,
-                    supports_configs=supports_configs,
-                    config_read_level=config_read_level,
-                    config_write_level=config_write_level,
-                    supports_save_uploads=supports_save_uploads,
-                    supports_save_rename=supports_save_rename,
-                    save_write_level=save_write_level,
-                    mods=mods,
-                    configs=configs,
-                    saves=saves,
-                    app_stats=mods.app_stats,
-                    app_start_blocked=app_start_blocked,
-                    settings=settings,
-                    app_title_font_preset=app_title_font_preset,
-                    console_actions=console_actions,
-                    blueprints=blueprints,
-                    map_url=map_url,
-                    can_write_map_annotations=supports_map and can_write_map_annotations,
-                    supports_chat=supports_chat,
-                    supports_updates=supports_updates,
-                    steam_update_supported=steam_update_supported,
-                    client_pack_content_dirty=client_pack_content_dirty,
-                    client_pack_published_version=client_pack_published_version,
-                    client_pack_next_version=client_pack_next_version,
+                    app_name=page_data.mods.app_name,
+                    app_friendly=page_data.mods.app_friendly,
+                    app_color_hex=entry.color_hex,
+                    app_scope=entry.scope,
+                    supports_configs=entry.supports_configs,
+                    config_read_level=entry.config_read_level,
+                    config_write_level=entry.config_write_level,
+                    supports_save_uploads=entry.supports_save_uploads,
+                    supports_save_rename=entry.supports_save_rename,
+                    save_write_level=entry.save_write_level,
+                    mods=page_data.mods,
+                    configs=page_data.configs,
+                    saves=page_data.saves,
+                    app_stats=page_data.app_stats,
+                    app_start_blocked=page_data.app_start_blocked,
+                    settings=page_data.settings,
+                    app_title_font_preset=entry.title_font_preset,
+                    console_actions=page_data.console_actions,
+                    blueprints=page_data.blueprints,
+                    map_url=entry.map_url,
+                    can_write_map_annotations=entry.supports_map and can_write_map_annotations,
+                    supports_chat=entry.supports_chat,
+                    supports_updates=entry.supports_updates,
+                    steam_update_supported=entry.steam_update_supported,
+                    client_pack_content_dirty=entry.client_pack_content_dirty,
+                    client_pack_published_version=entry.client_pack_published_version,
+                    client_pack_next_version=entry.client_pack_next_version,
                     client_pack_changelog=shared_changelog_draft,
-                    client_pack_published_changelog=client_pack_published_changelog,
-                    client_pack_releases=client_pack_releases,
-                    client_pack_kubejs_scripts=client_pack_kubejs_scripts,
-                    client_pack_metadata=client_pack_metadata,
-                    client_pack_file_previews=client_pack_file_previews,
-                    client_pack_automated_changelog=client_pack_automated_changelog,
+                    client_pack_published_changelog=entry.client_pack_published_changelog,
+                    client_pack_releases=entry.client_pack_releases,
+                    client_pack_kubejs_scripts=entry.client_pack_kubejs_scripts,
+                    client_pack_metadata=entry.client_pack_metadata,
+                    client_pack_file_previews=entry.client_pack_file_previews,
+                    client_pack_automated_changelog=entry.client_pack_automated_changelog,
                     chat_url=chat_url,
-                    update_info=update_info,
-                    update_status=update_status,
-                    resource_points=resource_points,
-                    app_notes=app_notes,
-                    join_address=join_address,
-                    join_direct_ip_address=join_direct_ip_address,
-                    lifecycle_notice_started=lifecycle_notice_started,
-                    lifecycle_notice_stopped=lifecycle_notice_stopped,
-                    lifecycle_notice_crashed=lifecycle_notice_crashed,
-                    relay_notice_player_session=relay_notice_player_session,
-                    relay_notice_player_death=relay_notice_player_death,
-                    relay_notice_progress=relay_notice_progress,
-                    relay_notice_progress_label=relay_notice_progress_label,
-                    relay_advancements_enabled=relay_advancements_enabled,
-                    relay_advancement_term=relay_advancement_term,
-                    factorio_chat_relay_use_shout=factorio_chat_relay_use_shout,
-                    rcon_requires_online_players=rcon_requires_online_players,
-                    steam_game_server_login_token_status=steam_game_server_login_token_status,
-                    activity_providers=activity_providers,
-                    load_warnings=load_warnings,
-                    minecraft_recipes=minecraft_recipes,
-                    minecraft_item_registry=minecraft_item_registry,
-                    sevendays_sandbox_options=sevendays_sandbox_options,
-                    factorio_generation=factorio_generation,
-                    factorio_mod_settings=factorio_mod_settings,
+                    update_info=entry.update_info,
+                    update_status=entry.update_status,
+                    resource_points=entry.resource_points,
+                    app_notes=entry.notes,
+                    join_address=entry.join_address,
+                    join_direct_ip_address=entry.join_direct_ip_address,
+                    lifecycle_notice_started=entry.lifecycle_notice_started,
+                    lifecycle_notice_stopped=entry.lifecycle_notice_stopped,
+                    lifecycle_notice_crashed=entry.lifecycle_notice_crashed,
+                    relay_notice_player_session=entry.relay_notice_player_session,
+                    relay_notice_player_death=entry.relay_notice_player_death,
+                    relay_notice_progress=entry.relay_notice_progress,
+                    relay_notice_progress_label=entry.relay_notice_progress_label,
+                    relay_advancements_enabled=entry.relay_advancements_enabled,
+                    relay_advancement_term=entry.relay_advancement_term,
+                    factorio_chat_relay_use_shout=entry.factorio_chat_relay_use_shout,
+                    rcon_requires_online_players=entry.rcon_requires_online_players,
+                    steam_game_server_login_token_status=entry.steam_game_server_login_token_status,
+                    activity_providers=entry.activity_providers,
+                    load_warnings=page_data.load_warnings,
+                    minecraft_recipes=page_data.minecraft_recipes,
+                    minecraft_item_registry=page_data.minecraft_item_registry,
+                    sevendays_sandbox_options=page_data.sevendays_sandbox_options,
+                    factorio_generation=page_data.factorio_generation,
+                    factorio_mod_settings=page_data.factorio_mod_settings,
                     download_all_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'false'})}",
                     download_enabled_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'true'})}",
                     mod_download_urls={
                         mod.id: f"{app_api_url}/mods/{quote(mod.name, safe='')}/download"
-                        for mod in mods.mods
+                        for mod in page_data.mods.mods
                         if mod.source is ModSourceKind.LOCAL and mod.supports_action(ModAction.DOWNLOAD)
                     },
-                    map_api_url=f"{app_api_url}/map" if supports_map else None,
+                    map_api_url=f"{app_api_url}/map" if entry.supports_map else None,
                     minecraft_item_icon_api_url=f"{app_api_url}/minecraft/recipes/item-icon",
                 ),
             ),
         )
 
-    def _remote_overview_page_model(
+    def _overview_page_model(
         self,
         *,
         node: ModWebNodeLink,
-        app_name: str,
-        app_friendly: str,
-        app_scope: str | None,
-        app_color_hex: str | None,
-        supports_configs: bool,
-        config_read_level: Power_Level,
-        config_write_level: Power_Level,
-        supports_save_uploads: bool,
-        supports_save_rename: bool,
-        save_write_level: Power_Level,
-        configs: NodeConfigList,
-        saves: NodeSaveList | None,
-        blueprints: NodeBlueprintList | None,
-        settings: NodeSettingList | None,
-        console_actions: NodeConsoleActionList | None,
-        map_url: str | None,
+        page_data: AppPageData,
         can_write_map_annotations: bool,
-        supports_chat: bool,
-        supports_updates: bool,
-        steam_update_supported: bool = True,
-        supports_map: bool = False,
         chat_url: str | None,
-        update_info: AppUpdateInfo | None,
-        update_status: AppUpdateStatus | None,
-        app_stats: NodeAppRuntimeSummary | None,
-        app_start_blocked: bool,
-        resource_points: NodeAppResourcePointSummary | None,
-        app_title_font_preset: str,
-        app_notes: str | None,
-        lifecycle_notice_started: bool,
-        lifecycle_notice_stopped: bool,
-        lifecycle_notice_crashed: bool,
-        join_address: str | None = None,
-        join_direct_ip_address: str | None = None,
-        relay_notice_player_session: bool | None = None,
-        relay_notice_player_death: bool | None = None,
-        relay_notice_progress: bool | None = None,
-        relay_notice_progress_label: str | None = None,
-        relay_advancements_enabled: bool | None = None,
-        relay_advancement_term: str | None = None,
-        factorio_chat_relay_use_shout: bool | None = None,
-        rcon_requires_online_players: bool | None = None,
-        steam_game_server_login_token_status: SteamGameServerLoginTokenStatus | None = None,
-        activity_providers: tuple[NodeAppActivityProviderEntry, ...] = (),
-        load_warnings: tuple[ModWebPageLoadWarning, ...] = (),
-        factorio_generation: NodeFactorioGenerationState | None = None,
-        factorio_mod_settings: NodeFactorioModSettings | None = None,
     ) -> ModWebOverviewPageModel:
-        supports_map = supports_map or map_url is not None
-        app_api_url: str = self._node_app_api_url(node, app_name)
+        entry = page_data.app_entry
+        app_api_url: str = self._node_app_api_url(node, entry.name)
         return cast(
             ModWebOverviewPageModel,
             self._page_model_with_tabs(
                 ModWebOverviewPageModel(
                     node_name=node.node_name,
-                    app_name=app_name,
-                    app_friendly=app_friendly,
-                    app_color_hex=app_color_hex,
-                    app_scope=app_scope,
-                    supports_configs=supports_configs,
-                    config_read_level=config_read_level,
-                    config_write_level=config_write_level,
-                    supports_save_uploads=supports_save_uploads,
-                    supports_save_rename=supports_save_rename,
-                    save_write_level=save_write_level,
-                    configs=configs,
-                    saves=saves,
-                    app_stats=app_stats,
-                    app_start_blocked=app_start_blocked,
-                    settings=settings,
-                    app_title_font_preset=app_title_font_preset,
-                    console_actions=console_actions,
-                    blueprints=blueprints,
-                    map_url=map_url,
-                    map_api_url=f"{app_api_url}/map" if supports_map else None,
+                    app_name=entry.name,
+                    app_friendly=entry.friendly,
+                    app_color_hex=entry.color_hex,
+                    app_scope=entry.scope,
+                    supports_configs=entry.supports_configs,
+                    config_read_level=entry.config_read_level,
+                    config_write_level=entry.config_write_level,
+                    supports_save_uploads=entry.supports_save_uploads,
+                    supports_save_rename=entry.supports_save_rename,
+                    save_write_level=entry.save_write_level,
+                    configs=page_data.configs,
+                    saves=page_data.saves,
+                    app_stats=page_data.app_stats,
+                    app_start_blocked=page_data.app_start_blocked,
+                    settings=page_data.settings,
+                    app_title_font_preset=entry.title_font_preset,
+                    console_actions=page_data.console_actions,
+                    blueprints=page_data.blueprints,
+                    map_url=entry.map_url,
+                    map_api_url=f"{app_api_url}/map" if entry.supports_map else None,
                     minecraft_item_icon_api_url=f"{app_api_url}/minecraft/recipes/item-icon",
-                    can_write_map_annotations=supports_map and can_write_map_annotations,
-                    supports_chat=supports_chat,
-                    supports_updates=supports_updates,
-                    steam_update_supported=steam_update_supported,
+                    can_write_map_annotations=entry.supports_map and can_write_map_annotations,
+                    supports_chat=entry.supports_chat,
+                    supports_updates=entry.supports_updates,
+                    steam_update_supported=entry.steam_update_supported,
                     chat_url=chat_url,
-                    update_info=update_info,
-                    update_status=update_status,
-                    resource_points=resource_points,
-                    app_notes=app_notes,
-                    join_address=join_address,
-                    join_direct_ip_address=join_direct_ip_address,
-                    lifecycle_notice_started=lifecycle_notice_started,
-                    lifecycle_notice_stopped=lifecycle_notice_stopped,
-                    lifecycle_notice_crashed=lifecycle_notice_crashed,
-                    relay_notice_player_session=relay_notice_player_session,
-                    relay_notice_player_death=relay_notice_player_death,
-                    relay_notice_progress=relay_notice_progress,
-                    relay_notice_progress_label=relay_notice_progress_label,
-                    relay_advancements_enabled=relay_advancements_enabled,
-                    relay_advancement_term=relay_advancement_term,
-                    factorio_chat_relay_use_shout=factorio_chat_relay_use_shout,
-                    rcon_requires_online_players=rcon_requires_online_players,
-                    steam_game_server_login_token_status=steam_game_server_login_token_status,
-                    activity_providers=activity_providers,
-                    load_warnings=load_warnings,
-                    factorio_generation=factorio_generation,
-                    factorio_mod_settings=factorio_mod_settings,
+                    update_info=entry.update_info,
+                    update_status=entry.update_status,
+                    resource_points=entry.resource_points,
+                    app_notes=entry.notes,
+                    join_address=entry.join_address,
+                    join_direct_ip_address=entry.join_direct_ip_address,
+                    lifecycle_notice_started=entry.lifecycle_notice_started,
+                    lifecycle_notice_stopped=entry.lifecycle_notice_stopped,
+                    lifecycle_notice_crashed=entry.lifecycle_notice_crashed,
+                    relay_notice_player_session=entry.relay_notice_player_session,
+                    relay_notice_player_death=entry.relay_notice_player_death,
+                    relay_notice_progress=entry.relay_notice_progress,
+                    relay_notice_progress_label=entry.relay_notice_progress_label,
+                    relay_advancements_enabled=entry.relay_advancements_enabled,
+                    relay_advancement_term=entry.relay_advancement_term,
+                    factorio_chat_relay_use_shout=entry.factorio_chat_relay_use_shout,
+                    rcon_requires_online_players=entry.rcon_requires_online_players,
+                    steam_game_server_login_token_status=entry.steam_game_server_login_token_status,
+                    activity_providers=entry.activity_providers,
+                    load_warnings=page_data.load_warnings,
+                    factorio_generation=page_data.factorio_generation,
+                    factorio_mod_settings=page_data.factorio_mod_settings,
                 ),
             ),
         )
@@ -1301,6 +1006,9 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 return node
         raise _http_exception(404, f"Unknown node: {node_name}")
 
+    def _http_app_access(self, node: ModWebNodeLink, app_name: str, user: ModWebUser) -> NodeAppAccess:
+        return HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user)
+
     async def _remote_apps_async(
         self,
         node: ModWebNodeLink,
@@ -1320,36 +1028,10 @@ class ModWebModelsMixin(ModWebServiceSupport):
 
     @staticmethod
     def _remote_apps_from_payload(payload: Mapping[str, object]) -> tuple[NodeAppEntry, ...]:
-        raw_apps: object | None = payload.get("apps")
-        if not isinstance(raw_apps, list):
-            raise RuntimeError("Remote node apps response did not include an apps list.")
-        apps: list[NodeAppEntry] = []
-        for raw_app in cast(Iterable[object], raw_apps):
-            apps.append(
-                ModWebModelsMixin._resolved_remote_app_entry(
-                    NodeAppEntry.from_mapping(_json_object(raw_app, context="Remote node apps response entry"))
-                )
-            )
-        return tuple[NodeAppEntry, ...](sorted(apps, key=lambda app: app.friendly.casefold()))
+        return tuple(ModWebModelsMixin._resolved_remote_app_entry(entry) for entry in node_app_entries(payload))
 
     async def _remote_app_entry_async(self, node: ModWebNodeLink, app_name: str, user: ModWebUser) -> NodeAppEntry:
-        try:
-            payload = await self._remote_json_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}",
-                scopes=(NodeApiScope.APPS_READ,),
-                user=user,
-            )
-        except _RemoteNodeHttpError as xcp:
-            if xcp.status_code != 404:
-                raise
-            app_key = app_name.casefold()
-            for entry in await self._remote_apps_async(node, user):
-                if entry.name.casefold() == app_key:
-                    return entry
-            raise RuntimeError(f"Remote node did not expose app {app_name!r}.") from xcp
-        return self._resolved_remote_app_entry(NodeAppEntry.from_mapping(payload))
+        return self._resolved_remote_app_entry(await self._http_app_access(node, app_name, user).entry())
 
     async def _remote_mod_list_async(
         self,
@@ -1357,14 +1039,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeModList:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/mods",
-            scopes=(NodeApiScope.MODS_READ,),
-            user=user,
-        )
-        return NodeModList.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).mods()
 
     async def _remote_mod_source_refresh_async(
         self,
@@ -1870,14 +1545,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeConfigList:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/configs",
-            scopes=(NodeApiScope.CONFIGS_READ,),
-            user=user,
-        )
-        return NodeConfigList.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).configs()
 
     async def _remote_factorio_mod_settings_async(
         self,
@@ -1885,14 +1553,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeFactorioModSettings:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/factorio/mod-settings",
-            scopes=(NodeApiScope.CONFIGS_READ,),
-            user=user,
-        )
-        return NodeFactorioModSettings.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).factorio_mod_settings()
 
     async def _remote_factorio_generation_async(
         self,
@@ -1900,14 +1561,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeFactorioGenerationState:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/factorio/generation",
-            scopes=(NodeApiScope.CONFIGS_READ,),
-            user=user,
-        )
-        return NodeFactorioGenerationState.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).factorio_generation()
 
     async def _remote_factorio_generation_update_async(
         self,
@@ -2043,14 +1697,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeSaveList:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/saves",
-            scopes=(NodeApiScope.SAVES_READ,),
-            user=user,
-        )
-        return NodeSaveList.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).saves()
 
     async def _remote_blueprint_list_async(
         self,
@@ -2058,14 +1705,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeBlueprintList:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/blueprints",
-            scopes=(NodeApiScope.BLUEPRINTS_READ,),
-            user=user,
-        )
-        return NodeBlueprintList.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).blueprints()
 
     def _remote_save_upload(
         self,
@@ -2256,14 +1896,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeAppRuntimeSummary:
-        payload: dict[str, object] = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/runtime",
-            scopes=(NodeApiScope.MODS_READ,),
-            user=user,
-        )
-        return NodeAppRuntimeSummary.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).runtime()
 
     async def _remote_node_system_summary_async(
         self,
@@ -2440,14 +2073,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeSettingList:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/settings",
-            scopes=(NodeApiScope.SETTINGS_READ,),
-            user=user,
-        )
-        return NodeSettingList.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).settings()
 
     async def _remote_setting_write_async(
         self,
@@ -2506,14 +2132,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         user: ModWebUser,
     ) -> NodeConsoleActionList:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/console-actions",
-            scopes=(NodeApiScope.APP_CONTROL,),
-            user=user,
-        )
-        return NodeConsoleActionList.from_mapping(payload)
+        return await self._http_app_access(node, app_name, user).console_actions()
 
     async def _remote_console_stdout_async(
         self,
@@ -2553,297 +2172,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         )
         return NodeConsoleActionExecutionResult.from_mapping(payload)
 
-    async def _remote_json_async(
-        self,
-        *,
-        node: ModWebNodeLink,
-        app_name: str | None,
-        path: str,
-        scopes: tuple[NodeApiScope, ...],
-        user: ModWebUser | None,
-        method: Literal["GET", "PUT", "POST", "DELETE"] = "GET",
-        json_payload: Mapping[str, object] | None = None,
-        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-        passthrough_errors: bool = False,
-    ) -> dict[str, object]:
-        if method == "GET":
-            self._raise_if_remote_node_circuit_open(node)
-        if user is None:
-            if method != "GET" or app_name is not None:
-                raise ValueError("Portal background requests must be node-level reads.")
-            if scopes == (NodeApiScope.APPS_READ,):
-                token = self._remote_node_monitor_token(node=node)
-            elif scopes == (NodeApiScope.OPERATIONS_READ,):
-                token = self._portal_app_install_recovery_token(node=node)
-            else:
-                raise ValueError("Portal background requests have unsupported node API scopes.")
-        else:
-            token = self._remote_token(node=node, app_name=app_name, scopes=scopes, user=user)
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/{path.lstrip('/')}"
-        session = await self._remote_http_client()
-        request_timeout = self._aiohttp_client_timeout(timeout)
-        max_attempts = _REMOTE_NODE_GET_MAX_ATTEMPTS if method == "GET" else 1
-        for attempt in range(1, max_attempts + 1):
-            try:
-                if method == "GET":
-                    response_context = session.get(
-                        url,
-                        headers={"Authorization": f"Bearer {token}"},
-                        timeout=request_timeout,
-                    )
-                else:
-                    response_context = session.request(
-                        method,
-                        url,
-                        headers={"Authorization": f"Bearer {token}"},
-                        json=_json_request_object(json_payload),
-                        timeout=request_timeout,
-                    )
-                async with response_context as response:
-                    if response.status >= 400:
-                        raise _RemoteNodeHttpError(
-                            url=url,
-                            status_code=response.status,
-                            detail=await self._aiohttp_response_detail(response),
-                        )
-                    try:
-                        payload: object = cast(object, await response.json())
-                    except (aiohttp.ContentTypeError, ValueError, json.JSONDecodeError) as xcp:
-                        raise RuntimeError("Remote node returned invalid JSON.") from xcp
-                if method == "GET":
-                    self._record_remote_node_success(node)
-                return _json_object(payload, context="Remote node response")
-            except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
-                if attempt >= max_attempts:
-                    if method == "GET":
-                        self._record_remote_node_failure(node)
-                    if passthrough_errors:
-                        raise _remote_map_unavailable_error(
-                            node=node, error=xcp, automatic_retry=method == "GET",
-                        ) from xcp
-                    raise RuntimeError(
-                        f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}"
-                    ) from xcp
-                log.warning(
-                    "Remote node GET failed; retrying: url=%s attempt=%s/%s error=%s: %s",
-                    url,
-                    attempt,
-                    max_attempts,
-                    type(xcp).__name__,
-                    xcp,
-                )
-                await asyncio.sleep(_REMOTE_NODE_GET_RETRY_DELAY_SECONDS)
-            except _RemoteNodeHttpError as xcp:
-                if method == "GET" and xcp.status_code in {500, 502, 503, 504}:
-                    self._record_remote_node_failure(node)
-                if passthrough_errors:
-                    raise _http_exception(xcp.status_code, xcp.detail) from xcp
-                raise
-        raise RuntimeError("Remote node request attempts were unexpectedly exhausted.")
-
-    def _raise_if_remote_node_circuit_open(self, node: ModWebNodeLink) -> None:
-        now = time.monotonic()
-        key = node.node_name.casefold()
-        with self._remote_node_circuit_lock:
-            state = self._remote_node_circuits.get(key)
-            if state is None or state.retry_after_seconds <= now:
-                return
-            raise RemoteNodeCircuitOpenError(
-                node_name=node.node_name,
-                retry_after_seconds=state.retry_after_seconds - now,
-            )
-
-    def _record_remote_node_success(self, node: ModWebNodeLink) -> None:
-        key = node.node_name.casefold()
-        with self._remote_node_circuit_lock:
-            self._remote_node_circuits.pop(key, None)
-
-    def _record_remote_node_failure(self, node: ModWebNodeLink) -> None:
-        key = node.node_name.casefold()
-        with self._remote_node_circuit_lock:
-            self._remote_node_circuits[key] = RemoteNodeCircuitState(
-                retry_after_seconds=time.monotonic() + _REMOTE_NODE_CIRCUIT_BREAK_SECONDS,
-            )
-
-    async def _remote_bytes_async(
-        self,
-        *,
-        node: ModWebNodeLink,
-        app_name: str | None,
-        path: str,
-        scopes: tuple[NodeApiScope, ...],
-        user: ModWebUser,
-        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    ) -> tuple[bytes, str | None, tuple[tuple[str, str], ...]]:
-        token: str = self._remote_token(node=node, app_name=app_name, scopes=scopes, user=user)
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/{path.lstrip('/')}"
-        try:
-            session = await self._remote_http_client()
-            async with session.get(
-                url,
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=self._aiohttp_client_timeout(timeout),
-            ) as response:
-                if response.status >= 400:
-                    raise RuntimeError(
-                        f"Remote node rejected the request: url={url} status={response.status} "
-                        f"detail={await self._aiohttp_response_detail(response)}"
-                    )
-                content = await response.read()
-                media_type = response.headers.get("Content-Type")
-                forwarded_headers = tuple(
-                    (header_name, header_value)
-                    for header_name in ("Cache-Control", "ETag", "Last-Modified", "Expires")
-                    if (header_value := response.headers.get(header_name))
-                )
-                return content, media_type, forwarded_headers
-        except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-
-    async def _remote_stream_response_async(
-        self,
-        *,
-        node: ModWebNodeLink,
-        app_name: str | None,
-        path: str,
-        scopes: tuple[NodeApiScope, ...],
-        user: ModWebUser,
-        query: Mapping[str, object] | None = None,
-        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-        request: Request | None = None,
-        passthrough_errors: bool = False,
-    ) -> StarletteResponse:
-        transfer_id: int | None = None
-        range_requested = request is not None and "range" in request.headers
-        raw_transfer_id = None if request is None else request.query_params.get(DOWNLOAD_TRANSFER_QUERY_PARAMETER)
-        if raw_transfer_id is not None:
-            try:
-                requested_transfer_id = int(raw_transfer_id)
-            except ValueError as xcp:
-                raise _http_exception(400, "Invalid download transfer identifier.") from xcp
-            if self._backend.claim_download_transfer(
-                transfer_id=requested_transfer_id, user_id=user.discord_id, resume=range_requested,
-            ):
-                transfer_id = requested_transfer_id
-
-        try:
-            token = self._remote_token(node=node, app_name=app_name, scopes=scopes, user=user)
-            node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-            url = f"{node_api_base_url.rstrip('/')}/{path.lstrip('/')}"
-            if query:
-                url = f"{url}?{urlencode(query, doseq=True)}"
-            session = await self._remote_http_client()
-            upstream_headers = {"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"}
-            if request is not None:
-                for header in ("Range", "If-Range", "If-None-Match", "If-Modified-Since"):
-                    if (value := request.headers.get(header)) is not None:
-                        upstream_headers[header] = value
-            response_context = session.get(
-                url,
-                headers=upstream_headers,
-                timeout=self._aiohttp_client_timeout(timeout, streaming=True),
-                auto_decompress=False,
-            )
-            request_started_at = time.perf_counter()
-            try:
-                response: aiohttp.ClientResponse = await response_context.__aenter__()
-            except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
-                if passthrough_errors:
-                    raise _remote_map_unavailable_error(node=node, error=xcp, automatic_retry=True) from xcp
-                raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-            if request is not None:
-                log.info(
-                    "Remote download response: node=%s app=%s status=%s partial_requested=%s bytes=%s headers_seconds=%.3f",
-                    node.node_name, app_name, response.status, range_requested,
-                    response.content_length, time.perf_counter() - request_started_at,
-                )
-
-            async def close_upstream() -> None:
-                await response_context.__aexit__(None, None, None)
-
-            try:
-                if response.status >= 400 and response.status != 416 and not passthrough_errors:
-                    detail = await self._aiohttp_response_detail(response)
-                    raise RuntimeError(f"Remote node rejected the request: url={url} status={response.status} detail={detail}")
-                forwarded_headers = {
-                    header_name: header_value
-                    for header_name in (
-                        "Cache-Control", "Content-Disposition", "Content-Length", "Content-Encoding",
-                        "ETag", "Expires", "Last-Modified", "Accept-Ranges", "Content-Range",
-                        "X-Yukibot-Map-Source", "X-Yukibot-Map-Cache-Updated-At",
-                    )
-                    if (header_value := response.headers.get(header_name))
-                }
-                forwarded_headers["Referrer-Policy"] = "no-referrer"
-                if response.status == 304:
-                    await close_upstream()
-                    return StarletteResponse(status_code=304, headers=forwarded_headers)
-                async def stream_body() -> AsyncIterator[bytes]:
-                    async for chunk in response.content.iter_chunked(_REMOTE_NODE_STREAM_CHUNK_SIZE_BYTES):
-                        if chunk:
-                            yield chunk
-
-                download_response = DownloadStreamingResponse(
-                    stream_body(),
-                    media_type=response.headers.get("Content-Type"),
-                    headers=forwarded_headers,
-                    close_upstream=close_upstream,
-                    backend=self._backend,
-                    transfer_id=transfer_id,
-                    total_bytes=response.content_length,
-                    status_code=response.status,
-                )
-                if transfer_id is not None:
-                    self._backend.update_transfer_progress(
-                        transfer_id=transfer_id, progress_percent=download_response.initial_progress_percent,
-                        detail_text="Resuming download…" if response.status == 206 else "Sending download…",
-                    )
-                return download_response
-            except BaseException:
-                await close_upstream()
-                raise
-        except BaseException as xcp:
-            if transfer_id is not None:
-                detail = (
-                    "Download preparation was cancelled." if isinstance(xcp, asyncio.CancelledError)
-                    else "Could not prepare the download. Try downloading again."
-                )
-                self._backend.fail_transfer(transfer_id=transfer_id, detail_text=detail)
-            raise
-
-    @staticmethod
-    def _aiohttp_client_timeout(
-        timeout: float | tuple[float, float], *, streaming: bool = False,
-    ) -> aiohttp.ClientTimeout:
-        """Bound complete API requests while allowing active transfers to continue."""
-        if isinstance(timeout, tuple):
-            connect_timeout, read_timeout = timeout
-            total_timeout = connect_timeout + read_timeout
-        else:
-            connect_timeout = read_timeout = total_timeout = timeout
-        if not all(isfinite(value) and value > 0 for value in (connect_timeout, read_timeout, total_timeout)):
-            raise ValueError("Remote request timeouts must be positive finite numbers.")
-        return aiohttp.ClientTimeout(
-            total=None if streaming else total_timeout,
-            connect=connect_timeout,
-            sock_connect=connect_timeout,
-            sock_read=read_timeout,
-        )
-
-    @staticmethod
-    async def _aiohttp_response_detail(response: aiohttp.ClientResponse) -> str:
-        response_text: str = await response.text()
-        try:
-            payload: object = cast(object, json.loads(response_text))
-        except ValueError:
-            return response_text or response.reason or ""
-        if isinstance(payload, Mapping):
-            detail: object | None = cast(Mapping[object, object], payload).get("detail")
-            if isinstance(detail, str) and detail:
-                return detail
-        return response_text or response.reason or ""
 
     @staticmethod
     async def _persist_uploaded_file(upload_file: "FileUpload") -> Path:
@@ -2853,67 +2181,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         await upload_file.save(temp_path)
         return temp_path
 
-    def _remote_token(
-        self,
-        *,
-        node: ModWebNodeLink,
-        app_name: str | None,
-        scopes: tuple[NodeApiScope, ...],
-        user: ModWebUser,
-    ) -> str:
-        secret: str | None = config.MOD_WEB_SERVER.token_secret
-        if secret is None:
-            if config.INDEV or config.ALLOW_UNAUTH_NODE_API:
-                return _DEVELOPMENT_UNAUTHENTICATED_NODE_TOKEN
-            raise RuntimeError("NODE_API_TOKEN_SECRET is required to proxy remote nodes.")
-        return issue_node_token(
-            secret=secret,
-            grant=NodeAccessGrant(
-                subject=f"web:{user.discord_id}",
-                node=node.node_name,
-                app=app_name,
-                scopes=frozenset[NodeApiScope](scopes),
-                expires_at=int(time.time()) + _REMOTE_NODE_TOKEN_TTL_SECONDS,
-            ),
-        )
-
-    @staticmethod
-    def _remote_node_monitor_token(*, node: ModWebNodeLink) -> str:
-        """Issue the narrow read-only token used by Portal's node monitor."""
-
-        secret: str | None = config.MOD_WEB_SERVER.token_secret
-        if secret is None:
-            raise RuntimeError("NODE_API_TOKEN_SECRET is required to monitor remote nodes.")
-        return issue_node_token(
-            secret=secret,
-            grant=NodeAccessGrant(
-                subject="portal:node-monitor",
-                node=node.node_name,
-                app=None,
-                scopes=frozenset({NodeApiScope.APPS_READ}),
-                expires_at=int(time.time()) + _REMOTE_NODE_TOKEN_TTL_SECONDS,
-            ),
-        )
-
-    @staticmethod
-    def _portal_app_install_recovery_token(*, node: ModWebNodeLink) -> str:
-        """Issue the least-privilege token for Portal app-install recovery."""
-
-        secret: str | None = config.MOD_WEB_SERVER.token_secret
-        if secret is None:
-            if config.INDEV or config.ALLOW_UNAUTH_NODE_API:
-                return _DEVELOPMENT_UNAUTHENTICATED_NODE_TOKEN
-            raise RuntimeError("NODE_API_TOKEN_SECRET is required to recover Portal app installs.")
-        return issue_node_token(
-            secret=secret,
-            grant=NodeAccessGrant(
-                subject="portal:app-install-recovery",
-                node=node.node_name,
-                app=None,
-                scopes=frozenset({NodeApiScope.OPERATIONS_READ}),
-                expires_at=int(time.time()) + _REMOTE_NODE_TOKEN_TTL_SECONDS,
-            ),
-        )
 
     def _require_http_user(self, *, request: Request, required_level: Power_Level) -> ModWebUser:
         if not self._auth.enabled:
@@ -3101,17 +2368,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             return urlunsplit((endpoint.scheme, f"{endpoint.host}:{endpoint.port}", "", "", ""))
         return None
 
-    @staticmethod
-    def _response_detail(response: requests.Response) -> str:
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError:
-            return response.text or response.reason
-        if isinstance(payload, Mapping):
-            detail: object | None = cast(Mapping[object, object], payload).get("detail")
-            if isinstance(detail, str) and detail:
-                return detail
-        return response.text or response.reason
 
     @staticmethod
     def _snapshot_cache_fresh(cache: _KnownBotSnapshotCache, *, local_path: Path, authority_path: Path) -> bool:

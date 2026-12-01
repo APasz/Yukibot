@@ -732,8 +732,7 @@ def test_portal_forwarding_streams_files_without_whole_file_reads(harness: tuple
             assert result.mods[0].name == "First"
             assert chunks_received > 1
         finally:
-            if portal._remote_http_session is not None:
-                await portal._remote_http_session.close()
+            await portal._close_remote_http_client()
             await runner.cleanup()
 
     asyncio.run(run())

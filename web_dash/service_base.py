@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, overload
 
-from http_sessions import ThreadLocalHttpSessions
 from mirror_service import MirrorService
 from node_api.app_installer import NodeAppInstallStatus
 
@@ -10,9 +9,11 @@ from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provi
 from apps._mod_catalog import ModSourceKind
 
 from .backend import ModWebDashboardBackend
+from .constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
 from .nicegui_protocols import AsyncRefresh, ModWebFastApiApp, ModWebRouteUi, WebChatRelayPublisher
+from .node_transport import NodeHttpTransport
+from .page_data import AppPageModelBuilder
 from .runtime_imports import (
-    AbstractEventLoop,
     Access_Control,
     App_Manager,
     Awaitable,
@@ -25,9 +26,11 @@ from .runtime_imports import (
     Label,
     Literal,
     ManagedApp,
+    Mapping,
     ModWebAuthService,
     ModWebUser,
     NodeApiService,
+    NodeApiScope,
     NodeAppEntry,
     NodeAppInstallerSettingsMutationResult,
     NodeAppInstallerSettingsState,
@@ -80,6 +83,7 @@ from .runtime_imports import (
     Path,
     Power_Level,
     RedirectResponse,
+    Request,
     RestartTarget,
     StarletteResponse,
     Tooltip,
@@ -118,7 +122,6 @@ from .types import (
     ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
     RemoteChatBrokerEvent,
-    RemoteNodeCircuitState,
     _ModWebBadgeSpec,
     _ModWebChatSurfaceConfig,
     _ModWebKillControlState,
@@ -142,18 +145,19 @@ class ModWebServiceSupport:
     _started: bool = False
     _routes_registered: bool = False
     _shutting_down: bool = False
-    _remote_http_session: aiohttp.ClientSession | None = None
-    _remote_websocket_session: aiohttp.ClientSession | None = None
-    _remote_http_session_loop: AbstractEventLoop | None = None
-    _remote_sync_http_sessions: ThreadLocalHttpSessions = cast(ThreadLocalHttpSessions, cast(object, None))
-    _remote_node_circuit_lock: threading.Lock = cast(threading.Lock, cast(object, None))
-    _remote_node_circuits: dict[str, RemoteNodeCircuitState] = cast(
-        dict[str, RemoteNodeCircuitState], cast(object, None)
+    _node_transport: NodeHttpTransport = cast(NodeHttpTransport, cast(object, None))
+    _remote_node_monitors: dict[str, RemoteNodeMonitor] = cast(
+        dict[str, RemoteNodeMonitor], cast(object, None)
     )
-    _remote_node_monitors: dict[str, RemoteNodeMonitor] = cast(dict[str, RemoteNodeMonitor], cast(object, None))
-    _remote_node_monitors_lock: threading.RLock = cast(threading.RLock, cast(object, None))
-    _mod_update_check_cache_lock: threading.RLock = cast(threading.RLock, cast(object, None))
-    _mod_update_check_cache: dict[_ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry] = cast(
+    _remote_node_monitors_lock: threading.RLock = cast(
+        threading.RLock, cast(object, None)
+    )
+    _mod_update_check_cache_lock: threading.RLock = cast(
+        threading.RLock, cast(object, None)
+    )
+    _mod_update_check_cache: dict[
+        _ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry
+    ] = cast(
         dict[_ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry], cast(object, None)
     )
     _remote_node_state_broker: SharedAsyncStreamBroker[
@@ -174,6 +178,134 @@ class ModWebServiceSupport:
     _console_stdout_broker: SharedAsyncStreamBroker[
         ConsoleStreamKey, ModWebConsoleStdoutUpdate
     ] = cast(SharedAsyncStreamBroker[ConsoleStreamKey, ModWebConsoleStdoutUpdate], cast(object, None))
+
+    def _remote_sync_http_client(self) -> requests.Session:
+        return self._node_transport.sync_client()
+
+    async def _remote_http_client(
+        self, *, websocket: bool = False
+    ) -> aiohttp.ClientSession:
+        return await self._node_transport.http_client(websocket=websocket)
+
+    async def _remote_websocket_client(self) -> aiohttp.ClientSession:
+        return await self._remote_http_client(websocket=True)
+
+    async def _close_remote_http_client(self) -> None:
+        return await self._node_transport.close()
+
+    async def _remote_json_async(
+        self,
+        *,
+        node: ModWebNodeLink,
+        app_name: str | None,
+        path: str,
+        scopes: tuple[NodeApiScope, ...],
+        user: ModWebUser | None,
+        method: Literal["GET", "PUT", "POST", "DELETE"] = "GET",
+        json_payload: Mapping[str, object] | None = None,
+        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
+        passthrough_errors: bool = False,
+    ) -> dict[str, object]:
+        return await self._node_transport.request_json(
+            node=node,
+            app_name=app_name,
+            path=path,
+            scopes=scopes,
+            user=user,
+            method=method,
+            json_payload=json_payload,
+            timeout=timeout,
+            passthrough_errors=passthrough_errors,
+        )
+
+    def _raise_if_remote_node_circuit_open(self, node: ModWebNodeLink) -> None:
+        return self._node_transport.raise_if_circuit_open(node)
+
+    def _record_remote_node_success(self, node: ModWebNodeLink) -> None:
+        return self._node_transport.record_success(node)
+
+    def _record_remote_node_failure(self, node: ModWebNodeLink) -> None:
+        return self._node_transport.record_failure(node)
+
+    async def _remote_bytes_async(
+        self,
+        *,
+        node: ModWebNodeLink,
+        app_name: str | None,
+        path: str,
+        scopes: tuple[NodeApiScope, ...],
+        user: ModWebUser,
+        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
+    ) -> tuple[bytes, str | None, tuple[tuple[str, str], ...]]:
+        return await self._node_transport.request_bytes(
+            node=node,
+            app_name=app_name,
+            path=path,
+            scopes=scopes,
+            user=user,
+            timeout=timeout,
+        )
+
+    async def _remote_stream_response_async(
+        self,
+        *,
+        node: ModWebNodeLink,
+        app_name: str | None,
+        path: str,
+        scopes: tuple[NodeApiScope, ...],
+        user: ModWebUser,
+        query: Mapping[str, object] | None = None,
+        timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
+        request: Request | None = None,
+        passthrough_errors: bool = False,
+    ) -> StarletteResponse:
+        return await self._node_transport.stream_response(
+            node=node,
+            app_name=app_name,
+            path=path,
+            scopes=scopes,
+            user=user,
+            query=query,
+            timeout=timeout,
+            request=request,
+            passthrough_errors=passthrough_errors,
+        )
+
+    @staticmethod
+    def _aiohttp_client_timeout(
+        timeout: float | tuple[float, float],
+        *,
+        streaming: bool = False,
+    ) -> aiohttp.ClientTimeout:
+        return NodeHttpTransport.client_timeout(timeout, streaming=streaming)
+
+    @staticmethod
+    async def _aiohttp_response_detail(response: aiohttp.ClientResponse) -> str:
+        return await NodeHttpTransport.response_detail(response)
+
+    def _remote_token(
+        self,
+        *,
+        node: ModWebNodeLink,
+        app_name: str | None,
+        scopes: tuple[NodeApiScope, ...],
+        user: ModWebUser,
+    ) -> str:
+        return self._node_transport.user_token(
+            node=node, app_name=app_name, scopes=scopes, user=user
+        )
+
+    @staticmethod
+    def _remote_node_monitor_token(*, node: ModWebNodeLink) -> str:
+        return NodeHttpTransport.monitor_token(node=node)
+
+    @staticmethod
+    def _portal_app_install_recovery_token(*, node: ModWebNodeLink) -> str:
+        return NodeHttpTransport.recovery_token(node=node)
+
+    @staticmethod
+    def _response_detail(response: requests.Response) -> str:
+        return NodeHttpTransport.sync_response_detail(response)
 
     @staticmethod
     def _mod_download_unavailable_label(entry: NodeModEntry) -> str:
@@ -212,28 +344,7 @@ class ModWebServiceSupport:
         raise ValueError(f"Unsupported mod source: {entry.source!r}")
 
     @overload
-    def __getattr__(
-        self, name: Literal["_remote_http_client"]
-    ) -> Callable[[], Awaitable[aiohttp.ClientSession]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_websocket_client"]
-    ) -> Callable[[], Awaitable[aiohttp.ClientSession]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_aiohttp_client_timeout"]
-    ) -> Callable[[float | tuple[float, float]], aiohttp.ClientTimeout]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_close_remote_http_client"]) -> Callable[[], Awaitable[None]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["begin_shutdown"]) -> Callable[[], None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_sync_http_client"]) -> Callable[[], requests.Session]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_fake_chat_preview_control"]) -> Callable[..., None]: ...
@@ -704,6 +815,9 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_resolved_app_color_hex"]) -> Callable[..., str | None]: ...
 
     @overload
+    def __getattr__(self, name: Literal["_resolved_remote_app_entry"]) -> Callable[[NodeAppEntry], NodeAppEntry]: ...
+
+    @overload
     def __getattr__(self, name: Literal["_register_routes"]) -> Callable[[ModWebFastApiApp, ModWebRouteUi], None]: ...
 
     @overload
@@ -739,9 +853,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_remote_apps_async"]) -> Callable[..., Awaitable[tuple[NodeAppEntry, ...]]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_record_remote_node_success"]) -> Callable[[ModWebNodeLink], None]: ...
 
     @overload
     def __getattr__(
@@ -839,17 +950,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_remote_execute_console_action_async"]
     ) -> Callable[..., Awaitable[NodeConsoleActionExecutionResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_json_async"]) -> Callable[..., Awaitable[dict[str, object]]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_bytes_async"]
-    ) -> Callable[..., Awaitable[tuple[bytes, str | None, tuple[tuple[str, str], ...]]]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_stream_response_async"]) -> Callable[..., Awaitable[StarletteResponse]]: ...
 
     @overload
     def __getattr__(
@@ -1006,10 +1106,10 @@ class ModWebServiceSupport:
     ) -> Callable[..., Awaitable[NodeSystemSummary | None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_remote_overview_page_model"]) -> Callable[..., ModWebOverviewPageModel]: ...
+    def __getattr__(self, name: Literal["_overview_page_model"]) -> AppPageModelBuilder[ModWebOverviewPageModel]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_remote_page_model"]) -> Callable[..., ModWebPageModel]: ...
+    def __getattr__(self, name: Literal["_mods_page_model"]) -> AppPageModelBuilder[ModWebPageModel]: ...
 
     @overload
     def __getattr__(self, name: Literal["_remote_portal_redirect"]) -> Callable[..., RedirectResponse | None]: ...
@@ -1072,12 +1172,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_remote_settings_save_async"]
     ) -> Callable[..., Awaitable[NodeSettingsActionResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_token"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_node_monitor_token"]) -> Callable[..., str]: ...
 
     @overload
     def __getattr__(

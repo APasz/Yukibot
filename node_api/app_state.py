@@ -12,12 +12,24 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Annotated, Protocol, cast
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 from pydantic.config import ConfigDict
 
 from _audit import audit_log
@@ -36,7 +48,6 @@ from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_se
 from apps._node_api import (
     optional_int,
     optional_string,
-    power_level,
     required_bool,
     required_int,
     required_string,
@@ -47,6 +58,7 @@ from .app_update_service import NodeAppUpdateOperationService
 from .operations import NodeOperationRecord
 from .route_contracts import DiscordHealthSnapshot, HttpExceptionFactory
 from .system import NodeSystemSummary
+from .transport import NodeJsonModel, NodeMapping, NodeNonBlankString, NodePowerLevel, NodeRecords, NodeString
 from node_auth import NodeApiScope
 
 _DEFAULT_REMOTE_CONFIG_READ_LEVEL = Power_Level.sudo
@@ -301,66 +313,100 @@ class ClientPackFilePreview:
         }
 
 
+def _entry_player_names(value: object) -> tuple[str, ...]:
+    return string_tuple({"connected_player_names": value}, "connected_player_names")
+
+
+def _parse_app_transition_state(
+    value: object,
+    *,
+    key: str = "transition_state",
+    default: NodeAppTransitionState = NodeAppTransitionState.NONE,
+) -> NodeAppTransitionState:
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"{key} is invalid.")
+    try:
+        return NodeAppTransitionState(value)
+    except ValueError as error:
+        raise ValueError(f"{key} is invalid.") from error
+
+
+def _transition_state_value(value: NodeAppTransitionState) -> str:
+    return value.value
+
+
 @dataclass(frozen=True, slots=True)
 class NodeAppEntry:
-    name: str
-    friendly: str
-    node: str
-    running: bool
-    enabled: bool
-    supports_mods: bool
-    supports_configs: bool
-    scope: str | None = None
-    transition_state: NodeAppTransitionState = NodeAppTransitionState.NONE
-    player_count: int | None = None
-    player_capacity: int | None = None
-    connected_player_names: tuple[str, ...] = ()
-    supports_saves: bool = False
-    supports_save_uploads: bool = False
-    supports_save_rename: bool = False
-    supports_blueprints: bool = False
-    supports_settings: bool = False
-    supports_console_actions: bool = False
-    supports_chat: bool = False
-    supports_updates: bool = False
-    steam_update_supported: bool = field(default=True, kw_only=True)
-    supports_sevendays_sandbox_options: bool = False
-    client_pack_content_dirty: bool = False
-    client_pack_published_version: str | None = None
-    client_pack_next_version: str | None = None
-    client_pack_published_changelog: str | None = None
-    client_pack_releases: tuple[ClientPackRelease, ...] = ()
-    client_pack_kubejs_scripts: tuple[ClientPackKubeJsScript, ...] = ()
-    client_pack_metadata: ClientPackMetadataConfig | None = None
-    client_pack_file_previews: tuple[ClientPackFilePreview, ...] = ()
-    client_pack_automated_changelog: str = ""
-    runtime_fault: AppRuntimeFault | None = None
-    update_info: AppUpdateInfo | None = None
-    update_status: AppUpdateStatus | None = None
-    config_read_level: Power_Level = _DEFAULT_REMOTE_CONFIG_READ_LEVEL
-    config_write_level: Power_Level = _DEFAULT_REMOTE_CONFIG_WRITE_LEVEL
-    save_write_level: Power_Level = Power_Level.sudo
-    color_hex: str | None = None
-    map_url: str | None = None
-    supports_map: bool = field(default=False, kw_only=True)
-    join_address: str | None = None
-    join_direct_ip_address: str | None = None
-    resource_points: NodeAppResourcePointSummary | None = None
-    title_font_preset: str = AppTitleFont.AUTO.value
-    notes: str | None = field(default=None, kw_only=True)
-    lifecycle_notice_started: bool = True
-    lifecycle_notice_stopped: bool = True
-    lifecycle_notice_crashed: bool = True
-    relay_notice_player_session: bool | None = None
-    relay_notice_player_death: bool | None = None
-    relay_notice_progress: bool | None = None
-    relay_notice_progress_label: str | None = None
-    relay_advancements_enabled: bool | None = None
-    relay_advancement_term: str | None = None
-    factorio_chat_relay_use_shout: bool | None = None
-    rcon_requires_online_players: bool | None = None
-    steam_game_server_login_token_status: SteamGameServerLoginTokenStatus | None = None
-    activity_providers: tuple[NodeAppActivityProviderEntry, ...] = ()
+    name: NodeString
+    friendly: NodeString
+    node: NodeString
+    running: StrictBool
+    enabled: StrictBool
+    supports_mods: StrictBool
+    supports_configs: StrictBool
+    scope: Annotated[NodeNonBlankString, AfterValidator(str.strip)] | None = None
+    transition_state: Annotated[
+        NodeAppTransitionState,
+        PlainValidator(_parse_app_transition_state),
+        PlainSerializer(_transition_state_value),
+    ] = NodeAppTransitionState.NONE
+    player_count: StrictInt | None = None
+    player_capacity: StrictInt | None = None
+    connected_player_names: Annotated[
+        tuple[str, ...], PlainValidator(_entry_player_names)
+    ] = ()
+    supports_saves: StrictBool = False
+    supports_save_uploads: StrictBool = False
+    supports_save_rename: StrictBool = False
+    supports_blueprints: StrictBool = False
+    supports_settings: StrictBool = False
+    supports_console_actions: StrictBool = False
+    supports_chat: StrictBool = False
+    supports_updates: StrictBool = False
+    steam_update_supported: StrictBool = field(default=True, kw_only=True)
+    supports_sevendays_sandbox_options: StrictBool = False
+    client_pack_content_dirty: StrictBool = False
+    client_pack_published_version: NodeString | None = None
+    client_pack_next_version: NodeString | None = None
+    client_pack_published_changelog: NodeString | None = None
+    client_pack_releases: NodeRecords[NodeJsonModel[ClientPackRelease]] = ()
+    client_pack_kubejs_scripts: NodeRecords[NodeJsonModel[ClientPackKubeJsScript]] = ()
+    client_pack_metadata: NodeJsonModel[ClientPackMetadataConfig] | None = None
+    client_pack_file_previews: NodeRecords[NodeMapping[ClientPackFilePreview]] = ()
+    client_pack_automated_changelog: Annotated[StrictStr, AfterValidator(str.strip)] = ""
+    runtime_fault: NodeMapping[AppRuntimeFault] | None = None
+    update_info: NodeMapping[AppUpdateInfo] | None = None
+    update_status: NodeMapping[AppUpdateStatus] | None = None
+    config_read_level: NodePowerLevel = _DEFAULT_REMOTE_CONFIG_READ_LEVEL
+    config_write_level: NodePowerLevel = _DEFAULT_REMOTE_CONFIG_WRITE_LEVEL
+    save_write_level: NodePowerLevel = Power_Level.sudo
+    color_hex: StrictStr | None = None
+    map_url: StrictStr | None = None
+    supports_map: StrictBool = field(default=False, kw_only=True)
+    join_address: NodeString | None = None
+    join_direct_ip_address: NodeString | None = None
+    resource_points: NodeMapping[NodeAppResourcePointSummary] | None = None
+    title_font_preset: Annotated[
+        StrictStr, AfterValidator(normalise_app_title_font)
+    ] = AppTitleFont.AUTO.value
+    notes: StrictStr | None = field(default=None, kw_only=True)
+    lifecycle_notice_started: StrictBool = True
+    lifecycle_notice_stopped: StrictBool = True
+    lifecycle_notice_crashed: StrictBool = True
+    relay_notice_player_session: StrictBool | None = None
+    relay_notice_player_death: StrictBool | None = None
+    relay_notice_progress: StrictBool | None = None
+    relay_notice_progress_label: NodeNonBlankString | None = None
+    relay_advancements_enabled: StrictBool | None = None
+    relay_advancement_term: NodeNonBlankString | None = None
+    factorio_chat_relay_use_shout: StrictBool | None = None
+    rcon_requires_online_players: StrictBool | None = None
+    steam_game_server_login_token_status: (
+        NodeMapping[SteamGameServerLoginTokenStatus] | None
+    ) = None
+    activity_providers: NodeRecords[NodeMapping[NodeAppActivityProviderEntry]] = ()
 
     def __post_init__(self) -> None:
         if self.map_url is not None:
@@ -368,356 +414,52 @@ class NodeAppEntry:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeAppEntry:
-        name = payload.get("name")
-        friendly = payload.get("friendly")
-        notes = payload.get("notes")
-        node = payload.get("node")
-        running = payload.get("running", False)
-        enabled = payload.get("enabled", True)
-        supports_mods = payload.get("supports_mods")
-        supports_configs = payload.get("supports_configs", False)
-        scope = payload.get("scope")
-        transition_state = _app_transition_state(payload, "transition_state")
-        player_count = optional_int(payload, "player_count")
-        player_capacity = optional_int(payload, "player_capacity")
-        connected_player_names = string_tuple(payload, "connected_player_names")
-        supports_saves = payload.get("supports_saves", False)
-        supports_save_uploads = payload.get("supports_save_uploads", False)
-        supports_save_rename = payload.get("supports_save_rename", False)
-        supports_blueprints = payload.get("supports_blueprints", False)
-        supports_settings = payload.get("supports_settings", False)
-        supports_console_actions = payload.get("supports_console_actions", False)
-        supports_chat = payload.get("supports_chat", False)
-        supports_updates = payload.get("supports_updates", False)
-        steam_update_supported = payload.get("steam_update_supported", True)
-        supports_sevendays_sandbox_options = payload.get("supports_sevendays_sandbox_options", False)
-        client_pack_content_dirty = payload.get("client_pack_content_dirty", False)
-        client_pack_published_version = optional_string(payload, "client_pack_published_version")
-        client_pack_next_version = optional_string(payload, "client_pack_next_version")
-        client_pack_published_changelog = optional_string(payload, "client_pack_published_changelog")
-        raw_client_pack_releases = payload.get("client_pack_releases", ())
-        raw_client_pack_kubejs_scripts = payload.get("client_pack_kubejs_scripts", ())
-        raw_client_pack_metadata = payload.get("client_pack_metadata")
-        raw_client_pack_file_previews = payload.get("client_pack_file_previews", ())
-        client_pack_automated_changelog = payload.get("client_pack_automated_changelog", "")
-        raw_runtime_fault = payload.get("runtime_fault")
-        raw_update_info = payload.get("update_info")
-        raw_update_status = payload.get("update_status")
-        config_read_level = power_level(payload, "config_read_level", default=_DEFAULT_REMOTE_CONFIG_READ_LEVEL)
-        config_write_level = power_level(payload, "config_write_level", default=_DEFAULT_REMOTE_CONFIG_WRITE_LEVEL)
-        save_write_level = power_level(payload, "save_write_level", default=Power_Level.sudo)
-        color_hex = payload.get("color_hex")
-        map_url = payload.get("map_url")
-        supports_map = payload.get("supports_map", map_url is not None)
-        join_address = optional_string(payload, "join_address")
-        join_direct_ip_address = optional_string(payload, "join_direct_ip_address")
-        raw_resource_points = payload.get("resource_points")
-        raw_title_font_preset = payload.get("title_font_preset", AppTitleFont.AUTO.value)
-        lifecycle_notice_started = payload.get("lifecycle_notice_started", True)
-        lifecycle_notice_stopped = payload.get("lifecycle_notice_stopped", True)
-        lifecycle_notice_crashed = payload.get("lifecycle_notice_crashed", True)
-        relay_notice_player_session = payload.get("relay_notice_player_session")
-        relay_notice_player_death = payload.get("relay_notice_player_death")
-        relay_notice_progress = payload.get("relay_notice_progress")
-        relay_notice_progress_label = payload.get("relay_notice_progress_label")
-        relay_advancements_enabled = payload.get("relay_advancements_enabled")
-        relay_advancement_term = payload.get("relay_advancement_term")
-        factorio_chat_relay_use_shout = payload.get("factorio_chat_relay_use_shout")
-        rcon_requires_online_players = payload.get("rcon_requires_online_players")
-        raw_steam_game_server_login_token_status = payload.get("steam_game_server_login_token_status")
-        raw_activity_providers = payload.get("activity_providers", ())
-        if not isinstance(name, str) or not name:
-            raise ValueError("Node app entry name is invalid.")
-        if not isinstance(friendly, str) or not friendly:
-            raise ValueError("Node app entry friendly name is invalid.")
-        if notes is not None and not isinstance(notes, str):
-            raise ValueError("Node app entry notes are invalid.")
-        if not isinstance(node, str) or not node:
-            raise ValueError("Node app entry node is invalid.")
-        if not isinstance(running, bool):
-            raise ValueError("Node app entry running is invalid.")
-        if not isinstance(enabled, bool):
-            raise ValueError("Node app entry enabled is invalid.")
-        if not isinstance(supports_mods, bool):
-            raise ValueError("Node app entry supports_mods is invalid.")
-        if not isinstance(supports_configs, bool):
-            raise ValueError("Node app entry supports_configs is invalid.")
-        if scope is not None and (not isinstance(scope, str) or not scope.strip()):
-            raise ValueError("Node app entry scope is invalid.")
-        if not isinstance(supports_saves, bool):
-            raise ValueError("Node app entry supports_saves is invalid.")
-        if not isinstance(supports_save_uploads, bool):
-            raise ValueError("Node app entry supports_save_uploads is invalid.")
-        if not isinstance(supports_save_rename, bool):
-            raise ValueError("Node app entry supports_save_rename is invalid.")
-        if not isinstance(supports_blueprints, bool):
-            raise ValueError("Node app entry supports_blueprints is invalid.")
-        if not isinstance(supports_settings, bool):
-            raise ValueError("Node app entry supports_settings is invalid.")
-        if not isinstance(supports_console_actions, bool):
-            raise ValueError("Node app entry supports_console_actions is invalid.")
-        if not isinstance(supports_chat, bool):
-            raise ValueError("Node app entry supports_chat is invalid.")
-        if not isinstance(supports_updates, bool):
-            raise ValueError("Node app entry supports_updates is invalid.")
-        if not isinstance(steam_update_supported, bool):
-            raise ValueError("Node app entry steam_update_supported is invalid.")
-        if not isinstance(supports_sevendays_sandbox_options, bool):
-            raise ValueError("Node app entry supports_sevendays_sandbox_options is invalid.")
-        if not isinstance(client_pack_content_dirty, bool):
-            raise ValueError("Node app entry client_pack_content_dirty is invalid.")
-        if not isinstance(raw_client_pack_releases, list | tuple) or any(
-            not isinstance(release_payload, Mapping) for release_payload in raw_client_pack_releases
-        ):
-            raise ValueError("Node app entry client_pack_releases is invalid.")
-        if not isinstance(raw_client_pack_kubejs_scripts, list | tuple) or any(
-            not isinstance(script_payload, Mapping) for script_payload in raw_client_pack_kubejs_scripts
-        ):
-            raise ValueError("Node app entry client_pack_kubejs_scripts is invalid.")
-        client_pack_kubejs_scripts = tuple(
-            ClientPackKubeJsScript.model_validate(script_payload) for script_payload in raw_client_pack_kubejs_scripts
+        # These fields are required by local constructors, but predate their
+        # inclusion in older nodes' transport payloads.
+        entry = _NODE_APP_ENTRY_ADAPTER.validate_python(
+            {"running": False, "enabled": True, "supports_configs": False, **payload}
         )
-        if raw_client_pack_metadata is not None and not isinstance(raw_client_pack_metadata, Mapping):
-            raise ValueError("Node app entry client_pack_metadata is invalid.")
-        client_pack_metadata = (
-            ClientPackMetadataConfig.model_validate(raw_client_pack_metadata)
-            if raw_client_pack_metadata is not None
-            else None
-        )
-        if not isinstance(raw_client_pack_file_previews, list | tuple) or any(
-            not isinstance(preview_payload, Mapping) for preview_payload in raw_client_pack_file_previews
+        if entry.join_direct_ip_address is not None and entry.join_address is None:
+            raise ValueError(
+                "Node app entry direct join address requires a primary join address."
+            )
+        if (entry.relay_notice_progress is None) != (
+            entry.relay_notice_progress_label is None
         ):
-            raise ValueError("Node app entry client_pack_file_previews is invalid.")
-        if not isinstance(client_pack_automated_changelog, str):
-            raise ValueError("Node app entry client_pack_automated_changelog is invalid.")
-        client_pack_file_previews = tuple(
-            ClientPackFilePreview.from_mapping(cast(Mapping[str, object], preview_payload))
-            for preview_payload in raw_client_pack_file_previews
-        )
-        client_pack_releases = tuple(
-            ClientPackRelease.model_validate(release_payload) for release_payload in raw_client_pack_releases
-        )
-        if not client_pack_releases and (
-            client_pack_published_version is not None and client_pack_published_changelog is not None
+            raise ValueError("Node app entry relay progress metadata is inconsistent.")
+        if (entry.relay_advancements_enabled is None) != (
+            entry.relay_advancement_term is None
         ):
-            client_pack_releases = (
-                ClientPackRelease(
-                    version=client_pack_published_version,
-                    changelog=client_pack_published_changelog,
+            raise ValueError(
+                "Node app entry relay advancement metadata is inconsistent."
+            )
+        releases = entry.client_pack_releases
+        if (
+            not releases
+            and entry.client_pack_published_version is not None
+            and entry.client_pack_published_changelog is not None
+        ):
+            entry = replace(
+                entry,
+                client_pack_releases=(
+                    ClientPackRelease(
+                        version=entry.client_pack_published_version,
+                        changelog=entry.client_pack_published_changelog,
+                    ),
                 ),
             )
-        release_versions = [release.version for release in client_pack_releases]
-        if len(release_versions) != len(set(release_versions)):
-            raise ValueError("Node app entry client pack release versions must be unique.")
-        if raw_runtime_fault is not None and not isinstance(raw_runtime_fault, Mapping):
-            raise ValueError("Node app entry runtime_fault is invalid.")
-        if raw_update_info is not None and not isinstance(raw_update_info, Mapping):
-            raise ValueError("Node app entry update_info is invalid.")
-        if raw_update_status is not None and not isinstance(raw_update_status, Mapping):
-            raise ValueError("Node app entry update_status is invalid.")
-        if raw_resource_points is not None and not isinstance(raw_resource_points, Mapping):
-            raise ValueError("Node app entry resource_points is invalid.")
-        if color_hex is not None and not isinstance(color_hex, str):
-            raise ValueError("Node app entry color_hex is invalid.")
-        if map_url is not None and not isinstance(map_url, str):
-            raise ValueError("Node app entry map_url is invalid.")
-        if not isinstance(supports_map, bool):
-            raise ValueError("Node app entry supports_map is invalid.")
-        if join_direct_ip_address is not None and join_address is None:
-            raise ValueError("Node app entry direct join address requires a primary join address.")
-        if not isinstance(raw_title_font_preset, str):
-            raise ValueError("Node app entry title_font_preset is invalid.")
-        try:
-            title_font_preset = normalise_app_title_font(raw_title_font_preset)
-        except (TypeError, ValueError) as xcp:
-            raise ValueError("Node app entry title_font_preset is invalid.") from xcp
-        if not isinstance(lifecycle_notice_started, bool):
-            raise ValueError("Node app entry lifecycle_notice_started is invalid.")
-        if not isinstance(lifecycle_notice_stopped, bool):
-            raise ValueError("Node app entry lifecycle_notice_stopped is invalid.")
-        if not isinstance(lifecycle_notice_crashed, bool):
-            raise ValueError("Node app entry lifecycle_notice_crashed is invalid.")
-        if relay_notice_player_session is not None and not isinstance(relay_notice_player_session, bool):
-            raise ValueError("Node app entry relay_notice_player_session is invalid.")
-        if relay_notice_player_death is not None and not isinstance(relay_notice_player_death, bool):
-            raise ValueError("Node app entry relay_notice_player_death is invalid.")
-        if relay_notice_progress is not None and not isinstance(relay_notice_progress, bool):
-            raise ValueError("Node app entry relay_notice_progress is invalid.")
-        if relay_notice_progress_label is not None and (
-            not isinstance(relay_notice_progress_label, str) or not relay_notice_progress_label.strip()
-        ):
-            raise ValueError("Node app entry relay_notice_progress_label is invalid.")
-        if (relay_notice_progress is None) != (relay_notice_progress_label is None):
-            raise ValueError("Node app entry relay progress metadata is inconsistent.")
-        if relay_advancements_enabled is not None and not isinstance(relay_advancements_enabled, bool):
-            raise ValueError("Node app entry relay_advancements_enabled is invalid.")
-        if relay_advancement_term is not None and (
-            not isinstance(relay_advancement_term, str) or not relay_advancement_term.strip()
-        ):
-            raise ValueError("Node app entry relay_advancement_term is invalid.")
-        if (relay_advancements_enabled is None) != (relay_advancement_term is None):
-            raise ValueError("Node app entry relay advancement metadata is inconsistent.")
-        if factorio_chat_relay_use_shout is not None and not isinstance(factorio_chat_relay_use_shout, bool):
-            raise ValueError("Node app entry factorio_chat_relay_use_shout is invalid.")
-        if rcon_requires_online_players is not None and not isinstance(rcon_requires_online_players, bool):
-            raise ValueError("Node app entry rcon_requires_online_players is invalid.")
-        if raw_steam_game_server_login_token_status is not None and not isinstance(
-            raw_steam_game_server_login_token_status, Mapping
-        ):
-            raise ValueError("Node app entry Steam game server login token status is invalid.")
-        if not isinstance(raw_activity_providers, list | tuple):
-            raise ValueError("Node app entry activity_providers is invalid.")
-        if any(not isinstance(provider_payload, Mapping) for provider_payload in raw_activity_providers):
-            raise ValueError("Node app entry activity_providers is invalid.")
-        return cls(
-            name=name,
-            friendly=friendly,
-            notes=notes,
-            node=node,
-            running=running,
-            enabled=enabled,
-            supports_mods=supports_mods,
-            supports_configs=supports_configs,
-            scope=scope.strip() if isinstance(scope, str) else None,
-            transition_state=transition_state,
-            player_count=player_count,
-            player_capacity=player_capacity,
-            connected_player_names=connected_player_names,
-            supports_saves=supports_saves,
-            supports_save_uploads=supports_save_uploads,
-            supports_save_rename=supports_save_rename,
-            supports_blueprints=supports_blueprints,
-            supports_settings=supports_settings,
-            supports_console_actions=supports_console_actions,
-            supports_chat=supports_chat,
-            supports_updates=supports_updates,
-            steam_update_supported=steam_update_supported,
-            supports_sevendays_sandbox_options=supports_sevendays_sandbox_options,
-            client_pack_content_dirty=client_pack_content_dirty,
-            client_pack_published_version=client_pack_published_version,
-            client_pack_next_version=client_pack_next_version,
-            client_pack_published_changelog=client_pack_published_changelog,
-            client_pack_releases=client_pack_releases,
-            client_pack_kubejs_scripts=client_pack_kubejs_scripts,
-            client_pack_metadata=client_pack_metadata,
-            client_pack_file_previews=client_pack_file_previews,
-            client_pack_automated_changelog=client_pack_automated_changelog.strip(),
-            runtime_fault=AppRuntimeFault.from_mapping(cast(Mapping[str, object], raw_runtime_fault))
-            if raw_runtime_fault is not None
-            else None,
-            update_info=AppUpdateInfo.from_mapping(cast(Mapping[str, object], raw_update_info))
-            if raw_update_info is not None
-            else None,
-            update_status=AppUpdateStatus.from_mapping(cast(Mapping[str, object], raw_update_status))
-            if raw_update_status is not None
-            else None,
-            config_read_level=config_read_level,
-            config_write_level=config_write_level,
-            save_write_level=save_write_level,
-            color_hex=color_hex,
-            map_url=map_url,
-            supports_map=supports_map,
-            join_address=join_address,
-            join_direct_ip_address=join_direct_ip_address,
-            resource_points=(
-                NodeAppResourcePointSummary.from_mapping(cast(Mapping[str, object], raw_resource_points))
-                if raw_resource_points is not None
-                else None
-            ),
-            title_font_preset=title_font_preset,
-            lifecycle_notice_started=lifecycle_notice_started,
-            lifecycle_notice_stopped=lifecycle_notice_stopped,
-            lifecycle_notice_crashed=lifecycle_notice_crashed,
-            relay_notice_player_session=relay_notice_player_session,
-            relay_notice_player_death=relay_notice_player_death,
-            relay_notice_progress=relay_notice_progress,
-            relay_notice_progress_label=relay_notice_progress_label,
-            relay_advancements_enabled=relay_advancements_enabled,
-            relay_advancement_term=relay_advancement_term,
-            factorio_chat_relay_use_shout=factorio_chat_relay_use_shout,
-            rcon_requires_online_players=rcon_requires_online_players,
-            steam_game_server_login_token_status=(
-                SteamGameServerLoginTokenStatus.from_mapping(
-                    cast(Mapping[str, object], raw_steam_game_server_login_token_status)
-                )
-                if raw_steam_game_server_login_token_status is not None
-                else None
-            ),
-            activity_providers=tuple(
-                NodeAppActivityProviderEntry.from_mapping(cast(Mapping[str, object], provider_payload))
-                for provider_payload in raw_activity_providers
-            ),
-        )
+        release_versions = {release.version for release in entry.client_pack_releases}
+        if len(release_versions) != len(entry.client_pack_releases):
+            raise ValueError(
+                "Node app entry client pack release versions must be unique."
+            )
+        return entry
 
     def to_mapping(self) -> dict[str, object]:
-        return {
-            "name": self.name,
-            "friendly": self.friendly,
-            "notes": self.notes,
-            "node": self.node,
-            "running": self.running,
-            "enabled": self.enabled,
-            "supports_mods": self.supports_mods,
-            "supports_configs": self.supports_configs,
-            "scope": self.scope,
-            "transition_state": self.transition_state.value,
-            "player_count": self.player_count,
-            "player_capacity": self.player_capacity,
-            "connected_player_names": self.connected_player_names,
-            "supports_saves": self.supports_saves,
-            "supports_save_uploads": self.supports_save_uploads,
-            "supports_save_rename": self.supports_save_rename,
-            "supports_blueprints": self.supports_blueprints,
-            "supports_settings": self.supports_settings,
-            "supports_console_actions": self.supports_console_actions,
-            "supports_chat": self.supports_chat,
-            "supports_updates": self.supports_updates,
-            "steam_update_supported": self.steam_update_supported,
-            "supports_sevendays_sandbox_options": self.supports_sevendays_sandbox_options,
-            "client_pack_content_dirty": self.client_pack_content_dirty,
-            "client_pack_published_version": self.client_pack_published_version,
-            "client_pack_next_version": self.client_pack_next_version,
-            "client_pack_published_changelog": self.client_pack_published_changelog,
-            "client_pack_releases": [release.model_dump(mode="json") for release in self.client_pack_releases],
-            "client_pack_kubejs_scripts": [
-                script.model_dump(mode="json") for script in self.client_pack_kubejs_scripts
-            ],
-            "client_pack_metadata": (
-                self.client_pack_metadata.model_dump(mode="json") if self.client_pack_metadata is not None else None
-            ),
-            "client_pack_file_previews": [preview.to_mapping() for preview in self.client_pack_file_previews],
-            "client_pack_automated_changelog": self.client_pack_automated_changelog,
-            "runtime_fault": self.runtime_fault.to_mapping() if self.runtime_fault is not None else None,
-            "update_info": self.update_info.to_mapping() if self.update_info is not None else None,
-            "update_status": self.update_status.to_mapping() if self.update_status is not None else None,
-            "config_read_level": self.config_read_level.name,
-            "config_write_level": self.config_write_level.name,
-            "save_write_level": self.save_write_level.name,
-            "color_hex": self.color_hex,
-            "map_url": self.map_url,
-            "supports_map": self.supports_map,
-            "join_address": self.join_address,
-            "join_direct_ip_address": self.join_direct_ip_address,
-            "resource_points": self.resource_points.to_mapping() if self.resource_points is not None else None,
-            "title_font_preset": self.title_font_preset,
-            "lifecycle_notice_started": self.lifecycle_notice_started,
-            "lifecycle_notice_stopped": self.lifecycle_notice_stopped,
-            "lifecycle_notice_crashed": self.lifecycle_notice_crashed,
-            "relay_notice_player_session": self.relay_notice_player_session,
-            "relay_notice_player_death": self.relay_notice_player_death,
-            "relay_notice_progress": self.relay_notice_progress,
-            "relay_notice_progress_label": self.relay_notice_progress_label,
-            "relay_advancements_enabled": self.relay_advancements_enabled,
-            "relay_advancement_term": self.relay_advancement_term,
-            "factorio_chat_relay_use_shout": self.factorio_chat_relay_use_shout,
-            "rcon_requires_online_players": self.rcon_requires_online_players,
-            "steam_game_server_login_token_status": (
-                self.steam_game_server_login_token_status.to_mapping()
-                if self.steam_game_server_login_token_status is not None
-                else None
-            ),
-            "activity_providers": [provider.to_mapping() for provider in self.activity_providers],
-        }
+        return cast(dict[str, object], _NODE_APP_ENTRY_ADAPTER.dump_python(self))
+
+
+_NODE_APP_ENTRY_ADAPTER = TypeAdapter(NodeAppEntry)
 
 
 def _app_transition_state(
@@ -726,16 +468,11 @@ def _app_transition_state(
     *,
     default: NodeAppTransitionState | None = None,
 ) -> NodeAppTransitionState:
-    resolved_default = NodeAppTransitionState.NONE if default is None else default
-    value = payload.get(key)
-    if value is None:
-        return resolved_default
-    if not isinstance(value, str):
-        raise ValueError(f"{key} is invalid.")
-    try:
-        return NodeAppTransitionState(value)
-    except ValueError as xcp:
-        raise ValueError(f"{key} is invalid.") from xcp
+    return _parse_app_transition_state(
+        payload.get(key),
+        key=key,
+        default=NodeAppTransitionState.NONE if default is None else default,
+    )
 
 
 @dataclass(frozen=True, slots=True)

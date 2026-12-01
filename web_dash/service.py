@@ -5,7 +5,6 @@ from nicegui.elements.dialog import Dialog
 import identity
 
 from _async_utils import run_blocking
-from http_sessions import ThreadLocalHttpSessions
 from mirror_service import MirrorService
 from node_api.mod import NodeModEntry
 
@@ -30,6 +29,7 @@ from .mod_browser import ModBrowser
 from .mod_info import ModInfoDialog
 from .mod_page_context import ModPageContext
 from .models import ModWebModelsMixin
+from .node_transport import NodeHttpTransport
 from .nicegui_protocols import (
     ModWebFastApiApp,
     ModWebRouteUi,
@@ -48,7 +48,6 @@ from .portal_app_installer import (
 from .remote_node_monitor import RemoteNodeMonitor
 from .routes import ModWebRoutesMixin
 from .runtime_imports import (
-    AbstractEventLoop,
     Access_Control,
     App,
     App_Manager,
@@ -60,7 +59,6 @@ from .runtime_imports import (
     NodeSystemActionHandler,
     RelayTTSQueue,
     RestartTarget,
-    aiohttp,
     asyncio,
     cast,
     config,
@@ -82,7 +80,6 @@ from .types import (
     ModWebConsoleStdoutUpdate,
     ModWebPageModel,
     RemoteChatBrokerEvent,
-    RemoteNodeCircuitState,
     _ModWebModUpdateCacheEntry,
     _ModWebModUpdateCacheKey,
 )
@@ -107,8 +104,8 @@ class ModWebService(
     ModWebActionsMixin,
     ModWebUiHelpersMixin,
 ):
-    def __init__(self) -> None:
-        self._backend = ModWebDashboardBackend()
+    def __init__(self, *, backend: ModWebDashboardBackend | None = None) -> None:
+        self._backend = backend if backend is not None else ModWebDashboardBackend()
         self._mirrors = MirrorService(config.MIRROR_STORAGE_ROOT) if config.mirror_hosting_enabled() else None
         self._startup_lock = asyncio.Lock()
         self._startup_signal = threading.Event()
@@ -117,12 +114,7 @@ class ModWebService(
         self._started = False
         self._routes_registered = False
         self._shutting_down = False
-        self._remote_http_session: aiohttp.ClientSession | None = None
-        self._remote_websocket_session: aiohttp.ClientSession | None = None
-        self._remote_http_session_loop: AbstractEventLoop | None = None
-        self._remote_sync_http_sessions = ThreadLocalHttpSessions()
-        self._remote_node_circuit_lock = threading.Lock()
-        self._remote_node_circuits: dict[str, RemoteNodeCircuitState] = {}
+        self._node_transport = NodeHttpTransport(context=self, backend=self._backend)
         self._remote_node_monitors: dict[str, RemoteNodeMonitor] = {}
         self._remote_node_monitors_lock = threading.RLock()
         self._mod_update_check_cache_lock = threading.RLock()

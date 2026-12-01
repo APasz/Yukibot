@@ -58,9 +58,7 @@ _NODE = ModWebNodeLink(
 
 @pytest.fixture
 def service(backend: ModWebDashboardBackend) -> ModWebService:
-    value = ModWebService()
-    value._backend = backend
-    return value
+    return ModWebService(backend=backend)
 
 
 def _request(transfer_id: int) -> Request:
@@ -312,3 +310,38 @@ def test_browser_download_is_linked_to_the_reserved_transfer(
     transfer_id = int(query[DOWNLOAD_TRANSFER_QUERY_PARAMETER][0])
     assert backend.claim_download_transfer(transfer_id=transfer_id, user_id=42)
     assert backend.user_transfer_items(user_id=42)[0].label == "bundle.zip"
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_cached_download_releases_slot_and_closes_upstream_once(
+    backend: ModWebDashboardBackend, service: ModWebService, close_fails: bool,
+) -> None:
+    transfer_id = _start_download(backend)
+    upstream = Mock(spec=aiohttp.ClientResponse, status=304, headers={"ETag": '"cached"'}, content_length=None)
+    context = AsyncMock()
+    context.__aenter__.return_value = upstream
+    if close_fails:
+        context.__aexit__.side_effect = RuntimeError("close failed")
+    session = Mock(spec=aiohttp.ClientSession)
+    session.get.return_value = context
+    with (
+        patch.object(service, "_remote_http_client", AsyncMock(return_value=session)),
+        patch.object(service, "_remote_token", return_value="review"),
+    ):
+        async def prepare() -> Response:
+            return await service._remote_stream_response_async(
+                node=_NODE, app_name="game", path="/apps/game/mods/mod/download", user=_USER,
+                scopes=(NodeApiScope.MODS_DOWNLOAD,), request=_request(transfer_id),
+            )
+
+        if close_fails:
+            with pytest.raises(RuntimeError, match="close failed"):
+                asyncio.run(prepare())
+        else:
+            response = asyncio.run(prepare())
+            assert response.status_code == 304
+            assert response.headers["ETag"] == '"cached"'
+    context.__aexit__.assert_awaited_once()
+    assert backend.user_active_transfer_slots(user_id=42) == 0
+    item = backend.user_transfer_items(user_id=42)[0]
+    assert item.state is (ModWebNotificationTrayItemState.ERROR if close_fails else ModWebNotificationTrayItemState.SUCCESS)

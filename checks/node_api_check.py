@@ -4785,6 +4785,49 @@ class NodeApiTests(unittest.TestCase):
             5,
         )
 
+    def test_local_and_http_app_access_preserve_metadata_and_console_permissions(self) -> None:
+        from mod_web_auth import ModWebUser
+        from web_dash.node_access import HttpNodeAppAccess, LocalNodeAppAccess, NodeAppAccess
+        from web_dash.service import ModWebService
+        from web_dash.types import ModWebNodeLink
+
+        async def exercise() -> None:
+            action = ConsoleAction(
+                key="say", label="Say", description="Broadcast to players.",
+                power_level=Power_Level.sudo,
+                execute=AsyncMock(return_value=ConsoleActionResult(summary="ok")),
+                parameter=ConsoleActionParameter[str](key="message", label="Message", value_type=str),
+            )
+            app = _build_console_action_app(actions=(action,))
+            app.cfg.notes = "Reserve two player slots."
+            api = NodeApiService()
+            acl = Mock(spec=Access_Control)
+            acl.can.return_value = False
+            api.set_acl(acl)
+            local: NodeAppAccess = LocalNodeAppAccess(api=api, app=app, actor_user_id=42)
+            local_entry = await local.entry()
+            local_console = await local.console_actions()
+            node = ModWebNodeLink(
+                node_name=local_entry.node, label="Test", url="/mod-web/nodes/test",
+                api_base_url="https://node.invalid/api/node", api_url="/api/node-proxy/test/apps", is_current=False,
+            )
+            user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
+            portal = ModWebService()
+            reader = AsyncMock(side_effect=(
+                json.loads(json.dumps(local_entry.to_mapping())),
+                json.loads(json.dumps(local_console.to_mapping())),
+            ))
+            with patch.object(portal, "_remote_json_async", reader):
+                remote: NodeAppAccess = HttpNodeAppAccess(reader=portal, node=node, app_name=app.name, user=user)
+                self.assertEqual(await remote.entry(), local_entry)
+                self.assertEqual(await remote.console_actions(), local_console)
+            self.assertFalse(local_console.actions[0].can_run)
+            self.assertEqual(local_entry.notes, "Reserve two player slots.")
+            self.assertEqual(reader.await_args.kwargs["scopes"], (NodeApiScope.APP_CONTROL,))
+            acl.can.assert_any_call(42, Power_Level.sudo)
+
+        asyncio.run(exercise())
+
     def test_build_app_entry_exposes_only_steam_game_server_login_token_status(self) -> None:
         app = _build_app(Mock())
         app.__class__ = _SteamGameServerLoginTokenApp

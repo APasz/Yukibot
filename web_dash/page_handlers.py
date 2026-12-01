@@ -12,6 +12,7 @@ from .constants import (
 )
 from .links import mod_web_node_system_path
 from .nicegui_protocols import ModWebUi
+from .page_data import AppPageData
 from .runtime_imports import (
     Awaitable,
     Callable,
@@ -201,20 +202,28 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         log.info("Mod web startup event received")
 
     async def _on_shutdown(self) -> None:
-        self.begin_shutdown()
-        await self._stop_portal_app_install_recovery()
-        with self._remote_node_monitors_lock:
-            monitors = tuple(self._remote_node_monitors.values())
-            self._remote_node_monitors.clear()
-        await asyncio.gather(
-            *(monitor.close() for monitor in monitors),
-            self._remote_node_state_broker.close(),
-            self._remote_app_state_broker.close(),
-            self._remote_operation_stream_broker.close(),
-            self._remote_chat_broker.close(),
-            self._console_stdout_broker.close(),
-        )
-        await self._close_remote_http_client()
+        try:
+            self.begin_shutdown()
+            await self._stop_portal_app_install_recovery()
+        finally:
+            with self._remote_node_monitors_lock:
+                monitors = tuple(self._remote_node_monitors.values())
+                self._remote_node_monitors.clear()
+            try:
+                results = await asyncio.gather(
+                    *(monitor.close() for monitor in monitors),
+                    self._remote_node_state_broker.close(),
+                    self._remote_app_state_broker.close(),
+                    self._remote_operation_stream_broker.close(),
+                    self._remote_chat_broker.close(),
+                    self._console_stdout_broker.close(),
+                    return_exceptions=True,
+                )
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+            finally:
+                await self._close_remote_http_client()
 
     async def _app_links(self, user: ModWebUser) -> tuple[ModWebAppLink, ...]:
         current_node = self._current_node_link()
@@ -681,12 +690,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             self._render_error_page(ui=ui, title="Page unavailable", detail=str(xcp), app_name=app_name)
             return
         try:
-            app_entry = await self._remote_app_entry_async(node, app_name, user)
-            resolved_app_color_hex = self._resolved_app_color_hex(
-                app_name=app_entry.name,
-                scope=app_entry.scope,
-                color_hex=app_entry.color_hex,
-            )
+            app_entry = self._resolved_remote_app_entry(await self._remote_app_entry_async(node, app_name, user))
             can_manage_app = self._user_has_level(user, Power_Level.user)
             can_read_configs = app_entry.supports_configs and self._user_has_level(user, app_entry.config_read_level)
             active_tab_id = self._requested_app_tab_id(
@@ -874,68 +878,30 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         file_exists=False,
                         app_version=mods.app_stats.version if mods.app_stats is not None else None,
                     )
-                model = self._remote_page_model(
+                model = self._mods_page_model(
                     node=node,
-                    app_scope=app_entry.scope,
-                    mods=mods,
-                    supports_configs=app_entry.supports_configs,
-                    config_read_level=app_entry.config_read_level,
-                    config_write_level=app_entry.config_write_level,
-                    supports_save_uploads=app_entry.supports_save_uploads,
-                    supports_save_rename=app_entry.supports_save_rename,
-                    save_write_level=app_entry.save_write_level,
-                    configs=configs,
-                    saves=saves,
-                    blueprints=blueprints,
-                    settings=settings,
-                    console_actions=console_actions,
-                    map_url=app_entry.map_url,
-                    supports_map=app_entry.supports_map,
-                    can_write_map_annotations=can_manage_app and app_entry.supports_map,
-                    supports_chat=app_entry.supports_chat,
-                    supports_updates=app_entry.supports_updates,
-                    steam_update_supported=app_entry.steam_update_supported,
-                    client_pack_content_dirty=app_entry.client_pack_content_dirty,
-                    client_pack_published_version=app_entry.client_pack_published_version,
-                    client_pack_next_version=app_entry.client_pack_next_version,
-                    client_pack_published_changelog=app_entry.client_pack_published_changelog,
-                    client_pack_releases=app_entry.client_pack_releases,
-                    client_pack_kubejs_scripts=app_entry.client_pack_kubejs_scripts,
-                    client_pack_metadata=app_entry.client_pack_metadata,
-                    chat_url=(
-                        self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None
+                    page_data=AppPageData(
+                        app_entry=app_entry,
+                        configs=configs,
+                        saves=saves,
+                        blueprints=blueprints,
+                        settings=settings,
+                        console_actions=console_actions,
+                        mods=mods,
+                        app_start_blocked=self._app_start_blocked_remote(
+                            app_name=app_entry.name,
+                            app_stats=mods.app_stats,
+                            start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
+                        ),
+                        load_warnings=tuple(load_warnings),
+                        factorio_generation=factorio_generation,
+                        factorio_mod_settings=factorio_mod_settings,
+                        minecraft_recipes=minecraft_recipes,
+                        minecraft_item_registry=minecraft_item_registry,
+                        sevendays_sandbox_options=sevendays_sandbox_options,
                     ),
-                    update_info=app_entry.update_info,
-                    update_status=app_entry.update_status,
-                    app_color_hex=resolved_app_color_hex,
-                    resource_points=app_entry.resource_points,
-                    app_title_font_preset=app_entry.title_font_preset,
-                    app_notes=app_entry.notes,
-                    join_address=app_entry.join_address,
-                    join_direct_ip_address=app_entry.join_direct_ip_address,
-                    lifecycle_notice_started=app_entry.lifecycle_notice_started,
-                    lifecycle_notice_stopped=app_entry.lifecycle_notice_stopped,
-                    lifecycle_notice_crashed=app_entry.lifecycle_notice_crashed,
-                    relay_notice_player_session=app_entry.relay_notice_player_session,
-                    relay_notice_player_death=app_entry.relay_notice_player_death,
-                    relay_notice_progress=app_entry.relay_notice_progress,
-                    relay_notice_progress_label=app_entry.relay_notice_progress_label,
-                    relay_advancements_enabled=app_entry.relay_advancements_enabled,
-                    relay_advancement_term=app_entry.relay_advancement_term,
-                    factorio_chat_relay_use_shout=app_entry.factorio_chat_relay_use_shout,
-                    steam_game_server_login_token_status=app_entry.steam_game_server_login_token_status,
-                    activity_providers=app_entry.activity_providers,
-                    load_warnings=tuple(load_warnings),
-                    minecraft_recipes=minecraft_recipes,
-                    minecraft_item_registry=minecraft_item_registry,
-                    sevendays_sandbox_options=sevendays_sandbox_options,
-                    factorio_generation=factorio_generation,
-                    factorio_mod_settings=factorio_mod_settings,
-                    app_start_blocked=self._app_start_blocked_remote(
-                        app_name=mods.app_name,
-                        app_stats=mods.app_stats,
-                        start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
-                    ),
+                    can_write_map_annotations=can_manage_app,
+                    chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),
                 )
                 chat_surface = (
                     await self._remote_chat_surface_config(
@@ -1083,60 +1049,28 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 factorio_generation = cast(NodeFactorioGenerationState | None, remote_results[6])
                 app_stats = cast(NodeAppRuntimeSummary | None, remote_results[7])
                 system_summary = cast(NodeSystemSummary | None, remote_results[8])
-                model = self._remote_overview_page_model(
+                model = self._overview_page_model(
                     node=node,
-                    app_name=app_entry.name,
-                    app_friendly=app_entry.friendly,
-                    app_scope=app_entry.scope,
-                    app_color_hex=resolved_app_color_hex,
-                    supports_configs=app_entry.supports_configs,
-                    config_read_level=app_entry.config_read_level,
-                    config_write_level=app_entry.config_write_level,
-                    supports_save_uploads=app_entry.supports_save_uploads,
-                    supports_save_rename=app_entry.supports_save_rename,
-                    save_write_level=app_entry.save_write_level,
-                    configs=configs,
-                    saves=saves,
-                    blueprints=blueprints,
-                    settings=settings,
-                    console_actions=console_actions,
-                    map_url=app_entry.map_url,
-                    supports_map=app_entry.supports_map,
-                    can_write_map_annotations=can_manage_app and app_entry.supports_map,
-                    supports_chat=app_entry.supports_chat,
-                    supports_updates=app_entry.supports_updates,
-                    steam_update_supported=app_entry.steam_update_supported,
-                    chat_url=(
-                        self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None
+                    page_data=AppPageData(
+                        app_entry=app_entry,
+                        configs=configs,
+                        saves=saves,
+                        blueprints=blueprints,
+                        settings=settings,
+                        console_actions=console_actions,
+                        mods=None,
+                        runtime_summary=app_stats,
+                        app_start_blocked=self._app_start_blocked_remote(
+                            app_name=app_entry.name,
+                            app_stats=app_stats,
+                            start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
+                        ),
+                        load_warnings=tuple(load_warnings),
+                        factorio_generation=factorio_generation,
+                        factorio_mod_settings=factorio_mod_settings,
                     ),
-                    update_info=app_entry.update_info,
-                    update_status=app_entry.update_status,
-                    app_stats=app_stats,
-                    resource_points=app_entry.resource_points,
-                    app_title_font_preset=app_entry.title_font_preset,
-                    app_notes=app_entry.notes,
-                    join_address=app_entry.join_address,
-                    join_direct_ip_address=app_entry.join_direct_ip_address,
-                    lifecycle_notice_started=app_entry.lifecycle_notice_started,
-                    lifecycle_notice_stopped=app_entry.lifecycle_notice_stopped,
-                    lifecycle_notice_crashed=app_entry.lifecycle_notice_crashed,
-                    relay_notice_player_session=app_entry.relay_notice_player_session,
-                    relay_notice_player_death=app_entry.relay_notice_player_death,
-                    relay_notice_progress=app_entry.relay_notice_progress,
-                    relay_notice_progress_label=app_entry.relay_notice_progress_label,
-                    relay_advancements_enabled=app_entry.relay_advancements_enabled,
-                    relay_advancement_term=app_entry.relay_advancement_term,
-                    factorio_chat_relay_use_shout=app_entry.factorio_chat_relay_use_shout,
-                    steam_game_server_login_token_status=app_entry.steam_game_server_login_token_status,
-                    activity_providers=app_entry.activity_providers,
-                    load_warnings=tuple(load_warnings),
-                    factorio_generation=factorio_generation,
-                    factorio_mod_settings=factorio_mod_settings,
-                    app_start_blocked=self._app_start_blocked_remote(
-                        app_name=app_entry.name,
-                        app_stats=app_stats,
-                        start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
-                    ),
+                    can_write_map_annotations=can_manage_app,
+                    chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),
                 )
                 chat_surface = (
                     await self._remote_chat_surface_config(
