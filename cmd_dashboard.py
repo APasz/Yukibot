@@ -34,7 +34,7 @@ from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from _sys import Stats_Disk, Stats_System
 from cmd_ops import available_maintenance_restart_targets
-from config import Name_Cache
+from identity import Name_Cache
 from maintenance import MaintenanceService
 from online import Online_Tracker
 from restart_targets import RestartTarget

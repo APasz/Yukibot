@@ -26,6 +26,8 @@ from nicegui.props import Props
 from starlette.types import Message
 from yarl import URL
 
+import authority_service
+import identity
 import config
 from _manager import AppInstallInput
 from _minecraft_heads import minecraft_dev_bypass_head_data_uri
@@ -2525,7 +2527,7 @@ class ModWebTests(unittest.TestCase):
         with (
             patch.object(service, "_known_bot_snapshot_for_node", return_value=snapshot),
             patch.object(service, "_mod_web_bot", return_value=live_bot),
-            patch.object(config, "Name_Cache") as name_cache,
+            patch.object(identity, "Name_Cache") as name_cache,
         ):
             display_label = service._home_node_display_label(node)
 
@@ -6048,7 +6050,7 @@ class ModWebTests(unittest.TestCase):
             with (
                 patch.object(config, "MOD_WEB_SERVER", server),
                 patch.object(config, "load_bot_configuration", return_value=bot_config),
-                patch.object(config, "authority_cache_path", return_value=missing_cache),
+                patch.object(authority_service, "authority_cache_path", return_value=missing_cache),
             ):
                 links: tuple[ModWebNodeLink, ...] = ModWebService()._node_links()
 
@@ -6230,7 +6232,7 @@ class ModWebTests(unittest.TestCase):
                 patch.object(config, "ACTIVE_BOT_PROFILE", portal_profile),
                 patch.object(config, "MOD_WEB_SERVER", server),
                 patch.object(config, "load_bot_configuration", return_value=bot_config),
-                patch.object(config, "authority_cache_path", return_value=missing_cache),
+                patch.object(authority_service, "authority_cache_path", return_value=missing_cache),
                 patch.object(ModWebService, "_known_bot_snapshot_cache", None),
             ):
                 links = ModWebService()._node_links()
@@ -6335,7 +6337,7 @@ class ModWebTests(unittest.TestCase):
                 patch.object(config, "ACTIVE_BOT_PROFILE", portal_profile),
                 patch.object(config, "MOD_WEB_SERVER", server),
                 patch.object(config, "load_bot_configuration", return_value=bot_config),
-                patch.object(config, "authority_cache_path", return_value=missing_cache),
+                patch.object(authority_service, "authority_cache_path", return_value=missing_cache),
                 patch.object(config, "INDEV", True),
                 patch.object(
                     config,
@@ -9097,7 +9099,7 @@ class ModWebTests(unittest.TestCase):
         service = ModWebService()
         service.set_acl(acl)
 
-        with patch("web_dash.status_pages.config.Name_Cache", return_value=name_cache):
+        with patch("web_dash.status_pages.identity.Name_Cache", return_value=name_cache):
             administrators = service._login_administrators()
 
         self.assertEqual([administrator.user_id for administrator in administrators], [5, 4, 3])
@@ -9657,7 +9659,7 @@ class ModWebTests(unittest.TestCase):
         web_mention_name = Mock(side_effect=lambda user_id, **_: f"user-{user_id}")
 
         with patch(
-            "web_dash.chat.config.Name_Cache",
+            "web_dash.chat.identity.Name_Cache",
             return_value=SimpleNamespace(web_mention_name=web_mention_name),
         ):
             resolved = service._resolve_chat_markup_mentions(
@@ -9811,7 +9813,7 @@ class ModWebTests(unittest.TestCase):
         web_display_name = Mock(return_value="Yoko")
 
         with patch(
-            "web_dash.chat.config.Name_Cache",
+            "web_dash.chat.identity.Name_Cache",
             return_value=SimpleNamespace(web_display_name=web_display_name),
         ):
             resolved = service._chat_event_author_display_name(event)
@@ -9837,7 +9839,7 @@ class ModWebTests(unittest.TestCase):
         web_display_name = Mock(return_value="Yoko")
 
         with patch(
-            "web_dash.chat.config.Name_Cache",
+            "web_dash.chat.identity.Name_Cache",
             return_value=SimpleNamespace(web_display_name=web_display_name),
         ):
             label = service._chat_reference_label(
@@ -10467,7 +10469,7 @@ class ModWebTests(unittest.TestCase):
         )
 
         with patch(
-            "web_dash.service.config.Name_Cache",
+            "web_dash.service.identity.Name_Cache",
             return_value=SimpleNamespace(web_display_name=Mock(return_value="AliceGame")),
         ):
             send_message = panel.send_message
@@ -16781,7 +16783,7 @@ class ModWebTests(unittest.TestCase):
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
                 patch.object(config, "MOD_WEB_SERVER", server),
                 patch.object(config, "load_bot_configuration", return_value=bot_config),
-                patch.object(config, "authority_cache_path", return_value=missing_cache),
+                patch.object(authority_service, "authority_cache_path", return_value=missing_cache),
             ):
                 response = ModWebService()._remote_portal_redirect(cast(Any, request))
 
@@ -16916,7 +16918,7 @@ class ModWebTests(unittest.TestCase):
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
                 patch.object(config, "MOD_WEB_SERVER", server),
                 patch.object(config, "load_bot_configuration", return_value=bot_config),
-                patch.object(config, "authority_cache_path", return_value=missing_cache),
+                patch.object(authority_service, "authority_cache_path", return_value=missing_cache),
             ):
                 response = ModWebService()._remote_portal_redirect(cast(Any, request))
 
@@ -23509,7 +23511,7 @@ class ModWebTests(unittest.TestCase):
         self.assertIn("const enabled = true", ui.javascript_calls[0])
 
     def test_alias_target_label_does_not_duplicate_unknown_discord_id(self) -> None:
-        cache = object.__new__(config.Name_Cache)
+        cache = object.__new__(identity.Name_Cache)
         cache.by_id = {}
         user = ModWebUser(discord_id=42, username=None, global_name=None, avatar_hash=None)
 
@@ -23542,9 +23544,9 @@ class ModWebTests(unittest.TestCase):
 
     def test_persist_alias_draft_saves_factorio_and_minecraft_aliases(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
-            cache.by_id = {42: config.UserNames(games={"beammp": ("RoadRunner", None)})}
+            cache.by_id = {42: identity.UserNames(games={"beammp": ("RoadRunner", None)})}
             cache.by_alias = {}
             cache.by_platform_id = {}
             draft = cast(
@@ -23616,7 +23618,7 @@ class ModWebTests(unittest.TestCase):
         with (
             patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
             patch.object(
-                config,
+                authority_service,
                 "authority_pending_names_path",
                 return_value=Path("/tmp/pending-names.jsonl"),
             ),
@@ -23648,7 +23650,7 @@ class ModWebTests(unittest.TestCase):
         with (
             patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
             patch.object(
-                config,
+                authority_service,
                 "authority_pending_names_path",
                 return_value=Path("/tmp/pending-names.jsonl"),
             ),
@@ -23786,13 +23788,13 @@ class ModWebTests(unittest.TestCase):
         )
         ui = FakeUi()
         user = ModWebUser(discord_id=42, username="visitor", global_name="Visitor", avatar_hash=None)
-        cache = object.__new__(config.Name_Cache)
+        cache = object.__new__(identity.Name_Cache)
         cache.pointer = Path("discord_names.json")
-        cache.by_id = {7: config.UserNames(account="other_user", global_name="Other User")}
+        cache.by_id = {7: identity.UserNames(account="other_user", global_name="Other User")}
         cache.by_alias = {}
         cache.by_platform_id = {}
 
-        with patch.object(config, "Name_Cache", return_value=cache):
+        with patch.object(identity, "Name_Cache", return_value=cache):
             with patch.object(service, "_user_has_level", return_value=False):
                 service._render_alias_page_editor(
                     ui=cast(ModWebUi, cast(object, ui)),
@@ -23934,13 +23936,13 @@ class ModWebTests(unittest.TestCase):
         )
         ui = FakeUi()
         user = ModWebUser(discord_id=42, username="sudo", global_name="Finch", avatar_hash=None)
-        cache = object.__new__(config.Name_Cache)
+        cache = object.__new__(identity.Name_Cache)
         cache.pointer = Path("discord_names.json")
-        cache.by_id = {7: config.UserNames(account="other_user", global_name="Other User")}
+        cache.by_id = {7: identity.UserNames(account="other_user", global_name="Other User")}
         cache.by_alias = {}
         cache.by_platform_id = {}
 
-        with patch.object(config, "Name_Cache", return_value=cache):
+        with patch.object(identity, "Name_Cache", return_value=cache):
             with patch.object(
                 service,
                 "_user_has_level",

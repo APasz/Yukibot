@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+import identity
+
 from apps.minecraft import (
     MinecraftCookingRecipe,
     MinecraftRecipeBook,
@@ -32,7 +34,6 @@ from .runtime_imports import (
     Callable,
     ModWebUser,
     Power_Level,
-    config,
     escape,
     json,
     urlencode,
@@ -360,7 +361,7 @@ class ModWebAppPageMinecraftMixin(ModWebServiceSupport):
         )
         browser_namespaces = tuple(sorted({entry.namespace for entry in browser_entries}))
         item_icon_api_url = model.minecraft_item_icon_api_url
-        minecraft_username = config.Name_Cache().get_game_alias(user.discord_id, "minecraft")
+        minecraft_username = identity.Name_Cache().get_game_alias(user.discord_id, "minecraft")
         managed_mutations = self._minecraft_recipe_mutations(model.minecraft_recipes)
         existing_recipe_ids = {
             recipe_id

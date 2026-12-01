@@ -31,6 +31,7 @@ from hikari.users import OwnUser
 from pathvalidate import sanitize_filename
 from TenorGrabber import tenorgrabber
 
+import authority_service
 import config
 from _async_utils import run_blocking
 from _audit import tenor_log
@@ -57,7 +58,8 @@ from chat_hub import (
     ChatMessageReference,
     ChatReferenceKind,
 )
-from config import Name_Cache, NameResolutionResult, NameResolutionStatus, Singleton
+from config import Singleton
+from identity import Name_Cache, NameResolutionResult, NameResolutionStatus
 from relay_notices import (
     RelayNotice,
     notice_embed_spec,
@@ -1730,7 +1732,7 @@ class DC_Relay(metaclass=Singleton):
         except Exception as xcp:
             log.debug("Failed to load local relay bot registry for channel ownership: %s", xcp)
 
-        cache_path = config.authority_cache_path(AuthorityResource.BOTS)
+        cache_path = authority_service.authority_cache_path(AuthorityResource.BOTS)
         if cache_path.exists():
             try:
                 bot_ids.update(self._bot_ids_from_snapshots(read_json_object(cache_path)))
@@ -1754,7 +1756,7 @@ class DC_Relay(metaclass=Singleton):
         except Exception as xcp:
             log.debug("Failed to load local relay bot labels for channel ownership: %s", xcp)
 
-        cache_path = config.authority_cache_path(AuthorityResource.BOTS)
+        cache_path = authority_service.authority_cache_path(AuthorityResource.BOTS)
         if cache_path.exists():
             try:
                 labels.update(self._bot_labels_from_snapshots(read_json_object(cache_path)))

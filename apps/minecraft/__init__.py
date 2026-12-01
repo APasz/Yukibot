@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 import hikari
 from pydantic import field_validator
 
+import identity
 import config
 from _async_utils import run_blocking
 from _discord import (
@@ -1727,10 +1728,10 @@ def _resolve_minecraft_player_user_id(player: str, *, app: "Minecraft") -> int |
 
     scope = getattr(app, "scope", None)
     resolution = cast(
-        config.NameResolutionResult,
+        identity.NameResolutionResult,
         resolve_name(player, scope if isinstance(scope, str) else None),
     )
-    if resolution.status is not config.NameResolutionStatus.UNIQUE or resolution.user_id is None:
+    if resolution.status is not identity.NameResolutionStatus.UNIQUE or resolution.user_id is None:
         return None
     return resolution.user_id
 

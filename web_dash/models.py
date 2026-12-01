@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, BinaryIO
 
+import authority_service
+
 from apps._mod_catalog import ModAction, ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps.gmod import GMOD_MANAGE_EMBED_COLOR
@@ -3117,7 +3119,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             return False
         if cache.loader_id != id(config.load_bot_configuration):
             return False
-        if cache.authority_path_resolver_id != id(config.authority_cache_path):
+        if cache.authority_path_resolver_id != id(authority_service.authority_cache_path):
             return False
         if cache.local_signature != _PathCacheSignature.from_path(local_path):
             return False
@@ -3126,7 +3128,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
     @classmethod
     def _known_bot_snapshots(cls) -> tuple[config.BotMetadataSnapshot, ...]:
         local_path = Path("configuration.json")
-        authority_path: Path = config.authority_cache_path(AuthorityResource.BOTS)
+        authority_path: Path = authority_service.authority_cache_path(AuthorityResource.BOTS)
         cached = cls._known_bot_snapshot_cache
         if cached is not None and cls._snapshot_cache_fresh(
             cached,
@@ -3161,7 +3163,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             local_signature=_PathCacheSignature.from_path(local_path),
             authority_signature=_PathCacheSignature.from_path(authority_path),
             loader_id=id(config.load_bot_configuration),
-            authority_path_resolver_id=id(config.authority_cache_path),
+            authority_path_resolver_id=id(authority_service.authority_cache_path),
             snapshots=resolved,
         )
         return resolved

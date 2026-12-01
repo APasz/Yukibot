@@ -7,7 +7,7 @@ from typing import TypeVar, overload
 from factorio_rcon import AsyncRCONClient, RCONConnectError, RCONSendError
 
 import config
-from config import Name_Cache
+from identity import Name_Cache
 
 log = logging.getLogger(__name__)
 _T = TypeVar("_T")

@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import authority_service
 import config
 from web_dash.user_settings import (
     ModWebAppearanceSettings,
@@ -153,8 +154,8 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
 
         with (
             patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
-            patch.object(config, "load_authority_json", return_value={"version": 1, "users": {}}),
-            patch.object(config, "mutate_remote_user_settings", return_value=response_payload) as mutate,
+            patch.object(authority_service, "load_authority_json", return_value={"version": 1, "users": {}}),
+            patch.object(authority_service, "mutate_remote_user_settings", return_value=response_payload) as mutate,
         ):
             self.assertTrue(store.set(user_id=42, settings=settings))
 

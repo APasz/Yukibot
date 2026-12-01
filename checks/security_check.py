@@ -8,7 +8,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import authority_service
 import config
+from _authority import AuthorityResource
 from _security import Access_Control, Power_Level, _owner_group
 
 
@@ -175,13 +177,13 @@ class SecurityTests(unittest.TestCase):
             cache_path = Path(tmp) / "cache" / "users.json"
             with (
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
-                patch.object(config, "authority_cache_path", return_value=cache_path),
-                patch.object(config, "load_authority_json", return_value={}) as load_authority_json,
+                patch.object(authority_service, "authority_cache_path", return_value=cache_path),
+                patch.object(authority_service, "load_authority_json", return_value={}) as load_authority_json,
             ):
                 acl = Access_Control()
 
         self.assertEqual(acl.pointer, cache_path)
-        load_authority_json.assert_called_once_with(config.AuthorityResource.USERS, cache_path)
+        load_authority_json.assert_called_once_with(AuthorityResource.USERS, cache_path)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import requests
 from pydantic import BaseModel, field_validator
 from pydantic.config import ConfigDict
 
+import authority_service
 import config
 from _async_utils import run_blocking
 from _authority import AuthorityResource, read_json_object
@@ -265,7 +266,7 @@ class RemoteRelayTTSForwarder:
                 snapshots.update(bot_config.known_bots)
 
         if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
-            cache_path = config.authority_cache_path(AuthorityResource.BOTS)
+            cache_path = authority_service.authority_cache_path(AuthorityResource.BOTS)
             if cache_path.exists():
                 try:
                     raw = read_json_object(cache_path)

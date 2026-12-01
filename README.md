@@ -18,6 +18,9 @@ uv sync
 Set `BOT_PROFILE` in `.env` before running anything. Startup now fails if it is missing.
 Set `YUKIBOT_ENV_FILE` in the process environment to select another dotenv file; an empty value disables dotenv loading. The dev launcher follows the same setting, with `--env-file` taking precedence. It merges its selected file once, then disables dotenv loading in its child processes so cleared settings stay cleared.
 
+Importing `config` loads and validates environment settings without starting the process. `main.py` explicitly initialises public address discovery, directories, logging, and local user storage before loading application modules. Other entry points that run the application should call `runtime_startup.initialise_process()` before importing modules that capture runtime configuration. For compatibility, reading a public endpoint from `config` before startup resolves the runtime configuration on demand.
+Import identity types from `identity` and authority operations from `authority_service`; they are no longer re-exported from `config`.
+
 ### Platform compatibility
 
 Native Windows startup remains blocked in `config.py` while compatibility work continues. Bot and Portal support is assessed separately from managed games. Existing adapters default to Linux/x86_64; Factorio also supports Linux/ARM64.

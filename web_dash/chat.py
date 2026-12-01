@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+import identity
+
 from relay_notices import (
     notice_additional_badge_specs,
     notice_badge_spec,
@@ -2114,7 +2116,7 @@ class ModWebChatMixin(ModWebServiceSupport):
         scope = self._chat_room_scope(room_id)
         platforms = self._chat_room_platforms(room_id)
         preferred_platform = self._chat_room_preferred_platform(room_id)
-        name_cache = config.Name_Cache()
+        name_cache = identity.Name_Cache()
 
         def replace_user_mention(match: re.Match[str]) -> str:
             raw_user_id = match.group("discord_user_id") or match.group("raw_discord_user_id")
@@ -2191,7 +2193,7 @@ class ModWebChatMixin(ModWebServiceSupport):
             scope = self._chat_room_scope(room_id)
             platforms = self._chat_room_platforms(room_id)
             preferred_platform = self._chat_room_preferred_platform(room_id)
-            return config.Name_Cache().web_display_name(
+            return identity.Name_Cache().web_display_name(
                 discord_user_id,
                 display_name if not self._is_raw_chat_discord_mention(display_name, discord_user_id) else str(discord_user_id),
                 scope=scope,

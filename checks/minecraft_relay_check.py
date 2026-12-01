@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
 
+import identity
 import config
 from _discord import (
     App_Bound,
@@ -205,14 +206,14 @@ def _make_textable_channel() -> hikari.TextableChannel:
     )
 
 
-def _make_resolution_message(*, app: object, player: str, status: config.NameResolutionStatus) -> DC_Bound:
+def _make_resolution_message(*, app: object, player: str, status: identity.NameResolutionStatus) -> DC_Bound:
     return cast(
         DC_Bound,
         cast(
             object,
             SimpleNamespace(
                 player=player,
-                player_resolution=config.NameResolutionResult(status),
+                player_resolution=identity.NameResolutionResult(status),
                 app=app,
             ),
         ),
@@ -432,7 +433,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_note_join_resolves_player_to_discord_mention_when_available(self) -> None:
         app = _minecraft_player_notice_app()
         app.name_cache = SimpleNamespace(
-            resolve_name=Mock(return_value=config.NameResolutionResult(config.NameResolutionStatus.UNIQUE, 42))
+            resolve_name=Mock(return_value=identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42))
         )
         players = Players(app)
         app._players = players
@@ -458,7 +459,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
             relay_notice_player_session=True,
         )
         app.name_cache = SimpleNamespace(
-            resolve_name=Mock(return_value=config.NameResolutionResult(config.NameResolutionStatus.UNIQUE, 42))
+            resolve_name=Mock(return_value=identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42))
         )
         players = Players(app)
         app._players = players
@@ -477,7 +478,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_note_leave_resolves_player_to_discord_mention_when_available(self) -> None:
         app = _minecraft_player_notice_app()
         app.name_cache = SimpleNamespace(
-            resolve_name=Mock(return_value=config.NameResolutionResult(config.NameResolutionStatus.UNIQUE, 42))
+            resolve_name=Mock(return_value=identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42))
         )
         players = Players(app)
         app._players = players
@@ -743,7 +744,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
         app.name = "minecraft_demo"
         app.scope = "minecraft"
         app.name_cache = SimpleNamespace(
-            resolve_name=Mock(return_value=config.NameResolutionResult(config.NameResolutionStatus.NOT_FOUND))
+            resolve_name=Mock(return_value=identity.NameResolutionResult(identity.NameResolutionStatus.NOT_FOUND))
         )
         app._tail_machers = set()
         app._players = Players(app)
@@ -766,9 +767,9 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
         app.name_cache = SimpleNamespace(
             resolve_name=Mock(
                 side_effect=lambda player, scope: (
-                    config.NameResolutionResult(config.NameResolutionStatus.UNIQUE, 42)
+                    identity.NameResolutionResult(identity.NameResolutionStatus.UNIQUE, 42)
                     if (player, scope) == ("Bob", "minecraft")
-                    else config.NameResolutionResult(config.NameResolutionStatus.NOT_FOUND)
+                    else identity.NameResolutionResult(identity.NameResolutionStatus.NOT_FOUND)
                 )
             )
         )
@@ -1455,7 +1456,7 @@ class MinecraftRelayTests(unittest.IsolatedAsyncioTestCase):
         message = _make_resolution_message(
             app=app,
             player="Erin",
-            status=config.NameResolutionStatus.NOT_FOUND,
+            status=identity.NameResolutionStatus.NOT_FOUND,
         )
 
         with patch("_discord.log.warning") as warning_mock:

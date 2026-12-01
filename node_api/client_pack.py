@@ -15,6 +15,7 @@ from threading import Event
 
 from fastapi.responses import FileResponse
 
+import authority_service
 import config
 from _async_utils import run_blocking, run_blocking_cancellable
 from _authority import AuthorityResource, read_json_object
@@ -936,7 +937,7 @@ class NodeClientPackService:
             snapshots.extend(config.load_bot_configuration(Path("configuration.json")).known_bots.values())
         except Exception as xcp:
             self._log.warning("Node API failed to load local bot registry: %s", xcp)
-        cache_path = config.authority_cache_path(AuthorityResource.BOTS)
+        cache_path = authority_service.authority_cache_path(AuthorityResource.BOTS)
         if cache_path.exists():
             try:
                 raw_cache = read_json_object(cache_path)

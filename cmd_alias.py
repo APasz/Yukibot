@@ -28,7 +28,7 @@ from hikari_ui import (
 import config
 from _editor_session import startup_editor_prefix
 from _security import Access_Control
-from config import Name_Cache, UserNames
+from identity import Name_Cache, UserNames
 
 log = logging.getLogger(__name__)
 

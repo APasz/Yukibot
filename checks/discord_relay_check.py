@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import hikari
 from hikari import messages as hikari_messages
 
+import identity
 import config
 from _discord import (
     App_Bound,
@@ -232,7 +233,7 @@ class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(event.author.id)
         self.assertEqual(event.author.display_name, "Unknown player")
         self.assertEqual(DC_Relay.playerplate(message), "<Unknown player>")
-        self.assertIs(message.player_resolution.status, config.NameResolutionStatus.NOT_FOUND)
+        self.assertIs(message.player_resolution.status, identity.NameResolutionStatus.NOT_FOUND)
 
     def test_minecraft_dev_bypass_skin_mapping_matches_expected_levels(self) -> None:
         self.assertEqual(

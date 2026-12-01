@@ -8,9 +8,11 @@ from typing import cast
 from aiohttp import web
 from aiohttp.web_app import Application
 
+import authority_service
 import config
 from _authority import AuthorityResource, read_json_object, write_json_object
-from config import BotConfiguration, BotMetadataSnapshot, Name_Cache
+from config import BotConfiguration, BotMetadataSnapshot
+from identity import Name_Cache
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +39,7 @@ async def _request_json_object(request: web.Request, *, label: str) -> dict[str,
 class AuthorityServer:
     _BOT_CONFIGURATION_PATH: Path = Path("configuration.json")
 
-    def __init__(self, names: config.Name_Cache) -> None:
+    def __init__(self, names: Name_Cache) -> None:
         self._names: Name_Cache = names
         self._bot_configuration_path: Path = self._BOT_CONFIGURATION_PATH
         self._runner: web.AppRunner | None = None
@@ -105,7 +107,7 @@ class AuthorityServer:
         data: dict[str, object] = {
             bot_id: snapshot.model_dump(mode="json") for bot_id, snapshot in bot_config.known_bots.items()
         }
-        write_json_object(path=config.authority_cache_path(resource=AuthorityResource.BOTS), payload=data)
+        write_json_object(path=authority_service.authority_cache_path(resource=AuthorityResource.BOTS), payload=data)
         return web.json_response(data={"data": data})
 
     async def _handle_bots_sync(self, request: web.Request) -> web.Response:

@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 from aiohttp import web
 
+import authority_service
+import identity
 import config
 from _authority_server import AuthorityServer
 
@@ -37,7 +39,7 @@ class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "configuration.json"
             cache_path = Path(temporary) / "bot_registry.json"
-            server = AuthorityServer(cast(config.Name_Cache, cast(object, SimpleNamespace())))
+            server = AuthorityServer(cast(identity.Name_Cache, cast(object, SimpleNamespace())))
             snapshots = tuple(
                 config.build_local_bot_metadata_snapshot(
                     bot_id=str(index),
@@ -49,7 +51,7 @@ class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
             )
             with (
                 patch.object(server, "_bot_configuration_path", path),
-                patch.object(config, "authority_cache_path", return_value=cache_path),
+                patch.object(authority_service, "authority_cache_path", return_value=cache_path),
             ):
                 for snapshot in snapshots:
                     request = _FakeJsonRequest({"data": snapshot.model_dump(mode="json")})
@@ -75,7 +77,7 @@ class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
             )
 
             with patch.object(AuthorityServer, "_BOT_CONFIGURATION_PATH", path):
-                server = AuthorityServer(cast(config.Name_Cache, cast(object, SimpleNamespace())))
+                server = AuthorityServer(cast(identity.Name_Cache, cast(object, SimpleNamespace())))
                 response = await server._handle_bots_sync(
                     cast(web.Request, cast(object, _FakeJsonRequest({"data": snapshot.model_dump(mode="json")})))
                 )
@@ -103,7 +105,7 @@ class AuthorityServerBotRegistryTests(unittest.IsolatedAsyncioTestCase):
             )
 
             with patch.object(AuthorityServer, "_BOT_CONFIGURATION_PATH", path):
-                server = AuthorityServer(cast(config.Name_Cache, cast(object, SimpleNamespace())))
+                server = AuthorityServer(cast(identity.Name_Cache, cast(object, SimpleNamespace())))
                 response = await server._handle_bots(cast(web.Request, cast(object, SimpleNamespace())))
 
             payload = _response_payload(response)
@@ -122,7 +124,7 @@ class AuthorityServerUserSettingsTests(unittest.IsolatedAsyncioTestCase):
     async def test_user_settings_replace_round_trips_through_authority(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "user_settings.json"
-            server = AuthorityServer(cast(config.Name_Cache, cast(object, SimpleNamespace())))
+            server = AuthorityServer(cast(identity.Name_Cache, cast(object, SimpleNamespace())))
             user_settings_payload = {
                 "version": 1,
                 "users": {"42": {"appearance": {"color_scheme": "current", "primary_color_hex": None}}},
@@ -151,7 +153,7 @@ class AuthorityServerUserSettingsTests(unittest.IsolatedAsyncioTestCase):
                 "users": {"42": {"web_chat": {"use_24_hour_time": True}}},
             }
             path.write_text(json.dumps(initial_payload), encoding="utf-8")
-            server = AuthorityServer(cast(config.Name_Cache, cast(object, SimpleNamespace())))
+            server = AuthorityServer(cast(identity.Name_Cache, cast(object, SimpleNamespace())))
 
             with patch.object(config, "USER_SETTINGS", path):
                 response = await server._handle_user_settings_mutate(

@@ -21,8 +21,14 @@ import hikari
 import hikariwave
 import lightbulb
 
-import _sys
 import config
+
+from runtime_startup import initialise_process
+
+initialise_process()
+
+import authority_service
+import _sys
 from _activity import Activity_Manager, Provider_CPU, Provider_DISK, Provider_RAM
 from _async_utils import run_blocking
 from _authority_server import AuthorityServer
@@ -44,7 +50,8 @@ from cmd_music import MusicService, group_music
 from cmd_online import CMD_Online, OnlineEditorService
 from cmd_ops import available_maintenance_restart_targets, group_ops, reset_voice_runtime_services
 from cmd_voice import VoiceAdminEditorService, VoiceSettingsEditorService, VoiceTTSService, group_voice
-from config import Activity_Provider, Name_Cache, NodeCapacityProfile
+from config import Activity_Provider, NodeCapacityProfile
+from identity import Name_Cache
 from discord_startup import DiscordClientStartupSupervisor
 from font_assets import font_assets
 from maintenance import MaintenanceService
@@ -413,7 +420,7 @@ async def _refresh_portal_remote_state(acl: Access_Control) -> None:
         return
     await run_blocking(acl.reload)
     try:
-        await run_blocking(config.fetch_remote_bot_registry)
+        await run_blocking(authority_service.fetch_remote_bot_registry)
     except Exception as xcp:
         log.warning("Portal bot registry refresh failed; keeping cached node metadata: %s", xcp)
 
@@ -882,11 +889,11 @@ def main():
             return
 
         try:
-            await run_blocking(config.fetch_remote_bot_registry)
+            await run_blocking(authority_service.fetch_remote_bot_registry)
         except Exception as xcp:
             log.warning(f"Bot registry refresh failed; node switcher may use stale cache: {xcp}")
         try:
-            await run_blocking(config.sync_remote_bot_metadata, snapshot)
+            await run_blocking(authority_service.sync_remote_bot_metadata, snapshot)
         except Exception as xcp:
             log.warning(f"Bot metadata sync failed; keeping local snapshot only: {xcp}")
 

@@ -5,11 +5,12 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import TypeAlias, cast
+from typing import Literal, TypeAlias, cast
 
 from http_sessions import ThreadLocalHttpSessions
 
@@ -98,10 +99,10 @@ def _atomic_write_text(path: Path, text: str, *, encoding: str) -> None:
             suffix=".tmp",
             delete=False,
         ) as handle:
+            temp_path = Path(handle.name)
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-            temp_path = Path(handle.name)
         temp_path.replace(path)
     except Exception:
         if temp_path is not None:
@@ -130,16 +131,39 @@ def read_pending(path: Path) -> list[dict[str, object]]:
         return []
 
     pending: list[dict[str, object]] = []
-    for line in path.read_text("utf-8").splitlines():
+    for line_number, line in enumerate(path.read_text("utf-8").splitlines(), start=1):
         if not line.strip():
             continue
         try:
             payload = cast(object, json.loads(line))
-        except json.JSONDecodeError:
-            log.exception(f"Skipping invalid pending authority payload in {path}")
-            continue
-        try:
-            pending.append(_json_object(payload, label=f"pending authority payload in {path}"))
-        except TypeError:
-            log.warning(f"Skipping non-object pending authority payload in {path}: {type(payload).__name__}")
+            pending.append(_json_object(payload, label=f"pending authority payload in {path}:{line_number}"))
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise ValueError(f"Invalid pending authority payload in {path}:{line_number}") from exc
+
     return pending
+
+
+@contextmanager
+def pending_file_lock(path: Path, *, operation: Literal["queue", "flush"]) -> Iterator[None]:
+    """Coordinate queue operations across the local processes sharing an authority cache."""
+    if os.name != "posix":
+        raise NotImplementedError("Authority queue locking requires POSIX file locks")
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.{operation}.lock")
+    with lock_path.open("a", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def write_pending(path: Path, pending: Sequence[Mapping[str, object]]) -> None:
+    """Replace the queued events atomically, or remove an empty queue."""
+    if pending:
+        text = "".join(json.dumps(event, sort_keys=True) + "\n" for event in pending)
+        _atomic_write_text(path, text, encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)

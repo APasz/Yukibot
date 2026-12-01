@@ -22,7 +22,7 @@ from cmd_dashboard import (
     DashboardSection,
     _dashboard_embed_color,
 )
-from config import Name_Cache
+from identity import Name_Cache
 from maintenance import MaintenanceService
 from online import Online_Tracker
 from restart_targets import RestartTarget

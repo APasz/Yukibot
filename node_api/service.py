@@ -22,6 +22,8 @@ import apps._node_api as app_node_api
 import apps.factorio.node_api as factorio_node_api
 import apps.minecraft.node_api as minecraft_node_api
 import apps.satisfactory.node_api as satisfactory_node_api
+import authority_service
+import identity
 import config
 from _async_utils import run_blocking
 from _file import File_Utils
@@ -369,7 +371,7 @@ class NodeApiService:
                     actor_user_id, Power_Level.sudo
                 ),
                 display_name_for_user=lambda user_id: (
-                    config.Name_Cache().cached_display_name(
+                    identity.Name_Cache().cached_display_name(
                         user_id,
                         f"User {user_id}",
                     )
@@ -1177,7 +1179,7 @@ class NodeApiService:
         app: App, actor_user_id: int, user: ModWebUser | None
     ) -> str | None:
         fallback_username = None if user is None else user.username
-        return config.Name_Cache().discord_fallback_name(
+        return identity.Name_Cache().discord_fallback_name(
             actor_user_id,
             fallback_username,
             scope=app.scope,
@@ -1298,7 +1300,7 @@ class NodeApiService:
     @staticmethod
     def _portal_node_latency_targets() -> tuple[tuple[str, str], ...]:
         targets: dict[str, tuple[str, str]] = {}
-        for snapshot in config.load_known_bot_snapshots():
+        for snapshot in authority_service.load_known_bot_snapshots():
             profile = snapshot.profile.bot_profile
             if profile is None or not profile.has_discord_bot:
                 continue

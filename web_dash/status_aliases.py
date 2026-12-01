@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Protocol, cast
 
+import identity
+
 # ruff: noqa: F403, F405
 from .status_support import *
 
@@ -11,12 +13,12 @@ from .status_support import *
 class _AliasPersistenceSupport(Protocol):
     """Alias persistence operations supplied by the composed status service."""
 
-    async def _sync_name_cache_with_authority_if_remote_async(self, *, name_cache: config.Name_Cache) -> None: ...
+    async def _sync_name_cache_with_authority_if_remote_async(self, *, name_cache: identity.Name_Cache) -> None: ...
 
     def _persist_alias_draft(
         self,
         *,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         target_user_id: int,
         draft: _AliasDraft,
         scopes: tuple[str, ...],
@@ -33,7 +35,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
         return tuple(sorted(scopes, key=str.casefold))
 
     @staticmethod
-    def _alias_target_label(*, name_cache: config.Name_Cache, user_id: int, viewer: ModWebUser) -> str:
+    def _alias_target_label(*, name_cache: identity.Name_Cache, user_id: int, viewer: ModWebUser) -> str:
         entry = name_cache.by_id.get(user_id)
         username = entry.account if entry is not None else (viewer.username if user_id == viewer.discord_id else None)
         global_name = entry.global_name if entry is not None else (viewer.global_name if user_id == viewer.discord_id else None)
@@ -42,7 +44,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
             return str(user_id)
         return f"{primary} ({user_id})"
 
-    def _alias_target_options(self, *, name_cache: config.Name_Cache, viewer: ModWebUser) -> dict[str, str]:
+    def _alias_target_options(self, *, name_cache: identity.Name_Cache, viewer: ModWebUser) -> dict[str, str]:
         user_ids: set[int] = {viewer.discord_id}
         user_ids.update(name_cache.by_id)
         ordered_user_ids = sorted(
@@ -91,7 +93,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
         alias_persistence = cast(_AliasPersistenceSupport, cast(object, self))
 
         def _render_alias_page() -> None:
-            name_cache = config.Name_Cache()
+            name_cache = identity.Name_Cache()
             initial_target_user_id = (
                 selected_user_id
                 if can_switch_user and selected_user_id is not None and selected_user_id in name_cache.by_id
@@ -288,7 +290,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
                             target_user_id = _target_user_id()
                             form_controls.clear()
                             app_alias_controls.clear()
-                            target_names = name_cache.by_id.get(target_user_id, config.UserNames())
+                            target_names = name_cache.by_id.get(target_user_id, identity.UserNames())
                             draft = _draft_for_user(target_user_id)
                             current_aliases = tuple(sorted(target_names.nicknames, key=str.casefold))
                             current_app_scopes = _current_app_scopes()
@@ -435,7 +437,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
     def _save_alias_display_override(
         *,
         ui: ModWebUi,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         user_id: int,
         value: str | None,
         refresh: Callable[[], None],
@@ -452,7 +454,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
     def _add_alias_general_name(
         *,
         ui: ModWebUi,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         user_id: int,
         value: str,
         refresh: Callable[[], None],
@@ -469,7 +471,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
     def _remove_alias_general_name(
         *,
         ui: ModWebUi,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         user_id: int,
         alias: str,
         refresh: Callable[[], None],
@@ -482,7 +484,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
     def _save_alias_game_name(
         *,
         ui: ModWebUi,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         user_id: int,
         scope: str,
         value: str,
@@ -500,7 +502,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
     def _clear_alias_game_name(
         *,
         ui: ModWebUi,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         user_id: int,
         scope: str,
         refresh: Callable[[], None],
@@ -513,7 +515,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
     def _save_alias_platform_id(
         *,
         ui: ModWebUi,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         user_id: int,
         platform: str,
         value: str | None,
@@ -534,7 +536,7 @@ class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
     def _save_alias_game_uuid(
         *,
         ui: ModWebUi,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         user_id: int,
         scope: str,
         value: str | None,

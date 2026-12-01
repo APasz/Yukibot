@@ -9,7 +9,7 @@ from typing import assert_never, cast
 from fastapi import Response
 from fastapi.responses import FileResponse
 
-import config
+import identity
 from apps._node_api import JsonValue, optional_string, required_bool, required_string
 from apps.minecraft import (
     Minecraft,
@@ -329,7 +329,7 @@ def minecraft_recipe_mutation_for_actor(
     if mutation_index is not None:
         if mutation_index < 0 or mutation_index >= len(recipe_book.mutations):
             raise IndexError(f"Unknown Minecraft recipe mutation index: {mutation_index}")
-    minecraft_username: str | None = config.Name_Cache().get_game_alias(actor_user_id, "minecraft")
+    minecraft_username: str | None = identity.Name_Cache().get_game_alias(actor_user_id, "minecraft")
     if minecraft_username is None:
         raise ValueError(
             "Link a Minecraft username to your Discord account before creating recipes or removal directives."

@@ -4,6 +4,8 @@ from datetime import datetime, time, timedelta
 from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import identity
+
 from node_api.route_contracts import DiscordServiceState
 
 from . import avatars as mod_web_avatars
@@ -3489,7 +3491,7 @@ class ModWebHomeMixin(ModWebServiceSupport):
         if snapshot is None:
             return node.label
         user_id = int(snapshot.profile.id)
-        nickname = config.Name_Cache().primary_guild_nickname(user_id)
+        nickname = identity.Name_Cache().primary_guild_nickname(user_id)
         return nickname or node.label
 
     def _home_node_display_subtitle(self, *, node: ModWebNodeLink, display_label: str) -> str | None:

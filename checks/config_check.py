@@ -15,7 +15,9 @@ import hikari
 from hikari import applications
 from modmux.models import Provider
 
+import authority_service
 import config
+from _authority import AuthorityResource
 from apps._config import (
     App_Config,
     AppVersion,
@@ -261,6 +263,12 @@ class ConfigNodeStateTests(unittest.TestCase):
 
 
 class ConfigLoggingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        from runtime_startup import initialise_process
+
+        initialise_process()
+
     def test_log_file_name_prefixes_development_logs_with_node_name(self) -> None:
         with patch.object(config, "INDEV", True), patch.object(config, "NODE_NAME", "portal"):
             self.assertEqual(config._log_file_name("Modules.log"), "portal-Modules.log")
@@ -967,9 +975,9 @@ class ConfigDataAuthorityTests(unittest.TestCase):
             with (
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
                 patch.object(config, "DATA_AUTHORITY_CACHE_DIR", Path(tmp) / "cache"),
-                patch.object(config, "fetch_remote_resource", side_effect=TimeoutError("offline")),
+                patch.object(authority_service, "fetch_remote_resource", side_effect=TimeoutError("offline")),
             ):
-                payload = config.load_authority_json(config.AuthorityResource.USERS, local_path)
+                payload = authority_service.load_authority_json(AuthorityResource.USERS, local_path)
 
         self.assertEqual(payload, {"admin": [42]})
 
@@ -1363,8 +1371,8 @@ class BotConfigurationTests(unittest.TestCase):
         client = Mock()
         client.post_json.return_value = {"data": snapshot.model_dump(mode="json")}
 
-        with patch.object(config, "authority_client", return_value=client):
-            synced = config.sync_remote_bot_metadata(snapshot)
+        with patch.object(authority_service, "authority_client", return_value=client):
+            synced = authority_service.sync_remote_bot_metadata(snapshot)
 
         client.post_json.assert_called_once_with(
             "/authority/bots/sync",

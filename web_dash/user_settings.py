@@ -10,6 +10,7 @@ from re import Pattern
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+import authority_service
 import config
 from _authority import AuthorityResource
 from _utils import Utilities
@@ -184,7 +185,7 @@ class ModWebUserSettingsStore:
             if self._settings_by_user_id.get(validated_user_id) == settings:
                 return False
             if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
-                saved_payload = config.mutate_remote_user_settings(
+                saved_payload = authority_service.mutate_remote_user_settings(
                     user_id=validated_user_id,
                     settings=settings.model_dump(mode="json"),
                 )
@@ -210,14 +211,14 @@ class ModWebUserSettingsStore:
     def _load(self) -> dict[int, ModWebUserSettings]:
         if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.LOCAL and not self._path.exists():
             return {}
-        payload: dict[str, object] = config.load_authority_json(AuthorityResource.USER_SETTINGS, self._path)
+        payload: dict[str, object] = authority_service.load_authority_json(AuthorityResource.USER_SETTINGS, self._path)
         if not payload:
             return {}
         return self._parse_payload(payload)
 
     def _save(self, settings_by_user_id: Mapping[int, ModWebUserSettings]) -> None:
         payload: dict[str, object] = self._serialize_payload(settings_by_user_id)
-        saved_payload: dict[str, object] = config.save_authority_json(
+        saved_payload: dict[str, object] = authority_service.save_authority_json(
             AuthorityResource.USER_SETTINGS,
             self._path,
             payload,

@@ -16,7 +16,7 @@ from modmux.modmux_errors import ModMuxError
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 import config
-from config import Name_Cache
+from identity import Name_Cache
 
 log = logging.getLogger(__name__)
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from nicegui.elements.dialog import Dialog
 
+import identity
+
 from _async_utils import run_blocking
 from http_sessions import ThreadLocalHttpSessions
 from mirror_service import MirrorService
@@ -200,7 +202,7 @@ class ModWebService(
 
     @staticmethod
     def _web_display_name(user: ModWebUser) -> str:
-        return config.Name_Cache().web_display_name(
+        return identity.Name_Cache().web_display_name(
             user.discord_id,
             user.display_name,
         )
@@ -213,7 +215,7 @@ class ModWebService(
         platforms: tuple[str, ...] = (),
         preferred_platform: str | None = None,
     ) -> str:
-        return config.Name_Cache().web_display_name(
+        return identity.Name_Cache().web_display_name(
             user.discord_id,
             user.display_name,
             scope=scope,

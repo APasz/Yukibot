@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import authority_service
+import identity
+
 from deployment_metadata import DeploymentMetadata
 
 # ruff: noqa: F403, F405
@@ -11,26 +14,26 @@ from .ui_helpers import ModWebUiHelpersMixin
 
 class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     @staticmethod
-    def _sync_name_cache_with_authority_if_remote(*, name_cache: config.Name_Cache) -> None:
+    def _sync_name_cache_with_authority_if_remote(*, name_cache: identity.Name_Cache) -> None:
         if config.DATA_AUTHORITY_MODE is not config.DataAuthorityMode.REMOTE:
             return
         sent = name_cache.flush_pending_mutations()
         if sent <= 0:
             raise RuntimeError("No alias authority mutations were delivered.")
-        if config.authority_pending_names_path().exists():
+        if authority_service.authority_pending_names_path().exists():
             raise RuntimeError("Alias authority sync is incomplete; pending name mutations remain queued.")
         if not name_cache.refresh_from_authority():
             raise RuntimeError("Alias authority refresh failed after syncing mutations.")
 
     @classmethod
-    async def _sync_name_cache_with_authority_if_remote_async(cls, *, name_cache: config.Name_Cache) -> None:
+    async def _sync_name_cache_with_authority_if_remote_async(cls, *, name_cache: identity.Name_Cache) -> None:
         await run_blocking(cls._sync_name_cache_with_authority_if_remote, name_cache=name_cache)
 
     @classmethod
     def _persist_alias_draft(
         cls,
         *,
-        name_cache: config.Name_Cache,
+        name_cache: identity.Name_Cache,
         target_user_id: int,
         draft: _AliasDraft,
         scopes: tuple[str, ...],
@@ -635,7 +638,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     def _login_administrators(self) -> tuple[_ModWebLoginAdministrator, ...]:
         if self._acl is None:
             return ()
-        name_cache = config.Name_Cache()
+        name_cache = identity.Name_Cache()
         administrators = tuple(
             _ModWebLoginAdministrator(
                 user_id=user_id,

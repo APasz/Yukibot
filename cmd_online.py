@@ -28,7 +28,7 @@ import config
 from _editor_session import startup_editor_prefix
 from _file import File_Utils
 from _security import Access_Control
-from config import Name_Cache
+from identity import Name_Cache
 from online import (
     ACTIVITY_TYPES,
     NICKNAME_MODES,

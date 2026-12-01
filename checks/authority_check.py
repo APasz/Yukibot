@@ -18,6 +18,15 @@ class AuthorityJsonWriteTests(unittest.TestCase):
 
             self.assertEqual(read_json_object(path), {"alpha": 1, "beta": 2})
 
+    def test_write_json_object_cleans_up_when_sync_fails(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bot_registry.json"
+            with patch("_authority.os.fsync", side_effect=OSError("sync failed")):
+                with self.assertRaisesRegex(OSError, "sync failed"):
+                    write_json_object(path, {"updated": True})
+            self.assertFalse(path.exists())
+            self.assertEqual(list(path.parent.glob(f".{path.name}.*.tmp")), [])
+
     def test_write_json_object_preserves_existing_file_when_replace_fails(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "bot_registry.json"

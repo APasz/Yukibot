@@ -59,7 +59,8 @@ from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files, res
 from apps._settings import App_Settings, Settings_Manager
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._updater import AppUpdateInfo, AppUpdateStatus, Update_Manager
-from config import Activity_Manager, Name_Cache
+from config import Activity_Manager
+from identity import Name_Cache
 from relay_notices import PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource, render_pack_text
 
 log = logging.getLogger(__name__)
@@ -355,7 +356,7 @@ class App(Generic[ConfigT], ABC):
     file_errout: Path
     act_err_counts: dict[str, int] = {}
     act_err_threshold: int = 25
-    name_cache: Name_Cache = config.Name_Cache()
+    name_cache: Name_Cache = Name_Cache()
     am_receiver: "AM_Receiver | None" = None
     chat_relay_outbound: bool = False
     cmd_start: list[str]

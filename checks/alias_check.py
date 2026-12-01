@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, create_autospec, patch
 import hikari
 
 import cmd_alias
-import config
+import identity
 from _manager import App_Manager
 from _security import Power_Level
 
@@ -48,12 +48,12 @@ def _select_options(
 class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_discord_username_autocomplete_returns_only_accounts(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {
-                1: config.UserNames(account="AlphaUser", global_name="Alpha Global", nicknames={"AliasOne"}),
-                2: config.UserNames(account="BetaUser", global_name="Beta Global"),
-                3: config.UserNames(global_name="Gamma Global", nicknames={"GammaAlias"}),
+                1: identity.UserNames(account="AlphaUser", global_name="Alpha Global", nicknames={"AliasOne"}),
+                2: identity.UserNames(account="BetaUser", global_name="Beta Global"),
+                3: identity.UserNames(global_name="Gamma Global", nicknames={"GammaAlias"}),
             }
             cache.by_alias = {}
             cache.by_platform_id = {}
@@ -68,10 +68,10 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_username_autocomplete_filters_and_limits_results(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {
-                index: config.UserNames(account=f"Alpha{index:02d}")
+                index: identity.UserNames(account=f"Alpha{index:02d}")
                 for index in range(30)
             }
             cache.by_alias = {}
@@ -91,7 +91,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_raw_numeric_target_creates_manual_name_cache_entry(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -111,7 +111,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_raw_numeric_target_rejects_invalid_discord_snowflake(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -129,10 +129,10 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_name_is_rejected_for_resolved_target(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {
-                123: config.UserNames(
+                123: identity.UserNames(
                     account="tester",
                     global_name="Tester",
                     names={"tester", "Tester"},
@@ -156,7 +156,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_display_override_modal_sets_shared_display_name(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -187,7 +187,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_steam_modal_sets_platform_id(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -233,7 +233,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minecraft_profile_modal_sets_alias_and_uuid(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -267,7 +267,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minecraft_profile_modal_looks_up_uuid_from_username(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -310,7 +310,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minecraft_profile_lookup_multiple_results_requires_selection(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -364,7 +364,7 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_editor_action_opens_minecraft_profile_modal(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             cache.by_id = {}
             cache.by_alias = {}
@@ -413,10 +413,10 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_long_general_alias_remains_renderable_and_removable(self) -> None:
         with TemporaryDirectory() as tmp:
-            cache = object.__new__(config.Name_Cache)
+            cache = object.__new__(identity.Name_Cache)
             cache.pointer = Path(tmp) / "discord_names.json"
             alias = "x" * 1025
-            cache.by_id = {42: config.UserNames(nicknames={alias})}
+            cache.by_id = {42: identity.UserNames(nicknames={alias})}
             cache.by_alias = {}
             cache.by_platform_id = {}
             cache._rebuild_aliases()

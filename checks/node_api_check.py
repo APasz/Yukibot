@@ -25,6 +25,8 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 from httpx import ASGITransport, AsyncClient, Response
 from modmux.models import Provider
 
+import authority_service
+import identity
 import config
 import node_api.service as node_api
 from _manager import AppStartBlocker, AppStartBlockerKind
@@ -1385,7 +1387,7 @@ class NodeApiTests(unittest.TestCase):
             acl._roles[0] = Power_Level.sudo
             service.set_acl(acl)
 
-            with patch.object(config.Name_Cache(), "get_game_alias", return_value="YukiPlayer"):
+            with patch.object(identity.Name_Cache(), "get_game_alias", return_value="YukiPlayer"):
                 result = asyncio.run(
                     service.app_games.append_minecraft_recipe_mutation(
                         app=cast(App, app),
@@ -1423,7 +1425,7 @@ class NodeApiTests(unittest.TestCase):
             acl._roles[0] = Power_Level.sudo
             service.set_acl(acl)
 
-            with patch.object(config.Name_Cache(), "get_game_alias", return_value=None):
+            with patch.object(identity.Name_Cache(), "get_game_alias", return_value=None):
                 with self.assertRaisesRegex(HTTPException, "Link a Minecraft username"):
                     asyncio.run(
                         service.app_games.append_minecraft_recipe_mutation(
@@ -1458,7 +1460,7 @@ class NodeApiTests(unittest.TestCase):
             acl._roles[0] = Power_Level.sudo
             service.set_acl(acl)
 
-            with patch.object(config.Name_Cache(), "get_game_alias", return_value="YukiPlayer"):
+            with patch.object(identity.Name_Cache(), "get_game_alias", return_value="YukiPlayer"):
                 replace_result = asyncio.run(
                     service.app_games.mutate_minecraft_recipe_book(
                         app=cast(App, app),
@@ -4918,7 +4920,7 @@ class NodeApiTests(unittest.TestCase):
         relay_display_name = Mock(return_value="Yoko")
 
         with patch(
-            "node_api.service.config.Name_Cache",
+            "node_api.service.identity.Name_Cache",
             return_value=SimpleNamespace(discord_fallback_name=relay_display_name),
         ):
             created_by_name = NodeApiService._map_annotation_creator_name(app, actor_user_id=42, user=cast(Any, user))
@@ -4936,7 +4938,7 @@ class NodeApiTests(unittest.TestCase):
         user = SimpleNamespace(username="discord_user")
 
         with patch(
-            "node_api.service.config.Name_Cache",
+            "node_api.service.identity.Name_Cache",
             return_value=SimpleNamespace(discord_fallback_name=Mock(return_value="discord_user")),
         ):
             created_by_name = NodeApiService._map_annotation_creator_name(app, actor_user_id=42, user=cast(Any, user))
@@ -5476,7 +5478,7 @@ class NodeApiTests(unittest.TestCase):
             for index, profile_name in enumerate(config.BotProfileName, start=1)
         )
         unprofiled = snapshots[0].model_copy(update={"profile": config.BotMetadataProfile(id="999", bot_profile=None)})
-        with patch.object(config, "load_known_bot_snapshots", return_value=(*snapshots, unprofiled)):
+        with patch.object(authority_service, "load_known_bot_snapshots", return_value=(*snapshots, unprofiled)):
             self.assertEqual(
                 NodeApiService._portal_node_latency_targets(),
                 (

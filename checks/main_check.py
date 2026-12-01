@@ -10,6 +10,7 @@ from typing import cast
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
 
+import authority_service
 import config
 import main
 from _manager import AppStartBlocker, AppStartBlockerKind, App_Manager
@@ -370,7 +371,7 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
             patch("main.run_blocking", side_effect=_run_in_thread) as run_blocking_mock,
-            patch.object(config, "fetch_remote_bot_registry") as fetch_remote_bot_registry,
+            patch.object(authority_service, "fetch_remote_bot_registry") as fetch_remote_bot_registry,
         ):
             await main._refresh_portal_remote_state(acl)
 
