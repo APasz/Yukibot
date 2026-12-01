@@ -1,0 +1,170 @@
+Yukibot Names Tab - Feasibility Notes
+Investigation date: 1 December 2026
+
+Overall assessment
+
+A shared Names tab is feasible and fits Yukibot's existing architecture. The
+tab and list editor are straightforward; support for individual mods is the
+main work. Each mod can have different file formats, name pools, reload rules,
+and requirements for keeping clients in sync.
+
+The intended behaviour would be similar to Map: show Names only where supported
+functionality is available. For naming mods, that should mean a recognised,
+enabled mod with a supported configuration format, rather than showing the tab
+for every Minecraft or 7D2D installation.
+
+This investigation reviewed Yukibot's code and public mod documentation/source.
+It did not test the mods on a dedicated server with connected clients. The
+distinction matters particularly for 7D2D.
+
+What Yukibot already provides
+
+- Conditional tabs in web_dash/tabs.py.
+- App capability information passed from nodes to the dashboard.
+- Configuration permissions, remote file access, audit logging, and atomic
+  file-writing helpers.
+- Native mod identity/version metadata for Minecraft and 7D2D.
+- Client-pack infrastructure that could help distribute configuration for mods
+  requiring client files. Publication and delivery would still need integrating
+  and testing; editing the server file does not update players automatically.
+
+Minecraft already exposes its config directory through the Configs tab, so some
+name lists may be editable there today as raw text. 7D2D's app config roots cover
+specific game files rather than all mod configuration. A Names tab would provide
+a focused editor and explicit support for the relevant mod files.
+
+Promising mod integrations
+
+1. Minecraft: Serilum's Villager Names
+
+   A strong initial candidate. It supports server-side naming and an external
+   customnames.txt file, with options for custom names, default names, and mixing
+   both. Different releases use different configuration locations, so detection
+   needs to account for the installed version.
+
+   The inspected source loads names into memory. Direct file changes should not
+   be presented as immediately active without verifying a supported reload path
+   for that release. Restart-required is a reasonable initial policy.
+
+   Updating the list does not automatically replace existing villager names.
+   The mod provides separate name/unname/rename commands for loaded villagers.
+   A future rename action should remain separate from saving the list.
+
+2. Minecraft: VillagerUnknown's Custom Villager Names
+
+   Another viable server-side option. The inspected source uses an external JSON
+   list and registers a reload hook through its Platform dependency. The exact
+   reload command and dependency version need checking before exposing a live
+   apply action. The listed releases have Fabric and Minecraft version limits.
+
+3. 7D2D: Eko's Familiar Foes for Undead Legacy
+
+   A promising file-editing integration, especially for an Undead Legacy server.
+   Names live in Config/SupporterNames.txt, one per line. The author documents
+   automatic reload, ignored blank/comment lines, and duplicates as deliberate
+   weighting. Already-named creatures keep their names; new assignments use the
+   updated list.
+
+   The documented target is 7D2D v2.6 with Undead Legacy, last tested against UL
+   2.7.30. It hooks UL's target-bar behaviour, so this is not a general vanilla
+   integration. Dedicated-server behaviour and whether server edits reach every
+   client remain unverified. Automatic local reload alone does not prove that.
+
+4. 7D2D: Infected Studios Zombie Names
+
+   The author documents configurable pools, formatting, and naming rules in
+   NamesConfig.xml. The documented release targets 7D2D V3.4.
+
+   This mod requires installation on the server and every client, with identical
+   configuration. The documentation explicitly warns that differing configs can
+   show different names for the same zombie. Yukibot could edit the file, but a
+   complete workflow would also need to distribute updated client configuration.
+
+Other 7D2D options
+
+HammerSpanks Zombie Names documents editable text files under its Names folder
+and requires a restart after changes. Its multiplayer behaviour needs checking.
+WookieNookie's Random Zombie Names is another candidate, but its exact editable
+format and current multiplayer behaviour were not established in this review.
+
+Shaklin's CustomZombieNames primarily obtains names from Steam friends and live
+chat services. Its documented configuration and blacklist do not establish a
+general editable custom-name pool, so it should not be assumed to fit this feature.
+
+Suggested design
+
+Use one shared Names page with small adapters for each supported mod. Reuse
+parsers and writers where formats repeat. Adapters would describe the available
+pools, backing files, validation rules, and how changes become active.
+
+Keep the mod's files as the source of truth rather than maintaining a second,
+potentially conflicting copy of the lists in Yukibot.
+
+An initial UI could provide:
+
+- A supported-mod selector when multiple integrations are available.
+- Separate pools where applicable, such as general names, male/female names,
+  surnames, or animals.
+- Bulk editing with one name per line, counts, validation, Save, and Reload from
+  Disk. Reload from Disk means refreshing the editor, not reloading the game mod.
+- Custom/default-name switches only where the mod supports them.
+- A clear explanation of whether a save applies automatically, needs a server
+  restart, or needs updated client files.
+
+Saving should preserve unrelated settings and meaningful duplicates. It should
+respect existing configuration permissions and detect conflicting external edits.
+Malformed or unsupported formats should produce a clear error. Saving a list
+should not implicitly restart the server or rename existing creatures.
+
+Checks needed before committing to implementation
+
+- Pick the exact initial mods and versions, especially for 7D2D.
+- Test a dedicated server with a connected client: change the list and verify
+  which process reads it, when it reloads, and what each player sees.
+- Verify reload behaviour with Yukibot's atomic file replacement.
+- Check what happens to custom lists during mod updates and client-pack releases.
+- Cover detection, file round trips, validation, permissions, and conditional-tab
+  behaviour with focused tests.
+
+Recommendation
+
+Proceed as a small pilot if there is a specific supported mod worth using now.
+Serilum's Minecraft mod is the clearest starting point for central server-side
+management. For 7D2D, validate the chosen mod's multiplayer behaviour first;
+Eko's mod is worth investigating for UL, while Infected Studios' mod has explicit
+client-distribution requirements.
+
+The shared UI plus a small number of verified adapters looks like a moderate
+addition. Broad mod coverage, automatic client delivery, and live renaming would
+increase the scope. There is no firm effort estimate until the initial 7D2D mod
+and deployment behaviour are established.
+
+No feature implementation or game configuration changes were made as part of
+the investigation.
+
+Sources
+
+Serilum Villager Names documentation and source:
+https://github.com/Serilum/Villager-Names
+https://modrinth.com/mod/villager-names-serilum
+
+VillagerUnknown Custom Villager Names and Platform source:
+https://modrinth.com/mod/p093IE1F
+https://github.com/VillagerUnknown/CustomVillagerNames
+https://github.com/VillagerUnknown/Platform
+
+Eko's Familiar Foes:
+https://www.nexusmods.com/7daystodie/mods/12605
+
+Infected Studios Zombie Names:
+https://7daystodiemods.com/mods/zombie-names
+
+HammerSpanks Zombie Names:
+https://www.nexusmods.com/7daystodie/mods/12684
+
+WookieNookie Random Zombie Names:
+https://www.nexusmods.com/7daystodie/mods/4391
+https://7daystodiemods.com/mods/random-zombie-names-v32-b9
+
+Shaklin CustomZombieNames:
+https://www.nexusmods.com/7daystodie/mods/5772?tab=description
