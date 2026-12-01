@@ -63,7 +63,6 @@ from apps._config import (
     ModrinthModMetadata,
     ModType,
     SteamUpdateBranch,
-    is_client_pack_candidate,
 )
 from apps._console import ConsoleResponseSource
 from apps._mod_catalog import (
@@ -118,6 +117,7 @@ from chat_hub import (
     ChatReferenceKind,
     ChatRoomUpdate,
 )
+from checks.mod_page_helpers import mod_entry, mod_list
 from config import BotConfiguration, BotMetadataSnapshot, ModWebServerConfig
 from currency_conversion import CurrencyConversionBatch, CurrencyRateProvider
 from deployment_metadata import DeploymentMetadata
@@ -183,9 +183,18 @@ from node_api.node import (
     NodeDiskManagementState,
 )
 from node_api.operation_service import NodeOperationView
-from node_api.operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
+from node_api.operations import (
+    NodeOperationKind,
+    NodeOperationRecord,
+    NodeOperationState,
+)
 from node_api.route_contracts import DiscordServiceState
-from node_api.settings import NodeSettingChoice, NodeSettingEntry, NodeSettingForcedState, NodeSettingList
+from node_api.settings import (
+    NodeSettingChoice,
+    NodeSettingEntry,
+    NodeSettingForcedState,
+    NodeSettingList,
+)
 from node_api.system import (
     NodeRestartRecord,
     NodeRestartScheduleState,
@@ -271,7 +280,11 @@ from web_dash.portal_app_installer import (
     PortalAppInstallCoordinator,
     PortalAppInstallOperation,
 )
-from web_dash.remote_node_monitor import RemoteNodeAvailability, RemoteNodeMonitor, RemoteNodeMonitorSnapshot
+from web_dash.remote_node_monitor import (
+    RemoteNodeAvailability,
+    RemoteNodeMonitor,
+    RemoteNodeMonitorSnapshot,
+)
 from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
 from web_dash.stream_broker import RemoteNodeStreamKey, SharedAsyncStreamBroker
@@ -1041,29 +1054,7 @@ class ModWebTests(unittest.TestCase):
             group_label=group_label,
         )
 
-    @staticmethod
-    def _mod_list(
-        *,
-        app_name: str = "minecraft_alpha",
-        mods: tuple[NodeModEntry, ...] = (),
-        source_statuses: tuple[NodeModSourceStatus, ...] = (),
-    ) -> NodeModList:
-        return NodeModList(
-            app_name=app_name,
-            app_friendly="Minecraft Alpha",
-            node="yuki",
-            summary=NodeModSummary(
-                total_count=len(mods),
-                enabled_count=sum(1 for mod in mods if mod.enabled),
-                disabled_count=sum(1 for mod in mods if not mod.enabled),
-                coremod_count=sum(1 for mod in mods if mod.coremod),
-                downloadable_count=sum(1 for mod in mods if mod.downloadable),
-                non_downloadable_count=sum(1 for mod in mods if not mod.downloadable),
-            ),
-            mods=mods,
-            app_stats=None,
-            source_statuses=source_statuses,
-        )
+    _mod_list = staticmethod(mod_list)
 
     def test_notification_tray_item_validates_progress_range(self) -> None:
         item = _ModWebNotificationTrayItem(
@@ -1573,75 +1564,7 @@ class ModWebTests(unittest.TestCase):
         )
         self.assertEqual(result.message, "Uploaded 4 mods for Minecraft Alpha.")
 
-    @staticmethod
-    def _mod_entry(
-        *,
-        name: str,
-        friendly: str | None = None,
-        description: str | None = None,
-        enabled: bool = True,
-        mod_type: ModType = ModType.REGULAR,
-        coremod: bool = False,
-        downloadable: bool = True,
-        download_block_reason: str | None = None,
-        download_block_label: str | None = None,
-        origin: str = "manual",
-        version: str | None = "1.0.0",
-        added: str = "2026-06-04T20:00:00",
-        size_bytes: int = 128,
-        size_text: str = "128B",
-        client_pack: ClientPackConfig | None = None,
-        placement: ModPlacement | None = None,
-        source: ModSourceKind = ModSourceKind.LOCAL,
-        source_key: str | None = None,
-        mod_pages: tuple[ModPageLink, ...] = (),
-        available_actions: tuple[ModAction, ...] = (),
-        artifact_available: bool = True,
-        client_required: bool = False,
-        client_pack_eligible: bool | None = None,
-    ) -> NodeModEntry:
-        resolved_placement = placement or (ModPlacement.SERVER_ENABLED if enabled else ModPlacement.SERVER_DISABLED)
-        resolved_client_pack = client_pack or ClientPackConfig(
-            included_in_client=mod_type.included_in_client_by_default
-        )
-        return NodeModEntry(
-            name=name,
-            friendly=friendly or name,
-            description=description,
-            enabled=enabled,
-            mod_type=mod_type,
-            coremod=coremod,
-            downloadable=downloadable,
-            download_block_reason=download_block_reason,
-            download_block_label=download_block_label,
-            origin=origin,
-            version=version,
-            added=added,
-            size_bytes=size_bytes,
-            size_text=size_text,
-            placement=resolved_placement,
-            server_loadable=resolved_placement.server_loadable,
-            client_pack_eligible=(
-                is_client_pack_candidate(resolved_placement, mod_type.side)
-                and resolved_client_pack.included_in_client
-                and downloadable
-                if client_pack_eligible is None
-                else client_pack_eligible
-            ),
-            archive_name=name,
-            source_path=(
-                f"/mods/{name}"
-                if source is ModSourceKind.LOCAL
-                else f"{source.value}:{source_key if source_key is not None else name}"
-            ),
-            mod_pages=mod_pages,
-            client_pack=resolved_client_pack,
-            source=source,
-            source_key=source_key,
-            available_actions=available_actions,
-            artifact_available=artifact_available,
-            client_required=client_required,
-        )
+    _mod_entry = staticmethod(mod_entry)
 
     def _render_mod_info_dialog_labels(
         self,
@@ -14188,6 +14111,7 @@ class ModWebTests(unittest.TestCase):
                 self.text: str = text
                 self.on_click = on_click
                 self.enabled: bool = True
+                self.is_deleted = False
                 self.class_value: str | None = None
                 self.props_value: str | None = None
 
@@ -14688,7 +14612,7 @@ class ModWebTests(unittest.TestCase):
                 new=cancel_node_operation,
             ),
             patch(
-                "web_dash.app_page._BULK_METADATA_OPERATION_POLL_SECONDS",
+                "web_dash.mod_metadata._BULK_METADATA_OPERATION_POLL_SECONDS",
                 0.0,
             ),
             patch.object(
@@ -15512,7 +15436,8 @@ class ModWebTests(unittest.TestCase):
         completed_transfer = service._backend.user_transfer_items(user_id=user.discord_id)[0]
         self.assertIs(completed_transfer.state, ModWebNotificationTrayItemState.SUCCESS)
         ui.upload_control.handlers["start"]()
-        ui.cleanups[0]()
+        for cleanup in ui.cleanups:
+            cleanup()
         interrupted_transfer = service._backend.user_transfer_items(user_id=user.discord_id)[0]
         self.assertIs(interrupted_transfer.state, ModWebNotificationTrayItemState.ERROR)
         self.assertIn("interrupted", interrupted_transfer.detail_text or "")

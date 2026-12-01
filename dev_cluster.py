@@ -29,6 +29,7 @@ _DEFAULT_AUTHORITY_PORT = 8081
 _DEFAULT_YUKI_NODE_API_PORT = 8082
 _DEFAULT_ERIN_NODE_API_PORT = 8083
 _DEFAULT_REINA_NODE_API_PORT = 8084
+_ALL_CLUSTER_MEMBERS: tuple[ClusterMember, ...] = tuple(ClusterMember)
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,7 +363,7 @@ class DevClusterManager:
             self.start(member)
 
     def stop_all(self) -> None:
-        for member in reversed(tuple(ClusterMember)):
+        for member in reversed(_ALL_CLUSTER_MEMBERS):
             self.stop(member)
 
     def status_lines(self) -> tuple[str, ...]:
@@ -471,7 +472,7 @@ class DevClusterManager:
 def _parse_command_target(
     token: str,
     *,
-    members: tuple[ClusterMember, ...] = tuple(ClusterMember),
+    members: tuple[ClusterMember, ...] = _ALL_CLUSTER_MEMBERS,
 ) -> tuple[ClusterMember, ...]:
     if token == "all":
         return members
@@ -546,7 +547,7 @@ def _run_repl(manager: DevClusterManager, printer: _ConsolePrinter) -> int:
             if action in {"start", "stop", "restart"}:
                 if len(parts) != 2:
                     raise ValueError(f"{action} requires a target.")
-                members = tuple(ClusterMember) if action == "stop" else manager.members
+                members = _ALL_CLUSTER_MEMBERS if action == "stop" else manager.members
                 for target in _parse_command_target(parts[1].casefold(), members=members):
                     if action == "start":
                         manager.start(target)

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from nicegui.elements.dialog import Dialog
+
 from _async_utils import run_blocking
 from http_sessions import ThreadLocalHttpSessions
 from mirror_service import MirrorService
+from node_api.mod import NodeModEntry
 
 from . import avatars as mod_web_avatars
 from .actions import ModWebActionsMixin
@@ -20,18 +23,26 @@ from .links import (
     mod_web_node_app_path,
     mod_web_node_chat_path,
 )
-from .models import ModWebModelsMixin
 from .mirrors import ModWebMirrorsMixin
-from .operations_ui import ModWebOperationsMixin
-from .portal_app_installer import ModWebPortalAppInstallerMixin, PortalAppInstallCoordinator
+from .mod_browser import ModBrowser
+from .mod_info import ModInfoDialog
+from .mod_page_context import ModPageContext
+from .models import ModWebModelsMixin
 from .nicegui_protocols import (
     ModWebFastApiApp,
     ModWebRouteUi,
     ModWebRunnerUi,
+    ModWebUi,
     WebChatRelayPublisher,
     _cast_mod_web_route_ui,
 )
+from .operation_stream import ModWebNodeOperationSnapshot
+from .operations_ui import ModWebOperationsMixin
 from .page_handlers import ModWebPageHandlersMixin
+from .portal_app_installer import (
+    ModWebPortalAppInstallerMixin,
+    PortalAppInstallCoordinator,
+)
 from .remote_node_monitor import RemoteNodeMonitor
 from .routes import ModWebRoutesMixin
 from .runtime_imports import (
@@ -39,6 +50,7 @@ from .runtime_imports import (
     Access_Control,
     App,
     App_Manager,
+    Label,
     MaintenanceService,
     ModWebUser,
     NodeAppStateStreamEvent,
@@ -62,11 +74,11 @@ from .stream_broker import (
     RemoteOperationStreamKey,
     SharedAsyncStreamBroker,
 )
-from .operation_stream import ModWebNodeOperationSnapshot
 from .streams import ModWebStreamsMixin
 from .tabs import ModWebTabsMixin
 from .types import (
     ModWebConsoleStdoutUpdate,
+    ModWebPageModel,
     RemoteChatBrokerEvent,
     RemoteNodeCircuitState,
     _ModWebModUpdateCacheEntry,
@@ -133,6 +145,34 @@ class ModWebService(
         self._console_stdout_broker: SharedAsyncStreamBroker[
             ConsoleStreamKey, ModWebConsoleStdoutUpdate
         ] = SharedAsyncStreamBroker()
+
+    def _render_mods_section(
+        self,
+        *,
+        ui: ModWebUi,
+        model: ModWebPageModel,
+        user: ModWebUser,
+        mod_update_check_badge: Label | None = None,
+    ) -> None:
+        ModBrowser(
+            page=ModPageContext.create(ui=ui, model=model, user=user),
+            services=self,
+            mod_update_check_badge=mod_update_check_badge,
+        ).render()
+
+    def _render_mod_info_dialog(
+        self,
+        *,
+        ui: ModWebUi,
+        entry: NodeModEntry,
+        model: ModWebPageModel,
+        user: ModWebUser,
+    ) -> Dialog:
+        return ModInfoDialog(
+            page=ModPageContext.create(ui=ui, model=model, user=user),
+            entry=entry,
+            services=self,
+        ).dialog
 
     def set_manager(self, manager: App_Manager) -> None:
         self._backend.set_manager(manager)
