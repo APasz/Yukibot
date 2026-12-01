@@ -29,7 +29,9 @@ from _security import Power_Level
 from apps._app import App, AppPortClaim, NetworkProtocol, tcp_udp_port_claims
 from apps._config import App_Config, AppVersion, Mod_Config, ModPageLink
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot
+from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
+from apps._registry import AppRegistration
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -644,6 +646,18 @@ class Players:
         if self._online is not None and self._max is not None:
             return (self._online, self._max)
         return None
+
+
+APP_REGISTRATION = AppRegistration(
+    app_type=BeamMP,
+    template=AppInstanceTemplate(
+        mods_dir="{WD}/Resources/Client",
+        client_mods_dir="{WD}/Resources/Client",
+        client_overrides_dir="{WD}/client-overrides",
+        server_log_file="{WD}/Server.log",
+        join_port=30814,
+    ),
+)
 
 
 # AiviA APasz

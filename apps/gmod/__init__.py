@@ -27,6 +27,8 @@ from _security import Power_Level
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdatePreset
 from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfigFileRoot
+from apps._installation_models import AppInstallInput, AppInstanceCreateRequest, AppInstanceTemplate
+from apps._registry import AppRegistration
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -1540,3 +1542,23 @@ class Gmod(App[App_Config]):
 # Accept the product's conventional capitalisation for direct imports as well.
 GMod = Gmod
 GMod_Settings = Gmod_Settings
+
+
+async def _prepare_steam_install(directory: Path, request: AppInstanceCreateRequest) -> None:
+    await prepare_gmod_server_installation(
+        directory=directory, game_server_login_token=request.steam_game_server_login_token,
+    )
+
+
+APP_REGISTRATION = AppRegistration(
+    app_type=Gmod,
+    template=AppInstanceTemplate(
+        label="Garry's Mod",
+        install_inputs=(AppInstallInput.GAME_SERVER_LOGIN_TOKEN,),
+        game_server_login_token_app_id=STEAM_GAME_APP_ID,
+        join_port=GMOD_DEFAULT_PORT,
+        steam_update_factory=STEAM_UPDATE_PRESET.build_config,
+        post_steam_install=_prepare_steam_install,
+        first_install_subfolder=GMOD_DEFAULT_INSTALL_SUBFOLDER,
+    ),
+)

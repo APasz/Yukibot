@@ -1,59 +1,66 @@
 import asyncio
-import enum
-import importlib
-import json
 import logging
 import shutil
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Final, cast
 
 import hikari
 import lightbulb
 
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _discord import App_Bound, DC_Bound, DC_Relay, RelayEmbedPayload
-from _file import atomic_write_files
+from _file import atomic_write_bytes
 from _utils import format_player_capacity
-from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultKind, NetworkProtocol
+from apps._admission import (
+    AppAdmission,
+    AppPortConflict as AppPortConflict,
+    AppStartBlocker as AppStartBlocker,
+    AppStartBlockerKind as AppStartBlockerKind,
+)
+from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultKind
 from apps._config import (
     App_Config,
-    AppVersion,
     RelayChannelSource,
-    SteamUpdateBranch,
     SteamUpdateConfig,
     normalise_activity_provider_ids,
     normalise_app_title_font,
     normalise_optional_channel_id,
     normalise_optional_channel_ids,
-    normalise_optional_friendly_name,
     normalise_optional_text,
 )
-from apps._scs_truck_simulator import (
-    SCS_DEFAULT_CONNECTION_PORT,
-    SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE,
-    ScsTruckSimulatorProfile,
-    prepare_scs_server_installation,
-    resolve_scs_connection_port,
-    scs_server_log_file_template,
+from apps._installation import (
+    DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY,
+    AppInstanceInstaller,
+    next_available_instance_key as next_available_instance_key,
+    validate_instance_key,
+    validate_required_friendly_name,
 )
-from apps.gmod import (
-    GMOD_DEFAULT_INSTALL_SUBFOLDER,
-    GMOD_DEFAULT_PORT,
-    STEAM_GAME_APP_ID as GMOD_STEAM_GAME_APP_ID,
-    prepare_gmod_server_installation,
+from apps._installation_models import (
+    AppInstallInput as AppInstallInput,
+    AppInstanceCreateRequest as AppInstanceCreateRequest,
+    AppInstanceCreationPlan as AppInstanceCreationPlan,
+    AppInstanceInstallDefaults as AppInstanceInstallDefaults,
+    AppInstanceTemplate as AppInstanceTemplate,
+    AppSteamInstallPostProcessor as AppSteamInstallPostProcessor,
+    AppSteamInstallRecipe as AppSteamInstallRecipe,
 )
-from apps._steam import (
-    STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL,
-    cached_steam_update_branches,
-    merge_steam_update_branches,
-    normalise_steam_game_server_login_token,
-    steam_update_preset_for_scope,
+from apps._instances import (
+    AppInstanceStore,
+    JsonMapping,
+    JsonObject,
+    as_json_mapping,
+    read_json_object,
+    require_instance_payload,
+    set_instance_enabled,
+    write_json_object,
 )
+from apps._registry import load_app_types, validate_scope_name
+from apps._steam import steam_update_preset_for_scope
 from chat_hub import ChatEndpoint, ChatEndpointId, ChatHub
 from config import Activity_Manager, Activity_Provider
 from relay_notices import (
@@ -67,216 +74,8 @@ from relay_notices import (
 
 log = logging.getLogger(__name__)
 
-type JsonObject = dict[str, object]
-type JsonMapping = Mapping[str, object]
 type ManagedApp = App[App_Config]
 type ManagedAppType = type[ManagedApp]
-
-DEFAULT_INSTANCE_KEY: Final[str] = "alpha"
-
-_DEFAULT_INSTANCE_KEY_SEQUENCE: Final[tuple[str, ...]] = (
-    DEFAULT_INSTANCE_KEY,
-    "beta",
-    "charlie",
-    "delta",
-    "echo",
-    "foxtrot",
-    "golf",
-    "hotel",
-    "india",
-    "juliett",
-    "kilo",
-    "lima",
-    "mike",
-    "november",
-    "oscar",
-    "papa",
-    "quebec",
-    "romeo",
-    "sierra",
-    "tango",
-    "uniform",
-    "victor",
-    "whiskey",
-    "x-ray",
-    "yankee",
-    "zulu",
-)
-
-
-def next_available_instance_key(existing_instance_keys: Iterable[str]) -> str:
-    """Return the next conventional key after the configured instance count."""
-
-    existing_keys = tuple(existing_instance_keys)
-    occupied_keys = {instance_key.casefold() for instance_key in existing_keys}
-    sequence_index = len(existing_keys)
-    while True:
-        cycle, word_index = divmod(sequence_index, len(_DEFAULT_INSTANCE_KEY_SEQUENCE))
-        instance_key = _DEFAULT_INSTANCE_KEY_SEQUENCE[word_index]
-        candidate = instance_key if cycle == 0 else f"{instance_key}-{cycle + 1}"
-        if candidate not in occupied_keys:
-            return candidate
-        sequence_index += 1
-
-
-class AppStartBlockerKind(enum.StrEnum):
-    PLATFORM = "platform"
-    ALREADY_RUNNING = "already_running"
-    SAME_SCOPE = "same_scope"
-    NETWORK_PORT = "network_port"
-    CPU_POINTS = "cpu_points"
-    RAM_POINTS = "ram_points"
-
-
-@dataclass(frozen=True, slots=True)
-class AppStartBlocker:
-    kind: AppStartBlockerKind
-    message: str
-    blocking_app_name: str | None = None
-    blocking_app_friendly: str | None = None
-    requested_port_claim: AppPortClaim | None = None
-    blocking_port_claim: AppPortClaim | None = None
-    required_points: int | None = None
-    available_points: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class AppPortConflict:
-    blocking_app: ManagedApp
-    requested_claim: AppPortClaim
-    blocking_claim: AppPortClaim
-
-
-@dataclass(frozen=True, slots=True)
-class AppInstanceCreateRequest:
-    scope: str
-    instance_key: str
-    friendly_name: str
-    subfolder: str
-    port: int | None = None
-    server_log_file: str | None = None
-    admin_password: str | None = None
-    steam_branch: str | None = None
-    initial_version: AppVersion | None = None
-    clear_template_version: bool = False
-    steam_game_server_login_token: str | None = field(default=None, repr=False)
-
-    def __post_init__(self) -> None:
-        if type(self.clear_template_version) is not bool:
-            raise TypeError("clear_template_version must be a boolean.")
-        if self.clear_template_version and self.initial_version is not None:
-            raise ValueError("An app instance cannot clear and set its initial version.")
-
-
-type AppSteamInstallPostProcessor = Callable[[Path, AppInstanceCreateRequest], Awaitable[None]]
-
-
-class AppInstallInput(enum.StrEnum):
-    """A typed app-specific value requested by an installation recipe."""
-
-    ADMIN_PASSWORD = "admin_password"
-    GAME_SERVER_LOGIN_TOKEN = "steam_game_server_login_token"
-
-    @property
-    def label(self) -> str:
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return "Admin password"
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return "Steam Game Server Login Token (GSLT)"
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def help_text(self) -> str:
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return "For a new Satisfactory server, use this password when claiming it in the game client."
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return "Create a unique GSLT for this server in Steam Game Server Accounts. It is stored write-only."
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def action_label(self) -> str | None:
-        """Optional external action that helps satisfy this requirement."""
-
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return None
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return "Manage tokens on Steam"
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def action_url(self) -> str | None:
-        """Optional external action URL that helps satisfy this requirement."""
-
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return None
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def is_secret(self) -> bool:
-        return self is AppInstallInput.ADMIN_PASSWORD or self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN
-
-
-def _validate_game_server_login_token_app_id(
-    *,
-    install_inputs: tuple[AppInstallInput, ...],
-    game_app_id: int | None,
-    owner: str,
-) -> None:
-    """Ensure recipe metadata identifies the game required to issue a GSLT."""
-
-    requires_game_server_login_token = AppInstallInput.GAME_SERVER_LOGIN_TOKEN in install_inputs
-    if requires_game_server_login_token != (game_app_id is not None):
-        raise ValueError(
-            f"{owner} must define a Steam Game Server Login Token app ID exactly when it requires a token."
-        )
-    if game_app_id is not None and (type(game_app_id) is not int or game_app_id <= 0):
-        raise ValueError("Steam Game Server Login Token app ID must be a positive integer.")
-
-
-@dataclass(frozen=True, slots=True)
-class AppSteamInstallRecipe:
-    """A supported SteamCMD-backed app installation target."""
-
-    scope: str
-    label: str
-    default_port: int | None
-    steam_update: SteamUpdateConfig
-    inputs: tuple[AppInstallInput, ...] = ()
-    game_server_login_token_app_id: int | None = None
-    post_steam_install: AppSteamInstallPostProcessor | None = None
-
-    def __post_init__(self) -> None:
-        _validate_game_server_login_token_app_id(
-            install_inputs=self.inputs,
-            game_app_id=self.game_server_login_token_app_id,
-            owner="Steam install recipes",
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class AppInstanceCreationPlan:
-    """Validated immutable inputs for a new managed app instance."""
-
-    scope: str
-    instance_key: str
-    friendly_name: str
-    subfolder: Path
-    directory: Path
-    server_log_file: str | None
-    admin_password: str | None
-    steam_branch: str | None
-    scope_path: Path
-    instances_path: Path
-
-
-@dataclass(frozen=True, slots=True)
-class AppInstanceInstallDefaults:
-    """Suggested identity values for a newly installed app instance."""
-
-    instance_key: str
-    subfolder: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,62 +102,6 @@ class AppDetailsUpdate:
 
 
 @dataclass(frozen=True, slots=True)
-class AppInstanceTemplate:
-    label: str | None = None
-    install_inputs: tuple[AppInstallInput, ...] = ()
-    game_server_login_token_app_id: int | None = None
-    mods_dir: str | None = None
-    client_mods_dir: str | None = None
-    client_overrides_dir: str | None = None
-    server_log_file: str | None = None
-    join_port: int | None = None
-    api_host: str | None = None
-    api_port: int | None = None
-    steam_update: SteamUpdateConfig | None = None
-    steam_update_factory: Callable[[], SteamUpdateConfig] | None = None
-    post_steam_install: AppSteamInstallPostProcessor | None = None
-
-    def __post_init__(self) -> None:
-        if self.steam_update is not None and self.steam_update_factory is not None:
-            raise ValueError("App instance templates may define either a Steam config or a Steam config factory.")
-        _validate_game_server_login_token_app_id(
-            install_inputs=self.install_inputs,
-            game_app_id=self.game_server_login_token_app_id,
-            owner="App instance templates",
-        )
-
-    def resolved_steam_update(self) -> SteamUpdateConfig | None:
-        """Resolve this template's Steam configuration on demand."""
-
-        if self.steam_update is not None:
-            return self.steam_update
-        if self.steam_update_factory is None:
-            return None
-        return self.steam_update_factory()
-
-    def to_payload(self) -> dict[str, object]:
-        payload: dict[str, object] = {}
-        if self.mods_dir is not None:
-            payload["mods_dir"] = self.mods_dir
-        if self.client_mods_dir is not None:
-            payload["client_mods_dir"] = self.client_mods_dir
-        if self.client_overrides_dir is not None:
-            payload["client_overrides_dir"] = self.client_overrides_dir
-        if self.server_log_file is not None:
-            payload["server_log_file"] = self.server_log_file
-        if self.join_port is not None:
-            payload["join_port"] = self.join_port
-        if self.api_host is not None:
-            payload["api_host"] = self.api_host
-        if self.api_port is not None:
-            payload["api_port"] = self.api_port
-        steam_update = self.resolved_steam_update()
-        if steam_update is not None:
-            payload["steam_update"] = steam_update.model_dump(mode="json", exclude_none=True)
-        return payload
-
-
-@dataclass(frozen=True, slots=True)
 class StartupDisabledAppNotice:
     app_name: str
     reason: str
@@ -367,118 +110,6 @@ class StartupDisabledAppNotice:
     def format_line(self) -> str:
         action = "Auto-disabled" if self.disabled_in_configuration else "Skipped"
         return f"{action}: {self.app_name} ({self.reason})"
-
-
-def _required_scope_steam_update_template(scope: str) -> SteamUpdateConfig:
-    preset = steam_update_preset_for_scope(scope)
-    if preset is None:
-        raise ValueError(f"Steam update preset is not defined for scope {scope!r}.")
-    return preset.build_config()
-
-
-async def _prepare_scs_truck_simulator_steam_install(
-    directory: Path,
-    request: AppInstanceCreateRequest,
-) -> None:
-    """Create an SCS truck simulator's isolated server home before registration."""
-
-    profile = SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE.get(request.scope)
-    if profile is None:
-        raise ValueError(f"SCS truck simulator profile is not defined for scope {request.scope!r}.")
-    game_server_login_token = request.steam_game_server_login_token
-    if game_server_login_token is None:
-        raise ValueError("Steam Game Server Login Token is required.")
-    await prepare_scs_server_installation(
-        directory=directory,
-        connection_port=request.port,
-        profile=profile,
-        game_server_login_token=game_server_login_token,
-    )
-
-
-async def _prepare_gmod_steam_install(
-    directory: Path,
-    request: AppInstanceCreateRequest,
-) -> None:
-    """Create GMod's non-secret settings and private GSLT before registration."""
-
-    await prepare_gmod_server_installation(
-        directory=directory,
-        game_server_login_token=request.steam_game_server_login_token,
-    )
-
-
-def _scs_truck_simulator_instance_template(profile: ScsTruckSimulatorProfile) -> AppInstanceTemplate:
-    """Build the standard SteamCMD installation template for one SCS profile."""
-
-    return AppInstanceTemplate(
-        label=profile.display_name,
-        install_inputs=(AppInstallInput.GAME_SERVER_LOGIN_TOKEN,),
-        game_server_login_token_app_id=profile.steam_game_app_id,
-        server_log_file=scs_server_log_file_template(profile),
-        join_port=SCS_DEFAULT_CONNECTION_PORT,
-        steam_update_factory=lambda scope=profile.scope: _required_scope_steam_update_template(scope),
-        post_steam_install=_prepare_scs_truck_simulator_steam_install,
-    )
-
-
-_SCOPE_INSTANCE_TEMPLATES: dict[str, AppInstanceTemplate] = {
-    "beammp": AppInstanceTemplate(
-        mods_dir="{WD}/Resources/Client",
-        client_mods_dir="{WD}/Resources/Client",
-        client_overrides_dir="{WD}/client-overrides",
-        server_log_file="{WD}/Server.log",
-        join_port=30814,
-    ),
-    **{
-        profile.scope: _scs_truck_simulator_instance_template(profile)
-        for profile in SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE.values()
-    },
-    "factorio": AppInstanceTemplate(
-        mods_dir="{WD}/mods",
-        client_mods_dir="{WD}/mods",
-        client_overrides_dir="{WD}/client-overrides",
-        server_log_file="{WD}/factorio-current.log",
-        join_port=34197,
-    ),
-    "gmod": AppInstanceTemplate(
-        label="Garry's Mod",
-        install_inputs=(AppInstallInput.GAME_SERVER_LOGIN_TOKEN,),
-        game_server_login_token_app_id=GMOD_STEAM_GAME_APP_ID,
-        join_port=GMOD_DEFAULT_PORT,
-        steam_update_factory=lambda: _required_scope_steam_update_template("gmod"),
-        post_steam_install=_prepare_gmod_steam_install,
-    ),
-    "minecraft": AppInstanceTemplate(
-        mods_dir="{WD}/mods",
-        client_mods_dir="{WD}/mods",
-        client_overrides_dir="{WD}/client-overrides",
-        join_port=25565,
-    ),
-    "satisfactory": AppInstanceTemplate(
-        label="Satisfactory",
-        install_inputs=(AppInstallInput.ADMIN_PASSWORD,),
-        join_port=7777,
-        api_host="127.0.0.1",
-        steam_update_factory=lambda: _required_scope_steam_update_template("satisfactory"),
-    ),
-    "sevendays": AppInstanceTemplate(
-        label="7 Days to Die",
-        mods_dir="{WD}/Mods",
-        client_mods_dir="{WD}/Mods",
-        client_overrides_dir="{WD}/client-overrides",
-        server_log_file="{WD}/server_stdout.log",
-        join_port=26900,
-        steam_update_factory=lambda: _required_scope_steam_update_template("sevendays"),
-    ),
-}
-
-
-def _validate_required_friendly_name(raw: object) -> str:
-    friendly_name = normalise_optional_friendly_name(raw)
-    if friendly_name is None:
-        raise ValueError("Friendly name must not be empty.")
-    return friendly_name
 
 
 def app_scope_from_name(app_name: str) -> str | None:
@@ -495,22 +126,98 @@ def format_enabled_app_dump(apps: Sequence[ManagedApp]) -> str:
 
 class App_Manager(metaclass=config.Singleton):
     _BOT_CONFIGURATION_PATH = config.BOT_CONFIGURATION_PATH
+    _load_scope_types = staticmethod(load_app_types)
+    _write_json_object = staticmethod(write_json_object)
+    _app_admission: AppAdmission | None = None
+    _app_instance_installer: AppInstanceInstaller | None = None
+    _changing_instance_names: set[str] | None = None
     activity_manager: "Activity_Manager | None" = None
     bot: hikari.GatewayBot | None = None
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.apps: dict[str, ManagedApp] = {}
+        self._app_admission = None
+        self._app_instance_installer = None
+        self._changing_instance_names = set()
         self._lookup: dict[str, str] = {}
         self._managed_shutdown_names: set[str] = set()
-        self._pending_start_names: set[str] = set()
         self._notified_runtime_fault_names: set[str] = set()
-        self._reserved_port_claims_by_app_name: dict[str, tuple[AppPortClaim, ...]] = {}
         self.default_chat_channels: tuple[hikari.Snowflake, ...] = ()
         self.default_chat_channel: hikari.Snowflake | None = None
         self.default_chat_channel_source = RelayChannelSource.NONE
         self.startup_disabled_instances: list[StartupDisabledAppNotice] = []
         self._update_task: asyncio.Task[None] | None = None
         self._bot_configuration_path = self._BOT_CONFIGURATION_PATH
+
+    @property
+    def _admission(self) -> AppAdmission:
+        if self._app_admission is None:
+            self._app_admission = AppAdmission(
+                self._apps_mapping(),
+                capacity=lambda: self.node_capacity(),
+                node_name=config.NODE_NAME,
+            )
+        self._app_admission.apps = self._apps_mapping()
+        return self._app_admission
+
+    @property
+    def _instance_installer(self) -> AppInstanceInstaller:
+        if self._app_instance_installer is None:
+            self._app_instance_installer = AppInstanceInstaller(
+                load_scope_types=lambda scope: self._load_scope_types(scope)
+            )
+        return self._app_instance_installer
+
+    @property
+    def _pending_start_names(self) -> set[str]:
+        return self._admission.pending_names
+
+    @_pending_start_names.setter
+    def _pending_start_names(self, names: set[str]) -> None:
+        self._admission.pending_names = names
+
+    def _pending_start_name_keys(self) -> set[str]:
+        return self._admission.pending_names
+
+    def _reserved_port_claims_by_name(self) -> dict[str, tuple[AppPortClaim, ...]]:
+        return self._admission.reserved_port_claims
+
+    def _require_instance_idle(self, app_name: str) -> None:
+        if self._changing_instance_names is not None and app_name.casefold() in self._changing_instance_names:
+            raise RuntimeError(f"A lifecycle change for app instance `{app_name}` is already in progress.")
+
+    def _require_instance_creation_idle(self, request: AppInstanceCreateRequest) -> None:
+        self._require_instance_idle(
+            f"{validate_scope_name(request.scope)}_{validate_instance_key(request.instance_key)}"
+        )
+
+    @contextmanager
+    def _instance_change(self, app_name: str) -> Generator[None]:
+        self._require_instance_idle(app_name)
+        if self._changing_instance_names is None:
+            self._changing_instance_names = set()
+        key = app_name.casefold()
+        self._changing_instance_names.add(key)
+        try:
+            yield
+        finally:
+            self._changing_instance_names.remove(key)
+
+    @staticmethod
+    def _release_instance_bindings(app: ManagedApp) -> None:
+        try:
+            app.deregister_activity_providers()
+        finally:
+            try:
+                DC_Relay.unregister_app(app)
+            finally:
+                app.set_instance_config_change_handler(None)
+
+    def _release_failed_instance_bindings(self, app: ManagedApp) -> None:
+        try:
+            self._release_instance_bindings(app)
+        except Exception:
+            log.exception("Failed to release bindings after app setup failed: %s", app.name)
 
     def _managed_shutdown_name_keys(self) -> set[str]:
         try:
@@ -519,26 +226,12 @@ class App_Manager(metaclass=config.Singleton):
             self._managed_shutdown_names = set()
             return self._managed_shutdown_names
 
-    def _pending_start_name_keys(self) -> set[str]:
-        try:
-            return self._pending_start_names
-        except AttributeError:
-            self._pending_start_names = set()
-            return self._pending_start_names
-
     def _notified_runtime_fault_name_keys(self) -> set[str]:
         try:
             return self._notified_runtime_fault_names
         except AttributeError:
             self._notified_runtime_fault_names = set()
             return self._notified_runtime_fault_names
-
-    def _reserved_port_claims_by_name(self) -> dict[str, tuple[AppPortClaim, ...]]:
-        try:
-            return self._reserved_port_claims_by_app_name
-        except AttributeError:
-            self._reserved_port_claims_by_app_name = {}
-            return self._reserved_port_claims_by_app_name
 
     async def post_init(self, bot: hikari.GatewayBot, activity_manager: "Activity_Manager"):
         self.bot = bot
@@ -584,21 +277,6 @@ class App_Manager(metaclass=config.Singleton):
             )
         )
 
-    def _start_admission_apps(self, *, exclude_name: str | None = None) -> tuple[ManagedApp, ...]:
-        pending_names = self._pending_start_name_keys()
-        excluded_key = exclude_name.casefold() if isinstance(exclude_name, str) else None
-        return tuple(
-            sorted(
-                (
-                    app
-                    for app in self._apps_mapping().values()
-                    if (excluded_key is None or app.name.casefold() != excluded_key)
-                    and (app.check_running() or app.name.casefold() in pending_names)
-                ),
-                key=lambda item: item.name.casefold(),
-            )
-        )
-
     def _apps_mapping(self) -> dict[str, ManagedApp]:
         try:
             return self.apps
@@ -607,118 +285,21 @@ class App_Manager(metaclass=config.Singleton):
             return self.apps
 
     def running_scope_conflict(self, app: ManagedApp) -> ManagedApp | None:
-        for active_app in self._start_admission_apps(exclude_name=app.name):
-            if active_app.scope == app.scope:
-                return active_app
-        return None
-
-    @staticmethod
-    def _listening_port_claims(app: ManagedApp) -> tuple[AppPortClaim, ...]:
-        claims = app.listening_port_claims
-        if not isinstance(claims, tuple):
-            raise TypeError(f"{app.name} listening port claims must be a tuple.")
-
-        claims_by_endpoint: dict[tuple[NetworkProtocol, int], AppPortClaim] = {}
-        for claim in claims:
-            if not isinstance(claim, AppPortClaim):
-                raise TypeError(f"{app.name} listening port claims must contain AppPortClaim values.")
-            existing_claim = claims_by_endpoint.get(claim.endpoint)
-            if existing_claim is not None:
-                raise ValueError(
-                    f"{app.name} declares {claim.display_name} more than once "
-                    f"({existing_claim.purpose}, {claim.purpose})."
-                )
-            claims_by_endpoint[claim.endpoint] = claim
-        return claims
+        return self._admission.running_scope_conflict(app)
 
     def _claim_listening_ports(self, app: ManagedApp) -> None:
-        claims = self._listening_port_claims(app)
-        if port_conflict := self._listening_port_conflict_for_claims(app, claims):
-            raise RuntimeError(self._network_port_start_blocker(app, port_conflict).message)
-        self._reserved_port_claims_by_name()[app.name.casefold()] = claims
+        self._admission.claim_listening_ports(app)
 
     def _release_listening_ports(self, app: ManagedApp) -> None:
-        self._reserved_port_claims_by_name().pop(app.name.casefold(), None)
-
-    def _active_listening_port_claims(self, app: ManagedApp) -> tuple[AppPortClaim, ...]:
-        claims = self._reserved_port_claims_by_name().get(app.name.casefold())
-        return self._listening_port_claims(app) if claims is None else claims
-
-    @staticmethod
-    def _network_port_start_blocker(app: ManagedApp, port_conflict: AppPortConflict) -> AppStartBlocker:
-        return AppStartBlocker(
-            kind=AppStartBlockerKind.NETWORK_PORT,
-            message=(
-                f"Cannot start {app.friendly}; {port_conflict.requested_claim.display_name} is already reserved "
-                f"by {port_conflict.blocking_app.friendly} for {port_conflict.blocking_claim.purpose}."
-            ),
-            blocking_app_name=port_conflict.blocking_app.name,
-            blocking_app_friendly=port_conflict.blocking_app.friendly,
-            requested_port_claim=port_conflict.requested_claim,
-            blocking_port_claim=port_conflict.blocking_claim,
-        )
-
-    def _listening_port_conflict_for_claims(
-        self,
-        app: ManagedApp,
-        requested_claims: tuple[AppPortClaim, ...],
-        *,
-        other_apps: Sequence[ManagedApp] | None = None,
-    ) -> AppPortConflict | None:
-        if not requested_claims:
-            return None
-
-        active_apps = (
-            self._start_admission_apps(exclude_name=app.name)
-            if other_apps is None
-            else tuple(other_app for other_app in other_apps if other_app.name.casefold() != app.name.casefold())
-        )
-        for active_app in active_apps:
-            active_claims_by_endpoint = {
-                claim.endpoint: claim for claim in self._active_listening_port_claims(active_app)
-            }
-            for requested_claim in requested_claims:
-                blocking_claim = active_claims_by_endpoint.get(requested_claim.endpoint)
-                if blocking_claim is not None:
-                    return AppPortConflict(
-                        blocking_app=active_app,
-                        requested_claim=requested_claim,
-                        blocking_claim=blocking_claim,
-                    )
-        return None
+        self._admission.release_listening_ports(app)
 
     def listening_port_conflict(
-        self,
-        app: ManagedApp,
-        *,
-        other_apps: Sequence[ManagedApp] | None = None,
+        self, app: ManagedApp, *, other_apps: Sequence[ManagedApp] | None = None,
     ) -> AppPortConflict | None:
-        return self._listening_port_conflict_for_claims(
-            app,
-            self._listening_port_claims(app),
-            other_apps=other_apps,
-        )
-
-    @staticmethod
-    def _app_running_points(app: ManagedApp) -> config.ResourcePointSet:
-        return app.cfg.resource_points.running
-
-    @staticmethod
-    def _app_startup_points(app: ManagedApp) -> config.ResourcePointSet:
-        return app.cfg.resource_points.startup_points
-
-    def _active_resource_point_usage(self, *, exclude_name: str | None = None) -> config.ResourcePointSet:
-        pending_names = self._pending_start_name_keys()
-        cpu_points = 0
-        ram_points = 0
-        for app in self._start_admission_apps(exclude_name=exclude_name):
-            points = self._app_startup_points(app) if app.name.casefold() in pending_names else self._app_running_points(app)
-            cpu_points += points.cpu_points
-            ram_points += points.ram_points
-        return config.ResourcePointSet(cpu_points=cpu_points, ram_points=ram_points)
+        return self._admission.listening_port_conflict(app, other_apps=other_apps)
 
     def active_resource_point_usage(self) -> config.ResourcePointSet:
-        return self._active_resource_point_usage()
+        return self._admission.active_resource_point_usage()
 
     def app_installer_settings(self) -> config.AppInstallerSettings:
         return self._load_bot_configuration().app_installer
@@ -730,59 +311,12 @@ class App_Manager(metaclass=config.Singleton):
         return self._load_bot_configuration().discord_settings
 
     def capacity_conflict(self, app: ManagedApp) -> AppStartBlocker | None:
-        capacity = self.node_capacity()
-        active_points = self._active_resource_point_usage(exclude_name=app.name)
-        required_points = self._app_startup_points(app)
-        available_cpu_points = capacity.cpu_points_available - active_points.cpu_points
-        if required_points.cpu_points > available_cpu_points:
-            return AppStartBlocker(
-                kind=AppStartBlockerKind.CPU_POINTS,
-                message=(
-                    f"Cannot start {app.friendly}; node `{config.NODE_NAME}` has insufficient CPU points "
-                    f"(required {required_points.cpu_points}, available {max(0, available_cpu_points)})."
-                ),
-                required_points=required_points.cpu_points,
-                available_points=max(0, available_cpu_points),
-            )
-        available_ram_points = capacity.ram_points_available - active_points.ram_points
-        if required_points.ram_points > available_ram_points:
-            return AppStartBlocker(
-                kind=AppStartBlockerKind.RAM_POINTS,
-                message=(
-                    f"Cannot start {app.friendly}; node `{config.NODE_NAME}` has insufficient RAM points "
-                    f"(required {required_points.ram_points}, available {max(0, available_ram_points)})."
-                ),
-                required_points=required_points.ram_points,
-                available_points=max(0, available_ram_points),
-            )
-        return None
+        return self._admission.capacity_conflict(app)
 
     def start_blocker(
-        self,
-        app: ManagedApp,
-        *,
-        include_current_activity: bool = True,
+        self, app: ManagedApp, *, include_current_activity: bool = True,
     ) -> AppStartBlocker | None:
-        if error := app.platform_support_error():
-            return AppStartBlocker(kind=AppStartBlockerKind.PLATFORM, message=error)
-        pending_names = self._pending_start_name_keys()
-        if include_current_activity and (app.check_running() or app.name.casefold() in pending_names):
-            return AppStartBlocker(
-                kind=AppStartBlockerKind.ALREADY_RUNNING,
-                message=f"{app.friendly} is already running.",
-            )
-        if blocked_by := self.running_scope_conflict(app):
-            return AppStartBlocker(
-                kind=AppStartBlockerKind.SAME_SCOPE,
-                message=(
-                    f"Cannot start {app.friendly}; {blocked_by.friendly} is already running for scope `{app.scope}`."
-                ),
-                blocking_app_name=blocked_by.name,
-                blocking_app_friendly=blocked_by.friendly,
-            )
-        if port_conflict := self.listening_port_conflict(app):
-            return self._network_port_start_blocker(app, port_conflict)
-        return self.capacity_conflict(app)
+        return self._admission.start_blocker(app, include_current_activity=include_current_activity)
 
     @staticmethod
     def _should_monitor_app(app: ManagedApp) -> bool:
@@ -845,10 +379,32 @@ class App_Manager(metaclass=config.Singleton):
 
     def dump_enabled(self) -> int:
         config.ENABLED_DUMP_FILE.parent.mkdir(exist_ok=True, parents=True)
-        return config.ENABLED_DUMP_FILE.write_text(
-            format_enabled_app_dump(tuple(self.apps.values())),
-            config.STR_ENCODE,
-        )
+        contents = format_enabled_app_dump(tuple(self.apps.values()))
+        atomic_write_bytes(config.ENABLED_DUMP_FILE, contents.encode(config.STR_ENCODE))
+        return len(contents)
+
+    def _publish_loaded_apps(self, apps: Sequence[ManagedApp], *, replace: bool = False) -> None:
+        """Publish a prepared batch, restoring manager state if any final step fails."""
+
+        managed = self._apps_mapping()
+        lookup = self._lookup_mapping()
+        previous_apps = managed.copy()
+        previous_lookup = lookup.copy()
+        try:
+            if replace:
+                managed.clear()
+                lookup.clear()
+            for app in apps:
+                DC_Relay.bind_app_channel(app)
+                managed[app.name] = app
+                self._register_lookup_aliases(app.name, app)
+            self.dump_enabled()
+        except BaseException:
+            managed.clear()
+            managed.update(previous_apps)
+            lookup.clear()
+            lookup.update(previous_lookup)
+            raise
 
     async def load_apps(self, bot: hikari.GatewayBot):
         apps: dict[str, ManagedApp] = {}
@@ -870,7 +426,7 @@ class App_Manager(metaclass=config.Singleton):
             if not instances_path.exists():
                 continue
 
-            raw = self._read_json_object(instances_path)
+            raw = read_json_object(instances_path)
             app_cls, cfg_cls = self._load_scope_types(entry.name)
             if error := app_cls.platform_support_error():
                 self.startup_disabled_instances.extend(
@@ -883,7 +439,7 @@ class App_Manager(metaclass=config.Singleton):
                 continue
             for instance_name, raw_cfg in raw.items():
                 try:
-                    instance_payload = self._as_json_mapping(raw_cfg)
+                    instance_payload = as_json_mapping(raw_cfg)
                     if instance_payload is None:
                         raise ValueError(f"{instances_path} instance {instance_name!r} must be a JSON object")
                     cfg = self._build_app_config(
@@ -906,6 +462,7 @@ class App_Manager(metaclass=config.Singleton):
                     )
                     continue
 
+                app: ManagedApp | None = None
                 try:
                     app = self._instantiate_app(
                         bot=bot,
@@ -916,6 +473,8 @@ class App_Manager(metaclass=config.Singleton):
                     apps[app.name] = app
                     log.info(f"Loaded: {app.name}")
                 except FileNotFoundError as xcp:
+                    if app is not None:
+                        self._release_failed_instance_bindings(app)
                     self._disable_missing_instance(
                         instances_path=instances_path,
                         raw=raw,
@@ -923,16 +482,25 @@ class App_Manager(metaclass=config.Singleton):
                         reason=str(xcp),
                     )
                 except Exception:
+                    if app is not None:
+                        self._release_failed_instance_bindings(app)
                     log.exception(f"Instantiate {instance_name}")
 
-        await asyncio.gather(*(app.post_init() for app in apps.values()))
-        for app in apps.values():
-            DC_Relay.bind_app_channel(app)
-
-        self.apps = apps
-        self.dump_enabled()
-        for name, app in self.apps.items():
-            self._register_lookup_aliases(name, app)
+        setup_tasks = tuple(asyncio.create_task(app.post_init()) for app in apps.values())
+        try:
+            await asyncio.gather(*setup_tasks)
+            self._publish_loaded_apps(tuple(apps.values()), replace=True)
+        except (asyncio.CancelledError, Exception) as error:
+            for task in setup_tasks:
+                task.cancel()
+            try:
+                cancelled = await wait_with_deferred_cancellation(asyncio.gather(*setup_tasks, return_exceptions=True))
+            finally:
+                for app in apps.values():
+                    self._release_failed_instance_bindings(app)
+            if cancelled and not isinstance(error, asyncio.CancelledError):
+                raise asyncio.CancelledError from error
+            raise
         if self.startup_disabled_instances:
             log.warning(
                 "Skipped %s app instance(s) during startup: %s",
@@ -952,6 +520,7 @@ class App_Manager(metaclass=config.Singleton):
             raise LookupError("App Not Enabled")
         if blocker := self.start_blocker(app):
             raise RuntimeError(blocker.message)
+        self._require_instance_idle(app.name)
         if app.settings:
             app.settings.app.save()
             if blocker := self.start_blocker(app):
@@ -1190,12 +759,12 @@ class App_Manager(metaclass=config.Singleton):
     def toggle(self, name: str, state: bool):
         name = name.lower()
         app = self.get(name)
-        app.cfg.enabled = state
-        self._set_instance_enabled(
+        set_instance_enabled(
             instances_path=app.file_instances,
             instance_key=app.cfg.instance_key,
             enabled=state,
         )
+        app.cfg.enabled = state
         self.dump_enabled()
 
     def update_app_details(self, name: str | ManagedApp, details: AppDetailsUpdate) -> str:
@@ -1209,7 +778,7 @@ class App_Manager(metaclass=config.Singleton):
         previous_factorio_chat_relay_use_shout = getattr(app.cfg, "factorio_chat_relay_use_shout", True)
         previous_rcon_requires_online_players = app.rcon_requires_online_players_enabled
         previous_disabled_activity_provider_ids = app.disabled_activity_provider_ids
-        next_friendly_name = _validate_required_friendly_name(details.friendly_name)
+        next_friendly_name = validate_required_friendly_name(details.friendly_name)
         next_title_font_preset = (
             app.cfg.title_font_preset
             if details.title_font_preset is None
@@ -1277,13 +846,8 @@ class App_Manager(metaclass=config.Singleton):
         lookup_conflict = self._friendly_lookup_conflict(app=app, friendly_name=next_friendly_name)
         if lookup_conflict is not None:
             raise ValueError(f"Friendly name conflicts with existing app alias: {lookup_conflict}.")
-        instances_path = app.file_instances
-        raw = self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
-            raw.get(app.cfg.instance_key),
-            instances_path=instances_path,
-            instance_key=app.cfg.instance_key,
-        )
+        store = AppInstanceStore(app.file_instances)
+        instance_payload = store.instance(app.cfg.instance_key)
         next_payload = dict(instance_payload)
         next_payload["friendly_name"] = next_friendly_name
         next_payload["title_font_preset"] = next_title_font_preset
@@ -1322,8 +886,7 @@ class App_Manager(metaclass=config.Singleton):
             next_payload.pop("steam_update", None)
         else:
             next_payload["steam_update"] = next_steam_update.model_dump(mode="json", exclude_none=True)
-        raw[app.cfg.instance_key] = next_payload
-        self._write_json_object(instances_path, raw)
+        store.replace(app.cfg.instance_key, next_payload)
         app.cfg.friendly_name = next_friendly_name
         app.cfg.title_font_preset = next_title_font_preset
         app.cfg.notes = next_notes
@@ -1589,36 +1152,20 @@ class App_Manager(metaclass=config.Singleton):
                 DC_Relay.bind_app_channel(app)
                 return
             raise ValueError(f"{app.friendly} does not support chat relay.")
-        instances_path = app.file_instances
-        raw = self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
-            raw.get(app.cfg.instance_key),
-            instances_path=instances_path,
-            instance_key=app.cfg.instance_key,
-        )
+        store = AppInstanceStore(app.file_instances)
+        instance_payload = store.instance(app.cfg.instance_key)
         next_payload = dict(instance_payload)
         channel_texts = normalise_optional_channel_ids(tuple(channel_ids))
         self._validate_app_chat_channel_overrides(app, channel_texts)
         self._set_chat_channel_payload(next_payload, channel_texts)
-        raw[app.cfg.instance_key] = next_payload
-        self._write_json_object(instances_path, raw)
+        store.replace(app.cfg.instance_key, next_payload)
         self._apply_relay_channel(app)
 
     def set_app_relay_advancements_enabled(self, name: str | ManagedApp, enabled: bool) -> None:
         app = name if isinstance(name, App) else self.get(name)
         if not app.supports_relay_advancements:
             raise ValueError(f"{app.friendly} does not support {app.relay_advancement_term.lower()} relay.")
-        instances_path = app.file_instances
-        raw = self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
-            raw.get(app.cfg.instance_key),
-            instances_path=instances_path,
-            instance_key=app.cfg.instance_key,
-        )
-        next_payload = dict(instance_payload)
-        next_payload["relay_advancements"] = enabled
-        raw[app.cfg.instance_key] = next_payload
-        self._write_json_object(instances_path, raw)
+        AppInstanceStore(app.file_instances).update(app.cfg.instance_key, {"relay_advancements": enabled})
         app.apply_relay_advancements_enabled(enabled)
 
     def clear_default_chat_channel(self) -> None:
@@ -1630,50 +1177,29 @@ class App_Manager(metaclass=config.Singleton):
 
     def set_default_chat_channels(self, channel_ids: Sequence[hikari.Snowflakeish | str]) -> None:
         defaults_path = self._default_config_path
-        raw = self._read_json_object(defaults_path)
+        raw = read_json_object(defaults_path)
         channel_texts = normalise_optional_channel_ids(tuple(channel_ids))
         raw.pop("default_chat_channel", None)
         if not channel_texts:
             raw.pop("default_chat_channels", None)
         else:
             raw["default_chat_channels"] = list(channel_texts)
-        self._write_json_object(defaults_path, raw)
+        write_json_object(defaults_path, raw)
         self._refresh_default_chat_channel()
         for app in self.apps.values():
             self._apply_relay_channel(app)
 
     def get(self, name: str) -> ManagedApp:
         if app_name := self._lookup.get(name):
-            return self.apps[app_name]
+            if (app := self.apps.get(app_name)) is not None:
+                return app
         raise ValueError(f"No such app: {name}")
 
     def list_create_scopes(self) -> tuple[str, ...]:
-        scopes: list[str] = []
-        for entry in Path("apps").iterdir():
-            if not entry.is_dir() or entry.name.startswith("_"):
-                continue
-            if not self._scope_supports_create(entry):
-                continue
-            scopes.append(entry.name)
-        return tuple(sorted(scopes, key=str.casefold))
+        return self._instance_installer.list_create_scopes()
 
     def suggest_instance_install_defaults(self, *, scope: str) -> AppInstanceInstallDefaults:
-        """Suggest an unused instance ID and install folder for one app scope."""
-
-        scope_key = self._validate_scope_name(scope).casefold()
-        scope_path = Path("apps") / scope_key
-        if not scope_path.is_dir():
-            raise ValueError(f"Unknown app scope: {scope_key}")
-        app_cls, _ = self._load_scope_types(scope_key)
-        app_cls.require_supported_platform()
-        existing_instance_keys = tuple(self._read_json_object(scope_path / "instances.json"))
-        instance_key = next_available_instance_key(existing_instance_keys)
-        subfolder = (
-            GMOD_DEFAULT_INSTALL_SUBFOLDER
-            if scope_key == "gmod" and not existing_instance_keys
-            else f"{scope_key}-{instance_key}"
-        )
-        return AppInstanceInstallDefaults(instance_key=instance_key, subfolder=subfolder)
+        return self._instance_installer.suggest_instance_install_defaults(scope=scope)
 
     def list_known_scopes(self) -> tuple[str, ...]:
         scopes: set[str] = {app.scope.strip().lower() for app in self.apps.values() if app.scope.strip()}
@@ -1681,138 +1207,15 @@ class App_Manager(metaclass=config.Singleton):
         return tuple(sorted(scopes, key=str.casefold))
 
     def list_steam_install_recipes(self) -> tuple[AppSteamInstallRecipe, ...]:
-        """Return the node's supported SteamCMD installation recipes."""
-
-        creatable_scopes = frozenset(self.list_create_scopes())
-        recipes: list[AppSteamInstallRecipe] = []
-        for scope, template in _SCOPE_INSTANCE_TEMPLATES.items():
-            if scope not in creatable_scopes:
-                continue
-            steam_update = template.resolved_steam_update()
-            if steam_update is None:
-                continue
-            scope_path = Path("apps") / scope
-            instances_path = scope_path / "instances.json"
-            instance_payload = self._read_json_object(instances_path)
-            _, template_payload = self._resolve_instance_template(
-                scope=scope,
-                scope_path=scope_path,
-                payload=instance_payload,
-            )
-            recipes.append(
-                AppSteamInstallRecipe(
-                    scope=scope,
-                    label=template.label or scope.replace("_", " ").title(),
-                    default_port=template.join_port,
-                    steam_update=self._steam_install_config_from_template(
-                        scope=scope,
-                        default_config=steam_update,
-                        template_payload=template_payload,
-                    ),
-                    inputs=template.install_inputs,
-                    game_server_login_token_app_id=template.game_server_login_token_app_id,
-                    post_steam_install=template.post_steam_install,
-                )
-            )
-        return tuple(sorted(recipes, key=lambda recipe: recipe.label.casefold()))
+        return self._instance_installer.list_steam_install_recipes()
 
     def prepare_instance_creation(self, request: AppInstanceCreateRequest) -> AppInstanceCreationPlan:
-        """Validate a new instance before files are provisioned for it."""
-
-        scope = self._validate_scope_name(request.scope)
-        instance_key = self._validate_instance_key(request.instance_key)
-        friendly_name = _validate_required_friendly_name(request.friendly_name)
-        subfolder = self._validate_subfolder(request.subfolder)
-        self._validate_optional_port(request.port)
-        scs_profile = SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE.get(scope)
-        if scs_profile is not None:
-            resolve_scs_connection_port(profile=scs_profile, port=request.port)
-        if scope == "gmod" or scs_profile is not None:
-            if request.steam_game_server_login_token is None:
-                raise ValueError("Steam Game Server Login Token is required.")
-            normalise_steam_game_server_login_token(request.steam_game_server_login_token)
-        server_log_file = self._validate_optional_config_path(
-            request.server_log_file,
-            label="Server log file",
-        )
-        admin_password = None
-        if scope == "satisfactory":
-            admin_password = self._validate_required_config_text(
-                request.admin_password,
-                label="Admin password",
-            )
-
-        scope_path = Path("apps") / scope
-        if not scope_path.is_dir():
-            raise ValueError(f"Unknown app scope: {scope}")
-        app_cls, _ = self._load_scope_types(scope)
-        app_cls.require_supported_platform()
-
-        instances_path = scope_path / "instances.json"
-        raw = self._read_json_object(instances_path)
-        if instance_key in raw:
-            raise ValueError(f"Instance key `{instance_key}` already exists for scope `{scope}`.")
-        self._resolve_instance_template(scope=scope, scope_path=scope_path, payload=raw)
-
-        steam_branch = self._validate_steam_install_branch(scope=scope, branch_id=request.steam_branch)
-        return AppInstanceCreationPlan(
-            scope=scope,
-            instance_key=instance_key,
-            friendly_name=friendly_name,
-            subfolder=subfolder,
-            directory=(config.APP_PATH / subfolder).resolve(),
-            server_log_file=server_log_file,
-            admin_password=admin_password,
-            steam_branch=steam_branch,
-            scope_path=scope_path,
-            instances_path=instances_path,
-        )
+        self._require_instance_creation_idle(request)
+        return self._instance_installer.prepare_instance_creation(request)
 
     def create_instance(self, request: AppInstanceCreateRequest) -> str:
-        plan = self.prepare_instance_creation(request)
-        raw = self._read_json_object(plan.instances_path)
-        if plan.instance_key in raw:
-            raise ValueError(f"Instance key `{plan.instance_key}` already exists for scope `{plan.scope}`.")
-
-        template_key, template_payload = self._resolve_instance_template(
-            scope=plan.scope,
-            scope_path=plan.scope_path,
-            payload=raw,
-        )
-        next_payload = dict(template_payload)
-        next_payload["friendly_name"] = plan.friendly_name
-        next_payload["directory"] = f"{{APPS}}/{plan.subfolder.as_posix()}"
-        join_port = request.port
-        if join_port is None:
-            builtin_template = _SCOPE_INSTANCE_TEMPLATES.get(plan.scope)
-            if builtin_template is not None:
-                join_port = builtin_template.join_port
-        if join_port is not None:
-            next_payload.pop("port", None)
-            next_payload["join_port"] = self._validate_optional_port(join_port)
-        if plan.server_log_file is not None:
-            next_payload["server_log_file"] = plan.server_log_file
-        if plan.admin_password is not None:
-            next_payload["admin_password"] = plan.admin_password
-        if request.clear_template_version:
-            next_payload.pop("version", None)
-        elif request.initial_version is not None:
-            next_payload["version"] = request.initial_version.model_dump(mode="json", exclude_none=True)
-        if plan.steam_branch is not None:
-            steam_recipe = self._steam_install_recipe_for_scope(plan.scope)
-            if steam_recipe is None:
-                raise ValueError(f"SteamCMD installation is not supported for scope `{plan.scope}`.")
-            selected_steam_update = steam_recipe.steam_update.with_selected_branch(
-                plan.steam_branch,
-                add_if_missing=True,
-            )
-            next_payload["steam_update"] = selected_steam_update.model_dump(mode="json", exclude_none=True)
-
-        raw[plan.instance_key] = next_payload
-        self._write_json_object(plan.instances_path, raw)
-        instance_name = f"{plan.scope}_{plan.instance_key}"
-        log.info(f"Created app instance `{instance_name}` from template `{plan.scope}:{template_key}`")
-        return instance_name
+        self._require_instance_creation_idle(request)
+        return self._instance_installer.create_instance(request)
 
     async def load_instance(self, *, scope: str, instance_key: str) -> ManagedApp:
         """Load one newly provisioned instance without rebuilding every running app."""
@@ -1820,132 +1223,116 @@ class App_Manager(metaclass=config.Singleton):
         bot = self.bot
         if bot is None:
             raise RuntimeError("App manager bot is not available.")
-        resolved_scope = self._validate_scope_name(scope)
-        resolved_instance_key = self._validate_instance_key(instance_key)
-        scope_path = Path("apps") / resolved_scope
-        if not scope_path.is_dir():
-            raise ValueError(f"Unknown app scope: {resolved_scope}")
-        app_cls, cfg_cls = self._load_scope_types(resolved_scope)
-        app_cls.require_supported_platform()
-        instances_path = scope_path / "instances.json"
-        raw = self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
-            raw.get(resolved_instance_key),
-            instances_path=instances_path,
-            instance_key=resolved_instance_key,
-        )
+        resolved_scope = validate_scope_name(scope)
+        resolved_instance_key = validate_instance_key(instance_key)
         app_name = f"{resolved_scope}_{resolved_instance_key}"
-        if app_name in self.apps:
-            raise ValueError(f"App instance `{app_name}` is already loaded.")
-        cfg = self._build_app_config(
-            scope=resolved_scope,
-            scope_path=scope_path,
-            cfg_cls=cfg_cls,
-            instance_key=resolved_instance_key,
-            raw_cfg=instance_payload,
-        )
-        if not cfg.directory.exists():
-            raise FileNotFoundError(f"App directory is missing: {cfg.directory}")
+        with self._instance_change(app_name):
+            scope_path = Path("apps") / resolved_scope
+            if not scope_path.is_dir():
+                raise ValueError(f"Unknown app scope: {resolved_scope}")
+            app_cls, cfg_cls = self._load_scope_types(resolved_scope)
+            app_cls.require_supported_platform()
+            instances_path = scope_path / "instances.json"
+            raw = read_json_object(instances_path)
+            instance_payload = require_instance_payload(
+                raw.get(resolved_instance_key),
+                instances_path=instances_path,
+                instance_key=resolved_instance_key,
+            )
+            if app_name in self.apps:
+                raise ValueError(f"App instance `{app_name}` is already loaded.")
+            cfg = self._build_app_config(
+                scope=resolved_scope,
+                scope_path=scope_path,
+                cfg_cls=cfg_cls,
+                instance_key=resolved_instance_key,
+                raw_cfg=instance_payload,
+            )
+            if not cfg.directory.exists():
+                raise FileNotFoundError(f"App directory is missing: {cfg.directory}")
 
-        app = self._instantiate_app(bot=bot, app_cls=app_cls, cfg=cfg)
-        try:
-            self._sync_app_instance_config(app)
-            await app.post_init()
-        except (asyncio.CancelledError, Exception):
-            DC_Relay.unregister_app(app)
-            raise
-        DC_Relay.bind_app_channel(app)
-        self.apps[app.name] = app
-        self._register_lookup_aliases(app.name, app)
-        self.dump_enabled()
-        log.info("Loaded provisioned app instance: %s", app.name)
-        return app
+            app = self._instantiate_app(bot=bot, app_cls=app_cls, cfg=cfg)
+            try:
+                self._sync_app_instance_config(app)
+                await app.post_init()
+                self._publish_loaded_apps((app,))
+            except asyncio.CancelledError, Exception:
+                self._release_failed_instance_bindings(app)
+                raise
+            log.info("Loaded provisioned app instance: %s", app.name)
+            return app
 
     def discard_unloaded_instance(self, *, scope: str, instance_key: str) -> None:
         """Remove a just-created instance configuration before it has been loaded."""
 
-        resolved_scope = self._validate_scope_name(scope)
-        resolved_instance_key = self._validate_instance_key(instance_key)
+        resolved_scope = validate_scope_name(scope)
+        resolved_instance_key = validate_instance_key(instance_key)
         app_name = f"{resolved_scope}_{resolved_instance_key}"
+        self._require_instance_idle(app_name)
         if app_name in self.apps:
             raise ValueError(f"Loaded app instance `{app_name}` cannot be discarded.")
         instances_path = Path("apps") / resolved_scope / "instances.json"
-        raw = self._read_json_object(instances_path)
-        if resolved_instance_key not in raw:
+        if AppInstanceStore(instances_path).remove(resolved_instance_key, missing_ok=True) is None:
             return
-        del raw[resolved_instance_key]
-        self._write_json_object(instances_path, raw)
         log.info("Discarded unregistered app instance: %s", app_name)
 
     async def delete_instance(self, name: str | ManagedApp) -> None:
         """Permanently remove a managed app's installation and instance configuration."""
 
         app = name if isinstance(name, App) else self.get(name)
-        apps = self._apps_mapping()
-        if apps.get(app.name) is not app:
-            raise ValueError(f"App instance `{app.name}` is no longer managed.")
-        if app.name.casefold() in self._pending_start_name_keys():
-            raise RuntimeError(f"Cannot delete {app.friendly} while it is starting.")
+        with self._instance_change(app.name):
+            apps = self._apps_mapping()
+            if apps.get(app.name) is not app:
+                raise ValueError(f"App instance `{app.name}` is no longer managed.")
+            if app.name.casefold() in self._pending_start_name_keys():
+                raise RuntimeError(f"Cannot delete {app.friendly} while it is starting.")
 
-        directory = self._instance_deletion_directory(app)
-        if directory.exists() and not directory.is_dir():
-            raise ValueError(f"Cannot delete {app.friendly}; its installation path is not a directory.")
+            directory = self._instance_deletion_directory(app)
+            if directory.exists() and not directory.is_dir():
+                raise ValueError(f"Cannot delete {app.friendly}; its installation path is not a directory.")
 
-        if app.check_running():
-            await self.end(app.name)
             if app.check_running():
-                raise RuntimeError(f"Cannot delete {app.friendly}; it did not stop cleanly.")
+                await self.end(app.name)
+                if app.check_running():
+                    raise RuntimeError(f"Cannot delete {app.friendly}; it did not stop cleanly.")
 
-        instances_path = app.file_instances
-        raw = self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
-            raw.get(app.cfg.instance_key),
-            instances_path=instances_path,
-            instance_key=app.cfg.instance_key,
-        )
-        del raw[app.cfg.instance_key]
-        self._write_json_object(instances_path, raw)
-        apps.pop(app.name)
-        deletion_cancelled = False
-        try:
-            if directory.exists():
-                deletion_cancelled = await self._remove_directory_with_deferred_cancellation(directory)
-        except Exception:
-            apps[app.name] = app
-            raw[app.cfg.instance_key] = instance_payload
+            store = AppInstanceStore(app.file_instances)
+            instance_payload = store.remove(app.cfg.instance_key)
+            apps.pop(app.name)
+            deletion_cancelled = False
             try:
-                self._write_json_object(instances_path, raw)
+                if directory.exists():
+                    deletion_cancelled = await self._remove_directory_with_deferred_cancellation(directory)
             except Exception:
-                log.exception("Failed to restore instance configuration after deletion failure: %s", app.name)
-            raise
+                apps[app.name] = app
+                try:
+                    store.add(app.cfg.instance_key, instance_payload)
+                except Exception:
+                    log.exception("Failed to restore instance configuration after deletion failure: %s", app.name)
+                raise
 
-        app.deregister_activity_providers()
-        DC_Relay.unregister_app(app)
-        app.set_instance_config_change_handler(None)
-        self._unregister_lookup_aliases(app)
-        self._managed_shutdown_name_keys().discard(app.name.casefold())
-        self._pending_start_name_keys().discard(app.name.casefold())
-        self._notified_runtime_fault_name_keys().discard(app.name.casefold())
-        self._release_listening_ports(app)
-        self._remove_restart_auto_start_app(app.name)
-        self.dump_enabled()
-        log.info("Deleted app instance: %s", app.name)
-        if deletion_cancelled:
-            raise asyncio.CancelledError
+            try:
+                self._release_instance_bindings(app)
+            finally:
+                self._unregister_lookup_aliases(app)
+                self._managed_shutdown_name_keys().discard(app.name.casefold())
+                self._pending_start_name_keys().discard(app.name.casefold())
+                self._notified_runtime_fault_name_keys().discard(app.name.casefold())
+                self._release_listening_ports(app)
+                try:
+                    self._remove_restart_auto_start_app(app.name)
+                finally:
+                    self.dump_enabled()
+            log.info("Deleted app instance: %s", app.name)
+            if deletion_cancelled:
+                raise asyncio.CancelledError
 
     @staticmethod
     async def _remove_directory_with_deferred_cancellation(directory: Path) -> bool:
         """Finish a destructive removal before honouring task cancellation."""
 
         removal_task = asyncio.create_task(run_blocking(shutil.rmtree, directory))
-        cancellation_requested = False
-        while not removal_task.done():
-            try:
-                await asyncio.shield(removal_task)
-            except asyncio.CancelledError:
-                cancellation_requested = True
-        removal_task.result()
-        return cancellation_requested
+        return await wait_with_deferred_cancellation(removal_task)
 
     def set_restart_auto_start_apps(self, apps: Sequence[str | ManagedApp] | None) -> tuple[str, ...]:
         resolved_names: list[str] = []
@@ -1993,7 +1380,7 @@ class App_Manager(metaclass=config.Singleton):
         return Path("configuration.json")
 
     def _refresh_default_chat_channel(self) -> None:
-        raw = self._read_json_object(self._default_config_path)
+        raw = read_json_object(self._default_config_path)
         channel_texts = normalise_optional_channel_ids(raw.get("default_chat_channels"))
         if not channel_texts:
             legacy_channel_text = normalise_optional_channel_id(raw.get("default_chat_channel"))
@@ -2095,11 +1482,11 @@ class App_Manager(metaclass=config.Singleton):
         instance_payload: Mapping[str, object] | None = None,
     ) -> Mapping[str, object]:
         next_instances_path = instances_path or app.file_instances
-        next_raw = raw if raw is not None else self._read_json_object(next_instances_path)
+        next_raw = raw if raw is not None else read_json_object(next_instances_path)
         next_instance_payload = (
             instance_payload
             if instance_payload is not None
-            else self._require_instance_payload(
+            else require_instance_payload(
                 next_raw.get(app.cfg.instance_key),
                 instances_path=next_instances_path,
                 instance_key=app.cfg.instance_key,
@@ -2117,7 +1504,7 @@ class App_Manager(metaclass=config.Singleton):
         next_payload = dict(next_instance_payload)
         self._set_chat_channel_payload(next_payload, retained_channels)
         next_raw[app.cfg.instance_key] = next_payload
-        self._write_json_object(next_instances_path, next_raw)
+        write_json_object(next_instances_path, next_raw)
         removed_channels = tuple(channel_id for channel_id in override_channels if channel_id in default_channel_texts)
         log.info(
             "Removed app relay override channel conflicts for %s: removed=%s",
@@ -2128,8 +1515,8 @@ class App_Manager(metaclass=config.Singleton):
 
     def _apply_relay_channel(self, app: ManagedApp) -> None:
         instances_path = app.file_instances
-        raw = self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
+        raw = read_json_object(instances_path)
+        instance_payload = require_instance_payload(
             raw.get(app.cfg.instance_key),
             instances_path=instances_path,
             instance_key=app.cfg.instance_key,
@@ -2200,11 +1587,11 @@ class App_Manager(metaclass=config.Singleton):
         instance_payload: Mapping[str, object] | None = None,
     ) -> None:
         next_instances_path = instances_path or app.file_instances
-        next_raw = raw if raw is not None else self._read_json_object(next_instances_path)
+        next_raw = raw if raw is not None else read_json_object(next_instances_path)
         next_instance_payload = (
             instance_payload
             if instance_payload is not None
-            else self._require_instance_payload(
+            else require_instance_payload(
                 next_raw.get(app.cfg.instance_key),
                 instances_path=next_instances_path,
                 instance_key=app.cfg.instance_key,
@@ -2216,24 +1603,8 @@ class App_Manager(metaclass=config.Singleton):
         next_payload.pop("chat_channel", None)
         next_payload.pop("chat_channels", None)
         next_raw[app.cfg.instance_key] = next_payload
-        self._write_json_object(next_instances_path, next_raw)
+        write_json_object(next_instances_path, next_raw)
         log.info(f"Purged unsupported chat relay override for {app.name}")
-
-    @staticmethod
-    def _load_scope_types(scope: str) -> tuple[ManagedAppType, type[App_Config]]:
-        module = importlib.import_module(f"apps.{scope}")
-        app_cls: ManagedAppType | None = None
-        module_members = cast(dict[str, object], vars(module))
-        for obj in module_members.values():
-            if isinstance(obj, type) and issubclass(obj, App) and obj is not App:
-                app_cls = cast(ManagedAppType, obj)
-                break
-        if app_cls is None:
-            raise TypeError(f"apps.{scope} does not export an App subclass")
-        cfg_cls = getattr(app_cls, "cfg_cls", App_Config)
-        if not isinstance(cfg_cls, type) or not issubclass(cfg_cls, App_Config):
-            raise TypeError(f"{app_cls.__name__}.cfg_cls must be an App_Config subclass")
-        return (app_cls, cfg_cls)
 
     def _build_app_config(
         self,
@@ -2244,11 +1615,14 @@ class App_Manager(metaclass=config.Singleton):
         instance_key: str,
         raw_cfg: JsonMapping,
     ) -> App_Config:
-        next_raw_cfg: JsonObject = dict(raw_cfg)
         app_name = f"{scope}_{instance_key}"
-        next_raw_cfg.setdefault("scope", scope)
-        next_raw_cfg.setdefault("apps_dir", scope_path)
-        next_raw_cfg["instance_key"] = instance_key
+        next_raw_cfg: JsonObject = {
+            "name": app_name,
+            "scope": scope,
+            "apps_dir": scope_path,
+            "instance_key": instance_key,
+            **raw_cfg,
+        }
         chat_chans, chat_overrides, chat_source = self._resolve_relay_channels(
             instance_chat_channel=next_raw_cfg.get("chat_channel"),
             instance_chat_channels=next_raw_cfg.get("chat_channels"),
@@ -2258,7 +1632,15 @@ class App_Manager(metaclass=config.Singleton):
         next_raw_cfg["chat_channel_overrides"] = chat_overrides
         next_raw_cfg["chat_channel_override"] = chat_overrides[0] if chat_overrides else None
         next_raw_cfg["chat_channel_source"] = chat_source
-        return cfg_cls.model_validate({"name": app_name, **next_raw_cfg})
+        cfg = cfg_cls.model_validate(next_raw_cfg)
+        if (
+            cfg.name != app_name
+            or cfg.scope != scope
+            or cfg.instance_key != instance_key
+            or cfg.apps_dir.resolve() != scope_path.resolve()
+        ):
+            raise ValueError(f"App instance `{app_name}` contains conflicting managed identity fields.")
+        return cfg
 
     def _instantiate_app(
         self,
@@ -2271,33 +1653,18 @@ class App_Manager(metaclass=config.Singleton):
         if self.activity_manager is None:
             raise SystemError("Activity_Manager not setup")
         app = app_cls(bot, self.activity_manager, cfg)
-        app.set_instance_config_change_handler(self._sync_app_instance_config)
-        self._apply_relay_channel(app)
+        try:
+            app.set_instance_config_change_handler(self._sync_app_instance_config)
+            self._apply_relay_channel(app)
+        except Exception:
+            self._release_failed_instance_bindings(app)
+            raise
         return app
 
     def _sync_app_instance_config(self, app: ManagedApp) -> None:
-        overrides = dict(app.instance_config_overrides)
-        if not overrides:
-            return
-        instances_path = app.file_instances
-        raw = self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
-            raw.get(app.cfg.instance_key),
-            instances_path=instances_path,
-            instance_key=app.cfg.instance_key,
-        )
-        next_payload = dict(instance_payload)
-        changed = False
-        for key, value in overrides.items():
-            if next_payload.get(key) == value:
-                continue
-            next_payload[key] = value
-            changed = True
-        if not changed:
-            return
-        raw[app.cfg.instance_key] = next_payload
-        self._write_json_object(instances_path, raw)
-        log.info("Persisted instance metadata for %s: %s", app.name, ", ".join(sorted(overrides)))
+        overrides = app.instance_config_overrides
+        if overrides and AppInstanceStore(app.file_instances).update(app.cfg.instance_key, overrides):
+            log.info("Persisted instance metadata for %s: %s", app.name, ", ".join(sorted(overrides)))
 
     def _disable_missing_instance(
         self,
@@ -2307,7 +1674,7 @@ class App_Manager(metaclass=config.Singleton):
         cfg: App_Config,
         reason: str,
     ) -> None:
-        instance_payload = self._require_instance_payload(
+        instance_payload = require_instance_payload(
             raw.get(cfg.instance_key),
             instances_path=instances_path,
             instance_key=cfg.instance_key,
@@ -2317,7 +1684,7 @@ class App_Manager(metaclass=config.Singleton):
             log.info(f"Skipping disabled missing app instance `{cfg.name}`: {reason}")
             return
 
-        self._set_instance_enabled(
+        set_instance_enabled(
             instances_path=instances_path,
             instance_key=cfg.instance_key,
             enabled=False,
@@ -2393,6 +1760,13 @@ class App_Manager(metaclass=config.Singleton):
     def _register_lookup_alias_text(self, text: str, base_name: str) -> None:
         lookup = self._lookup_mapping()
         for alias in self._lookup_alias_variants(text):
+            existing_name = lookup.get(alias)
+            if (
+                existing_name is not None
+                and existing_name != base_name
+                and existing_name.casefold() == alias.casefold()
+            ):
+                continue
             lookup[alias] = base_name
 
     def _remove_lookup_alias_text(self, text: str, base_name: str) -> None:
@@ -2421,16 +1795,6 @@ class App_Manager(metaclass=config.Singleton):
             self._lookup = {}
             return self._lookup
 
-    @staticmethod
-    def _find_instance_template(
-        payload: Mapping[str, object],
-    ) -> tuple[str, Mapping[str, object]] | None:
-        for instance_key, value in payload.items():
-            template_payload = App_Manager._as_json_mapping(value)
-            if template_payload is not None:
-                return (str(instance_key), template_payload)
-        return None
-
     def _load_bot_configuration(self) -> config.BotConfiguration:
         try:
             bot_configuration_path = self._bot_configuration_path
@@ -2440,240 +1804,6 @@ class App_Manager(metaclass=config.Singleton):
         if not bot_configuration_path.exists():
             return config.BotConfiguration()
         return config.load_bot_configuration(bot_configuration_path)
-
-    @classmethod
-    def _select_instance_template(
-        cls,
-        payload: Mapping[str, object],
-        *,
-        scope: str,
-    ) -> tuple[str, Mapping[str, object]]:
-        template = cls._find_instance_template(payload)
-        if template is not None:
-            return template
-        raise ValueError(f"Scope `{scope}` does not contain a usable instance template.")
-
-    @staticmethod
-    def _builtin_instance_template(scope: str) -> tuple[str, Mapping[str, object]] | None:
-        template = _SCOPE_INSTANCE_TEMPLATES.get(scope)
-        if template is None:
-            return None
-        return ("default", template.to_payload())
-
-    def _resolve_instance_template(
-        self,
-        *,
-        scope: str,
-        scope_path: Path,
-        payload: Mapping[str, object],
-    ) -> tuple[str, Mapping[str, object]]:
-        template = self._find_instance_template(payload)
-        if template is not None:
-            return template
-
-        builtin_template = self._builtin_instance_template(scope)
-        if builtin_template is not None:
-            return builtin_template
-
-        raise ValueError(
-            f"Scope `{scope}` does not contain a usable instance template. "
-            f"Add `{scope_path / 'instances.json'}` with a template entry first."
-        )
-
-    def _scope_supports_create(self, scope_path: Path) -> bool:
-        if not (scope_path / "__init__.py").exists():
-            return False
-        app_cls, _ = self._load_scope_types(scope_path.name)
-        if app_cls.platform_support_error() is not None:
-            return False
-        instances_path = scope_path / "instances.json"
-        raw = self._read_json_object(instances_path)
-        return self._find_instance_template(raw) is not None or self._builtin_instance_template(scope_path.name) is not None
-
-    def _steam_install_recipe_for_scope(self, scope: str) -> AppSteamInstallRecipe | None:
-        scope_key = scope.strip().casefold()
-        for recipe in self.list_steam_install_recipes():
-            if recipe.scope.casefold() == scope_key:
-                return recipe
-        return None
-
-    @staticmethod
-    def _steam_install_config_from_template(
-        *,
-        scope: str,
-        default_config: SteamUpdateConfig,
-        template_payload: Mapping[str, object],
-    ) -> SteamUpdateConfig:
-        configured_payload = template_payload.get("steam_update")
-        if configured_payload is None:
-            configured_config = default_config.model_copy(deep=True)
-        else:
-            if not isinstance(configured_payload, Mapping):
-                raise ValueError(f"Steam update configuration for scope `{scope}` must be an object.")
-            configured_config = SteamUpdateConfig.model_validate(configured_payload)
-            if configured_config.app_id != default_config.app_id:
-                raise ValueError(f"Steam app ID for scope `{scope}` does not match its installation recipe.")
-        discovered_branches = cached_steam_update_branches(default_config.app_id, allow_stale=True) or ()
-        merged_config = configured_config.model_copy(
-            update={"branches": merge_steam_update_branches(discovered_branches, configured_config.branches)}
-        )
-        preset = steam_update_preset_for_scope(scope)
-        return merged_config if preset is None else preset.normalise_config(merged_config)
-
-    def _validate_steam_install_branch(self, *, scope: str, branch_id: str | None) -> str | None:
-        preset = steam_update_preset_for_scope(scope)
-        if branch_id is None:
-            if preset is not None and preset.required_selected_branch is not None:
-                return preset.required_selected_branch
-            return None
-        recipe = self._steam_install_recipe_for_scope(scope)
-        if recipe is None:
-            raise ValueError(f"SteamCMD installation is not supported for scope `{scope}`.")
-        requested_branch = SteamUpdateBranch(
-            branch_id=preset.validate_selected_branch(branch_id) if preset is not None else branch_id
-        )
-        try:
-            return recipe.steam_update.branch(requested_branch.branch_id).branch_id
-        except ValueError:
-            return requested_branch.branch_id
-
-    @staticmethod
-    def _validate_scope_name(raw: str) -> str:
-        scope = raw.strip()
-        if not scope:
-            raise ValueError("Scope must not be empty.")
-        if "/" in scope or "\\" in scope or scope.startswith("."):
-            raise ValueError("Scope must be a simple app folder name.")
-        return scope
-
-    @staticmethod
-    def _validate_instance_key(raw: str) -> str:
-        instance_key = raw.strip()
-        if not instance_key:
-            raise ValueError("Instance key must not be empty.")
-        allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
-        if any(char not in allowed for char in instance_key):
-            raise ValueError("Instance key may only use letters, numbers, `_`, and `-`.")
-        return instance_key
-
-    @staticmethod
-    def _validate_subfolder(raw: str) -> Path:
-        subfolder = Path(raw.strip())
-        if not str(subfolder):
-            raise ValueError("Subfolder must not be empty.")
-        if subfolder.is_absolute():
-            raise ValueError("Subfolder must be relative to DIR_APP.")
-
-        parts = subfolder.parts
-        if not parts:
-            raise ValueError("Subfolder must not be empty.")
-        if any(part in {"", ".", ".."} for part in parts):
-            raise ValueError("Subfolder must stay within DIR_APP.")
-
-        resolved_path = (config.APP_PATH / subfolder).resolve()
-        app_root = config.APP_PATH.resolve()
-        try:
-            resolved_path.relative_to(app_root)
-        except ValueError as xcp:
-            raise ValueError("Subfolder must stay within DIR_APP.") from xcp
-        return subfolder
-
-    @staticmethod
-    def _validate_optional_port(raw: object) -> int | None:
-        if raw is None:
-            return None
-        if isinstance(raw, bool) or not isinstance(raw, int):
-            raise TypeError("Port must be an integer.")
-        if not 1 <= raw <= 65535:
-            raise ValueError("Port must be between 1 and 65535.")
-        return raw
-
-    @staticmethod
-    def _validate_optional_config_path(raw: str | None, *, label: str) -> str | None:
-        del label
-        if raw is None:
-            return None
-        text = raw.strip()
-        if not text:
-            return None
-        return text
-
-    @staticmethod
-    def _validate_required_config_text(raw: str | None, *, label: str) -> str:
-        if raw is None:
-            raise ValueError(f"{label} must not be empty.")
-        text = raw.strip()
-        if not text:
-            raise ValueError(f"{label} must not be empty.")
-        return text
-
-    @staticmethod
-    def _read_json_object(path: Path) -> JsonObject:
-        if not path.exists():
-            return {}
-        raw = path.read_text(config.STR_ENCODE)
-        if not raw.strip():
-            return {}
-        payload = cast(object, json.loads(raw))
-        next_payload = App_Manager._as_json_object(payload)
-        if next_payload is None:
-            raise ValueError(f"{path} must contain a JSON object")
-        return next_payload
-
-    @staticmethod
-    def _write_json_object(path: Path, payload: Mapping[str, object]) -> None:
-        path.parent.mkdir(exist_ok=True, parents=True)
-        atomic_write_files({path: (json.dumps(payload, indent=4) + "\n").encode(config.STR_ENCODE)})
-
-    @staticmethod
-    def _as_json_object(value: object) -> JsonObject | None:
-        if not isinstance(value, dict):
-            return None
-        keys = tuple(cast(dict[object, object], value).keys())
-        if not all(isinstance(key, str) for key in keys):
-            return None
-        return cast(JsonObject, value)
-
-    @staticmethod
-    def _as_json_mapping(value: object) -> JsonMapping | None:
-        if not isinstance(value, Mapping):
-            return None
-        keys = tuple(cast(Mapping[object, object], value).keys())
-        if not all(isinstance(key, str) for key in keys):
-            return None
-        return cast(JsonMapping, value)
-
-    @classmethod
-    def _require_instance_payload(
-        cls,
-        value: object,
-        *,
-        instances_path: Path,
-        instance_key: str,
-    ) -> JsonMapping:
-        instance_payload = cls._as_json_mapping(value)
-        if instance_payload is None:
-            raise ValueError(f"{instances_path} is missing instance {instance_key!r}")
-        return instance_payload
-
-    def _set_instance_enabled(
-        self,
-        *,
-        instances_path: Path,
-        instance_key: str,
-        enabled: bool,
-        raw: JsonObject | None = None,
-    ) -> None:
-        next_raw = raw if raw is not None else self._read_json_object(instances_path)
-        instance_payload = self._require_instance_payload(
-            next_raw.get(instance_key),
-            instances_path=instances_path,
-            instance_key=instance_key,
-        )
-        next_payload = dict(instance_payload)
-        next_payload["enabled"] = enabled
-        next_raw[instance_key] = next_payload
-        self._write_json_object(instances_path, next_raw)
 
 
 async def ac_enabled_apps(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:

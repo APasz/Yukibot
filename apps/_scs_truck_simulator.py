@@ -24,6 +24,7 @@ from _security import Power_Level
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, tcp_udp_port_claims
 from apps._config import App_Config, AppVersion, ClientPackConfig, ModPageLink, ModPlacement, ModType, SteamUpdatePreset
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot
+from apps._installation_models import AppInstallInput, AppInstanceCreateRequest, AppInstanceTemplate
 from apps._mod import Mod
 from apps._mod_catalog import (
     ModInventoryEntry,
@@ -1826,3 +1827,31 @@ class ScsTruckSimulatorMatchers:
                 notice=notice,
             )
         )
+
+
+def scs_instance_template(
+    profile: ScsTruckSimulatorProfile, *, steam_update: SteamUpdatePreset,
+) -> AppInstanceTemplate:
+    """Declare installation metadata and rules for an SCS game adapter."""
+
+    def validate_request(request: AppInstanceCreateRequest) -> None:
+        resolve_scs_connection_port(profile=profile, port=request.port)
+
+    async def prepare_install(directory: Path, request: AppInstanceCreateRequest) -> None:
+        token = request.steam_game_server_login_token
+        if token is None:
+            raise ValueError("Steam Game Server Login Token is required.")
+        await prepare_scs_server_installation(
+            directory=directory, connection_port=request.port, profile=profile, game_server_login_token=token,
+        )
+
+    return AppInstanceTemplate(
+        label=profile.display_name,
+        install_inputs=(AppInstallInput.GAME_SERVER_LOGIN_TOKEN,),
+        game_server_login_token_app_id=profile.steam_game_app_id,
+        server_log_file=scs_server_log_file_template(profile),
+        join_port=SCS_DEFAULT_CONNECTION_PORT,
+        steam_update_factory=steam_update.build_config,
+        post_steam_install=prepare_install,
+        validate_install_request=validate_request,
+    )

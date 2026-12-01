@@ -32,6 +32,19 @@ async def _blocking_result(future: Future[_T]) -> _T:
     return future.result()
 
 
+async def wait_with_deferred_cancellation(future: asyncio.Future[_T]) -> bool:
+    """Finish owned work and report cancellation so its caller can complete cleanup."""
+
+    cancellation_requested = False
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            cancellation_requested = True
+    future.result()
+    return cancellation_requested
+
+
 async def run_blocking(func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
     future = _submit_blocking(func, *args, **kwargs)
     try:

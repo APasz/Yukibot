@@ -8,6 +8,7 @@ from typing import ClassVar, Final
 
 import apps._scs_truck_simulator as _scs
 from apps._config import AppVersion, SteamUpdatePreset
+from apps._registry import AppRegistration
 
 ATS_DEFAULT_CONNECTION_PORT: Final[int] = _scs.SCS_DEFAULT_CONNECTION_PORT
 STEAM_GAME_APP_ID: Final[int] = _scs.ATS_PROFILE.steam_game_app_id
@@ -87,3 +88,11 @@ class ATS(_scs.ScsTruckSimulator):
 
 
 Matchers = _scs.ScsTruckSimulatorMatchers
+
+
+APP_REGISTRATION = AppRegistration(
+    app_type=ATS,
+    template=_scs.scs_instance_template(
+        _scs.ATS_PROFILE, steam_update=STEAM_UPDATE_PRESET
+    ),
+)

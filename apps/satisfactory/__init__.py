@@ -63,6 +63,8 @@ from apps._blueprint_files import (
 from apps._config import App_Config, AppVersion, SteamUpdatePreset, normalise_optional_port, resolve_config_path
 from apps._config_files import prepare_instance_config_update
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
+from apps._installation_models import AppInstallInput, AppInstanceTemplate
+from apps._registry import AppRegistration
 from apps._save_files import AppSaveEntry, AppSaveEntryKind, AppSaveRoot, AppSaveRootMode
 from apps._settings import (
     App_Settings,
@@ -2525,6 +2527,18 @@ class Satisfactory(App[Satisfactory_Config]):
 
     async def player_count(self) -> tuple[int, int] | None:
         return await self._players.count()
+
+
+APP_REGISTRATION = AppRegistration(
+    app_type=Satisfactory,
+    template=AppInstanceTemplate(
+        label="Satisfactory",
+        install_inputs=(AppInstallInput.ADMIN_PASSWORD,),
+        join_port=7777,
+        api_host="127.0.0.1",
+        steam_update_factory=STEAM_UPDATE_PRESET.build_config,
+    ),
+)
 
 
 # AiviA APasz

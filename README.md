@@ -235,6 +235,24 @@ Chat relay is one-way: Yukibot forwards `[MP] [Chat]` entries from `server.log.t
 
 The dedicated server has no supported console or RCON interface for sending Discord/web messages or restart announcements into the game. Moderator commands must be entered through an in-game client; see [SCS's dedicated-server documentation](https://modding.scssoft.com/wiki/Documentation/Tools/Dedicated_Server).
 
+### Adding game adapters
+
+Each `apps/<scope>/__init__.py` exports `APP_REGISTRATION`, an
+`apps._registry.AppRegistration` containing the adapter class and an
+`apps._installation_models.AppInstanceTemplate`. The adapter's `cfg_cls` selects
+its configuration model. Discovery uses this explicit export.
+
+Keep default paths, ports, required installation inputs, request validation and
+post-install processing in the adapter's template. Steam-backed adapters also
+export `STEAM_UPDATE_PRESET` and pass its `build_config` method as the template's
+`steam_update_factory`. New games do not need entries in `App_Manager`.
+
+`apps._admission.AppAdmission` owns start admission and reservations.
+`apps._instances.AppInstanceStore` owns instance metadata writes; game settings
+use `prepare_instance_config_update` when committing metadata with other files.
+The scope directory and JSON entry key determine instance identity. Templates
+carry instance settings, and canonical instance IDs take precedence over aliases.
+
 ### Type Checking
 
 ```bash

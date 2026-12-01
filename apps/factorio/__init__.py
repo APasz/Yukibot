@@ -64,9 +64,11 @@ from apps._config import (
 )
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot, prepare_instance_config_update
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleExecutor, ConsoleResponseSource
+from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
 from apps._rcon import RconClient
+from apps._registry import AppRegistration
 from apps._save_files import (
     AppSaveEntry,
     AppSaveRoot,
@@ -3728,6 +3730,18 @@ class Players:
 
     def connected_player_names(self) -> tuple[str, ...]:
         return tuple[str, ...](sorted(self._players, key=str.casefold))
+
+
+APP_REGISTRATION = AppRegistration(
+    app_type=Factorio,
+    template=AppInstanceTemplate(
+        mods_dir="{WD}/mods",
+        client_mods_dir="{WD}/mods",
+        client_overrides_dir="{WD}/client-overrides",
+        server_log_file="{WD}/factorio-current.log",
+        join_port=34197,
+    ),
+)
 
 
 # AiviA APasz

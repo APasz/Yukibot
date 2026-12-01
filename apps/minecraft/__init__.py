@@ -61,8 +61,10 @@ from apps._config import (
 )
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
+from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
 from apps._rcon import RconClient
+from apps._registry import AppRegistration
 from apps._save_files import (
     AppSaveEntry,
     AppSaveRoot,
@@ -4712,6 +4714,17 @@ class Provider_Day(AppActivityProvider[Minecraft]):
             if text:
                 time = text.split(" ")[-1]
                 self._timedelta = timedelta(seconds=int(time))
+
+
+APP_REGISTRATION = AppRegistration(
+    app_type=Minecraft,
+    template=AppInstanceTemplate(
+        mods_dir="{WD}/mods",
+        client_mods_dir="{WD}/mods",
+        client_overrides_dir="{WD}/client-overrides",
+        join_port=25565,
+    ),
+)
 
 
 # AiviA APasz

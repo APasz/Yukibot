@@ -61,6 +61,7 @@ from apps._console import (
     execute_console_action,
 )
 from apps._mod import Mod
+from apps._instances import AppInstanceStore
 from apps._scs_truck_simulator import ATS_PROFILE, ETS2_PROFILE
 from apps._settings import ChoiceOption, ChoiceSpec
 from apps.gmod import GMOD_DEFAULT_INSTALL_SUBFOLDER
@@ -287,6 +288,58 @@ def _build_channel_resolution_bot(channel_guild_ids: dict[int, int]) -> Mock:
 
 
 class AppManageTests(unittest.TestCase):
+    def test_toggle_write_failure_preserves_running_configuration(self) -> None:
+        manager = object.__new__(App_Manager)
+        app = _build_dummy_app()
+        app.cfg.enabled = False
+        manager.apps = {app.name: app}
+        manager._lookup = {app.name: app.name}
+        with patch("apps._instances.write_json_object", side_effect=OSError("disk failure")):
+            with patch("apps._instances.read_json_object", return_value={"alpha": {"enabled": False}}):
+                with self.assertRaisesRegex(OSError, "disk failure"):
+                    manager.toggle(app.name, True)
+        self.assertFalse(app.cfg.enabled)
+
+    def test_start_admission_uses_one_active_app_snapshot(self) -> None:
+        manager = object.__new__(App_Manager)
+        running_app = _build_dummy_app()
+        running_app.name = "factorio_alpha"
+        running_app.scope = "factorio"
+        running = Mock(return_value=True)
+        running_app.check_running = running  # type: ignore[method-assign]
+        target = _build_dummy_app()
+        manager.apps = {running_app.name: running_app, target.name: target}
+        manager.node_capacity = Mock(return_value=config.NodeCapacityProfile(cpu_points_total=10, ram_points_total=10))  # type: ignore[method-assign]
+        self.assertIsNone(manager.start_blocker(target))
+        running.assert_called_once_with()
+
+    def test_delete_failure_restores_instance_without_losing_concurrent_additions(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "games" / "dummy"
+            directory.mkdir(parents=True)
+            store = AppInstanceStore(root / "instances.json")
+            store.write({"alpha": {"enabled": True}})
+            app = _build_dummy_app()
+            app.directory = directory
+            app.file_instances = store.path
+            manager = object.__new__(App_Manager)
+            manager.apps = {app.name: app}
+
+            async def fail_removal(_directory: Path) -> bool:
+                store.add("beta", {"enabled": False})
+                raise OSError("removal failed")
+
+            with (
+                patch.object(config, "APP_PATH", directory.parent),
+                patch.object(manager, "_remove_directory_with_deferred_cancellation", side_effect=fail_removal),
+            ):
+                with self.assertRaisesRegex(OSError, "removal failed"):
+                    asyncio.run(manager.delete_instance(app))
+            self.assertEqual(store.read(), {"alpha": {"enabled": True}, "beta": {"enabled": False}})
+            self.assertIs(manager.apps[app.name], app)
+            self.assertTrue(directory.is_dir())
+
     def test_instance_metadata_write_failure_preserves_the_original_file(self) -> None:
         with TemporaryDirectory() as temporary:
             pointer = Path(temporary) / "instances.json"
@@ -3702,7 +3755,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             post_steam_install = recipe.post_steam_install
             self.assertIsNotNone(post_steam_install)
             assert post_steam_install is not None
-            with patch("_manager.prepare_scs_server_installation", new=AsyncMock()) as prepare_install:
+            with patch("apps._scs_truck_simulator.prepare_scs_server_installation", new=AsyncMock()) as prepare_install:
                 await post_steam_install(
                     temp_path / "ats-alpha",
                     AppInstanceCreateRequest(
@@ -3901,16 +3954,16 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             os.chdir(temp_path)
             try:
-                with patch.dict(
-                    "_manager._SCOPE_INSTANCE_TEMPLATES",
-                    {
+                with patch(
+                    "apps._installation.instance_template_for_scope",
+                    side_effect={
                         "demo": AppInstanceTemplate(
                             mods_dir="{WD}/mods",
                             client_mods_dir="{WD}/mods",
                             client_overrides_dir="{WD}/client-overrides",
                             join_port=25565,
                         )
-                    },
+                    }.get,
                 ):
                     scopes = manager.list_create_scopes()
             finally:
@@ -3931,9 +3984,9 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             os.chdir(temp_path)
             try:
-                with patch.dict(
-                    "_manager._SCOPE_INSTANCE_TEMPLATES",
-                    {
+                with patch(
+                    "apps._installation.instance_template_for_scope",
+                    side_effect={
                         "demo": AppInstanceTemplate(
                             mods_dir="{WD}/mods",
                             client_mods_dir="{WD}/mods",
@@ -3941,7 +3994,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
                             server_log_file="{WD}/Server.log",
                             join_port=25565,
                         )
-                    },
+                    }.get,
                 ):
                     instance_name = manager.create_instance(
                         AppInstanceCreateRequest(
@@ -4439,14 +4492,15 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             os.chdir(temp_path)
             try:
-                with patch.dict(
-                    "_manager._SCOPE_INSTANCE_TEMPLATES",
-                    {
+                with patch(
+                    "apps._installation.instance_template_for_scope",
+                    side_effect={
                         "satisfactory": AppInstanceTemplate(
+                            install_inputs=(AppInstallInput.ADMIN_PASSWORD,),
                             join_port=7777,
                             api_host="127.0.0.1",
                         )
-                    },
+                    }.get,
                 ):
                     with self.assertRaisesRegex(ValueError, "Admin password must not be empty"):
                         manager.create_instance(

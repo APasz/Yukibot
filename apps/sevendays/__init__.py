@@ -56,7 +56,9 @@ from apps._config import (
 )
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
+from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod
+from apps._registry import AppRegistration
 from apps._save_files import (
     AppSaveEntry,
     AppSaveRoot,
@@ -3890,6 +3892,20 @@ class Provider_Time(AppActivityProvider[SevenDays]):
         self.stats[key] = val
         if not config.SILENT_DEBUG:
             log.debug(f"Match_Stats: {key}={self.stats[key]}")
+
+
+APP_REGISTRATION = AppRegistration(
+    app_type=SevenDays,
+    template=AppInstanceTemplate(
+        label="7 Days to Die",
+        mods_dir="{WD}/Mods",
+        client_mods_dir="{WD}/Mods",
+        client_overrides_dir="{WD}/client-overrides",
+        server_log_file="{WD}/server_stdout.log",
+        join_port=26900,
+        steam_update_factory=STEAM_UPDATE_PRESET.build_config,
+    ),
+)
 
 
 # AiviA APasz
