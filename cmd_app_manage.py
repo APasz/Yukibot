@@ -2164,27 +2164,124 @@ class AppManageService:
         if state is None:
             return EditorResponse.ephemeral("App manager state is invalid.")
 
+        kind = action.kind
+        match kind:
+            case (
+                AppManageActionKind.CLOSE
+                | AppManageActionKind.PAGE
+                | AppManageActionKind.REFRESH
+                | AppManageActionKind.OPEN_APP
+                | AppManageActionKind.BACK_LANDING
+            ):
+                return await self._on_navigation_action(req=req, kind=kind, state=state, manager=manager, acl=acl)
+            case (
+                AppManageActionKind.OPEN_CREATE
+                | AppManageActionKind.SELECT_CREATE_SCOPE
+                | AppManageActionKind.OPEN_CREATE_MODAL
+            ):
+                return await self._on_create_action(req=req, kind=kind, state=state, manager=manager, acl=acl)
+            case (
+                AppManageActionKind.OPEN_RELAY
+                | AppManageActionKind.SAVE_RELAY_CHANNEL
+                | AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL
+                | AppManageActionKind.CLEAR_RELAY_CHANNEL
+                | AppManageActionKind.TOGGLE_RELAY_ADVANCEMENTS
+            ):
+                return await self._on_relay_action(
+                    req=req,
+                    kind=kind,
+                    state=state,
+                    manager=manager,
+                    acl=acl,
+                    bot=bot,
+                )
+            case _:
+                pass
+
+        if state.app_name is None:
+            return EditorResponse.ephemeral("Choose an app first.")
+
+        try:
+            app = manager.get(state.app_name)
+        except ValueError as xcp:
+            return EditorResponse.ephemeral(str(xcp))
+        message_id = self._interaction_message_id(req.interaction)
+        if message_id is not None:
+            self._touch_app_lock(message_id=message_id, user_id=req.user_id, app_name=app.name)
+
+        match kind:
+            case (
+                AppManageActionKind.BACK_HOME
+                | AppManageActionKind.BACK_SETTINGS
+                | AppManageActionKind.OPEN_MODS
+                | AppManageActionKind.OPEN_SETTINGS
+            ):
+                return await self._on_app_navigation_action(
+                    req=req, kind=kind, state=state, manager=manager, acl=acl, app=app
+                )
+            case _:
+                pass
+
+        if state.is_home:
+            return await self._on_home_action(req=req, kind=kind, state=state, manager=manager, acl=acl, app=app)
+        if state.is_settings or state.is_setting_choices:
+            return await self._on_settings_action(
+                req=req,
+                kind=kind,
+                state=state,
+                manager=manager,
+                acl=acl,
+                bot=bot,
+                app=app,
+            )
+        if state.is_mods:
+            return await self._on_mods_action(req=req, kind=kind, state=state, manager=manager, acl=acl, app=app)
+        return EditorResponse.ephemeral("Unsupported app manager state.")
+
+    def _action_response(
+        self,
+        *,
+        req: EditorRequest,
+        acl: Access_Control,
+        manager: App_Manager,
+        state: AppManageState,
+        status: EditorStatus | str,
+    ) -> EditorResponse:
+        return self._build_editor_response(
+            actor_user_id=int(req.user_id),
+            locale=req.locale,
+            acl=acl,
+            manager=manager,
+            state=state,
+            status=status,
+            current_guild_id=self._interaction_guild_id(req.interaction),
+        )
+
+    async def _on_navigation_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: AppManageActionKind,
+        state: AppManageState,
+        manager: App_Manager,
+        acl: Access_Control,
+    ) -> EditorResponse | None:
         actor_user_id = int(req.user_id)
         message_id = self._interaction_message_id(req.interaction)
-        current_guild_id = self._interaction_guild_id(req.interaction)
-        if action.kind is AppManageActionKind.CLOSE:
+
+        if kind is AppManageActionKind.CLOSE:
             self._clear_pending_upload_request(
-                channel_id=getattr(req.interaction, "channel_id", None), user_id=req.user_id
+                channel_id=getattr(req.interaction, "channel_id", None),
+                user_id=req.user_id,
             )
             if message_id is not None:
                 self._release_app_lock(message_id=message_id)
             return EditorResponse.close("App manager closed.")
-        if action.kind is AppManageActionKind.PAGE:
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=state,
-                status="Page updated.",
-                current_guild_id=current_guild_id,
-            )
-        if action.kind is AppManageActionKind.REFRESH:
+
+        if kind is AppManageActionKind.PAGE:
+            return self._action_response(req=req, acl=acl, manager=manager, state=state, status="Page updated.")
+
+        if kind is AppManageActionKind.REFRESH:
             if state.is_mods and state.app_name is not None:
                 try:
                     app = manager.get(state.app_name)
@@ -2194,9 +2291,8 @@ class AppManageService:
                     self._touch_app_lock(message_id=message_id, user_id=req.user_id, app_name=app.name)
                 reason = self.manage_lock_reason(app, message_id=message_id)
                 if reason is not None:
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
+                    return self._action_response(
+                        req=req,
                         acl=acl,
                         manager=manager,
                         state=AppManageState(mode=AppManageMode.MODS, page=state.page, app_name=app.name),
@@ -2207,17 +2303,15 @@ class AppManageService:
                 try:
                     await refresh_mod_index(app.has_mod_manager)
                 except Exception as xcp:
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
+                    return self._action_response(
+                        req=req,
                         acl=acl,
                         manager=manager,
                         state=AppManageState(mode=AppManageMode.MODS, page=state.page, app_name=app.name),
                         status=_error_status(f"Error: mod refresh failed for `{app.friendly}`: {xcp}"),
                     )
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
+                return self._action_response(
+                    req=req,
                     acl=acl,
                     manager=manager,
                     state=AppManageState(mode=AppManageMode.MODS, page=state.page, app_name=app.name),
@@ -2233,9 +2327,8 @@ class AppManageService:
                 try:
                     app.settings.load(actor_user_id)
                 except Exception as xcp:
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
+                    return self._action_response(
+                        req=req,
                         acl=acl,
                         manager=manager,
                         state=state,
@@ -2252,64 +2345,24 @@ class AppManageService:
                             app=app,
                             setting=selected_setting,
                             mode=AppManageMode.SETTING_CHOICES,
+                            page=state.page,
                         )
-                response = self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
+                return self._action_response(
+                    req=req,
                     acl=acl,
                     manager=manager,
                     state=next_state,
                     status=f"{app.friendly} settings reloaded from disk.",
-                    current_guild_id=current_guild_id,
                 )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=state,
                 status="App manager refreshed.",
-                current_guild_id=current_guild_id,
             )
-        if action.kind is AppManageActionKind.OPEN_CREATE:
-            if state.mode is not AppManageMode.LANDING:
-                return EditorResponse.ephemeral("App creation is only available from the landing page.")
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=AppManageState(mode=AppManageMode.CREATE, page=0),
-                status="Opened app instance creator.",
-                current_guild_id=current_guild_id,
-            )
-        if action.kind is AppManageActionKind.SELECT_CREATE_SCOPE:
-            if not state.is_create:
-                return EditorResponse.ephemeral("App creation is not available here.")
-            if not req.values:
-                return EditorResponse.ephemeral("Choose an app scope first.")
-            selected_scope = req.values[0]
-            available_scopes = manager.list_create_scopes()
-            if selected_scope not in available_scopes:
-                return EditorResponse.ephemeral("Unknown app scope.")
-            await self._open_create_modal(
-                interaction=req.interaction,
-                actor_user_id=actor_user_id,
-                state=AppManageState(mode=AppManageMode.CREATE, page=0, app_name=selected_scope),
-            )
-            return None
-        if action.kind is AppManageActionKind.OPEN_CREATE_MODAL:
-            if not state.is_create:
-                return EditorResponse.ephemeral("App creation is not available here.")
-            if state.app_name is None:
-                return EditorResponse.ephemeral("Choose an app scope first.")
-            await self._open_create_modal(
-                interaction=req.interaction,
-                actor_user_id=actor_user_id,
-                state=state,
-            )
-            return None
-        if action.kind is AppManageActionKind.OPEN_APP:
+
+        if kind is AppManageActionKind.OPEN_APP:
             if state.mode is not AppManageMode.LANDING:
                 return EditorResponse.ephemeral("This editor is already locked to an app.")
             if not req.values:
@@ -2324,39 +2377,116 @@ class AppManageService:
             if message_id is None:
                 return EditorResponse.ephemeral("App manager message is unavailable.")
             self._touch_app_lock(message_id=message_id, user_id=req.user_id, app_name=target_app.name)
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
-                state=AppManageState(
-                    mode=AppManageMode.HOME,
-                    app_name=target_app.name,
-                    page=state.page,
-                ),
+                state=AppManageState(mode=AppManageMode.HOME, app_name=target_app.name, page=state.page),
                 status=f"Opened {target_app.friendly}.",
-                current_guild_id=current_guild_id,
             )
-        if action.kind is AppManageActionKind.OPEN_RELAY:
+
+        if kind is AppManageActionKind.BACK_LANDING:
+            return self._action_response(
+                req=req,
+                acl=acl,
+                manager=manager,
+                state=AppManageState(mode=AppManageMode.LANDING, page=state.page),
+                status="Returned to app list.",
+            )
+
+        return EditorResponse.ephemeral("Unsupported app manager action.")
+
+    async def _on_create_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: AppManageActionKind,
+        state: AppManageState,
+        manager: App_Manager,
+        acl: Access_Control,
+    ) -> EditorResponse | None:
+        actor_user_id = int(req.user_id)
+
+        if kind is AppManageActionKind.OPEN_CREATE:
+            if state.mode is not AppManageMode.LANDING:
+                return EditorResponse.ephemeral("App creation is only available from the landing page.")
+            return self._action_response(
+                req=req,
+                acl=acl,
+                manager=manager,
+                state=AppManageState(mode=AppManageMode.CREATE, page=0),
+                status="Opened app instance creator.",
+            )
+
+        if kind is AppManageActionKind.SELECT_CREATE_SCOPE:
+            if not state.is_create:
+                return EditorResponse.ephemeral("App creation is not available here.")
+            if not req.values:
+                return EditorResponse.ephemeral("Choose an app scope first.")
+            selected_scope = req.values[0]
+            available_scopes = manager.list_create_scopes()
+            if selected_scope not in available_scopes:
+                return EditorResponse.ephemeral("Unknown app scope.")
+            await self._open_create_modal(
+                interaction=req.interaction,
+                actor_user_id=actor_user_id,
+                state=AppManageState(mode=AppManageMode.CREATE, page=0, app_name=selected_scope),
+            )
+            return None
+
+        if kind is AppManageActionKind.OPEN_CREATE_MODAL:
+            if not state.is_create:
+                return EditorResponse.ephemeral("App creation is not available here.")
+            if state.app_name is None:
+                return EditorResponse.ephemeral("Choose an app scope first.")
+            await self._open_create_modal(
+                interaction=req.interaction,
+                actor_user_id=actor_user_id,
+                state=state,
+            )
+            return None
+
+        return EditorResponse.ephemeral("Unsupported app manager action.")
+
+    async def _on_relay_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: AppManageActionKind,
+        state: AppManageState,
+        manager: App_Manager,
+        acl: Access_Control,
+        bot: hikari.GatewayBot,
+    ) -> EditorResponse | None:
+        current_guild_id = self._interaction_guild_id(req.interaction)
+        if kind is AppManageActionKind.OPEN_RELAY:
             if state.mode not in {AppManageMode.LANDING, AppManageMode.HOME}:
                 return EditorResponse.ephemeral("Relay management is not available here.")
-            if state.app_name is not None:
+        elif state.mode is not AppManageMode.RELAY:
+            return EditorResponse.ephemeral("Relay management is not available here.")
+
+        app = None
+        if state.app_name is not None:
+            try:
                 app = manager.get(state.app_name)
-                if not app.supports_chat_relay:
-                    return EditorResponse.ephemeral(f"{app.friendly} does not support chat relay.")
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            except ValueError as xcp:
+                return EditorResponse.ephemeral(str(xcp))
+            if kind is not AppManageActionKind.TOGGLE_RELAY_ADVANCEMENTS and not app.supports_chat_relay:
+                return EditorResponse.ephemeral(f"{app.friendly} does not support chat relay.")
+
+        if kind is AppManageActionKind.OPEN_RELAY:
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=AppManageState(mode=AppManageMode.RELAY, page=state.page, app_name=state.app_name),
                 status="Opened relay manager.",
-                current_guild_id=current_guild_id,
             )
-        if action.kind is AppManageActionKind.SAVE_RELAY_CHANNEL:
+
+        if kind is AppManageActionKind.SAVE_RELAY_CHANNEL:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a relay channel first.")
-            if state.mode is AppManageMode.RELAY and state.app_name is None:
+            if app is None:
                 channel_id = hikari.Snowflake(req.values[0])
                 if current_guild_id is None:
                     return EditorResponse.ephemeral("Open this editor in a server to manage relay channels.")
@@ -2382,22 +2512,15 @@ class AppManageService:
                         expected_primary_tts_channel=previous_channel_id,
                         require_existing_relay_tts=True,
                     )
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
+                return self._action_response(
+                    req=req,
                     acl=acl,
                     manager=manager,
                     state=state,
                     status=f"Default relay text channel for this guild set to <#{int(channel_id)}>.",
-                    current_guild_id=current_guild_id,
                 )
-            if state.mode is not AppManageMode.RELAY or state.app_name is None:
-                return EditorResponse.ephemeral("Relay management is not available here.")
             if current_guild_id is None:
                 return EditorResponse.ephemeral("Open this editor in a server to manage relay channels.")
-            app = manager.get(state.app_name)
-            if not app.supports_chat_relay:
-                return EditorResponse.ephemeral(f"{app.friendly} does not support chat relay.")
             channel_id = hikari.Snowflake(req.values[0])
             channel_guild_id = await self._resolve_channel_guild_id(bot=bot, channel_id=channel_id)
             if channel_guild_id != current_guild_id:
@@ -2432,17 +2555,10 @@ class AppManageService:
                     else f"{app.friendly} relay override cleared for this guild. "
                     "The default relay channel still applies here."
                 )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=state,
-                status=status_text,
-                current_guild_id=current_guild_id,
-            )
-        if action.kind is AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL:
-            if state.mode is AppManageMode.RELAY and state.app_name is None:
+            return self._action_response(req=req, acl=acl, manager=manager, state=state, status=status_text)
+
+        if kind is AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL:
+            if app is None:
                 if current_guild_id is None:
                     return EditorResponse.ephemeral("Open this editor in a server to manage relay channels.")
                 if not req.values:
@@ -2468,26 +2584,19 @@ class AppManageService:
                     )
                 except (LookupError, ValueError) as xcp:
                     return EditorResponse.ephemeral(str(xcp))
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
+                return self._action_response(
+                    req=req,
                     acl=acl,
                     manager=manager,
                     state=state,
                     status=f"Default relay voice channel for this guild set to <#{int(voice_channel_id)}>.",
-                    current_guild_id=current_guild_id,
                 )
-            if state.mode is not AppManageMode.RELAY or state.app_name is None:
-                return EditorResponse.ephemeral("Relay management is not available here.")
             if current_guild_id is None:
                 return EditorResponse.ephemeral("Open this editor in a server to manage relay channels.")
             if not req.values:
                 return EditorResponse.ephemeral("Choose a voice channel first.")
             if self._voice_target_service is None:
                 return EditorResponse.ephemeral("Voice relay editing is unavailable on this node.")
-            app = manager.get(state.app_name)
-            if not app.supports_chat_relay:
-                return EditorResponse.ephemeral(f"{app.friendly} does not support chat relay.")
             voice_channel_id = hikari.Snowflake(req.values[0])
             voice_channel_guild_id = await self._resolve_channel_guild_id(bot=bot, channel_id=voice_channel_id)
             if voice_channel_guild_id != current_guild_id:
@@ -2507,17 +2616,16 @@ class AppManageService:
                 )
             except (LookupError, ValueError) as xcp:
                 return EditorResponse.ephemeral(str(xcp))
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=state,
                 status=f"Relay voice channel for this guild set to <#{int(voice_channel_id)}>.",
-                current_guild_id=current_guild_id,
             )
-        if action.kind is AppManageActionKind.CLEAR_RELAY_CHANNEL:
-            if state.mode is AppManageMode.RELAY and state.app_name is None:
+
+        if kind is AppManageActionKind.CLEAR_RELAY_CHANNEL:
+            if app is None:
                 if current_guild_id is None:
                     return EditorResponse.ephemeral("Open this editor in a server to manage relay channels.")
                 removed_channel_id = await self._configured_default_relay_channel_for_guild(
@@ -2535,22 +2643,9 @@ class AppManageService:
                 status_text = "Default relay text channel removed for this guild."
                 if removed_channel_id is None:
                     status_text = "Default relay has no text channel configured for this guild."
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=state,
-                    status=status_text,
-                    current_guild_id=current_guild_id,
-                )
-            if state.mode is not AppManageMode.RELAY or state.app_name is None:
-                return EditorResponse.ephemeral("Relay management is not available here.")
+                return self._action_response(req=req, acl=acl, manager=manager, state=state, status=status_text)
             if current_guild_id is None:
                 return EditorResponse.ephemeral("Open this editor in a server to manage relay channels.")
-            app = manager.get(state.app_name)
-            if not app.supports_chat_relay:
-                return EditorResponse.ephemeral(f"{app.friendly} does not support chat relay.")
             removed_channel_id = await self._configured_app_relay_override_channel_for_guild(
                 bot=bot,
                 app=app,
@@ -2581,19 +2676,11 @@ class AppManageService:
                     f"{app.friendly} relay override cleared for this guild. "
                     "The default relay channel still applies here."
                 )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=state,
-                status=status_text,
-                current_guild_id=current_guild_id,
-            )
-        if action.kind is AppManageActionKind.TOGGLE_RELAY_ADVANCEMENTS:
-            if state.mode is not AppManageMode.RELAY or state.app_name is None:
+            return self._action_response(req=req, acl=acl, manager=manager, state=state, status=status_text)
+
+        if kind is AppManageActionKind.TOGGLE_RELAY_ADVANCEMENTS:
+            if app is None:
                 return EditorResponse.ephemeral("Relay management is not available here.")
-            app = manager.get(state.app_name)
             if not app.supports_relay_advancements:
                 return EditorResponse.ephemeral(
                     f"{app.friendly} does not support {app.relay_advancement_term.lower()} relay."
@@ -2605,50 +2692,34 @@ class AppManageService:
                 if next_enabled
                 else f"{app.friendly} {app.relay_advancement_term.lower()} relay disabled."
             )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=state,
-                status=status_text,
-                current_guild_id=current_guild_id,
-            )
-        if action.kind is AppManageActionKind.BACK_LANDING:
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=AppManageState(mode=AppManageMode.LANDING, page=state.page),
-                status="Returned to app list.",
-                current_guild_id=current_guild_id,
-            )
+            return self._action_response(req=req, acl=acl, manager=manager, state=state, status=status_text)
 
-        if state.app_name is None:
-            return EditorResponse.ephemeral("Choose an app first.")
+        return EditorResponse.ephemeral("Unsupported app manager action.")
 
-        try:
-            app = manager.get(state.app_name)
-        except ValueError as xcp:
-            return EditorResponse.ephemeral(str(xcp))
-        if message_id is not None:
-            self._touch_app_lock(message_id=message_id, user_id=req.user_id, app_name=app.name)
-
-        if action.kind is AppManageActionKind.BACK_HOME:
+    async def _on_app_navigation_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: AppManageActionKind,
+        state: AppManageState,
+        manager: App_Manager,
+        acl: Access_Control,
+        app: App,
+    ) -> EditorResponse | None:
+        if kind is AppManageActionKind.BACK_HOME:
             self._clear_pending_upload_request(
-                channel_id=getattr(req.interaction, "channel_id", None), user_id=req.user_id
+                channel_id=getattr(req.interaction, "channel_id", None),
+                user_id=req.user_id,
             )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=AppManageState(mode=AppManageMode.HOME, page=state.page, app_name=app.name),
                 status=f"Returned to {app.friendly}.",
-                current_guild_id=current_guild_id,
             )
-        if action.kind is AppManageActionKind.BACK_SETTINGS:
+
+        if kind is AppManageActionKind.BACK_SETTINGS:
             if app.settings is None:
                 return EditorResponse.ephemeral(f"{app.friendly} does not support settings.")
             selected_setting = self._selected_setting(app=app, state=state)
@@ -2657,323 +2728,278 @@ class AppManageService:
                 if selected_setting is not None
                 else AppManageState(mode=AppManageMode.SETTINGS, page=0, app_name=app.name)
             )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=next_state,
                 status=f"Returned to settings for {app.friendly}.",
             )
-        if action.kind is AppManageActionKind.OPEN_MODS:
+
+        if kind is AppManageActionKind.OPEN_MODS:
             if app.mods is None:
                 return EditorResponse.ephemeral(f"{app.friendly} does not support mods.")
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=AppManageState(mode=AppManageMode.MODS, page=0, app_name=app.name),
                 status=f"Opened mods for {app.friendly}.",
             )
-        if action.kind is AppManageActionKind.OPEN_SETTINGS:
+
+        if kind is AppManageActionKind.OPEN_SETTINGS:
             if app.settings is None:
                 return EditorResponse.ephemeral(f"{app.friendly} does not support settings.")
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=AppManageState(mode=AppManageMode.SETTINGS, page=0, app_name=app.name),
                 status=f"Opened settings for {app.friendly}.",
             )
 
-        if state.is_home:
-            if action.kind is AppManageActionKind.TOGGLE_APP:
-                reason = self.manage_lock_reason(app, message_id=message_id)
-                if reason is not None:
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
-                        acl=acl,
-                        manager=manager,
-                        state=state,
-                        status=_error_status(f"Error: {reason}"),
-                    )
-                next_state = not app.cfg.enabled
-                manager.toggle(app.name, next_state)
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
+        return EditorResponse.ephemeral("Unsupported app manager action.")
+
+    async def _on_home_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: AppManageActionKind,
+        state: AppManageState,
+        manager: App_Manager,
+        acl: Access_Control,
+        app: App,
+    ) -> EditorResponse | None:
+        message_id = self._interaction_message_id(req.interaction)
+
+        if kind is AppManageActionKind.TOGGLE_APP:
+            reason = self.manage_lock_reason(app, message_id=message_id)
+            if reason is not None:
+                return self._action_response(
+                    req=req,
                     acl=acl,
                     manager=manager,
                     state=state,
-                    status=f"{app.friendly}: {'Enabled' if next_state else 'Disabled'}.",
+                    status=_error_status(f"Error: {reason}"),
                 )
-            if action.kind is AppManageActionKind.DOWNLOAD_APP:
-                await self._handle_app_download_action(req=req, acl=acl, manager=manager, state=state, app=app)
-                return None
-            if action.kind is AppManageActionKind.UPDATE_APP:
-                await self._handle_app_update_action(req=req, acl=acl, manager=manager, state=state, app=app)
-                return None
-            return EditorResponse.ephemeral("Unsupported app manager action.")
+            next_state = not app.cfg.enabled
+            manager.toggle(app.name, next_state)
+            return self._action_response(
+                req=req,
+                acl=acl,
+                manager=manager,
+                state=state,
+                status=f"{app.friendly}: {('Enabled' if next_state else 'Disabled')}.",
+            )
+        if kind is AppManageActionKind.DOWNLOAD_APP:
+            await self._handle_app_download_action(req=req, acl=acl, manager=manager, state=state, app=app)
+            return None
+        if kind is AppManageActionKind.UPDATE_APP:
+            await self._handle_app_update_action(req=req, acl=acl, manager=manager, state=state, app=app)
+            return None
+        return EditorResponse.ephemeral("Unsupported app manager action.")
 
-        if state.is_settings or state.is_setting_choices:
-            if app.settings is None:
-                return EditorResponse.ephemeral(f"{app.friendly} does not support settings.")
-            settings_view = self._build_settings_view(app=app, state=state, acl=acl, actor_user_id=actor_user_id)
-            selected_setting = settings_view.selected_setting
+    async def _on_settings_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: AppManageActionKind,
+        state: AppManageState,
+        manager: App_Manager,
+        acl: Access_Control,
+        bot: hikari.GatewayBot,
+        app: App,
+    ) -> EditorResponse | None:
+        actor_user_id = int(req.user_id)
+
+        if app.settings is None:
+            return EditorResponse.ephemeral(f"{app.friendly} does not support settings.")
+        settings_view = self._build_settings_view(app=app, state=state, acl=acl, actor_user_id=actor_user_id)
+        selected_setting = settings_view.selected_setting
+        if selected_setting is None:
+            selected_setting = self._selected_setting(app=app, state=state)
+        selected_state = (
+            self._state_for_setting(app=app, setting=selected_setting)
+            if selected_setting is not None
+            else AppManageState(
+                mode=AppManageMode.SETTINGS,
+                page=settings_view.settings.page_state.page,
+                app_name=app.name,
+            )
+        )
+
+        if kind is AppManageActionKind.SELECT_SETTING:
+            if not req.values:
+                return EditorResponse.ephemeral("Choose a setting first.")
+            selected_setting = next(
+                (setting for setting in settings_view.settings.visible if setting.key == req.values[0]),
+                None,
+            )
             if selected_setting is None:
-                selected_setting = self._selected_setting(app=app, state=state)
-            selected_state = (
-                self._state_for_setting(app=app, setting=selected_setting)
-                if selected_setting is not None
-                else AppManageState(
-                    mode=AppManageMode.SETTINGS, page=settings_view.settings.page_state.page, app_name=app.name
-                )
+                return EditorResponse.ephemeral("Choose a setting from the current page.")
+            return self._action_response(
+                req=req,
+                acl=acl,
+                manager=manager,
+                state=self._state_for_setting(
+                    app=app,
+                    setting=selected_setting,
+                    page=settings_view.settings.page_state.page,
+                ),
+                status=f"Selected {selected_setting.label}.",
             )
 
-            if action.kind is AppManageActionKind.SELECT_SETTING:
-                if not req.values:
-                    return EditorResponse.ephemeral("Choose a setting first.")
-                selected_setting = next(
-                    (setting for setting in settings_view.settings.visible if setting.key == req.values[0]),
-                    None,
-                )
-                if selected_setting is None:
-                    return EditorResponse.ephemeral("Choose a setting from the current page.")
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=self._state_for_setting(
-                        app=app,
-                        setting=selected_setting,
-                        page=settings_view.settings.page_state.page,
-                    ),
-                    status=f"Selected {selected_setting.label}.",
-                )
-
-            if action.kind is AppManageActionKind.UPDATE_SETTING:
-                if selected_setting is None:
-                    return EditorResponse.ephemeral("Choose a setting first.")
-                if not _setting_can_edit(selected_setting, acl=acl, actor_user_id=actor_user_id):
-                    return EditorResponse.ephemeral(
-                        f"Editing `{selected_setting.label}` requires {selected_setting.power_level.name.title()} access."
-                    )
-                if not req.values:
-                    return EditorResponse.ephemeral("Choose a value first.")
+        if kind is AppManageActionKind.SAVE_SETTINGS:
+            required_level = app.settings_save_level(actor_user_id)
+            status: EditorStatus | str
+            if not acl.can(actor_user_id, required_level):
+                status = f"Error: saving settings for `{app.friendly}` requires {required_level.name.title()} access."
+            else:
                 try:
-                    app.settings.update_setting(actor_user_id, selected_setting, req.values[0], remember_input=True)
+                    app.settings.save(actor_user_id)
                 except Exception as xcp:
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
-                        acl=acl,
-                        manager=manager,
-                        state=(
-                            self._state_for_setting(
-                                app=app,
-                                setting=selected_setting,
-                                mode=AppManageMode.SETTING_CHOICES
-                                if state.is_setting_choices
-                                else AppManageMode.SETTINGS,
-                                page=state.page if state.is_setting_choices else selected_state.page,
-                            )
-                        ),
-                        status=_error_status(f"Error: setting update failed for `{selected_setting.label}`: {xcp}"),
-                    )
-                next_state = self._state_for_setting(
+                    status = _error_status(f"Error: settings save failed for `{app.friendly}`: {xcp}")
+                else:
+                    status = f"Saved settings for {app.friendly}."
+            next_state = (
+                self._state_for_setting(
                     app=app,
                     setting=selected_setting,
                     mode=AppManageMode.SETTING_CHOICES if state.is_setting_choices else AppManageMode.SETTINGS,
                     page=state.page if state.is_setting_choices else None,
                 )
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=next_state,
-                    status=(
-                        f"{app.friendly} setting `{selected_setting.label}` updated: "
-                        f"{_setting_display_value(selected_setting, settings_manager=app.settings, actor_user_id=actor_user_id)}. "
-                        "Settings are saved on launch or via Save Settings."
-                    ),
-                )
+                if selected_setting is not None
+                else selected_state
+            )
+            return self._action_response(req=req, acl=acl, manager=manager, state=next_state, status=status)
 
-            if action.kind is AppManageActionKind.REUSE_SETTING:
-                if selected_setting is None:
-                    return EditorResponse.ephemeral("Choose a setting first.")
-                if not _setting_can_edit(selected_setting, acl=acl, actor_user_id=actor_user_id):
-                    return EditorResponse.ephemeral(
-                        f"Editing `{selected_setting.label}` requires {selected_setting.power_level.name.title()} access."
+        if kind not in {
+            AppManageActionKind.UPDATE_SETTING,
+            AppManageActionKind.REUSE_SETTING,
+            AppManageActionKind.OPEN_SETTING_CHOICES,
+            AppManageActionKind.WRITE_SETTING,
+        }:
+            return EditorResponse.ephemeral("Unsupported app manager action.")
+        if selected_setting is None:
+            return EditorResponse.ephemeral("Choose a setting first.")
+        if not _setting_can_edit(selected_setting, acl=acl, actor_user_id=actor_user_id):
+            return EditorResponse.ephemeral(
+                f"Editing `{selected_setting.label}` requires {selected_setting.power_level.name.title()} access."
+            )
+
+        if kind in {AppManageActionKind.UPDATE_SETTING, AppManageActionKind.REUSE_SETTING}:
+            reuse_recent = kind is AppManageActionKind.REUSE_SETTING
+            if not req.values:
+                return EditorResponse.ephemeral(
+                    "Choose a recent value first." if reuse_recent else "Choose a value first."
+                )
+            value = _setting_recent_value_at(selected_setting, req.values[0]) if reuse_recent else req.values[0]
+            if value is None:
+                return EditorResponse.ephemeral("Choose a recent value from the current list.")
+            try:
+                app.settings.update_setting(actor_user_id, selected_setting, value, remember_input=True)
+            except Exception as xcp:
+                failure_state = (
+                    selected_state
+                    if reuse_recent
+                    else self._state_for_setting(
+                        app=app,
+                        setting=selected_setting,
+                        mode=AppManageMode.SETTING_CHOICES if state.is_setting_choices else AppManageMode.SETTINGS,
+                        page=state.page if state.is_setting_choices else selected_state.page,
                     )
-                if not req.values:
-                    return EditorResponse.ephemeral("Choose a recent value first.")
-                recent_value = _setting_recent_value_at(selected_setting, req.values[0])
-                if recent_value is None:
-                    return EditorResponse.ephemeral("Choose a recent value from the current list.")
-                try:
-                    app.settings.update_setting(actor_user_id, selected_setting, recent_value, remember_input=True)
-                except Exception as xcp:
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
-                        acl=acl,
-                        manager=manager,
-                        state=selected_state,
-                        status=_error_status(f"Error: setting update failed for `{selected_setting.label}`: {xcp}"),
-                    )
-                response = self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
+                )
+                return self._action_response(
+                    req=req,
                     acl=acl,
                     manager=manager,
-                    state=selected_state,
-                    status=(
-                        f"{app.friendly} setting `{selected_setting.label}` updated: "
-                        f"{_setting_display_value(selected_setting, settings_manager=app.settings, actor_user_id=actor_user_id)}. "
-                        "Settings are saved on launch or via Save Settings."
-                    ),
+                    state=failure_state,
+                    status=_error_status(f"Error: setting update failed for `{selected_setting.label}`: {xcp}"),
                 )
+            next_state = (
+                selected_state
+                if reuse_recent
+                else self._state_for_setting(
+                    app=app,
+                    setting=selected_setting,
+                    mode=AppManageMode.SETTING_CHOICES if state.is_setting_choices else AppManageMode.SETTINGS,
+                    page=state.page if state.is_setting_choices else None,
+                )
+            )
+            response = self._action_response(
+                req=req,
+                acl=acl,
+                manager=manager,
+                state=next_state,
+                status=(
+                    f"{app.friendly} setting `{selected_setting.label}` updated: "
+                    f"{_setting_display_value(selected_setting, settings_manager=app.settings, actor_user_id=actor_user_id)}. "
+                    "Settings are saved on launch or via Save Settings."
+                ),
+            )
+            if reuse_recent:
                 await _send_public_action_notice(
                     bot,
                     req.interaction,
-                    _public_setting_update_text(
-                        actor_user_id=actor_user_id,
-                        app=app,
-                        setting=selected_setting,
-                    ),
+                    _public_setting_update_text(actor_user_id=actor_user_id, app=app, setting=selected_setting),
                 )
-                return response
+            return response
 
-            if action.kind is AppManageActionKind.OPEN_SETTING_CHOICES:
-                if selected_setting is None:
-                    return EditorResponse.ephemeral("Choose a setting first.")
-                if not _setting_can_edit(selected_setting, acl=acl, actor_user_id=actor_user_id):
-                    return EditorResponse.ephemeral(
-                        f"Editing `{selected_setting.label}` requires {selected_setting.power_level.name.title()} access."
-                    )
-                if not _setting_requires_choice_browser(selected_setting):
-                    return EditorResponse.ephemeral("This setting does not need a dedicated choice browser.")
-                return self._build_editor_response(
+        if kind is AppManageActionKind.OPEN_SETTING_CHOICES:
+            if not _setting_requires_choice_browser(selected_setting):
+                return EditorResponse.ephemeral("This setting does not need a dedicated choice browser.")
+            return self._action_response(
+                req=req,
+                acl=acl,
+                manager=manager,
+                state=self._state_for_setting(
+                    app=app,
+                    setting=selected_setting,
+                    mode=AppManageMode.SETTING_CHOICES,
                     actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=self._state_for_setting(
-                        app=app,
-                        setting=selected_setting,
-                        mode=AppManageMode.SETTING_CHOICES,
+                ),
+                status=f"Browsing values for {selected_setting.label}.",
+            )
+
+        if not _setting_allows_modal_entry(selected_setting):
+            return EditorResponse.ephemeral("This setting must be changed using its available choices.")
+        await req.interaction.create_modal_response(
+            f"Set {selected_setting.label}",
+            self._setting_modal.build_id(
+                self._build_state_action(AppManageActionKind.UPDATE_SETTING, selected_state),
+                scope_id=actor_user_id,
+                user_id=actor_user_id,
+            ),
+            components=self._setting_modal.rows(
+                {
+                    _APP_SETTING_VALUE_FIELD_ID: _setting_current_input_value(
+                        selected_setting,
+                        settings_manager=app.settings,
                         actor_user_id=actor_user_id,
                     ),
-                    status=f"Browsing values for {selected_setting.label}.",
-                )
+                }
+            ),
+        )
+        return None
 
-            if action.kind is AppManageActionKind.WRITE_SETTING:
-                if selected_setting is None:
-                    return EditorResponse.ephemeral("Choose a setting first.")
-                if not _setting_can_edit(selected_setting, acl=acl, actor_user_id=actor_user_id):
-                    return EditorResponse.ephemeral(
-                        f"Editing `{selected_setting.label}` requires {selected_setting.power_level.name.title()} access."
-                    )
-                if not _setting_allows_modal_entry(selected_setting):
-                    return EditorResponse.ephemeral("This setting must be changed using its available choices.")
-                await req.interaction.create_modal_response(
-                    f"Set {selected_setting.label}",
-                    self._setting_modal.build_id(
-                        self._build_state_action(AppManageActionKind.UPDATE_SETTING, selected_state),
-                        scope_id=actor_user_id,
-                        user_id=actor_user_id,
-                    ),
-                    components=self._setting_modal.rows(
-                        {
-                            _APP_SETTING_VALUE_FIELD_ID: _setting_current_input_value(
-                                selected_setting,
-                                settings_manager=app.settings,
-                                actor_user_id=actor_user_id,
-                            ),
-                        }
-                    ),
-                )
-                return None
+    async def _on_mods_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: AppManageActionKind,
+        state: AppManageState,
+        manager: App_Manager,
+        acl: Access_Control,
+        app: App,
+    ) -> EditorResponse | None:
+        actor_user_id = int(req.user_id)
+        message_id = self._interaction_message_id(req.interaction)
 
-            if action.kind is AppManageActionKind.SAVE_SETTINGS:
-                required_level = app.settings_save_level(actor_user_id)
-                if not acl.can(actor_user_id, required_level):
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
-                        acl=acl,
-                        manager=manager,
-                        state=(
-                            self._state_for_setting(
-                                app=app,
-                                setting=selected_setting,
-                                mode=AppManageMode.SETTING_CHOICES
-                                if state.is_setting_choices
-                                else AppManageMode.SETTINGS,
-                                page=state.page if state.is_setting_choices else None,
-                            )
-                            if selected_setting is not None
-                            else selected_state
-                        ),
-                        status=(
-                            f"Error: saving settings for `{app.friendly}` requires "
-                            f"{required_level.name.title()} access."
-                        ),
-                    )
-                try:
-                    app.settings.save(actor_user_id)
-                except Exception as xcp:
-                    return self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
-                        acl=acl,
-                        manager=manager,
-                        state=(
-                            self._state_for_setting(
-                                app=app,
-                                setting=selected_setting,
-                                mode=AppManageMode.SETTING_CHOICES
-                                if state.is_setting_choices
-                                else AppManageMode.SETTINGS,
-                                page=state.page if state.is_setting_choices else None,
-                            )
-                            if selected_setting is not None
-                            else selected_state
-                        ),
-                        status=_error_status(f"Error: settings save failed for `{app.friendly}`: {xcp}"),
-                    )
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=(
-                        self._state_for_setting(
-                            app=app,
-                            setting=selected_setting,
-                            mode=AppManageMode.SETTING_CHOICES if state.is_setting_choices else AppManageMode.SETTINGS,
-                            page=state.page if state.is_setting_choices else None,
-                        )
-                        if selected_setting is not None
-                        else selected_state
-                    ),
-                    status=f"Saved settings for {app.friendly}.",
-                )
-
-            return EditorResponse.ephemeral("Unsupported app manager action.")
-
-        if not state.is_mods:
-            return EditorResponse.ephemeral("Unsupported app manager state.")
         if app.mods is None:
             return EditorResponse.ephemeral(f"{app.friendly} does not support mods.")
 
         mods_view = self._build_mods_view(app=app, state=state)
-        if action.kind is AppManageActionKind.SELECT_MOD:
+        if kind is AppManageActionKind.SELECT_MOD:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a mod first.")
             selected_mod_slot = next(
@@ -2983,9 +3009,8 @@ class AppManageService:
             if selected_mod_slot is None:
                 return EditorResponse.ephemeral("Choose a mod from the current page.")
             selected_mod = mods_view.mods.visible[selected_mod_slot]
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=AppManageState(
@@ -2996,7 +3021,7 @@ class AppManageService:
                 ),
                 status=f"Selected {selected_mod.friendly}.",
             )
-        if action.kind is AppManageActionKind.DOWNLOAD_MOD:
+        if kind is AppManageActionKind.DOWNLOAD_MOD:
             await self._handle_mod_download_action(
                 req=req,
                 acl=acl,
@@ -3006,7 +3031,7 @@ class AppManageService:
                 selected_mod=mods_view.selected_mod,
             )
             return None
-        if action.kind is AppManageActionKind.OPEN_MOD_WEB:
+        if kind is AppManageActionKind.OPEN_MOD_WEB:
             await self._handle_mod_web_action(
                 req=req,
                 acl=acl,
@@ -3015,7 +3040,7 @@ class AppManageService:
                 app=app,
             )
             return None
-        if action.kind is AppManageActionKind.REQUEST_MOD_UPLOAD:
+        if kind is AppManageActionKind.REQUEST_MOD_UPLOAD:
             return self._handle_mod_upload_request_action(
                 req=req,
                 acl=acl,
@@ -3023,178 +3048,80 @@ class AppManageService:
                 state=state,
                 app=app,
             )
-        if action.kind is AppManageActionKind.TOGGLE_MOD:
-            if mods_view.selected_mod is None:
-                return EditorResponse.ephemeral("Choose a mod first.")
-            reason = self.manage_lock_reason(app, message_id=message_id)
-            if reason is not None:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=state,
-                    status=_error_status(f"Error: {reason}"),
-                )
-            try:
+        if kind not in {
+            AppManageActionKind.TOGGLE_MOD,
+            AppManageActionKind.TOGGLE_COREMOD,
+            AppManageActionKind.TOGGLE_DOWNLOADABLE,
+            AppManageActionKind.REMOVE_MOD,
+        }:
+            return EditorResponse.ephemeral("Unsupported app manager action.")
+        selected_mod = mods_view.selected_mod
+        if selected_mod is None:
+            return EditorResponse.ephemeral("Choose a mod first.")
+        next_state = (
+            AppManageState(mode=AppManageMode.MODS, page=state.page, app_name=app.name)
+            if kind is AppManageActionKind.REMOVE_MOD
+            else state
+        )
+        reason = self.manage_lock_reason(app, message_id=message_id)
+        if reason is not None:
+            return self._action_response(
+                req=req, acl=acl, manager=manager, state=next_state, status=_error_status(f"Error: {reason}")
+            )
+
+        match kind:
+            case AppManageActionKind.TOGGLE_MOD:
+                operation = toggle_mod
+                failure_label = "mod toggle"
+            case AppManageActionKind.TOGGLE_COREMOD:
+                operation = toggle_coremod
+                failure_label = "coremod update"
+            case AppManageActionKind.TOGGLE_DOWNLOADABLE:
+                operation = toggle_downloadable
+                failure_label = "downloadability update"
+            case AppManageActionKind.REMOVE_MOD:
+                try:
+                    require_app_stopped_for_mod_mutation(app)
+                    result = await remove_mods(
+                        app.has_mod_manager, (selected_mod.name,), acl=acl, actor_user_id=actor_user_id
+                    )
+                except Exception as xcp:
+                    status = _error_status(f"Error: remove failed for `{selected_mod.friendly}`: {xcp}")
+                else:
+                    if result.errors:
+                        status = _error_status(
+                            f"Error: remove failed for `{selected_mod.friendly}`: {result.errors[0]}"
+                        )
+                    else:
+                        removed_mod = result.successful[0]
+                        status = EditorStatus(f"Removed `{removed_mod.friendly}` from {app.friendly}.")
+                return self._action_response(req=req, acl=acl, manager=manager, state=next_state, status=status)
+            case _:
+                raise ValueError(f"Unsupported mod mutation: {kind}")
+        try:
+            if kind is AppManageActionKind.TOGGLE_MOD:
                 require_app_stopped_for_mod_mutation(app)
-                mod = await toggle_mod(
-                    app.has_mod_manager,
-                    mods_view.selected_mod.name,
-                    acl=acl,
-                    actor_user_id=actor_user_id,
-                )
-            except Exception as xcp:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=state,
-                    status=_error_status(f"Error: mod toggle failed for `{mods_view.selected_mod.friendly}`: {xcp}"),
-                )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
+            mod = await operation(app.has_mod_manager, selected_mod.name, acl=acl, actor_user_id=actor_user_id)
+        except Exception as xcp:
+            return self._action_response(
+                req=req,
                 acl=acl,
                 manager=manager,
                 state=state,
-                status=f"{app.friendly} mod `{mod.friendly}`: {'Enabled' if mod.cfg.enabled else 'Disabled'}.",
+                status=_error_status(f"Error: {failure_label} failed for `{selected_mod.friendly}`: {xcp}"),
             )
-        if action.kind is AppManageActionKind.TOGGLE_COREMOD:
-            if mods_view.selected_mod is None:
-                return EditorResponse.ephemeral("Choose a mod first.")
-            reason = self.manage_lock_reason(app, message_id=message_id)
-            if reason is not None:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=state,
-                    status=_error_status(f"Error: {reason}"),
-                )
-            try:
-                mod = await toggle_coremod(
-                    app.has_mod_manager,
-                    mods_view.selected_mod.name,
-                    acl=acl,
-                    actor_user_id=actor_user_id,
-                )
-            except Exception as xcp:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=state,
-                    status=_error_status(
-                        f"Error: coremod update failed for `{mods_view.selected_mod.friendly}`: {xcp}"
-                    ),
-                )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=state,
-                status=f"{app.friendly} mod `{mod.friendly}` coremod: {'Enabled' if mod.is_coremod_type else 'Disabled'}.",
+        if kind is AppManageActionKind.TOGGLE_MOD:
+            status_text = f"{app.friendly} mod `{mod.friendly}`: {'Enabled' if mod.cfg.enabled else 'Disabled'}."
+        elif kind is AppManageActionKind.TOGGLE_COREMOD:
+            status_text = (
+                f"{app.friendly} mod `{mod.friendly}` coremod: {'Enabled' if mod.is_coremod_type else 'Disabled'}."
             )
-        if action.kind is AppManageActionKind.TOGGLE_DOWNLOADABLE:
-            if mods_view.selected_mod is None:
-                return EditorResponse.ephemeral("Choose a mod first.")
-            reason = self.manage_lock_reason(app, message_id=message_id)
-            if reason is not None:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=state,
-                    status=_error_status(f"Error: {reason}"),
-                )
-            try:
-                mod = await toggle_downloadable(
-                    app.has_mod_manager,
-                    mods_view.selected_mod.name,
-                    acl=acl,
-                    actor_user_id=actor_user_id,
-                )
-            except Exception as xcp:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=state,
-                    status=_error_status(
-                        f"Error: downloadability update failed for `{mods_view.selected_mod.friendly}`: {xcp}"
-                    ),
-                )
+        else:
             status_value = (
                 "Allowed" if mod.downloadable else f"Blocked ({mod.download_block_label or 'not downloadable'})"
             )
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=state,
-                status=f"{app.friendly} mod `{mod.friendly}` downloads: {status_value}.",
-            )
-        if action.kind is AppManageActionKind.REMOVE_MOD:
-            if mods_view.selected_mod is None:
-                return EditorResponse.ephemeral("Choose a mod first.")
-            reason = self.manage_lock_reason(app, message_id=message_id)
-            next_state = AppManageState(mode=AppManageMode.MODS, page=state.page, app_name=app.name)
-            if reason is not None:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=next_state,
-                    status=_error_status(f"Error: {reason}"),
-                )
-            try:
-                require_app_stopped_for_mod_mutation(app)
-                result = await remove_mods(
-                    app.has_mod_manager,
-                    (mods_view.selected_mod.name,),
-                    acl=acl,
-                    actor_user_id=actor_user_id,
-                )
-            except Exception as xcp:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=next_state,
-                    status=_error_status(f"Error: remove failed for `{mods_view.selected_mod.friendly}`: {xcp}"),
-                )
-            if result.errors:
-                return self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    acl=acl,
-                    manager=manager,
-                    state=next_state,
-                    status=_error_status(
-                        f"Error: remove failed for `{mods_view.selected_mod.friendly}`: {result.errors[0]}"
-                    ),
-                )
-            removed_mod = result.successful[0]
-            return self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                acl=acl,
-                manager=manager,
-                state=next_state,
-                status=f"Removed `{removed_mod.friendly}` from {app.friendly}.",
-            )
-
-        return EditorResponse.ephemeral("Unsupported app manager action.")
+            status_text = f"{app.friendly} mod `{mod.friendly}` downloads: {status_value}."
+        return self._action_response(req=req, acl=acl, manager=manager, state=state, status=status_text)
 
     async def _on_modal_submit(self, req: ModalRequest, deps: Mapping[str, object]) -> EditorResponse | None:
         manager = self._require_manager(deps)

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-# pyright: reportUninitializedInstanceVariable=false
 import contextlib
 import json
 import logging
@@ -8,36 +7,46 @@ import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 from urllib.parse import quote, unquote, urlparse
 
 import hikari
 import requests
 
 import config
-from cmd_voice_common import HUGGINGFACE_HOSTS, HFRepoRef, PiperPythonVoiceRuntime, PronunciationFormat, log
+from cmd_voice_common import (
+    HUGGINGFACE_HOSTS,
+    HFRepoRef,
+    PiperPythonVoiceRuntime,
+    PronunciationFormat,
+    log,
+)
 
 tts_log = logging.getLogger(config.LOGGER_TTS)
 
 
 class VoiceTTSModelMixin:
-    if TYPE_CHECKING:
-        _engine_kind: str
-        _engine: str | None
-        _piper_python_loader: Callable[[str, str | None], PiperPythonVoiceRuntime] | None
-        _piper_data_dir: str | None
-        _piper_config_path: str | None
-        _piper_config_cache: dict[str, tuple[int, dict[str, object] | None]]
-        _piper_python_voice_cache: dict[str, PiperPythonVoiceRuntime]
-        voice: str
-        variant: str | None
-        _VARIANT_CLEAR_VALUES: ClassVar[frozenset[str]]
-        _MAX_SUBSTITUTION_KEY_CHARS: ClassVar[int]
-        _MAX_SUBSTITUTION_VALUE_CHARS: ClassVar[int]
-        _LOG_PREVIEW_CHARS: ClassVar[int]
+    """Own local engine selection, model discovery, and cached Piper runtimes."""
+
+    _LOG_PREVIEW_CHARS: ClassVar[int] = 120
+    _VARIANT_CLEAR_VALUES: ClassVar[frozenset[str]] = frozenset({"none", "off", "clear", "default"})
+    _MAX_SUBSTITUTION_KEY_CHARS: ClassVar[int] = 256
+    _MAX_SUBSTITUTION_VALUE_CHARS: ClassVar[int] = 120
+
+    def __init__(self) -> None:
+        self._engine_kind, self._engine = self._resolve_local_tts_engine()
+        self._piper_python_loader = self._resolve_piper_python_loader()
+        self._piper_python_voice_cache: dict[str, PiperPythonVoiceRuntime] = {}
+        self._piper_config_cache: dict[str, tuple[int, dict[str, object] | None]] = {}
+        self._piper_data_dir = config.TTS_PIPER_DATA_DIR
+        self._piper_config_path = config.TTS_PIPER_CONFIG
+        self.voice = config.TTS_VOICE
+        if self._engine_kind == "piper":
+            self.voice = self._initial_piper_voice()
+        self.variant = self._normalise_variant(config.TTS_VARIANT)
 
     @staticmethod
-    def _resolve_local_tts_engine() -> tuple[str, str | None]:
+    def _resolve_local_tts_engine() -> tuple[Literal["auto", "piper", "espeak"], str | None]:
         preferred = (config.TTS_ENGINE or "auto").strip().lower()
         has_piper_python = VoiceTTSModelMixin._resolve_piper_python_loader() is not None
         if preferred in {"", "auto"}:

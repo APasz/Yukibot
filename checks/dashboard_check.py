@@ -16,6 +16,7 @@ from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from _sys import Stats_System
 from cmd_dashboard import (
+    _DEFAULT_DASHBOARD_EMBED_COLOR,
     DashboardActionKind,
     DashboardEditorService,
     DashboardEditorState,
@@ -127,16 +128,36 @@ class _FakeOnlineTracker(Online_Tracker):
 
 
 class DashboardOAuthTests(unittest.TestCase):
+    def test_dashboard_embed_colour_falls_back_to_current_guild_role(self) -> None:
+        me_id = hikari.Snowflake("764270771350142976")
+        current_guild_id = hikari.Snowflake(int(config.DISCORD_GUILD) + 1)
+        bot = _FakeBot(
+            me=SimpleNamespace(id=me_id), users={}, members={(current_guild_id, me_id): _FakeMember(0x654321)}
+        )
+
+        self.assertEqual(_dashboard_embed_color(bot, current_guild_id), 0x654321)
+
+    def test_dashboard_embed_colour_uses_default_without_a_coloured_role(self) -> None:
+        me_id = hikari.Snowflake("764270771350142976")
+        guild_id = hikari.Snowflake(config.DISCORD_GUILD)
+        bot = _FakeBot(me=SimpleNamespace(id=me_id), users={}, members={(guild_id, me_id): _FakeMember(0)})
+
+        self.assertEqual(_dashboard_embed_color(bot, None), _DEFAULT_DASHBOARD_EMBED_COLOR)
+
     def test_dashboard_embed_color_uses_primary_guild_top_role_color(self) -> None:
         me_id = hikari.Snowflake("764270771350142976")
         guild_id = hikari.Snowflake(config.DISCORD_GUILD)
         bot = _FakeBot(
             me=SimpleNamespace(id=me_id),
             users={},
-            members={(guild_id, me_id): _FakeMember(0x123456)},
+            members={
+                (guild_id, me_id): _FakeMember(0x123456),
+                (hikari.Snowflake(guild_id + 1), me_id): _FakeMember(0x654321),
+            },
         )
 
         self.assertEqual(_dashboard_embed_color(bot, None), 0x123456)
+        self.assertEqual(_dashboard_embed_color(bot, hikari.Snowflake(guild_id + 1)), 0x123456)
 
     def test_dashboard_embed_color_uses_highest_coloured_role_below_uncoloured_top_role(self) -> None:
         me_id = hikari.Snowflake("764270771350142976")

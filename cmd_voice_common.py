@@ -343,13 +343,5 @@ class VoiceRuntimeResetResult:
     worker_restarted: bool
 
 
-class VoiceTTSService:
-    _MAX_SPOKEN_CHARS = 550
-    _LOG_PREVIEW_CHARS = 120
-    _MAX_BACKLOG_JOBS = 64
-    _VARIANT_CLEAR_VALUES = frozenset({"none", "off", "clear", "default"})
-    _VOICE_CONNECT_TIMEOUT_SECONDS = 20.0
-    _VOICE_CONNECT_FAILURE_COOLDOWN_SECONDS = 20.0
-
 
 # AiviA APasz

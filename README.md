@@ -253,6 +253,23 @@ use `prepare_instance_config_update` when committing metadata with other files.
 The scope directory and JSON entry key determine instance identity. Templates
 carry instance settings, and canonical instance IDs take precedence over aliases.
 
+Discord app and voice admin editors dispatch actions by feature family while
+keeping their existing enums and session codecs. `voice_speech.SpeechNormaliser`
+uses explicit rule snapshots; Discord mention lookup and asynchronous link
+resolution remain in `cmd_voice_runtime`. `cmd_voice_synthesis.VoiceTTSSynthesis`
+renders WAV audio independently of playback and owns synthesis subprocess cleanup.
+The voice service follows one inheritance path through runtime, core, synthesis,
+and model ownership. Shared link rendering lives in `voice_links`.
+
+### Regression Checks
+
+Regression tests live in `checks/` and use the `*_check.py` naming convention.
+Run the complete suite with:
+
+```bash
+BOT_PROFILE=yuki uv run pytest
+```
+
 ### Type Checking
 
 ```bash

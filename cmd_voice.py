@@ -2309,116 +2309,12 @@ class VoiceAdminEditorService:
         if action is None:
             return EditorResponse.ephemeral("Unknown voice admin action.")
 
-        actor_user_id = hikari.Snowflake(req.user_id)
-        guild_id = req.interaction.guild_id if req.interaction.guild_id is not None else None
-        state = _voice_admin_state_from_action(action)
-        session_message_id = self._selection_message_id_from_interaction(req.interaction)
-
-        if action.kind is VoiceAdminActionKind.CLOSE:
+        kind = action.kind
+        if kind is VoiceAdminActionKind.CLOSE:
             return EditorResponse.close("Voice admin editor closed.")
 
-        if action.kind in {
-            VoiceAdminActionKind.SHOW_OVERVIEW,
-            VoiceAdminActionKind.SHOW_CHANNELS,
-            VoiceAdminActionKind.SHOW_CHANNEL_CONFIG,
-            VoiceAdminActionKind.SHOW_SECTION,
-            VoiceAdminActionKind.SHOW_SUBSTITUTION_CATEGORY,
-            VoiceAdminActionKind.SHOW_LINKS_VIEW,
-            VoiceAdminActionKind.SHOW_PRONUNCIATION_CREATE,
-            VoiceAdminActionKind.PAGE,
-            VoiceAdminActionKind.REFRESH,
-        }:
-            if state is None:
-                return EditorResponse.ephemeral("Voice admin state is invalid.")
-            if action.kind is VoiceAdminActionKind.SHOW_OVERVIEW:
-                state = self._state_with(state, section=VoiceAdminSection.OVERVIEW, page=0)
-            elif action.kind is VoiceAdminActionKind.SHOW_CHANNELS:
-                state = self._state_with(
-                    state,
-                    section=VoiceAdminSection.CHANNELS,
-                    channels_view=VoiceAdminChannelsView.SUMMARY,
-                    page=0,
-                )
-            elif action.kind is VoiceAdminActionKind.SHOW_CHANNEL_CONFIG:
-                state = self._state_with(
-                    state,
-                    section=VoiceAdminSection.CHANNELS,
-                    channels_view=VoiceAdminChannelsView.CONFIG,
-                    page=0,
-                )
-            elif action.kind is VoiceAdminActionKind.SHOW_SECTION and req.values:
-                try:
-                    selected_section = VoiceAdminSection(req.values[0])
-                except ValueError:
-                    return EditorResponse.ephemeral("Selected section is invalid.")
-                state = self._state_with(
-                    state,
-                    section=selected_section,
-                    page=0,
-                    channels_view=(
-                        VoiceAdminChannelsView.SUMMARY
-                        if selected_section is VoiceAdminSection.CHANNELS
-                        else state.channels_view
-                    ),
-                    pronunciation_view=(
-                        VoiceAdminPronunciationView.LIST
-                        if selected_section is VoiceAdminSection.PRONUNCIATIONS
-                        else state.pronunciation_view
-                    ),
-                )
-            elif action.kind is VoiceAdminActionKind.SHOW_SUBSTITUTION_CATEGORY and req.values:
-                try:
-                    state = self._state_with(
-                        state,
-                        substitution_category=VoiceAdminSubstitutionCategory(req.values[0]),
-                        page=0,
-                    )
-                except ValueError:
-                    return EditorResponse.ephemeral("Selected substitution category is invalid.")
-            elif action.kind is VoiceAdminActionKind.SHOW_LINKS_VIEW and req.values:
-                try:
-                    state = self._state_with(state, links_view=VoiceAdminLinksView(req.values[0]), page=0)
-                except ValueError:
-                    return EditorResponse.ephemeral("Selected links view is invalid.")
-            elif action.kind is VoiceAdminActionKind.SHOW_PRONUNCIATION_CREATE:
-                self._pending_pronunciations[actor_user_id] = PendingGlobalPronunciation(
-                    voice=voice_tts.voice,
-                    format=PronunciationFormat.TEXT,
-                )
-                state = self._state_with(
-                    state,
-                    section=VoiceAdminSection.PRONUNCIATIONS,
-                    page=0,
-                    pronunciation_view=VoiceAdminPronunciationView.CREATE,
-                )
-            status = (
-                "Showing section."
-                if action.kind
-                in {
-                    VoiceAdminActionKind.SHOW_OVERVIEW,
-                    VoiceAdminActionKind.SHOW_CHANNELS,
-                    VoiceAdminActionKind.SHOW_CHANNEL_CONFIG,
-                    VoiceAdminActionKind.SHOW_SECTION,
-                    VoiceAdminActionKind.SHOW_SUBSTITUTION_CATEGORY,
-                    VoiceAdminActionKind.SHOW_LINKS_VIEW,
-                    VoiceAdminActionKind.SHOW_PRONUNCIATION_CREATE,
-                }
-                else "Page updated."
-                if action.kind is VoiceAdminActionKind.PAGE
-                else "Voice admin refreshed."
-            )
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
-                voice_tts=voice_tts,
-                state=state,
-                session_message_id=session_message_id,
-                status=status,
-                force_refresh=action.kind is VoiceAdminActionKind.REFRESH,
-            )
-
-        if action.kind is VoiceAdminActionKind.ADD_MODEL:
+        if kind is VoiceAdminActionKind.ADD_MODEL:
+            actor_user_id = hikari.Snowflake(req.user_id)
             model_url = ""
             await req.interaction.create_modal_response(
                 "Add Voice Model",
@@ -2427,10 +2323,214 @@ class VoiceAdminEditorService:
             )
             return None
 
+        state = _voice_admin_state_from_action(action)
         if state is None:
             return EditorResponse.ephemeral("Voice admin state is invalid.")
 
-        if action.kind is VoiceAdminActionKind.SELECT_MODEL_CANDIDATE:
+        match kind:
+            case (
+                VoiceAdminActionKind.SHOW_OVERVIEW
+                | VoiceAdminActionKind.SHOW_CHANNELS
+                | VoiceAdminActionKind.SHOW_CHANNEL_CONFIG
+                | VoiceAdminActionKind.SHOW_SECTION
+                | VoiceAdminActionKind.SHOW_SUBSTITUTION_CATEGORY
+                | VoiceAdminActionKind.SHOW_LINKS_VIEW
+                | VoiceAdminActionKind.SHOW_PRONUNCIATION_CREATE
+                | VoiceAdminActionKind.PAGE
+                | VoiceAdminActionKind.REFRESH
+            ):
+                return await self._on_navigation_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.SELECT_MODEL_CANDIDATE
+                | VoiceAdminActionKind.SET_DEFAULT_VOICE
+                | VoiceAdminActionKind.REMOVE_MODEL
+            ):
+                return await self._on_models_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.SET_PRONUNCIATION_VOICE
+                | VoiceAdminActionKind.SET_PRONUNCIATION_FORMAT
+                | VoiceAdminActionKind.OPEN_PRONUNCIATION_MODAL
+                | VoiceAdminActionKind.ADD_PRONUNCIATION
+                | VoiceAdminActionKind.SELECT_PRONUNCIATION
+                | VoiceAdminActionKind.EDIT_PRONUNCIATION
+                | VoiceAdminActionKind.REMOVE_PRONUNCIATION
+            ):
+                return await self._on_pronunciations_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.TOGGLE_PRIMARY_TTS_LISTENING
+                | VoiceAdminActionKind.TOGGLE_SECONDARY_TTS_LISTENING
+                | VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL
+                | VoiceAdminActionKind.SELECT_GUILD_PRIMARY_TTS_CHANNEL
+                | VoiceAdminActionKind.SELECT_GUILD_SECONDARY_TTS_CHANNEL
+                | VoiceAdminActionKind.CLEAR_GUILD_VOICE_CHANNEL
+                | VoiceAdminActionKind.CLEAR_PRIMARY_TTS_CHANNEL
+                | VoiceAdminActionKind.CLEAR_SECONDARY_TTS_CHANNEL
+                | VoiceAdminActionKind.TOGGLE_RELAY_TTS
+            ):
+                return await self._on_channels_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.SELECT_MENTION_TARGET
+                | VoiceAdminActionKind.ADD_MENTION_OVERRIDE
+                | VoiceAdminActionKind.EDIT_MENTION_OVERRIDE
+                | VoiceAdminActionKind.REMOVE_MENTION_OVERRIDE
+            ):
+                return await self._on_mentions_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.SELECT_SUBSTITUTION
+                | VoiceAdminActionKind.ADD_SUBSTITUTION
+                | VoiceAdminActionKind.EDIT_SUBSTITUTION
+                | VoiceAdminActionKind.REMOVE_SUBSTITUTION
+            ):
+                return await self._on_substitutions_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.SELECT_PROTECTED
+                | VoiceAdminActionKind.ADD_PROTECTED
+                | VoiceAdminActionKind.REMOVE_PROTECTED
+            ):
+                return await self._on_protected_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.SELECT_LINK_HOST
+                | VoiceAdminActionKind.ADD_LINK_HOST
+                | VoiceAdminActionKind.EDIT_LINK_HOST
+                | VoiceAdminActionKind.REMOVE_LINK_HOST
+            ):
+                return await self._on_link_hosts_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+            case (
+                VoiceAdminActionKind.SELECT_LINK_RULE
+                | VoiceAdminActionKind.ADD_SIMPLE_LINK_RULE
+                | VoiceAdminActionKind.ADD_COMPLEX_LINK_RULE
+                | VoiceAdminActionKind.EDIT_LINK_RULE
+                | VoiceAdminActionKind.REMOVE_LINK_RULE
+            ):
+                return await self._on_link_rules_action(req=req, kind=kind, state=state, voice_tts=voice_tts)
+        return EditorResponse.ephemeral("Unsupported voice admin action.")
+
+    async def _action_response(
+        self,
+        *,
+        req: EditorRequest,
+        voice_tts: VoiceTTSService,
+        state: VoiceAdminState,
+        status: str,
+        force_refresh: bool = False,
+    ) -> EditorResponse:
+        return await self._build_editor_response(
+            actor_user_id=hikari.Snowflake(req.user_id),
+            locale=req.locale,
+            guild_id=req.interaction.guild_id,
+            voice_tts=voice_tts,
+            state=state,
+            session_message_id=self._selection_message_id_from_interaction(req.interaction),
+            status=status,
+            force_refresh=force_refresh,
+        )
+
+    async def _on_navigation_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+
+        if kind is VoiceAdminActionKind.SHOW_OVERVIEW:
+            state = self._state_with(state, section=VoiceAdminSection.OVERVIEW, page=0)
+        elif kind is VoiceAdminActionKind.SHOW_CHANNELS:
+            state = self._state_with(
+                state,
+                section=VoiceAdminSection.CHANNELS,
+                channels_view=VoiceAdminChannelsView.SUMMARY,
+                page=0,
+            )
+        elif kind is VoiceAdminActionKind.SHOW_CHANNEL_CONFIG:
+            state = self._state_with(
+                state,
+                section=VoiceAdminSection.CHANNELS,
+                channels_view=VoiceAdminChannelsView.CONFIG,
+                page=0,
+            )
+        elif kind is VoiceAdminActionKind.SHOW_SECTION and req.values:
+            try:
+                selected_section = VoiceAdminSection(req.values[0])
+            except ValueError:
+                return EditorResponse.ephemeral("Selected section is invalid.")
+            state = self._state_with(
+                state,
+                section=selected_section,
+                page=0,
+                channels_view=(
+                    VoiceAdminChannelsView.SUMMARY
+                    if selected_section is VoiceAdminSection.CHANNELS
+                    else state.channels_view
+                ),
+                pronunciation_view=(
+                    VoiceAdminPronunciationView.LIST
+                    if selected_section is VoiceAdminSection.PRONUNCIATIONS
+                    else state.pronunciation_view
+                ),
+            )
+        elif kind is VoiceAdminActionKind.SHOW_SUBSTITUTION_CATEGORY and req.values:
+            try:
+                state = self._state_with(
+                    state,
+                    substitution_category=VoiceAdminSubstitutionCategory(req.values[0]),
+                    page=0,
+                )
+            except ValueError:
+                return EditorResponse.ephemeral("Selected substitution category is invalid.")
+        elif kind is VoiceAdminActionKind.SHOW_LINKS_VIEW and req.values:
+            try:
+                state = self._state_with(state, links_view=VoiceAdminLinksView(req.values[0]), page=0)
+            except ValueError:
+                return EditorResponse.ephemeral("Selected links view is invalid.")
+        elif kind is VoiceAdminActionKind.SHOW_PRONUNCIATION_CREATE:
+            self._pending_pronunciations[actor_user_id] = PendingGlobalPronunciation(
+                voice=voice_tts.voice,
+                format=PronunciationFormat.TEXT,
+            )
+            state = self._state_with(
+                state,
+                section=VoiceAdminSection.PRONUNCIATIONS,
+                page=0,
+                pronunciation_view=VoiceAdminPronunciationView.CREATE,
+            )
+        status = (
+            "Showing section."
+            if kind
+            in {
+                VoiceAdminActionKind.SHOW_OVERVIEW,
+                VoiceAdminActionKind.SHOW_CHANNELS,
+                VoiceAdminActionKind.SHOW_CHANNEL_CONFIG,
+                VoiceAdminActionKind.SHOW_SECTION,
+                VoiceAdminActionKind.SHOW_SUBSTITUTION_CATEGORY,
+                VoiceAdminActionKind.SHOW_LINKS_VIEW,
+                VoiceAdminActionKind.SHOW_PRONUNCIATION_CREATE,
+            }
+            else "Page updated."
+            if kind is VoiceAdminActionKind.PAGE
+            else "Voice admin refreshed."
+        )
+        return await self._action_response(
+            req=req,
+            voice_tts=voice_tts,
+            state=state,
+            status=status,
+            force_refresh=kind is VoiceAdminActionKind.REFRESH,
+        )
+
+    async def _on_models_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+
+        if kind is VoiceAdminActionKind.SELECT_MODEL_CANDIDATE:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a model file first.")
             pending_scan = self._pending_model_scans.get(actor_user_id)
@@ -2458,40 +2558,62 @@ class VoiceAdminEditorService:
             self._pending_model_scans.pop(actor_user_id, None)
             custom_models = voice_tts.available_custom_voices()
             page = _page_for_value(custom_models, model_name) if model_name in custom_models else 0
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(state, section=VoiceAdminSection.MODELS, page=page),
-                session_message_id=session_message_id,
-                status=(
-                    f"Added TTS model `{model_name}` "
-                    f"(config: `{'downloaded' if has_config else 'not found'}`). "
-                    f"Use `{_VOICE_SETTINGS_COMMAND}` to switch to it."
-                ),
+                status=f"Added TTS model `{model_name}` (config: `{('downloaded' if has_config else 'not found')}`). Use `{_VOICE_SETTINGS_COMMAND}` to switch to it.",
                 force_refresh=True,
             )
 
-        if action.kind is VoiceAdminActionKind.SET_DEFAULT_VOICE:
+        if kind is VoiceAdminActionKind.SET_DEFAULT_VOICE:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a built-in voice first.")
             try:
                 selected_voice, selected_variant = await voice_tts.set_voice_variant(voice=req.values[0])
             except (LookupError, ValueError) as xcp:
                 return EditorResponse.ephemeral(str(xcp))
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(state, section=VoiceAdminSection.MODELS),
-                session_message_id=session_message_id,
                 status=f"Default voice set to `{selected_voice}` with variant `{selected_variant or 'none'}`.",
                 force_refresh=True,
             )
 
-        if action.kind is VoiceAdminActionKind.SET_PRONUNCIATION_VOICE:
+        if kind is VoiceAdminActionKind.REMOVE_MODEL:
+            if not req.values:
+                return EditorResponse.ephemeral("Choose a custom voice model first.")
+            try:
+                removed = await voice_tts.delete_piper_model(req.values[0])
+            except LookupError:
+                return EditorResponse.ephemeral(f"Unknown model `{req.values[0]}`.")
+            except (RuntimeError, ValueError) as xcp:
+                return EditorResponse.ephemeral(str(xcp))
+            custom_models = voice_tts.available_custom_voices()
+            page = _page_for_value(custom_models, removed) if removed in custom_models else 0
+            return await self._action_response(
+                req=req,
+                voice_tts=voice_tts,
+                state=self._state_with(state, page=page),
+                status=f"Deleted TTS model `{removed}`.",
+                force_refresh=True,
+            )
+
+        return EditorResponse.ephemeral("Unsupported voice admin action.")
+
+    async def _on_pronunciations_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+
+        if kind is VoiceAdminActionKind.SET_PRONUNCIATION_VOICE:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a voice first.")
             pending = self._pending_pronunciations.get(actor_user_id)
@@ -2503,21 +2625,18 @@ class VoiceAdminEditorService:
                 pending.voice = await voice_tts._resolve_requested_voice(requested_voice)
             except (LookupError, ValueError) as xcp:
                 return EditorResponse.ephemeral(str(xcp))
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(
                     state,
                     section=VoiceAdminSection.PRONUNCIATIONS,
                     pronunciation_view=VoiceAdminPronunciationView.CREATE,
                 ),
-                session_message_id=session_message_id,
                 status=f"Pronunciation voice set to `{pending.voice}`.",
             )
 
-        if action.kind is VoiceAdminActionKind.SET_PRONUNCIATION_FORMAT:
+        if kind is VoiceAdminActionKind.SET_PRONUNCIATION_FORMAT:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a format first.")
             pending = self._pending_pronunciations.get(actor_user_id)
@@ -2528,21 +2647,18 @@ class VoiceAdminEditorService:
                 pending.format = voice_tts._normalise_pronunciation_format(req.values[0])
             except ValueError as xcp:
                 return EditorResponse.ephemeral(str(xcp))
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(
                     state,
                     section=VoiceAdminSection.PRONUNCIATIONS,
                     pronunciation_view=VoiceAdminPronunciationView.CREATE,
                 ),
-                session_message_id=session_message_id,
                 status=f"Pronunciation format set to `{pending.format.value}`.",
             )
 
-        if action.kind is VoiceAdminActionKind.OPEN_PRONUNCIATION_MODAL:
+        if kind is VoiceAdminActionKind.OPEN_PRONUNCIATION_MODAL:
             pending = self._pending_pronunciations.get(actor_user_id)
             if pending is None or pending.voice is None:
                 return EditorResponse.ephemeral("Choose a voice first.")
@@ -2553,263 +2669,226 @@ class VoiceAdminEditorService:
             )
             return None
 
-        if action.kind is VoiceAdminActionKind.REMOVE_MODEL:
-            if not req.values:
-                return EditorResponse.ephemeral("Choose a custom voice model first.")
-            try:
-                removed = await voice_tts.delete_piper_model(req.values[0])
-            except LookupError:
-                return EditorResponse.ephemeral(f"Unknown model `{req.values[0]}`.")
-            except (RuntimeError, ValueError) as xcp:
-                return EditorResponse.ephemeral(str(xcp))
-            custom_models = voice_tts.available_custom_voices()
-            page = _page_for_value(custom_models, removed) if removed in custom_models else 0
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+        if kind is VoiceAdminActionKind.ADD_PRONUNCIATION:
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
-                state=self._state_with(state, page=page),
-                session_message_id=session_message_id,
-                status=f"Deleted TTS model `{removed}`.",
-                force_refresh=True,
+                state=self._state_with(
+                    state,
+                    section=VoiceAdminSection.PRONUNCIATIONS,
+                    pronunciation_view=VoiceAdminPronunciationView.CREATE,
+                ),
+                status="Showing pronunciation creator.",
             )
 
-        if action.kind in {
+        if kind is VoiceAdminActionKind.SELECT_PRONUNCIATION:
+            if not req.values:
+                return EditorResponse.ephemeral("Choose a pronunciation first.")
+            selected_value = req.values[0]
+            flattened_pronunciations = [
+                (entry_voice, entry_source, entry)
+                for entry_voice, entries in sorted(voice_tts.all_global_pronunciations().items())
+                for entry_source, entry in entries.items()
+            ]
+            page = _page_for_value(
+                [
+                    _voice_pronunciation_value(entry_voice, entry_source)
+                    for entry_voice, entry_source, _ in flattened_pronunciations
+                ],
+                selected_value,
+            )
+            self._selection_state_for_message(session_message_id).pronunciation_value = selected_value
+            return await self._action_response(
+                req=req,
+                voice_tts=voice_tts,
+                state=self._state_with(state, section=VoiceAdminSection.PRONUNCIATIONS, page=page),
+                status="Selected global pronunciation.",
+            )
+
+        if kind is VoiceAdminActionKind.EDIT_PRONUNCIATION:
+            title = "Add Global Pronunciation"
+            values = None
+            modal_action = self._build_state_action(kind, state, session_message_id=session_message_id)
+            pronunciation_value = self._selection_state_for_message(session_message_id).pronunciation_value
+            if pronunciation_value is None:
+                return EditorResponse.ephemeral("Choose a pronunciation first.")
+            parsed = _parse_voice_pronunciation_value(pronunciation_value)
+            if parsed is None:
+                return EditorResponse.ephemeral("Pronunciation selection is invalid.")
+            voice_key, source_key = parsed
+            entry = voice_tts.global_pronunciations(voice_key).get(source_key)
+            if entry is None:
+                return EditorResponse.ephemeral("That global pronunciation no longer exists.")
+            title = "Edit Global Pronunciation"
+            values = {
+                _VOICE_ADMIN_PRONUNCIATION_VOICE_FIELD_ID: voice_key,
+                _VOICE_ADMIN_SOURCE_FIELD_ID: source_key,
+                _VOICE_ADMIN_TARGET_FIELD_ID: entry.value,
+                _VOICE_ADMIN_PRONUNCIATION_FORMAT_FIELD_ID: entry.format.value,
+            }
+            await req.interaction.create_modal_response(
+                title,
+                self._pronunciation_modal.build_id(modal_action, scope_id=actor_user_id, user_id=actor_user_id),
+                components=self._pronunciation_modal.rows(values),
+            )
+            return None
+
+        if kind is VoiceAdminActionKind.REMOVE_PRONUNCIATION:
+            pronunciation_value = self._selection_state_for_message(session_message_id).pronunciation_value
+            if pronunciation_value is None:
+                return EditorResponse.ephemeral("Choose a pronunciation first.")
+            parsed = _parse_voice_pronunciation_value(pronunciation_value)
+            if parsed is None:
+                return EditorResponse.ephemeral("Pronunciation selection is invalid.")
+            voice_key, source_key = parsed
+            try:
+                removed_voice, removed_source, removed = voice_tts.remove_global_pronunciation(voice_key, source_key)
+            except ValueError as xcp:
+                return EditorResponse.ephemeral(str(xcp))
+            if removed:
+                self._selection_state_for_message(session_message_id).pronunciation_value = None
+            return await self._action_response(
+                req=req,
+                voice_tts=voice_tts,
+                state=state,
+                status=f"Removed global pronunciation `{removed_voice}` / `{removed_source}`."
+                if removed
+                else f"No global pronunciation set for `{removed_voice}` / `{removed_source}`.",
+            )
+
+        return EditorResponse.ephemeral("Unsupported voice admin action.")
+
+    async def _on_channels_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse:
+        guild_id = req.interaction.guild_id
+        if guild_id is None:
+            return EditorResponse.ephemeral("Open this editor in a server to manage channels.")
+        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+        selection = self._selection_state_for_message(session_message_id)
+        current_target = voice_tts.voice_target(guild_id)
+
+        if kind in {
             VoiceAdminActionKind.TOGGLE_PRIMARY_TTS_LISTENING,
             VoiceAdminActionKind.TOGGLE_SECONDARY_TTS_LISTENING,
+            VoiceAdminActionKind.TOGGLE_RELAY_TTS,
         }:
-            if guild_id is None:
-                return EditorResponse.ephemeral("Open this editor in a server to manage channels.")
-            target = voice_tts.voice_target(guild_id)
-            if target is None:
+            if current_target is None:
                 return EditorResponse.ephemeral("Configure voice and TTS channels first.")
-            role = (
-                config.VoiceTargetTtsChannelRole.PRIMARY
-                if action.kind is VoiceAdminActionKind.TOGGLE_PRIMARY_TTS_LISTENING
-                else config.VoiceTargetTtsChannelRole.SECONDARY
-            )
-            if role is config.VoiceTargetTtsChannelRole.SECONDARY and target.secondary_tts_channel is None:
-                return EditorResponse.ephemeral("Configure a secondary TTS channel first.")
-            updated_target = voice_tts.set_voice_target_tts_listen_enabled(
-                guild_id,
-                role,
-                not target.tts_channel_listen_enabled(role),
-            )
-            if session_message_id is not None:
-                _sync_voice_admin_channel_selection(
-                    self._selection_state_for_message(session_message_id),
-                    updated_target,
+            if kind is VoiceAdminActionKind.TOGGLE_RELAY_TTS:
+                updated_target = voice_tts.set_voice_target_relay_tts_enabled(
+                    guild_id, not current_target.relay_tts_enabled
                 )
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+                status = (
+                    "Relay TTS enabled. Linked users with Listen On will use their own voices when game relay "
+                    "messages land in either configured TTS channel."
+                    if updated_target.relay_tts_enabled
+                    else "Relay TTS disabled for this guild."
+                )
+            else:
+                role = (
+                    config.VoiceTargetTtsChannelRole.PRIMARY
+                    if kind is VoiceAdminActionKind.TOGGLE_PRIMARY_TTS_LISTENING
+                    else config.VoiceTargetTtsChannelRole.SECONDARY
+                )
+                if role is config.VoiceTargetTtsChannelRole.SECONDARY and current_target.secondary_tts_channel is None:
+                    return EditorResponse.ephemeral("Configure a secondary TTS channel first.")
+                updated_target = voice_tts.set_voice_target_tts_listen_enabled(
+                    guild_id, role, not current_target.tts_channel_listen_enabled(role)
+                )
+                status = (
+                    f"{role.label.capitalize()} TTS listening "
+                    f"{'enabled' if updated_target.tts_channel_listen_enabled(role) else 'disabled'}."
+                )
+            _sync_voice_admin_channel_selection(selection, updated_target)
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(state, section=VoiceAdminSection.CHANNELS, page=0),
-                session_message_id=session_message_id,
-                status=f"{role.label.capitalize()} TTS listening {'enabled' if updated_target.tts_channel_listen_enabled(role) else 'disabled'}.",
+                status=status,
             )
 
-        if action.kind in {
-            VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL,
-            VoiceAdminActionKind.SELECT_GUILD_PRIMARY_TTS_CHANNEL,
-            VoiceAdminActionKind.SELECT_GUILD_SECONDARY_TTS_CHANNEL,
-            VoiceAdminActionKind.CLEAR_GUILD_VOICE_CHANNEL,
-            VoiceAdminActionKind.CLEAR_PRIMARY_TTS_CHANNEL,
-            VoiceAdminActionKind.CLEAR_SECONDARY_TTS_CHANNEL,
-        }:
-            if guild_id is None:
-                return EditorResponse.ephemeral("Open this editor in a server to manage channels.")
-            if session_message_id is None:
-                return EditorResponse.ephemeral("Voice admin message is unavailable.")
-            if action.kind in {
-                VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL,
-                VoiceAdminActionKind.SELECT_GUILD_PRIMARY_TTS_CHANNEL,
-                VoiceAdminActionKind.SELECT_GUILD_SECONDARY_TTS_CHANNEL,
-            } and not req.values:
-                prompt = (
-                    "Choose a voice channel first."
-                    if action.kind is VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL
-                    else "Choose a TTS channel first."
-                )
-                return EditorResponse.ephemeral(prompt)
-
-            selection_state = self._selection_state_for_message(session_message_id)
-            current_target = voice_tts.voice_target(guild_id)
-
-            if action.kind is VoiceAdminActionKind.CLEAR_GUILD_VOICE_CHANNEL:
-                voice_tts.remove_voice_target_config(guild_id)
-                _reset_voice_admin_channel_selection(selection_state)
-                return await self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    guild_id=guild_id,
-                    voice_tts=voice_tts,
-                    state=self._state_with(
-                        state,
-                        section=VoiceAdminSection.CHANNELS,
-                        channels_view=VoiceAdminChannelsView.CONFIG,
-                        page=0,
-                    ),
-                    session_message_id=session_message_id,
-                    status="Cleared voice channel. Voice TTS config removed for this guild.",
-                )
-
-            if action.kind is VoiceAdminActionKind.CLEAR_PRIMARY_TTS_CHANNEL:
-                voice_tts.remove_voice_target_config(guild_id)
-                _reset_voice_admin_channel_selection(selection_state)
-                return await self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    guild_id=guild_id,
-                    voice_tts=voice_tts,
-                    state=self._state_with(
-                        state,
-                        section=VoiceAdminSection.CHANNELS,
-                        channels_view=VoiceAdminChannelsView.CONFIG,
-                        page=0,
-                    ),
-                    session_message_id=session_message_id,
-                    status="Cleared primary TTS channel. Voice TTS config removed for this guild.",
-                )
-
-            if action.kind is VoiceAdminActionKind.CLEAR_SECONDARY_TTS_CHANNEL:
-                selection_state.pending_secondary_tts_channel_id = None
-                if current_target is not None:
-                    updated_target = voice_tts.set_voice_target_config(
-                        guild_id,
-                        voice_channel=current_target.voice_channel,
-                        primary_tts_channel=current_target.primary_tts_channel,
-                        secondary_tts_channel=None,
-                    )
-                    _sync_voice_admin_channel_selection(selection_state, updated_target)
-                return await self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    guild_id=guild_id,
-                    voice_tts=voice_tts,
-                    state=self._state_with(
-                        state,
-                        section=VoiceAdminSection.CHANNELS,
-                        channels_view=VoiceAdminChannelsView.CONFIG,
-                        page=0,
-                    ),
-                    session_message_id=session_message_id,
-                    status="Secondary TTS channel cleared.",
-                )
-
-            selected_channel_id = hikari.Snowflake(req.values[0])
-
-            if action.kind is VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL:
-                selection_state.pending_voice_channel_id = int(selected_channel_id)
-                primary_tts_channel_id = (
-                    hikari.Snowflake(selection_state.pending_primary_tts_channel_id)
-                    if selection_state.pending_primary_tts_channel_id is not None
-                    else current_target.primary_tts_channel if current_target is not None else None
-                )
-                secondary_tts_channel_id = (
-                    hikari.Snowflake(selection_state.pending_secondary_tts_channel_id)
-                    if selection_state.pending_secondary_tts_channel_id is not None
-                    else current_target.secondary_tts_channel if current_target is not None else None
-                )
-                if primary_tts_channel_id is None:
-                    return await self._build_editor_response(
-                        actor_user_id=actor_user_id,
-                        locale=req.locale,
-                        guild_id=guild_id,
-                        voice_tts=voice_tts,
-                        state=self._state_with(
-                            state,
-                            section=VoiceAdminSection.CHANNELS,
-                            channels_view=VoiceAdminChannelsView.CONFIG,
-                            page=0,
-                        ),
-                        session_message_id=session_message_id,
-                        status="Voice channel selected. Choose a primary TTS channel to finish setup.",
-                    )
-
-                try:
-                    target = voice_tts.set_voice_target_config(
-                        guild_id,
-                        voice_channel=selected_channel_id,
-                        primary_tts_channel=primary_tts_channel_id,
-                        secondary_tts_channel=secondary_tts_channel_id,
-                    )
-                except ValueError as xcp:
-                    return EditorResponse.ephemeral(str(xcp))
-                _sync_voice_admin_channel_selection(selection_state, target)
-                return await self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    guild_id=guild_id,
-                    voice_tts=voice_tts,
-                    state=self._state_with(
-                        state,
-                        section=VoiceAdminSection.CHANNELS,
-                        channels_view=VoiceAdminChannelsView.CONFIG,
-                        page=0,
-                    ),
-                    session_message_id=session_message_id,
-                    status=_voice_target_saved_status(guild_id, target),
-                )
-
-            if action.kind is VoiceAdminActionKind.SELECT_GUILD_PRIMARY_TTS_CHANNEL:
-                selection_state.pending_primary_tts_channel_id = int(selected_channel_id)
-            else:
-                selection_state.pending_secondary_tts_channel_id = int(selected_channel_id)
-            voice_channel_id = (
-                hikari.Snowflake(selection_state.pending_voice_channel_id)
-                if selection_state.pending_voice_channel_id is not None
-                else current_target.voice_channel if current_target is not None else None
+        config_state = self._state_with(
+            state, section=VoiceAdminSection.CHANNELS, channels_view=VoiceAdminChannelsView.CONFIG, page=0
+        )
+        if kind in {VoiceAdminActionKind.CLEAR_GUILD_VOICE_CHANNEL, VoiceAdminActionKind.CLEAR_PRIMARY_TTS_CHANNEL}:
+            voice_tts.remove_voice_target_config(guild_id)
+            _reset_voice_admin_channel_selection(selection)
+            label = "voice" if kind is VoiceAdminActionKind.CLEAR_GUILD_VOICE_CHANNEL else "primary TTS"
+            return await self._action_response(
+                req=req,
+                voice_tts=voice_tts,
+                state=config_state,
+                status=f"Cleared {label} channel. Voice TTS config removed for this guild.",
             )
-            primary_tts_channel_id = (
-                hikari.Snowflake(selection_state.pending_primary_tts_channel_id)
-                if selection_state.pending_primary_tts_channel_id is not None
-                else current_target.primary_tts_channel if current_target is not None else None
-            )
-            secondary_tts_channel_id = (
-                hikari.Snowflake(selection_state.pending_secondary_tts_channel_id)
-                if selection_state.pending_secondary_tts_channel_id is not None
-                else current_target.secondary_tts_channel if current_target is not None else None
-            )
-            role_label = (
-                "primary"
-                if action.kind is VoiceAdminActionKind.SELECT_GUILD_PRIMARY_TTS_CHANNEL
-                else "secondary"
-            )
-            if voice_channel_id is None:
-                return await self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    guild_id=guild_id,
-                    voice_tts=voice_tts,
-                    state=self._state_with(
-                        state,
-                        section=VoiceAdminSection.CHANNELS,
-                        channels_view=VoiceAdminChannelsView.CONFIG,
-                        page=0,
-                    ),
-                    session_message_id=session_message_id,
-                    status=f"{role_label.capitalize()} TTS channel selected. Choose a voice channel to finish setup.",
+        if kind is VoiceAdminActionKind.CLEAR_SECONDARY_TTS_CHANNEL:
+            selection.pending_secondary_tts_channel_id = None
+            if current_target is not None:
+                updated_target = voice_tts.set_voice_target_config(
+                    guild_id,
+                    voice_channel=current_target.voice_channel,
+                    primary_tts_channel=current_target.primary_tts_channel,
+                    secondary_tts_channel=None,
                 )
+                _sync_voice_admin_channel_selection(selection, updated_target)
+            return await self._action_response(
+                req=req, voice_tts=voice_tts, state=config_state, status="Secondary TTS channel cleared."
+            )
 
-            if primary_tts_channel_id is None:
-                return await self._build_editor_response(
-                    actor_user_id=actor_user_id,
-                    locale=req.locale,
-                    guild_id=guild_id,
-                    voice_tts=voice_tts,
-                    state=self._state_with(
-                        state,
-                        section=VoiceAdminSection.CHANNELS,
-                        channels_view=VoiceAdminChannelsView.CONFIG,
-                        page=0,
-                    ),
-                    session_message_id=session_message_id,
-                    status="Choose a primary TTS channel to finish setup.",
-                )
+        if not req.values:
+            prompt = (
+                "Choose a voice channel first."
+                if kind is VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL
+                else "Choose a TTS channel first."
+            )
+            return EditorResponse.ephemeral(prompt)
+        selected_channel_id = int(hikari.Snowflake(req.values[0]))
+        match kind:
+            case VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL:
+                selection.pending_voice_channel_id = selected_channel_id
+            case VoiceAdminActionKind.SELECT_GUILD_PRIMARY_TTS_CHANNEL:
+                selection.pending_primary_tts_channel_id = selected_channel_id
+            case VoiceAdminActionKind.SELECT_GUILD_SECONDARY_TTS_CHANNEL:
+                selection.pending_secondary_tts_channel_id = selected_channel_id
+            case _:
+                return EditorResponse.ephemeral("Unsupported voice admin action.")
 
+        voice_channel_id = (
+            selection.pending_voice_channel_id
+            if selection.pending_voice_channel_id is not None
+            else current_target.voice_channel
+            if current_target is not None
+            else None
+        )
+        primary_tts_channel_id = (
+            selection.pending_primary_tts_channel_id
+            if selection.pending_primary_tts_channel_id is not None
+            else current_target.primary_tts_channel
+            if current_target is not None
+            else None
+        )
+        secondary_tts_channel_id = (
+            selection.pending_secondary_tts_channel_id
+            if selection.pending_secondary_tts_channel_id is not None
+            else current_target.secondary_tts_channel
+            if current_target is not None
+            else None
+        )
+        if voice_channel_id is None:
+            role = "primary" if kind is VoiceAdminActionKind.SELECT_GUILD_PRIMARY_TTS_CHANNEL else "secondary"
+            status = f"{role.capitalize()} TTS channel selected. Choose a voice channel to finish setup."
+        elif primary_tts_channel_id is None:
+            status = (
+                "Voice channel selected. Choose a primary TTS channel to finish setup."
+                if kind is VoiceAdminActionKind.SELECT_GUILD_VOICE_CHANNEL
+                else "Choose a primary TTS channel to finish setup."
+            )
+        else:
             try:
                 target = voice_tts.set_voice_target_config(
                     guild_id,
@@ -2819,49 +2898,22 @@ class VoiceAdminEditorService:
                 )
             except ValueError as xcp:
                 return EditorResponse.ephemeral(str(xcp))
-            _sync_voice_admin_channel_selection(selection_state, target)
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
-                voice_tts=voice_tts,
-                state=self._state_with(
-                    state,
-                    section=VoiceAdminSection.CHANNELS,
-                    channels_view=VoiceAdminChannelsView.CONFIG,
-                    page=0,
-                ),
-                session_message_id=session_message_id,
-                status=_voice_target_saved_status(guild_id, target),
-            )
+            _sync_voice_admin_channel_selection(selection, target)
+            status = _voice_target_saved_status(guild_id, target)
+        return await self._action_response(req=req, voice_tts=voice_tts, state=config_state, status=status)
 
-        if action.kind is VoiceAdminActionKind.TOGGLE_RELAY_TTS:
-            if guild_id is None:
-                return EditorResponse.ephemeral("Open this editor in a server to manage channels.")
-            target = voice_tts.voice_target(guild_id)
-            if target is None:
-                return EditorResponse.ephemeral("Configure voice and TTS channels first.")
-            updated_target = voice_tts.set_voice_target_relay_tts_enabled(guild_id, not target.relay_tts_enabled)
-            if session_message_id is not None:
-                selection_state = self._selection_state_for_message(session_message_id)
-                _sync_voice_admin_channel_selection(selection_state, updated_target)
-            enabled = updated_target.relay_tts_enabled
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
-                voice_tts=voice_tts,
-                state=self._state_with(state, section=VoiceAdminSection.CHANNELS, page=0),
-                session_message_id=session_message_id,
-                status=(
-                    "Relay TTS enabled. Linked users with Listen On will use their own voices when game relay "
-                    "messages land in either configured TTS channel."
-                    if enabled
-                    else "Relay TTS disabled for this guild."
-                ),
-            )
+    async def _on_mentions_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+        session_message_id = self._selection_message_id_from_interaction(req.interaction)
 
-        if action.kind is VoiceAdminActionKind.SELECT_MENTION_TARGET:
+        if kind is VoiceAdminActionKind.SELECT_MENTION_TARGET:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a user first.")
             if not req.values[0].isdigit():
@@ -2869,22 +2921,68 @@ class VoiceAdminEditorService:
             selected_user_id = int(req.values[0])
             mention_overrides = voice_tts.global_mention_overrides()
             page = (
-                _page_for_value([str(target_uid) for target_uid in mention_overrides], str(selected_user_id))
+                _page_for_value(
+                    [str(target_uid) for target_uid in mention_overrides],
+                    str(selected_user_id),
+                )
                 if selected_user_id in mention_overrides
                 else state.page
             )
             self._selection_state_for_message(session_message_id).mention_target_user_id = selected_user_id
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(state, section=VoiceAdminSection.MENTIONS, page=page),
-                session_message_id=session_message_id,
                 status="Selected shared mention override target.",
             )
 
-        if action.kind is VoiceAdminActionKind.SELECT_SUBSTITUTION:
+        if kind is VoiceAdminActionKind.ADD_MENTION_OVERRIDE:
+            return EditorResponse.ephemeral("Select a user first, then use Edit.")
+
+        if kind is VoiceAdminActionKind.EDIT_MENTION_OVERRIDE:
+            selected_user_id = self._selection_state_for_message(session_message_id).mention_target_user_id
+            if selected_user_id is None:
+                return EditorResponse.ephemeral("Choose a user first.")
+            spoken_name = voice_tts.global_mention_overrides().get(selected_user_id, "")
+            await req.interaction.create_modal_response(
+                "Edit Shared Mention Override",
+                self._mention_modal.build_id(
+                    self._build_state_action(kind, state, session_message_id=session_message_id),
+                    scope_id=actor_user_id,
+                    user_id=actor_user_id,
+                ),
+                components=self._mention_modal.rows({_VOICE_ADMIN_TARGET_FIELD_ID: spoken_name}),
+            )
+            return None
+
+        if kind is VoiceAdminActionKind.REMOVE_MENTION_OVERRIDE:
+            selected_user_id = self._selection_state_for_message(session_message_id).mention_target_user_id
+            if selected_user_id is None:
+                return EditorResponse.ephemeral("Choose a user first.")
+            target_user_id, removed = voice_tts.remove_global_mention_override(selected_user_id)
+            return await self._action_response(
+                req=req,
+                voice_tts=voice_tts,
+                state=self._state_with(state, section=VoiceAdminSection.MENTIONS),
+                status=f"Removed shared mention override `{target_user_id}`."
+                if removed
+                else f"No shared mention override set for `{target_user_id}`.",
+            )
+
+        return EditorResponse.ephemeral("Unsupported voice admin action.")
+
+    async def _on_substitutions_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+
+        if kind is VoiceAdminActionKind.SELECT_SUBSTITUTION:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a substitution first.")
             selected_source = req.values[0]
@@ -2895,25 +2993,21 @@ class VoiceAdminEditorService:
                 else state.page
             )
             self._selection_state_for_message(session_message_id).substitution_source = selected_source
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(state, section=VoiceAdminSection.SUBSTITUTIONS, page=page),
-                session_message_id=session_message_id,
                 status="Selected shared substitution.",
             )
 
-        if action.kind in {VoiceAdminActionKind.ADD_SUBSTITUTION, VoiceAdminActionKind.EDIT_SUBSTITUTION}:
+        if kind in {
+            VoiceAdminActionKind.ADD_SUBSTITUTION,
+            VoiceAdminActionKind.EDIT_SUBSTITUTION,
+        }:
             title = "Add Shared Substitution"
             values = None
-            modal_action = self._action_codec.build(
-                action.kind,
-                page=state.page,
-                value=f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}",
-            )
-            if action.kind is VoiceAdminActionKind.EDIT_SUBSTITUTION:
+            modal_action = self._build_state_action(kind, state, session_message_id=session_message_id)
+            if kind is VoiceAdminActionKind.EDIT_SUBSTITUTION:
                 source_key = self._selection_state_for_message(session_message_id).substitution_source
                 if source_key is None:
                     return EditorResponse.ephemeral("Choose a substitution first.")
@@ -2939,7 +3033,7 @@ class VoiceAdminEditorService:
             )
             return None
 
-        if action.kind is VoiceAdminActionKind.REMOVE_SUBSTITUTION:
+        if kind is VoiceAdminActionKind.REMOVE_SUBSTITUTION:
             selected_source = self._selection_state_for_message(session_message_id).substitution_source
             if selected_source is None:
                 return EditorResponse.ephemeral("Choose a substitution first.")
@@ -2952,165 +3046,29 @@ class VoiceAdminEditorService:
                 return EditorResponse.ephemeral(str(xcp))
             if removed:
                 self._selection_state_for_message(session_message_id).substitution_source = None
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=state,
-                session_message_id=session_message_id,
-                status=(
-                    f"Removed global {category_key}: `{source_key}`."
-                    if removed
-                    else f"No global {category_key} set for `{source_key}`."
-                ),
+                status=f"Removed global {category_key}: `{source_key}`."
+                if removed
+                else f"No global {category_key} set for `{source_key}`.",
             )
 
-        if action.kind is VoiceAdminActionKind.ADD_MENTION_OVERRIDE:
-            return EditorResponse.ephemeral("Select a user first, then use Edit.")
+        return EditorResponse.ephemeral("Unsupported voice admin action.")
 
-        if action.kind is VoiceAdminActionKind.EDIT_MENTION_OVERRIDE:
-            selected_user_id = self._selection_state_for_message(session_message_id).mention_target_user_id
-            if selected_user_id is None:
-                return EditorResponse.ephemeral("Choose a user first.")
-            spoken_name = voice_tts.global_mention_overrides().get(selected_user_id, "")
-            await req.interaction.create_modal_response(
-                "Edit Shared Mention Override",
-                self._mention_modal.build_id(
-                    self._action_codec.build(
-                        action.kind,
-                        page=state.page,
-                        value=f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}",
-                    ),
-                    scope_id=actor_user_id,
-                    user_id=actor_user_id,
-                ),
-                components=self._mention_modal.rows({_VOICE_ADMIN_TARGET_FIELD_ID: spoken_name}),
-            )
-            return None
+    async def _on_protected_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+        session_message_id = self._selection_message_id_from_interaction(req.interaction)
 
-        if action.kind is VoiceAdminActionKind.REMOVE_MENTION_OVERRIDE:
-            selected_user_id = self._selection_state_for_message(session_message_id).mention_target_user_id
-            if selected_user_id is None:
-                return EditorResponse.ephemeral("Choose a user first.")
-            target_user_id, removed = voice_tts.remove_global_mention_override(selected_user_id)
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
-                voice_tts=voice_tts,
-                state=self._state_with(state, section=VoiceAdminSection.MENTIONS),
-                session_message_id=session_message_id,
-                status=(
-                    f"Removed shared mention override `{target_user_id}`."
-                    if removed
-                    else f"No shared mention override set for `{target_user_id}`."
-                ),
-            )
-
-        if action.kind is VoiceAdminActionKind.ADD_PRONUNCIATION:
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
-                voice_tts=voice_tts,
-                state=self._state_with(
-                    state,
-                    section=VoiceAdminSection.PRONUNCIATIONS,
-                    pronunciation_view=VoiceAdminPronunciationView.CREATE,
-                ),
-                session_message_id=session_message_id,
-                status="Showing pronunciation creator.",
-            )
-
-        if action.kind is VoiceAdminActionKind.SELECT_PRONUNCIATION:
-            if not req.values:
-                return EditorResponse.ephemeral("Choose a pronunciation first.")
-            selected_value = req.values[0]
-            flattened_pronunciations = [
-                (entry_voice, entry_source, entry)
-                for entry_voice, entries in sorted(voice_tts.all_global_pronunciations().items())
-                for entry_source, entry in entries.items()
-            ]
-            page = _page_for_value(
-                [
-                    _voice_pronunciation_value(entry_voice, entry_source)
-                    for entry_voice, entry_source, _ in flattened_pronunciations
-                ],
-                selected_value,
-            )
-            self._selection_state_for_message(session_message_id).pronunciation_value = selected_value
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
-                voice_tts=voice_tts,
-                state=self._state_with(state, section=VoiceAdminSection.PRONUNCIATIONS, page=page),
-                session_message_id=session_message_id,
-                status="Selected global pronunciation.",
-            )
-
-        if action.kind is VoiceAdminActionKind.EDIT_PRONUNCIATION:
-            title = "Add Global Pronunciation"
-            values = None
-            modal_action = self._action_codec.build(
-                action.kind,
-                page=state.page,
-                value=f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}",
-            )
-            pronunciation_value = self._selection_state_for_message(session_message_id).pronunciation_value
-            if pronunciation_value is None:
-                return EditorResponse.ephemeral("Choose a pronunciation first.")
-            parsed = _parse_voice_pronunciation_value(pronunciation_value)
-            if parsed is None:
-                return EditorResponse.ephemeral("Pronunciation selection is invalid.")
-            voice_key, source_key = parsed
-            entry = voice_tts.global_pronunciations(voice_key).get(source_key)
-            if entry is None:
-                return EditorResponse.ephemeral("That global pronunciation no longer exists.")
-            title = "Edit Global Pronunciation"
-            values = {
-                _VOICE_ADMIN_PRONUNCIATION_VOICE_FIELD_ID: voice_key,
-                _VOICE_ADMIN_SOURCE_FIELD_ID: source_key,
-                _VOICE_ADMIN_TARGET_FIELD_ID: entry.value,
-                _VOICE_ADMIN_PRONUNCIATION_FORMAT_FIELD_ID: entry.format.value,
-            }
-            await req.interaction.create_modal_response(
-                title,
-                self._pronunciation_modal.build_id(modal_action, scope_id=actor_user_id, user_id=actor_user_id),
-                components=self._pronunciation_modal.rows(values),
-            )
-            return None
-
-        if action.kind is VoiceAdminActionKind.REMOVE_PRONUNCIATION:
-            pronunciation_value = self._selection_state_for_message(session_message_id).pronunciation_value
-            if pronunciation_value is None:
-                return EditorResponse.ephemeral("Choose a pronunciation first.")
-            parsed = _parse_voice_pronunciation_value(pronunciation_value)
-            if parsed is None:
-                return EditorResponse.ephemeral("Pronunciation selection is invalid.")
-            voice_key, source_key = parsed
-            try:
-                removed_voice, removed_source, removed = voice_tts.remove_global_pronunciation(voice_key, source_key)
-            except ValueError as xcp:
-                return EditorResponse.ephemeral(str(xcp))
-            if removed:
-                self._selection_state_for_message(session_message_id).pronunciation_value = None
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
-                voice_tts=voice_tts,
-                state=state,
-                session_message_id=session_message_id,
-                status=(
-                    f"Removed global pronunciation `{removed_voice}` / `{removed_source}`."
-                    if removed
-                    else f"No global pronunciation set for `{removed_voice}` / `{removed_source}`."
-                ),
-            )
-
-        if action.kind is VoiceAdminActionKind.SELECT_PROTECTED:
+        if kind is VoiceAdminActionKind.SELECT_PROTECTED:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a protected token first.")
             selected_token = req.values[0]
@@ -3119,22 +3077,15 @@ class VoiceAdminEditorService:
                 return EditorResponse.ephemeral("That protected token no longer exists.")
             page = _page_for_value(protected, selected_token)
             self._selection_state_for_message(session_message_id).protected_token = selected_token
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(state, section=VoiceAdminSection.PROTECTED, page=page),
-                session_message_id=session_message_id,
                 status="Selected protected token.",
             )
 
-        if action.kind is VoiceAdminActionKind.ADD_PROTECTED:
-            modal_action = self._action_codec.build(
-                action.kind,
-                page=state.page,
-                value=f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}",
-            )
+        if kind is VoiceAdminActionKind.ADD_PROTECTED:
+            modal_action = self._build_state_action(kind, state, session_message_id=session_message_id)
             await req.interaction.create_modal_response(
                 "Add Protected Token",
                 self._token_modal.build_id(modal_action, scope_id=actor_user_id, user_id=actor_user_id),
@@ -3142,7 +3093,7 @@ class VoiceAdminEditorService:
             )
             return None
 
-        if action.kind is VoiceAdminActionKind.REMOVE_PROTECTED:
+        if kind is VoiceAdminActionKind.REMOVE_PROTECTED:
             selected_token = self._selection_state_for_message(session_message_id).protected_token
             if selected_token is None:
                 return EditorResponse.ephemeral("Choose a protected token first.")
@@ -3152,21 +3103,29 @@ class VoiceAdminEditorService:
                 return EditorResponse.ephemeral(str(xcp))
             if removed:
                 self._selection_state_for_message(session_message_id).protected_token = None
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=state,
-                session_message_id=session_message_id,
-                status=(
-                    f"Removed protected token `{source_key}`."
-                    if removed
-                    else f"No protected token set for `{source_key}`."
-                ),
+                status=f"Removed protected token `{source_key}`."
+                if removed
+                else f"No protected token set for `{source_key}`.",
             )
 
-        if action.kind is VoiceAdminActionKind.SELECT_LINK_HOST:
+        return EditorResponse.ephemeral("Unsupported voice admin action.")
+
+    async def _on_link_hosts_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+
+        if kind is VoiceAdminActionKind.SELECT_LINK_HOST:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a host label first.")
             selected_host = req.values[0]
@@ -3175,10 +3134,8 @@ class VoiceAdminEditorService:
                 return EditorResponse.ephemeral("That host label no longer exists.")
             page = _page_for_value(list(link_hosts), selected_host)
             self._selection_state_for_message(session_message_id).link_host = selected_host
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(
                     state,
@@ -3186,19 +3143,17 @@ class VoiceAdminEditorService:
                     links_view=VoiceAdminLinksView.HOSTS,
                     page=page,
                 ),
-                session_message_id=session_message_id,
                 status="Selected link host label.",
             )
 
-        if action.kind in {VoiceAdminActionKind.ADD_LINK_HOST, VoiceAdminActionKind.EDIT_LINK_HOST}:
+        if kind in {
+            VoiceAdminActionKind.ADD_LINK_HOST,
+            VoiceAdminActionKind.EDIT_LINK_HOST,
+        }:
             title = "Add Link Host Label"
             values = None
-            modal_action = self._action_codec.build(
-                action.kind,
-                page=state.page,
-                value=f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}",
-            )
-            if action.kind is VoiceAdminActionKind.EDIT_LINK_HOST:
+            modal_action = self._build_state_action(kind, state, session_message_id=session_message_id)
+            if kind is VoiceAdminActionKind.EDIT_LINK_HOST:
                 host_key = self._selection_state_for_message(session_message_id).link_host
                 if host_key is None:
                     return EditorResponse.ephemeral("Choose a host label first.")
@@ -3218,7 +3173,7 @@ class VoiceAdminEditorService:
             )
             return None
 
-        if action.kind is VoiceAdminActionKind.REMOVE_LINK_HOST:
+        if kind is VoiceAdminActionKind.REMOVE_LINK_HOST:
             selected_host = self._selection_state_for_message(session_message_id).link_host
             if selected_host is None:
                 return EditorResponse.ephemeral("Choose a host label first.")
@@ -3228,19 +3183,29 @@ class VoiceAdminEditorService:
                 return EditorResponse.ephemeral(str(xcp))
             if removed:
                 self._selection_state_for_message(session_message_id).link_host = None
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=state,
-                session_message_id=session_message_id,
-                status=(
-                    f"Removed link host label `{host_key}`." if removed else f"No link host label set for `{host_key}`."
-                ),
+                status=f"Removed link host label `{host_key}`."
+                if removed
+                else f"No link host label set for `{host_key}`.",
             )
 
-        if action.kind is VoiceAdminActionKind.SELECT_LINK_RULE:
+        return EditorResponse.ephemeral("Unsupported voice admin action.")
+
+    async def _on_link_rules_action(
+        self,
+        *,
+        req: EditorRequest,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        voice_tts: VoiceTTSService,
+    ) -> EditorResponse | None:
+        actor_user_id = hikari.Snowflake(req.user_id)
+        session_message_id = self._selection_message_id_from_interaction(req.interaction)
+
+        if kind is VoiceAdminActionKind.SELECT_LINK_RULE:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a link rule first.")
             if not req.values[0].isdigit():
@@ -3251,10 +3216,8 @@ class VoiceAdminEditorService:
                 return EditorResponse.ephemeral("That link rule no longer exists.")
             page = _page_for_value(rule_numbers, str(selected_index))
             self._selection_state_for_message(session_message_id).link_rule_index = selected_index
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=self._state_with(
                     state,
@@ -3262,21 +3225,19 @@ class VoiceAdminEditorService:
                     links_view=VoiceAdminLinksView.RULES,
                     page=page,
                 ),
-                session_message_id=session_message_id,
                 status="Selected link rule.",
             )
 
-        if action.kind in {VoiceAdminActionKind.ADD_SIMPLE_LINK_RULE, VoiceAdminActionKind.ADD_COMPLEX_LINK_RULE}:
+        if kind in {
+            VoiceAdminActionKind.ADD_SIMPLE_LINK_RULE,
+            VoiceAdminActionKind.ADD_COMPLEX_LINK_RULE,
+        }:
             mode = (
                 VoiceLinkRuleMode.SIMPLE
-                if action.kind is VoiceAdminActionKind.ADD_SIMPLE_LINK_RULE
+                if kind is VoiceAdminActionKind.ADD_SIMPLE_LINK_RULE
                 else VoiceLinkRuleMode.REGEX
             )
-            modal_action = self._action_codec.build(
-                action.kind,
-                page=state.page,
-                value=f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}",
-            )
+            modal_action = self._build_state_action(kind, state, session_message_id=session_message_id)
             values = {
                 _VOICE_ADMIN_TEMPLATE_FIELD_ID: "link {host} {title_norm}",
             }
@@ -3287,12 +3248,8 @@ class VoiceAdminEditorService:
             )
             return None
 
-        if action.kind is VoiceAdminActionKind.EDIT_LINK_RULE:
-            modal_action = self._action_codec.build(
-                action.kind,
-                page=state.page,
-                value=f"{_voice_admin_state_value(state)}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}",
-            )
+        if kind is VoiceAdminActionKind.EDIT_LINK_RULE:
+            modal_action = self._build_state_action(kind, state, session_message_id=session_message_id)
             index = self._selection_state_for_message(session_message_id).link_rule_index
             if index is None:
                 return EditorResponse.ephemeral("Choose a link rule first.")
@@ -3312,7 +3269,7 @@ class VoiceAdminEditorService:
             )
             return None
 
-        if action.kind is VoiceAdminActionKind.REMOVE_LINK_RULE:
+        if kind is VoiceAdminActionKind.REMOVE_LINK_RULE:
             selected_index = self._selection_state_for_message(session_message_id).link_rule_index
             if selected_index is None:
                 return EditorResponse.ephemeral("Choose a link rule first.")
@@ -3321,13 +3278,10 @@ class VoiceAdminEditorService:
             except ValueError as xcp:
                 return EditorResponse.ephemeral(str(xcp))
             self._selection_state_for_message(session_message_id).link_rule_index = None
-            return await self._build_editor_response(
-                actor_user_id=actor_user_id,
-                locale=req.locale,
-                guild_id=guild_id,
+            return await self._action_response(
+                req=req,
                 voice_tts=voice_tts,
                 state=state,
-                session_message_id=session_message_id,
                 status=f"Removed link rule `{rule_index}`: `{removed.host}` | `{_voice_link_rule_value(removed)}`",
             )
 
@@ -4878,8 +4832,17 @@ class VoiceAdminEditorService:
             extra_buttons=footer_extra_buttons,
         )
 
-    def _build_state_action(self, kind: VoiceAdminActionKind, state: VoiceAdminState) -> str:
-        return self._action_codec.build(kind, page=state.page, value=_voice_admin_state_value(state))
+    def _build_state_action(
+        self,
+        kind: VoiceAdminActionKind,
+        state: VoiceAdminState,
+        *,
+        session_message_id: hikari.Snowflakeish | None = None,
+    ) -> str:
+        value = _voice_admin_state_value(state)
+        if session_message_id is not None:
+            value = f"{value}{_VOICE_ADMIN_STATE_VALUE_SEPARATOR}{int(session_message_id)}"
+        return self._action_codec.build(kind, page=state.page, value=value)
 
     def _selection_state_for_message(self, message_id: hikari.Snowflakeish) -> VoiceAdminSelectionState:
         key = hikari.Snowflake(message_id)

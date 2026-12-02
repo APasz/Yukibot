@@ -46,6 +46,41 @@ def _select_options(
 
 
 class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
+    def test_alias_editor_paginates_names_and_resets_inactive_sections(self) -> None:
+        cache = object.__new__(identity.Name_Cache)
+        cache.by_id = {
+            42: identity.UserNames(
+                account="TestUser",
+                names={"Known Name"},
+                nicknames={f"General Alias {index:02d}" for index in range(30)},
+            )
+        }
+        service = cmd_alias.AliasEditorService()
+
+        alias_view = service._build_view(
+            names_cache=cache,
+            target_user_id=42,
+            state=cmd_alias.AliasEditorState(section=cmd_alias.AliasEditorSection.ALIASES, page=1),
+        )
+        overview = service._build_view(
+            names_cache=cache,
+            target_user_id=42,
+            state=cmd_alias.AliasEditorState(section=cmd_alias.AliasEditorSection.OVERVIEW, page=1),
+        )
+
+        self.assertEqual(alias_view.account_name, "TestUser")
+        self.assertEqual(alias_view.known_names, ("Known Name",))
+        self.assertEqual(
+            alias_view.general_aliases.visible, tuple(f"General Alias {index:02d}" for index in range(25, 30))
+        )
+        self.assertEqual(alias_view.general_aliases.total_count, 30)
+        self.assertEqual(alias_view.current_page_state.page, 1)
+        self.assertEqual(alias_view.current_page_state.total_pages, 2)
+        self.assertEqual(alias_view.display_overrides.page_state.page, 0)
+        self.assertEqual(alias_view.linked_accounts.page_state.page, 0)
+        self.assertEqual(overview.general_aliases.page_state.page, 0)
+        self.assertEqual(overview.current_page_state.page, 0)
+
     async def test_discord_username_autocomplete_returns_only_accounts(self) -> None:
         with TemporaryDirectory() as tmp:
             cache = object.__new__(identity.Name_Cache)

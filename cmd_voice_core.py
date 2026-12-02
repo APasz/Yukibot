@@ -10,7 +10,7 @@ import sys
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
 from string import Formatter
-from typing import TYPE_CHECKING, ClassVar, TypeVar
+from typing import ClassVar, TypeVar
 from urllib.parse import unquote, urlparse
 
 import hikari
@@ -28,7 +28,7 @@ from modmux.providers.wube import WubeCreds
 from pydantic import SecretStr
 
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, wait_with_deferred_cancellation
 from cmd_voice_common import (
     MAX_TTS_VOICES,
     VARIANT_FILE_RE,
@@ -38,7 +38,6 @@ from cmd_voice_common import (
     VOICE_TARGET_LABELS_FILE,
     VOICE_USERS_FILE,
     HFRepoRef,
-    PiperPythonVoiceRuntime,
     PronunciationFormat,
     PronunciationOverride,
     TextCorrectionCatalog,
@@ -55,12 +54,44 @@ from cmd_voice_common import (
     VoiceRuntimeResetResult,
     log,
 )
-from voice_common import VoiceUdpDiscoveryNetworkError, VoiceUdpDiscoveryTimeoutError, cached_voice_channel_occupants
+from cmd_voice_synthesis import VoiceTTSSynthesis
+from voice_common import (
+    VoiceUdpDiscoveryNetworkError,
+    VoiceUdpDiscoveryTimeoutError,
+    cached_voice_channel_occupants,
+)
+from voice_links import (
+    normalise_voice_link_template_value,
+    render_voice_link_template,
+    spoken_voice_link_host,
+    voice_link_host_candidates,
+)
 
 tts_log = logging.getLogger(config.LOGGER_TTS)
+_BlockingReturnT = TypeVar("_BlockingReturnT")
 
 
-class VoiceTTSCoreMixin:
+class VoiceTTSCoreMixin(VoiceTTSSynthesis):
+    """Voice configuration and lifecycle state, with owned synthesis support."""
+
+    _MAX_SPOKEN_CHARS: ClassVar[int] = 550
+    _MAX_BACKLOG_JOBS: ClassVar[int] = 64
+    _VOICE_CONNECT_TIMEOUT_SECONDS: ClassVar[float] = 20.0
+    _VOICE_CONNECT_FAILURE_COOLDOWN_SECONDS: ClassVar[float] = 20.0
+    _VOICE_UDP_DISCOVERY_COOLDOWN_SECONDS: ClassVar[float] = 90.0
+    _QUEUE_BATCH_WINDOW_SECONDS: ClassVar[float] = 0.35
+    _QUEUE_LATE_JOIN_TAIL_MIN_SECONDS: ClassVar[float] = 0.35
+    _QUEUE_LATE_JOIN_TAIL_MAX_SECONDS: ClassVar[float] = 1.25
+    _QUEUE_LATE_JOIN_TAIL_RATIO: ClassVar[float] = 0.18
+    _MAX_BATCHED_JOBS: ClassVar[int] = 12
+    _MAX_SUBSTITUTIONS_PER_USER: ClassVar[int] = 100
+    _FUZZY_AUTOCORRECT_MIN_LEN: ClassVar[int] = 4
+
+    _voice_link_host_candidates = staticmethod(voice_link_host_candidates)
+    _render_link_rule_template = staticmethod(render_voice_link_template)
+    _normalise_link_template_value = staticmethod(normalise_voice_link_template_value)
+    _spoken_link_host = staticmethod(spoken_voice_link_host)
+
     _TEXT_CORRECTION_CATEGORY_ALIASES: ClassVar[dict[str, str]] = {
         "slang": "slang",
         "typo": "typos",
@@ -70,82 +101,8 @@ class VoiceTTSCoreMixin:
     _BOT_CONFIGURATION_PATH: ClassVar[Path] = Path("configuration.json")
     _VOICE_TARGETS_CONFIG_KEY: ClassVar[str] = "voice_targets"
 
-    if TYPE_CHECKING:
-        bot: hikari.GatewayBot
-        _voice_client: hikariwave.VoiceClient
-        _backlog_job_count: int
-        _engine_kind: str
-        _engine: str | None
-        _piper_data_dir: str | None
-        _piper_config_path: str | None
-        _users_path: Path
-        _corrections_path: Path
-        _voice_target_labels_path: Path
-        _voice_link_rules_path: Path
-        _bot_configuration_path: Path
-        voice: str
-        variant: str | None
-        _text_corrections: TextCorrectionCatalog
-        _voice_link_rules: VoiceLinkRules
-        _voice_link_rules_mtime_ns: int | None
-        _mod_link_name_cache: dict[str, str | None]
-        _modmux: Muxer | None
-        _voice_target_name_cache: dict[hikari.Snowflake, str]
-        _voice_target_choices_dirty: bool
-        _enabled: bool
-        _VOICE_CONNECT_FAILURE_COOLDOWN_SECONDS: ClassVar[float]
-        _VOICE_UDP_DISCOVERY_COOLDOWN_SECONDS: ClassVar[float]
-        _MAX_SUBSTITUTIONS_PER_USER: ClassVar[int]
-
-        @staticmethod
-        def _resolve_local_tts_engine() -> tuple[str, str | None]: ...
-
-        @staticmethod
-        def _resolve_piper_python_loader() -> Callable[[str, str | None], PiperPythonVoiceRuntime] | None: ...
-
-        def _initial_piper_voice(self) -> str: ...
-
-        @classmethod
-        def _normalise_variant(cls, variant: str | None, allow_empty: bool = True) -> str | None: ...
-
-        @classmethod
-        def _normalise_substitution_key(cls, source: str, *, case_sensitive: bool = False) -> str: ...
-
-        @classmethod
-        def _normalise_substitution_value(cls, target: str) -> str: ...
-        @staticmethod
-        def _normalise_pronunciation_format(value: PronunciationFormat | str) -> PronunciationFormat: ...
-        def voice_supports_ipa_pronunciations(self, voice: str) -> bool: ...
-
-        def _piper_model_path(self, voice: str) -> Path | None: ...
-        def _piper_available_voices(self) -> list[str]: ...
-        def _piper_available_variants(self, voice: str) -> list[str]: ...
-        def _piper_custom_write_dir(self) -> Path: ...
-        def _piper_custom_model_path(self, model: str) -> Path | None: ...
-        def _piper_custom_models(self) -> list[Path]: ...
-
-        @staticmethod
-        def _hf_parse_repo_url(url: str) -> HFRepoRef: ...
-
-        @staticmethod
-        def _hf_repo_files(repo_id: str, revision: str) -> list[str]: ...
-
-        @classmethod
-        def _hf_find_piper_candidates(cls, repo_id: str, revision: str, files: list[str]) -> list[str]: ...
-
-        @classmethod
-        def _hf_is_piper_file_candidate(cls, repo_id: str, revision: str, onnx_file: str) -> bool: ...
-
-        @staticmethod
-        def _hf_resolve_download_url(repo_id: str, revision: str, path: str) -> str: ...
-
-        @staticmethod
-        def _download_file(url: str, target: Path, optional: bool) -> bool: ...
-
-        def _drop_queued_jobs(self) -> int: ...
-        def _engine_display(self) -> str: ...
-
-    def __init__(self, bot: hikari.GatewayBot, voice_client: hikariwave.VoiceClient):
+    def __init__(self, bot: hikari.GatewayBot, voice_client: hikariwave.VoiceClient) -> None:
+        super().__init__()
         self.bot = bot
         self._bot_configuration_path = self._BOT_CONFIGURATION_PATH
         self._voice_targets = self._load_voice_targets()
@@ -162,29 +119,19 @@ class VoiceTTSCoreMixin:
         self._queue: asyncio.Queue[VoiceJob] = asyncio.Queue()
         self._backlog_job_count = 0
         self._worker_task: asyncio.Task[None] | None = None
-        self._engine_kind, self._engine = self._resolve_local_tts_engine()
-        self._piper_python_loader = self._resolve_piper_python_loader()
-        self._piper_python_voice_cache: dict[str, PiperPythonVoiceRuntime] = {}
-        self._piper_data_dir = config.TTS_PIPER_DATA_DIR
-        self._piper_config_path = config.TTS_PIPER_CONFIG
         self._users_path = VOICE_USERS_FILE
         self._corrections_path = VOICE_CORRECTIONS_FILE
         self._voice_target_labels_path = VOICE_TARGET_LABELS_FILE
         self._voice_link_rules_path = VOICE_LINK_RULES_FILE
         self._user_settings: dict[int, UserVoiceSettings] = {}
         self._voice_connect_backoff: dict[hikari.Snowflake, VoiceConnectBackoff] = {}
-        self.voice = config.TTS_VOICE
-        if self._engine_kind == "piper":
-            self.voice = self._initial_piper_voice()
-        self.variant = self._normalise_variant(config.TTS_VARIANT)
         self._available_voices: list[str] = []
         self._available_variants: list[str] = []
-        self._piper_config_cache: dict[str, tuple[int, dict[str, object] | None]] = {}
         self._text_corrections = self._load_text_corrections()
         self._voice_link_rules = self._load_voice_link_rules()
         self._voice_link_rules_mtime_ns = self._path_mtime_ns(self._voice_link_rules_path)
-        self._mod_link_name_cache = {}
-        self._modmux = None
+        self._mod_link_name_cache: dict[str, str | None] = {}
+        self._modmux: Muxer | None = None
         self._load_user_settings()
         self._voice_target_name_cache = self._load_voice_target_name_cache()
         self._voice_target_choices_dirty = True
@@ -202,10 +149,32 @@ class VoiceTTSCoreMixin:
                 f"set TTS_PIPER_MODEL/TTS_VOICE and TTS_PIPER_DATA_DIR if needed ({model_hint})"
             )
 
-    async def setup(self, client: lightbulb.Client | None = None):
-        if self._worker_task:
-            return
-        self._worker_task = asyncio.create_task(self._worker_loop(), name="voice-tts-worker")  # pyright: ignore[reportAttributeAccessIssue]
+    async def _worker_loop(self) -> None:
+        raise NotImplementedError("Voice playback requires VoiceTTSRuntimeMixin")
+
+    def _drop_queued_jobs(self) -> int:
+        dropped = 0
+        while True:
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            else:
+                self._queue.task_done()
+                dropped += 1
+
+        self._backlog_job_count = max(0, self._backlog_job_count - dropped)
+        if dropped or self._backlog_job_count:
+            self._backlog_job_count = 0
+        return dropped
+
+
+    async def setup(self, client: lightbulb.Client | None = None) -> None:
+        if self._worker_task is not None:
+            if not self._worker_task.done():
+                return
+            await self.close()
+        self._worker_task = asyncio.create_task(self._worker_loop(), name="voice-tts-worker")
         if not shutil.which("ffmpeg"):
             log.warning("Voice playback may fail: ffmpeg is not available in PATH.")
         await self._validate_voice()
@@ -234,16 +203,25 @@ class VoiceTTSCoreMixin:
                 f"voice={self.voice} variant={self.variant or 'none'} engine={self._engine_display()}"
             )
 
-    async def close(self):
-        if self._worker_task:
-            self._worker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._worker_task
-            self._worker_task = None
-        self._drop_queued_jobs()
-        if self._modmux is not None:
-            await self._modmux.aclose()
-            self._modmux = None
+    async def close(self) -> None:
+        cancellation_requested = False
+        try:
+            if self._worker_task is not None:
+                self._worker_task.cancel()
+                stopped = asyncio.gather(self._worker_task, return_exceptions=True)
+                cancellation_requested = await wait_with_deferred_cancellation(stopped)
+                self._worker_task = None
+                failure = stopped.result()[0]
+                if isinstance(failure, Exception):
+                    log.error("Voice TTS worker failed before shutdown", exc_info=failure)
+            self._drop_queued_jobs()
+            if self._modmux is not None:
+                closing = asyncio.create_task(self._modmux.aclose())
+                cancellation_requested |= await wait_with_deferred_cancellation(closing)
+                self._modmux = None
+        finally:
+            if cancellation_requested:
+                raise asyncio.CancelledError
 
     async def reset_runtime(
         self,
@@ -2394,50 +2372,6 @@ class VoiceTTSCoreMixin:
             raise ValueError(f"index must be between 1 and {len(self._voice_link_rules.rules)}")
         return index
 
-    @staticmethod
-    def _voice_link_host_candidates(hostname: str) -> tuple[str, ...]:
-        normalised_host = hostname.lower()
-        if normalised_host.startswith("www."):
-            return (normalised_host, normalised_host.removeprefix("www."))
-        return (normalised_host,)
-
-    @classmethod
-    def _render_link_rule_template(cls, template: str, hostname: str, match: re.Match[str]) -> str | None:
-        values: dict[str, str] = {"host": cls._spoken_link_host(hostname)}
-        for key, value in match.groupdict().items():
-            decoded = unquote(value).strip() if value is not None else ""
-            normalised = cls._normalise_link_template_value(decoded)
-            values[key] = decoded
-            values[f"{key}_norm"] = normalised
-            values[f"{key}_words"] = normalised
-
-        try:
-            rendered = template.format_map(values)
-        except KeyError, ValueError:
-            return None
-        return re.sub(r"\s+", " ", rendered).strip() or None
-
-    @staticmethod
-    def _normalise_link_template_value(value: str) -> str:
-        cleaned = value.strip().strip("/")
-        cleaned = re.sub(r"[_\-]+", " ", cleaned)
-        cleaned = re.sub(r"\s+", " ", cleaned)
-        return cleaned.strip()
-
-    @classmethod
-    def _spoken_link_host(cls, hostname: str) -> str:
-        normalised_host = hostname.lower()
-        if normalised_host.startswith("www."):
-            normalised_host = normalised_host.removeprefix("www.")
-        aliases = getattr(cls, "_SPOKEN_LINK_HOST_ALIASES", {})
-        alias = aliases.get(normalised_host)
-        if alias is not None:
-            return alias
-        if normalised_host.endswith(".com"):
-            root = normalised_host[: -len(".com")]
-            if "." not in root:
-                return root
-        return normalised_host
 
     @staticmethod
     def _host_from_voice_link_example_url(example_url: str | None) -> str | None:
@@ -2575,10 +2509,10 @@ class VoiceTTSCoreMixin:
 
     @staticmethod
     async def _run_blocking_io(
-        func: Callable[..., BlockingReturnT],
+        func: Callable[..., _BlockingReturnT],
         /,
         *args: object,
-    ) -> BlockingReturnT:
+    ) -> _BlockingReturnT:
         return await run_blocking(func, *args)
 
     async def available_variants(self, force_refresh: bool = False) -> list[str]:
@@ -2814,4 +2748,3 @@ class VoiceTTSCoreMixin:
 
 
 # AiviA APasz
-    BlockingReturnT = TypeVar("BlockingReturnT")

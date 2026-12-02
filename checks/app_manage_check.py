@@ -12,25 +12,26 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
-from hikari_ui import EditorCustomIdCodec, InteractionDeferral
+from hikari_ui import EditorCustomIdCodec, EditorRequest, InteractionDeferral
 from hikari_ui.action import PagedActionCodec
 
 import config
 from _discord import App_Bound, DC_Relay
 from _editor_session import EditorSessionNamespace
 from _manager import (
-    AppInstallInput,
     App_Manager,
     AppDetailsUpdate,
+    AppInstallInput,
     AppInstanceCreateRequest,
     AppInstanceTemplate,
     AppStartBlockerKind,
     Provider_Player,
     Provider_Process,
+    format_enabled_app_dump,
     next_available_instance_key,
 )
 from _relay_embeds import build_app_lifecycle_embed
-from _security import Power_Level
+from _security import Access_Control, Power_Level
 from apps._app import (
     AM_Receiver,
     App,
@@ -60,12 +61,17 @@ from apps._console import (
     ConsoleResponseSource,
     execute_console_action,
 )
-from apps._mod import Mod
 from apps._instances import AppInstanceStore
+from apps._mod import Mod
 from apps._scs_truck_simulator import ATS_PROFILE, ETS2_PROFILE
 from apps._settings import ChoiceOption, ChoiceSpec
 from apps.gmod import GMOD_DEFAULT_INSTALL_SUBFOLDER
-from apps.minecraft import Minecraft, Minecraft_Config, MinecraftLoader, MinecraftRuntimeInfo
+from apps.minecraft import (
+    Minecraft,
+    Minecraft_Config,
+    MinecraftLoader,
+    MinecraftRuntimeInfo,
+)
 from apps.sevendays import SevenDays
 from chat_hub import ChatEndpoint, ChatEndpointId, ChatEndpointKind, ChatHub
 from cmd_app import (
@@ -78,8 +84,10 @@ from cmd_app import (
     AppManageService,
     AppManageState,
     EditorStatus,
+    _all_apps,
     _app_capabilities,
     _app_extra_capability_labels,
+    _app_option_description,
     _app_relay_lines,
     _app_started_response_text,
     _app_status_lines,
@@ -88,6 +96,7 @@ from cmd_app import (
     _console_state_from_value,
     _console_state_value,
     _default_relay_lines,
+    _state_from_value,
     _state_value,
 )
 from cmd_dashboard import DashboardEditorService
@@ -288,6 +297,121 @@ def _build_channel_resolution_bot(channel_guild_ids: dict[int, int]) -> Mock:
 
 
 class AppManageTests(unittest.TestCase):
+    def test_app_manage_home_state_round_trips(self) -> None:
+        state = AppManageState(mode=AppManageMode.HOME, app_name="minecraft_creative", page=3)
+
+        encoded = _state_value(state)
+
+        self.assertNotIn("|", encoded)
+        self.assertEqual(_state_from_value(encoded, page=state.page), state)
+
+    def test_app_extra_capabilities_reflect_directory_and_updater_availability(self) -> None:
+        with TemporaryDirectory() as tmp:
+            for has_directory, has_updater, expected in (
+                (True, False, ("Download",)),
+                (False, False, ()),
+                (True, True, ("Download", "Update")),
+            ):
+                with self.subTest(has_directory=has_directory, has_updater=has_updater):
+                    app = _build_dummy_app()
+                    app.directory = Path(tmp) if has_directory else Path(tmp) / "missing"
+                    app.updater = Mock(version=None) if has_updater else None
+
+                    self.assertEqual(_app_extra_capability_labels(app), expected)
+                    self.assertEqual(_app_option_description(app), ", ".join(expected) or "No extra actions")
+
+    def test_landing_view_sorts_and_paginates_all_apps(self) -> None:
+        apps: dict[str, App] = {}
+        for index in reversed(range(30)):
+            app = _build_dummy_app()
+            app.name = f"app_{index:02d}"
+            app.friendly = f"App {index:02d}"
+            app.cfg.enabled = index % 2 == 0
+            apps[app.name] = app
+        manager = Mock(spec=App_Manager, apps=apps)
+        state = AppManageState(mode=AppManageMode.LANDING, page=1)
+
+        view = AppManageService()._build_landing_view(manager=manager, state=state)
+
+        self.assertEqual(tuple(app.name for app in _all_apps(manager)), tuple(sorted(apps)))
+        self.assertEqual(view.apps.total_count, 30)
+        self.assertEqual(view.apps.page_state.page, 1)
+        self.assertEqual(
+            tuple(app.name for app in view.apps.visible), tuple(f"app_{index:02d}" for index in range(25, 30))
+        )
+
+    def test_home_view_preserves_app_colour_button_order_and_explicit_errors(self) -> None:
+        app = _build_dummy_app()
+        app.manage_embed_color = 0x55AA11
+        app.cfg.enabled = True
+        app.updater = Mock(version=None)
+        manager = Mock(spec=App_Manager, default_chat_channel=None)
+        manager.get.return_value = app
+        acl = Mock(spec=Access_Control)
+        acl.can.return_value = True
+        service = AppManageService()
+        state = AppManageState(mode=AppManageMode.HOME, app_name=app.name, page=0)
+        for status, expected_title in (
+            (None, "Dummy Manager"),
+            (EditorStatus(text="Update failed.", is_error=True), "Error | Dummy Manager"),
+        ):
+            with self.subTest(status=status):
+                embed, components = service._render_editor(
+                    actor_user_id=1,
+                    locale=hikari.Locale.EN_US,
+                    acl=acl,
+                    manager=manager,
+                    state=state,
+                    status=status,
+                )
+
+                self.assertEqual(embed.title, expected_title)
+                self.assertEqual(embed.color, 0x55AA11)
+                self.assertEqual(embed.description, "Enabled\n-# Download, Update")
+                self.assertEqual([field.name for field in embed.fields], ["App"])
+                self.assertEqual(tuple(_button_states(components))[:3], ("Disable App", "Download", "Update"))
+
+    def test_app_manager_authorisation_distinguishes_download_from_administration(self) -> None:
+        with TemporaryDirectory() as tmp:
+            users_path = Path(tmp) / "users.json"
+            users_path.write_text(json.dumps({"sudo": [3], "user": [2]}), encoding="utf-8")
+            acl = Access_Control(pointer=users_path)
+            manager = Mock(spec=App_Manager)
+            service = AppManageService()
+            state = AppManageState(mode=AppManageMode.HOME, app_name="dummy", page=0)
+            for kind, user_id, allowed in (
+                (AppManageActionKind.DOWNLOAD_APP, 2, True),
+                (AppManageActionKind.TOGGLE_APP, 2, False),
+                (AppManageActionKind.UPDATE_APP, 2, False),
+                (AppManageActionKind.UPDATE_APP, 3, True),
+            ):
+                with self.subTest(kind=kind, user_id=user_id):
+                    request = EditorRequest(
+                        interaction=Mock(spec=hikari.ComponentInteraction),
+                        action=service._build_state_action(kind, state),
+                        scope_id=hikari.Snowflake(1),
+                        user_id=hikari.Snowflake(user_id),
+                        locale=hikari.Locale.EN_US,
+                        values=(),
+                    )
+                    self.assertEqual(
+                        asyncio.run(service._authorise_editor_action(request, {"acl": acl, "manager": manager})),
+                        allowed,
+                    )
+
+    def test_enabled_app_dump_is_sorted_plain_text(self) -> None:
+        enabled_app = _build_dummy_app()
+        enabled_app.name = "minecraft_creative"
+        enabled_app.cfg.enabled = True
+        disabled_app = _build_dummy_app()
+        disabled_app.name = "factorio_alpha"
+        disabled_app.cfg.enabled = False
+
+        self.assertEqual(
+            format_enabled_app_dump((enabled_app, disabled_app)),
+            "factorio_alpha: Disabled\nminecraft_creative: Enabled\n",
+        )
+
     def test_toggle_write_failure_preserves_running_configuration(self) -> None:
         manager = object.__new__(App_Manager)
         app = _build_dummy_app()

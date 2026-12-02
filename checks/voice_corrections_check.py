@@ -122,6 +122,12 @@ class _CorrectionCore(VoiceTTSCoreMixin, VoiceTTSModelMixin):
     def __init__(self, path: Path) -> None:
         self._bot_configuration_path = path.with_name("configuration.json")
         self._corrections_path = path
+        self._users_path = path.with_name("voice_users.json")
+        self._user_settings = {}
+        self.voice = "default-voice"
+        self.variant = None
+        self._engine_kind = "espeak"
+        self._engine = "espeak"
         self._voice_link_rules_path = path.with_name("voice_link_rules.json")
         self._voice_target_name_cache = {}
         self._voice_targets = {}
@@ -270,6 +276,61 @@ class _VoiceNoticeRuntime(VoiceTTSService):
 
 
 class VoiceCorrectionTests(unittest.TestCase):
+    def test_user_pronunciations_are_scoped_by_voice(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            runtime._engine_kind = "piper"
+            runtime._engine = "python"
+            with patch.object(runtime, "_piper_load_config", return_value={"phoneme_type": "espeak"}):
+                runtime.set_user_pronunciation(42, "voice-a", "egg", "ɛg", PronunciationFormat.IPA)
+                runtime.set_user_pronunciation(42, "voice-b", "egg", "ehg", PronunciationFormat.TEXT)
+
+            self.assertEqual(
+                runtime.user_pronunciations(42, "voice-a"),
+                {
+                    "egg": PronunciationOverride(format=PronunciationFormat.IPA, value="ɛg"),
+                },
+            )
+            self.assertEqual(
+                runtime.user_pronunciations(42, "voice-b"),
+                {
+                    "egg": PronunciationOverride(format=PronunciationFormat.TEXT, value="ehg"),
+                },
+            )
+
+    def test_legacy_flat_pronunciations_migrate_to_selected_voice(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            runtime._users_path.write_text(
+                json.dumps(
+                    {
+                        "users": {
+                            "42": {"voice": "selected-voice", "pronunciations": {"egg": "ɛg"}, "substitutions": {}}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            runtime._load_user_settings()
+
+            self.assertEqual(
+                runtime._user_settings[42].pronunciations,
+                {
+                    "selected-voice": {"egg": PronunciationOverride(format=PronunciationFormat.TEXT, value="ɛg")},
+                },
+            )
+
+    def test_unsupported_ipa_pronunciations_are_rejected_without_persisting_settings(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+
+            with self.assertRaisesRegex(ValueError, "IPA pronunciations are not supported"):
+                runtime.set_user_pronunciation(42, "voice-a", "egg", "ɛg", PronunciationFormat.IPA)
+
+            self.assertEqual(runtime._user_settings, {})
+            self.assertFalse(runtime._users_path.exists())
+
     def test_command_source_normalises_unicode_emoji(self) -> None:
         source = _normalise_voice_source("😭")
 
@@ -1618,8 +1679,6 @@ class VoiceCorrectionTests(unittest.TestCase):
     def test_user_pronunciation_edits_are_persisted_to_user_settings(self) -> None:
         with TemporaryDirectory() as tmp:
             runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
-            runtime._users_path = Path(tmp) / "voice_users.json"
-            runtime._user_settings = {}
 
             source, target, existed = runtime.set_user_pronunciation(
                 123,
@@ -1648,8 +1707,6 @@ class VoiceCorrectionTests(unittest.TestCase):
     def test_user_substitution_and_mention_override_are_persisted_to_user_settings(self) -> None:
         with TemporaryDirectory() as tmp:
             runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
-            runtime._users_path = Path(tmp) / "voice_users.json"
-            runtime._user_settings = {}
 
             source, target, existed = runtime.set_user_text_substitution(
                 123,
@@ -1678,8 +1735,6 @@ class VoiceCorrectionTests(unittest.TestCase):
     def test_user_url_substitution_is_persisted_to_user_settings(self) -> None:
         with TemporaryDirectory() as tmp:
             runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
-            runtime._users_path = Path(tmp) / "voice_users.json"
-            runtime._user_settings = {}
 
             source, target, existed = runtime.set_user_text_substitution(
                 123,
