@@ -9,7 +9,7 @@ import shutil
 import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal, cast
@@ -101,9 +101,9 @@ _SCS_STRING_TOKEN_RE = re.compile(
 _SCS_STRING_ESCAPES: Final[Mapping[str, bytes]] = MappingProxyType(
     {"n": b"\n", "r": b"\r", "t": b"\t", '"': b'"', "\\": b"\\"}
 )
-_SCS_LOG_TIMESTAMP_PATTERN: Final[str] = r"(?:\d+:\d{2}:\d{2}\.\d+\s*:\s*)?"
-_SCS_PLAYER_SESSION_PATTERN: Final[str] = r"(?P<player>.+?)\s+(?P<action>connected|disconnected)"
-_SCS_CHAT_SESSION_WAIT_SECONDS: Final[float] = 0.25
+_SCS_LOG_TIMESTAMP_PATTERN: Final[str] = r"(?:(?P<timestamp>\d+:\d{2}:\d{2}\.\d+)\s*:\s*)?"
+_SCS_PLAYER_SESSION_PATTERN: Final[str] = r"(?P<player>.*?\S)\s+(?P<action>connected|disconnected)"
+_SCS_CHAT_SESSION_WAIT: Final[timedelta] = timedelta(milliseconds=250)
 _SCS_GAME_VERSION_RE = re.compile(
     rf"^{_SCS_LOG_TIMESTAMP_PATTERN}\[MP\]\s+Game version:\s*(?P<version>\S+)\s*$",
     re.IGNORECASE,
@@ -127,6 +127,61 @@ _SCS_CHAT_RE = re.compile(
     re.IGNORECASE,
 )
 _SCS_CHAT_PLAYER_SESSION_RE = re.compile(rf"{_SCS_PLAYER_SESSION_PATTERN}\s*", re.IGNORECASE)
+
+# English quick replies from locale/en_gb/localization.sui, shared by ETS2 and ATS 1.62.
+_SCS_QUICK_REPLIES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "@@qr_dire_001@@": "Left.",
+        "@@qr_dire_002@@": "Right.",
+        "@@qr_dire_003@@": "Straight on.",
+        "@@qr_dire_004@@": "Turn around.",
+        "@@qr_dire_005@@": "Wrong way!",
+        "@@qr_dire_006@@": "Slow down.",
+        "@@qr_dire_007@@": "Stop.",
+        "@@qr_conv_001@@": "Let me go first!",
+        "@@qr_conv_002@@": "I'm following!",
+        "@@qr_conv_003@@": "Follow me.",
+        "@@qr_conv_004@@": "Let's take a break.",
+        "@@qr_conv_005@@": "Wait for me please!",
+        "@@qr_conv_006@@": "Check behind!",
+        "@@qr_conv_007@@": "I'll find the job!",
+        "@@qr_soci_001@@": "Let's do this!",
+        "@@qr_soci_002@@": "Ready?",
+        "@@qr_soci_003@@": "Ready!",
+        "@@qr_soci_004@@": "One more delivery?",
+        "@@qr_soci_005@@": "Group photo?",
+        "@@qr_soci_006@@": "Emergency stop!",
+        "@@qr_soci_007@@": "Be right back.",
+        "@@qr_serv_001@@": "Going to service!",
+        "@@qr_serv_002@@": "Repairs needed.",
+        "@@qr_serv_003@@": "I'm going to upgrade.",
+        "@@qr_serv_004@@": "Out of fuel.",
+        "@@qr_serv_005@@": "Crashed!",
+        "@@qr_serv_006@@": "Let's stop for fuel.",
+        "@@qr_serv_007@@": "Let's stop at the service.",
+        "@@qr_reac_001@@": "Yes!",
+        "@@qr_reac_002@@": "No.",
+        "@@qr_reac_003@@": "Okay.",
+        "@@qr_reac_004@@": "No problem.",
+        "@@qr_reac_005@@": "Sure.",
+        "@@qr_reac_006@@": "Sorry!",
+        "@@qr_reac_007@@": "Oops!",
+        "@@qr_comp_001@@": "Thanks!",
+        "@@qr_comp_002@@": "Good job!",
+        "@@qr_comp_003@@": "Good driving!",
+        "@@qr_comp_004@@": "Nice truck!",
+        "@@qr_comp_005@@": "Nice trailer!",
+        "@@qr_comp_006@@": "Nice paint job!",
+        "@@qr_comp_007@@": "Cool accessories!",
+        "@@qr_gree_001@@": "Hi!",
+        "@@qr_gree_002@@": "Welcome.",
+        "@@qr_gree_003@@": "Good to see you!",
+        "@@qr_gree_004@@": "Happy journey!",
+        "@@qr_gree_005@@": "See you!",
+        "@@qr_gree_006@@": "I'm going to go now.",
+        "@@qr_gree_007@@": "I'm done for today.",
+    }
+)
 
 SCS_DEFAULT_CONNECTION_PORT: Final[int] = 27015
 
@@ -1763,6 +1818,7 @@ class ScsTruckSimulatorMatchers:
     def __init__(self, app: ScsTruckSimulator) -> None:
         self.app = app
         self._pending_chat: re.Match[str] | None = None
+        self._pending_chat_timestamp: timedelta | None = None
         self._pending_chat_timer: asyncio.TimerHandle | None = None
         app._tail_matchers.add(self.match_line)
 
@@ -1777,8 +1833,9 @@ class ScsTruckSimulatorMatchers:
             if candidate := _SCS_CHAT_PLAYER_SESSION_RE.fullmatch(message):
                 # SCS writes the chat copy immediately before its authoritative player event.
                 self._pending_chat = candidate
+                self._pending_chat_timestamp = self._log_timestamp(chat)
                 self._pending_chat_timer = asyncio.get_running_loop().call_later(
-                    _SCS_CHAT_SESSION_WAIT_SECONDS, self.flush_pending_chat
+                    _SCS_CHAT_SESSION_WAIT.total_seconds(), self.flush_pending_chat
                 )
             else:
                 self._relay_chat(message)
@@ -1789,24 +1846,40 @@ class ScsTruckSimulatorMatchers:
         if match := _SCS_GAME_VERSION_RE.match(line) or _SCS_PACKSET_VERSION_RE.match(line):
             self.app.apply_version(match.group("version"), persist=True)
 
+    @staticmethod
+    def _log_timestamp(match: re.Match[str]) -> timedelta | None:
+        """Read elapsed game time, including timestamps beyond 24 hours."""
+        timestamp = match.group("timestamp")
+        if timestamp is None:
+            return None
+        hours, minutes, seconds = timestamp.split(":")
+        return timedelta(hours=int(hours), minutes=int(minutes), seconds=float(seconds))
+
     def flush_pending_chat(self, session: re.Match[str] | None = None) -> None:
         if self._pending_chat_timer is not None:
             self._pending_chat_timer.cancel()
             self._pending_chat_timer = None
         pending = self._pending_chat
+        pending_timestamp = self._pending_chat_timestamp
         self._pending_chat = None
+        self._pending_chat_timestamp = None
         if pending is None:
             return
         if session is not None and (
             pending.group("player") == session.group("player")
             and pending.group("action").casefold() == session.group("action").casefold()
         ):
-            return
+            session_timestamp = self._log_timestamp(session)
+            if pending_timestamp is None and session_timestamp is None:
+                return
+            if pending_timestamp is not None and session_timestamp is not None:
+                if pending_timestamp <= session_timestamp <= pending_timestamp + _SCS_CHAT_SESSION_WAIT:
+                    return
         self._relay_chat(pending.string)
 
     def _relay_chat(self, message: str) -> None:
         # SCS logs only the message body; a name-like prefix is still user text.
-        DC_Relay.add(DC_Bound(self.app, message, hikari.UNDEFINED))
+        DC_Relay.add(DC_Bound(self.app, _SCS_QUICK_REPLIES.get(message, message), hikari.UNDEFINED))
 
     def _relay_player_session(self, match: re.Match[str]) -> None:
         player = match.group("player")

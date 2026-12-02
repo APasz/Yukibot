@@ -120,18 +120,20 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
                             "00:02:49.426 : [MP] [Chat] APasz connected",
                             "00:02:49.426 : [MP] APasz connected, client_id = 10",
                             "00:03:00.000 : [MP] [Chat] Hello convoy! 🚚",
+                            "00:03:01.000 : [MP] [Chat] @@qr_soci_001@@",
                             "00:03:30.323 : [MP] [Chat] APasz disconnected",
                             "00:03:30.323 : [MP] APasz disconnected, client_id = 10",
                         )
                         with log_path.open("a", encoding="utf-8") as handle:
                             handle.write("\n".join(events) + "\n")
                         await asyncio.wait_for(finished.wait(), timeout=2)
-                        self.assertEqual(player_lines, [events[1], events[4]])
+                        self.assertEqual(player_lines, [events[1], events[5]])
                         self.assertEqual(app.file_stdout.read_text().splitlines(), ["ready", *events])
-                        self.assertEqual(relay.call_count, 3)
+                        self.assertEqual(relay.call_count, 4)
                         message = relay.call_args_list[1].args[0]
                         self.assertIs(message.player, hikari.UNDEFINED)
                         self.assertEqual(message.content, "Hello convoy! 🚚")
+                        self.assertEqual(relay.call_args_list[2].args[0].content, "Let's do this!")
                     finally:
                         if isinstance(app.process, Mock):
                             app.process.poll.return_value = 0
@@ -410,7 +412,18 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(app.supports_relay_system_notices)
 
     async def test_chat_preserves_message_text_without_guessing_the_sender(self) -> None:
-        messages = ("Hello convoy! 🚚", "Alice: meet at 12:30", "@@qr_reac_001@@")
+        messages = (
+            "Hello convoy! 🚚",
+            "Alice: meet at 12:30",
+            "@@qr_reac_999@@",
+            "@@qr_newg_001@@",
+            "@@unrelated_token@@",
+            "@@qr_reac_001@",
+            "@@QR_REAC_001@@",
+            "The token is @@qr_reac_001@@",
+            "@@qr_reac_001@@ @@qr_gree_002@@",
+            "Keep" + " " * 10_000 + "moving",
+        )
         for app_type in (ETS, ATS):
             with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
                 app = self._app(app_type, Path(tmp))
@@ -421,7 +434,7 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     await matchers.match_line("[MP] [Chat] No timestamp")
                 self.assertEqual(relay.call_count, len(messages) + 1)
                 for call, text in zip(relay.call_args_list, (*messages, "No timestamp"), strict=True):
-                    message = call.args[0]
+                    message = cast(DC_Bound, call.args[0])
                     self.assertIs(message.player, hikari.UNDEFINED)
                     self.assertIsNone(message.player_id)
                     self.assertIsNone(message.notice)
@@ -431,6 +444,71 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(event.author.id)
                     self.assertEqual(event.author.display_name, "Unknown player")
                     self.assertIsNone(event.author.discord_user_id)
+
+    async def test_quick_replies_are_translated_before_discord_and_web_relay(self) -> None:
+        messages = (
+            ("@@qr_dire_005@@", "Wrong way!"),
+            ("@@qr_conv_002@@", "I'm following!"),
+            ("@@qr_soci_001@@", "Let's do this!"),
+            ("@@qr_serv_006@@", "Let's stop for fuel."),
+            ("@@qr_reac_001@@", "Yes!"),
+            ("@@qr_comp_004@@", "Nice truck!"),
+            ("@@qr_gree_002@@", "Welcome."),
+        )
+        for app_type in (ETS, ATS):
+            with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
+                    for token, _ in messages:
+                        await app._matchers.match_line(f"12:40:15.351 : [MP] [Chat] {token}")
+                self.assertEqual(relay.call_count, len(messages))
+                for call, (_, expected) in zip(relay.call_args_list, messages, strict=True):
+                    message = cast(DC_Bound, call.args[0])
+                    self.assertEqual(message.content, expected)
+                    self.assertIs(message.player, hikari.UNDEFINED)
+                    self.assertIsNone(message.notice)
+                    event = DC_Relay._event_from_dc_bound(message)
+                    self.assertEqual(event.content, expected)
+                    self.assertIsNone(event.author.id)
+
+    async def test_player_session_chat_suppression_respects_log_timestamps(self) -> None:
+        cases: tuple[tuple[str | None, str | None, bool], ...] = (
+            (None, None, True),
+            ("00:00:00.282", "00:00:00.282", True),
+            ("00:00:00.282", "00:00:00.283", True),
+            ("00:00:00.282", "00:00:00.532", True),
+            ("123:59:59.999", "124:00:00.000", True),
+            ("12:40:15.351", "12:40:20.351", False),
+            ("00:00:00.282", "00:00:00.533", False),
+            ("12:40:15.351", "12:40:15.350", False),
+            ("12:40:15.351", None, False),
+            (None, "12:40:15.351", False),
+        )
+        for app_type in (ETS, ATS):
+            with TemporaryDirectory() as tmp:
+                app = self._app(app_type, Path(tmp))
+                for action in ("connected", "disconnected"):
+                    for chat_timestamp, session_timestamp, suppress_chat in cases:
+                        with self.subTest(
+                            app=app_type.__name__,
+                            action=action,
+                            timestamps=(chat_timestamp, session_timestamp),
+                        ):
+                            lines = (
+                                (chat_timestamp, f"[MP] [Chat] Alice {action}"),
+                                (session_timestamp, f"[MP] Alice {action}, client_id = 10"),
+                            )
+                            with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
+                                for timestamp, line in lines:
+                                    await app._matchers.match_line(f"{timestamp} : {line}" if timestamp else line)
+                            messages = tuple(cast(DC_Bound, call.args[0]) for call in relay.call_args_list)
+                            self.assertEqual(len(messages), 1 if suppress_chat else 2)
+                            self.assertIsNotNone(messages[-1].notice)
+                            if not suppress_chat:
+                                self.assertEqual(messages[0].content, f"Alice {action}")
+                                self.assertIsNone(messages[0].notice)
+                            self.assertIsNone(app._matchers._pending_chat_timestamp)
+                            self.assertIsNone(app._matchers._pending_chat_timer)
 
     async def test_chat_ignores_empty_and_unrelated_lines(self) -> None:
         ignored_lines = (
@@ -476,10 +554,11 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 app = self._app(app_type, Path(tmp))
                 delivered = asyncio.Event()
                 with patch("apps._scs_truck_simulator.DC_Relay.add", side_effect=lambda _: delivered.set()) as relay:
-                    await app._matchers.match_line("[MP] [Chat] My headset disconnected")
+                    await app._matchers.match_line("123:03:30.323 : [MP] [Chat] My headset disconnected")
                     await asyncio.wait_for(delivered.wait(), timeout=1)
                 relay.assert_called_once()
                 self.assertEqual(relay.call_args.args[0].content, "My headset disconnected")
+                self.assertIsNone(app._matchers._pending_chat_timestamp)
                 self.assertIsNone(app._matchers._pending_chat_timer)
 
     async def test_stopping_the_tailer_flushes_pending_chat_once_and_cancels_its_timer(self) -> None:
@@ -487,11 +566,12 @@ class ScsTruckSimulatorLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(app=app_type.__name__), TemporaryDirectory() as tmp:
                 app = self._app(app_type, Path(tmp))
                 with patch("apps._scs_truck_simulator.DC_Relay.add") as relay:
-                    await app._matchers.match_line("[MP] [Chat] My headset disconnected")
+                    await app._matchers.match_line("123:03:30.323 : [MP] [Chat] My headset disconnected")
                     await app._stop_tailer()
                     await app._stop_tailer()
                 relay.assert_called_once()
                 self.assertEqual(relay.call_args.args[0].content, "My headset disconnected")
+                self.assertIsNone(app._matchers._pending_chat_timestamp)
                 self.assertIsNone(app._matchers._pending_chat_timer)
 
     async def test_chat_cannot_change_the_detected_version_or_create_player_notices(self) -> None:
