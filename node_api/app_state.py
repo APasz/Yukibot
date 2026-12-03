@@ -367,6 +367,7 @@ class NodeAppEntry:
     supports_updates: StrictBool = False
     steam_update_supported: StrictBool = field(default=True, kw_only=True)
     supports_sevendays_sandbox_options: StrictBool = False
+    supports_names: StrictBool = False
     client_pack_content_dirty: StrictBool = False
     client_pack_published_version: NodeString | None = None
     client_pack_next_version: NodeString | None = None

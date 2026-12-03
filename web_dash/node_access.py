@@ -7,6 +7,7 @@ from typing import Protocol, cast
 from urllib.parse import quote
 
 from apps._app import App
+from apps._names import NameGroup, name_groups_from_mapping
 from apps.factorio.node_api import NodeFactorioGenerationState, NodeFactorioModSettings
 from apps.satisfactory.node_api import NodeBlueprintList
 from mod_web_auth import ModWebUser
@@ -36,6 +37,7 @@ class NodeAppAccess(Protocol):
     async def console_actions(self) -> NodeConsoleActionList: ...
     async def factorio_generation(self) -> NodeFactorioGenerationState: ...
     async def factorio_mod_settings(self) -> NodeFactorioModSettings: ...
+    async def names(self) -> tuple[NameGroup, ...] | None: ...
 
 
 class NodeJsonReader(Protocol):
@@ -58,6 +60,9 @@ class LocalNodeAppAccess:
 
     async def entry(self) -> NodeAppEntry:
         return self._api.build_app_entry(self._app)
+
+    async def names(self) -> tuple[NameGroup, ...] | None:
+        return await self._api.app_games.name_groups(self._app)
 
     async def mods(self) -> NodeModList:
         return await self._api.build_mod_list(self._app)
@@ -145,6 +150,9 @@ class HttpNodeAppAccess:
         return NodeModList.from_mapping(
             await self._read("/mods", NodeApiScope.MODS_READ)
         )
+
+    async def names(self) -> tuple[NameGroup, ...] | None:
+        return name_groups_from_mapping(await self._read("/names", NodeApiScope.CONFIGS_READ))
 
     async def runtime(self) -> NodeAppRuntimeSummary:
         return NodeAppRuntimeSummary.from_mapping(

@@ -21,6 +21,7 @@ from .app_state import (
     required_app_mutation_scope,
 )
 from .mod_service import NodeModService
+from .names import NodeNameGroupUpdate
 from .process import NodeAppProcessSummary
 from .realtime_service import NodeRealtimeService
 from .route_contracts import (
@@ -46,6 +47,35 @@ def register_app_routes(
     traffic_log: logging.Logger,
 ) -> None:
     """Register app catalogue extensions, runtime, and app-control endpoints."""
+
+    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/names")
+    async def _name_groups(
+        app_name: str, request: Request, access_token: str | None = None
+    ) -> dict[str, object]:
+        context = auth.require_access(
+            request, access_token, app_name=app_name, scopes=(NodeApiScope.CONFIGS_READ,)
+        )
+        app = resolve_app(app_name)
+        await auth.require_actor_level(context, app.lowest_config_file_read_level)
+        groups = await games.name_groups(app)
+        return {"groups": None if groups is None else [group.to_mapping() for group in groups]}
+
+    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/names/{{group_id}}")
+    async def _update_name_group(
+        app_name: str,
+        group_id: str,
+        payload: NodeNameGroupUpdate,
+        request: Request,
+        access_token: str | None = None,
+    ) -> dict[str, object]:
+        context = auth.require_access(
+            request, access_token, app_name=app_name, scopes=(NodeApiScope.CONFIGS_WRITE,)
+        )
+        actor_user_id = auth.require_actor(context).require_actor_user_id()
+        group = await games.update_name_group(
+            app=resolve_app(app_name), group_id=group_id, update=payload, actor_user_id=actor_user_id
+        )
+        return group.to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/process")
     async def _process_summary(

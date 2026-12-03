@@ -627,6 +627,14 @@ class ModWebModelsMixin(ModWebServiceSupport):
         minecraft_recipes = self._minecraft_recipe_summary(app)
         minecraft_item_registry = self._minecraft_item_registry_summary(app)
         sevendays_sandbox_options = self._sevendays_sandbox_options_summary(app)
+        name_groups = () if app_entry.supports_names else None
+        if app_entry.supports_names and self._user_has_level(user, config_read_level):
+            try:
+                name_groups = await access.names()
+            except Exception as xcp:
+                self._warn_page_section_load_failure(
+                    context=context, section_label="Names", error=xcp, load_warnings=load_warnings
+                )
         factorio_generation: NodeFactorioGenerationState | None = None
         factorio_mod_settings: NodeFactorioModSettings | None = None
         if app_entry.scope == config.AppScopes.factorio.value and self._user_has_level(user, Power_Level.sudo):
@@ -662,6 +670,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             minecraft_recipes=minecraft_recipes,
             minecraft_item_registry=minecraft_item_registry,
             sevendays_sandbox_options=sevendays_sandbox_options,
+            name_groups=name_groups,
             factorio_generation=factorio_generation,
             factorio_mod_settings=factorio_mod_settings,
             load_warnings=tuple(load_warnings),

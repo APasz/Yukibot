@@ -55,7 +55,7 @@ def test_unicode_names_round_trip_without_rejecting_formatting_characters() -> N
         parse_names("Alice,Bo\ud800b")
 
 
-@pytest.mark.parametrize("names", [("",), (" Bob",), ("Alice,Bob",), ("Alice\nBob",)])
+@pytest.mark.parametrize("names", [("",), (" Bob",), ("Alice\nBob",)])
 def test_group_rejects_invalid_names(names: tuple[str, ...]) -> None:
     with pytest.raises(ValueError):
         NameGroup("tier-1", "Tier 1", names)
@@ -95,8 +95,8 @@ def test_each_group_saves_and_reverts_independently() -> None:
 
 def test_invalid_draft_cannot_replace_saved_names() -> None:
     state = NameGroupEditorState(NameGroup("tier-1", "Tier 1", ("Alice",)))
-    with pytest.raises(ValueError, match="commas"):
-        state.add_name("Bob,Charlie")
+    with pytest.raises(ValueError, match="line breaks"):
+        state.add_name("Bob\nCharlie")
     state.set_raw_text("Bo\x00b")
     assert state.dirty
     state.select(set())
@@ -186,7 +186,7 @@ def test_names_direct_link_and_tab_use_the_same_scope_resolution(app_name: str, 
 
 
 @pytest.mark.parametrize("is_current", [True, False])
-def test_page_data_preserves_name_groups_and_lazy_tab_loading_without_mod_io(is_current: bool) -> None:
+def test_page_data_preserves_name_groups_and_lazy_tab_loading_refreshes_names(is_current: bool) -> None:
     service = ModWebService()
     context = page_context(ui=_cast_mod_web_route_ui(ui))
     groups = (NameGroup("general", "General", ("Alice",)),)
@@ -222,7 +222,14 @@ def test_page_data_preserves_name_groups_and_lazy_tab_loading_without_mod_io(is_
     model = service._mods_page_model(node=node, page_data=data, can_write_map_annotations=False, chat_url=None)
     assert model.name_groups is groups
     assert any(tab.tab_id == "names" for tab in model.tabs)
-    with patch.object(service, "_remote_json_async", new=AsyncMock()) as remote_io:
+    with (
+        patch.object(
+            service,
+            "_remote_json_async",
+            new=AsyncMock(return_value={"groups": [group.to_mapping() for group in groups]}),
+        ) as remote_io,
+        patch.object(service, "_user_has_level", return_value=True),
+    ):
         loaded = asyncio.run(
             service._load_remote_app_tab(
                 tab_id="names",
@@ -234,11 +241,13 @@ def test_page_data_preserves_name_groups_and_lazy_tab_loading_without_mod_io(is_
                 user=context.user,
             )
         )
-    assert loaded.model.name_groups is groups
-    remote_io.assert_not_awaited()
+    assert loaded.model.name_groups == groups
+    remote_io.assert_awaited_once()
+    assert remote_io.call_args.kwargs["path"] == f"/apps/{entry.name}/names"
 
 
-def test_unsupported_names_deep_link_loads_mods_before_falling_back() -> None:
+@pytest.mark.parametrize("supports_names", [False, True])
+def test_names_deep_link_loads_groups_or_falls_back_to_loaded_mods(supports_names: bool) -> None:
     service = ModWebService()
     context = page_context(ui=_cast_mod_web_route_ui(ui), mods=(mod_entry(name="OrdinaryMod"),), app_scope="sevendays")
     node = ModWebNodeLink(
@@ -258,7 +267,9 @@ def test_unsupported_names_deep_link_loads_mods_before_falling_back() -> None:
         enabled=True,
         supports_mods=True,
         supports_configs=False,
+        supports_names=supports_names,
     )
+    groups = (NameGroup("eko:custom", "Eko names", ("Alice",)),)
     mods = replace(context.model.mods, app_name=entry.name, app_friendly=entry.friendly)
     remote_mods = AsyncMock(return_value=mods)
     render_page = Mock()
@@ -272,6 +283,12 @@ def test_unsupported_names_deep_link_loads_mods_before_falling_back() -> None:
         patch.object(service, "_remote_node_system_summary_or_none_async", new=AsyncMock(return_value=None)),
         patch.object(service, "_render_page", new=render_page),
         patch.object(service, "_request_path", return_value=current_url),
+        patch.object(service, "_user_has_level", return_value=True),
+        patch.object(
+            service,
+            "_remote_json_async",
+            new=AsyncMock(return_value={"groups": [group.to_mapping() for group in groups]}),
+        ) as names_io,
     ):
         asyncio.run(
             service._render_node_mods_page(
@@ -284,8 +301,11 @@ def test_unsupported_names_deep_link_loads_mods_before_falling_back() -> None:
     remote_mods.assert_awaited_once_with(node, entry.name, context.user)
     model = cast(ModWebPageModel, render_page.call_args.kwargs["model"])
     assert model.mods.mods == mods.mods
-    assert model.name_groups is None
-    assert service._initial_page_tab_id(current_url=current_url, tabs=model.tabs) == "mods"
+    assert model.name_groups == (groups if supports_names else None)
+    assert service._initial_page_tab_id(current_url=current_url, tabs=model.tabs) == (
+        "names" if supports_names else "mods"
+    )
+    assert names_io.await_count == int(supports_names)
 
 
 def test_real_controls_share_the_raw_draft_and_save_only_their_group() -> None:

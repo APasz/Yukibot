@@ -438,6 +438,8 @@ class _DummySettingsApp(App_Settings):
 
 
 def _build_app(mod_manager: object, *, running: bool = False) -> _DummyApp:
+    if isinstance(mod_manager, Mock) and isinstance(mod_manager.list_mods.return_value, Mock):
+        mod_manager.list_mods.return_value = ()
     app = object.__new__(_DummyApp)
     app.name = "minecraft_alpha"
     app.friendly = "Minecraft Alpha"

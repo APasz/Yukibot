@@ -26,6 +26,7 @@ import authority_service
 import identity
 import config
 from _async_utils import run_blocking
+from apps._name_files import supports_name_groups
 from _file import File_Utils
 from _manager import App_Manager, app_scope_from_name
 from _security import Access_Control, Power_Level
@@ -351,6 +352,7 @@ class NodeApiService:
             require_acl=self._require_acl,
             http_exception=_http_exception,
             traffic_log=traffic_log,
+            invalidate_client_pack_content=self._invalidate_client_pack_content,
         )
         self._factorio = factorio_node_api.FactorioNodeApiService(
             node_name=lambda: self.node_name,
@@ -912,6 +914,7 @@ class NodeApiService:
             supports_sevendays_sandbox_options=bool(
                 getattr(app, "supports_sevendays_sandbox_options", False)
             ),
+            supports_names=supports_name_groups(app),
             client_pack_content_dirty=app.cfg.client_pack_content_dirty,
             client_pack_published_version=app.cfg.client_pack_published_version,
             client_pack_next_version=app.next_client_pack_version,

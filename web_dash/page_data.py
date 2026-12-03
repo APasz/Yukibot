@@ -13,7 +13,7 @@ from node_api.files import NodeConfigList, NodeSaveList
 from node_api.mod import NodeModList
 from node_api.settings import NodeSettingList
 
-from .names import NameGroup
+from apps._names import NameGroup
 from .types import (
     ModWebBasePageModel,
     ModWebMinecraftItemRegistrySummary,

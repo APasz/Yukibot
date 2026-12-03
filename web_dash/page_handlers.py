@@ -13,6 +13,7 @@ from .constants import (
 from .links import mod_web_node_system_path
 from .names import NAMES_EDITOR_APP_SCOPES
 from .nicegui_protocols import ModWebUi
+from .node_access import HttpNodeAppAccess
 from .page_data import AppPageData
 from .runtime_imports import (
     Awaitable,
@@ -455,6 +456,9 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 user,
             )
             loaded_model = replace(loaded_model, sevendays_sandbox_options=sandbox_options)
+        elif normalized_tab_id == "names" and self._user_has_level(user, model.config_read_level):
+            groups = await HttpNodeAppAccess(reader=self, node=node, app_name=app_name, user=user).names()
+            loaded_model = replace(loaded_model, name_groups=groups)
 
         if tuple(load_warnings) != loaded_model.load_warnings:
             loaded_model = replace(loaded_model, load_warnings=tuple(load_warnings))
@@ -865,6 +869,22 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         user,
                     )
                 sevendays_sandbox_options: ModWebSevenDaysSandboxOptionsSummary | None = None
+                name_groups = () if app_entry.supports_names else None
+                if (
+                    app_entry.supports_names
+                    and active_tab_id == "names"
+                    and self._user_has_level(user, app_entry.config_read_level)
+                ):
+                    name_groups = await self._safe_remote_optional_page_section(
+                        node=node,
+                        app_name=app_name,
+                        section_label="Names",
+                        fallback=(),
+                        load_warnings=load_warnings,
+                        operation=lambda: HttpNodeAppAccess(
+                            reader=self, node=node, app_name=app_name, user=user
+                        ).names(),
+                    )
                 if resolved_app_scope == "sevendays" and active_tab_id == "sandbox":
                     sevendays_sandbox_options = await self._remote_sevendays_sandbox_options_summary_async(
                         node,
@@ -898,6 +918,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         minecraft_recipes=minecraft_recipes,
                         minecraft_item_registry=minecraft_item_registry,
                         sevendays_sandbox_options=sevendays_sandbox_options,
+                        name_groups=name_groups,
                     ),
                     can_write_map_annotations=can_manage_app,
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 
 from fastapi.responses import Response
 
+from _async_utils import run_blocking, wait_with_deferred_cancellation
+from _audit import audit_log
+from apps._name_files import load_name_groups, save_name_group
+from apps._names import NameGroup
 import apps.minecraft.node_api as minecraft_node_api
 import apps.sevendays.node_api as sevendays_node_api
 from _security import Access_Control, Power_Level
@@ -21,10 +26,11 @@ from apps.minecraft.node_api import (
 from apps.sevendays import SevenDays
 from apps.sevendays.node_api import NodeSevenDaysSandboxOptionsState
 from .route_contracts import HttpExceptionFactory
+from .names import NodeNameGroupUpdate
 
 
 class NodeAppGameService:
-    """Owns game-specific app data and Minecraft recipe mutations."""
+    """Owns game-specific app data, recipe mutations, and native name pools."""
 
     def __init__(
         self,
@@ -33,11 +39,53 @@ class NodeAppGameService:
         require_acl: Callable[[], Access_Control],
         http_exception: HttpExceptionFactory,
         traffic_log: logging.Logger,
+        invalidate_client_pack_content: Callable[[App], None],
     ) -> None:
         self._node_name = node_name
         self._require_acl = require_acl
         self._http_exception = http_exception
         self._traffic_log = traffic_log
+        self._invalidate_client_pack_content = invalidate_client_pack_content
+
+    async def name_groups(self, app: App) -> tuple[NameGroup, ...] | None:
+        try:
+            return await run_blocking(load_name_groups, app)
+        except (OSError, ValueError) as xcp:
+            raise self._http_exception(400, str(xcp)) from xcp
+
+    async def update_name_group(
+        self,
+        *,
+        app: App,
+        group_id: str,
+        update: NodeNameGroupUpdate,
+        actor_user_id: int,
+    ) -> NameGroup:
+        await self._require_acl().perm_check(actor_user_id, app.config_file_write_level)
+        try:
+            saving = asyncio.create_task(
+                run_blocking(save_name_group, app, group_id, update.names, expected_revision=update.expected_revision)
+            )
+            cancelled = await wait_with_deferred_cancellation(saving)
+            group = saving.result()
+        except FileNotFoundError as xcp:
+            raise self._http_exception(404, str(xcp)) from xcp
+        except (OSError, ValueError) as xcp:
+            raise self._http_exception(400, str(xcp)) from xcp
+        except RuntimeError as xcp:
+            raise self._http_exception(409, str(xcp)) from xcp
+        self._invalidate_client_pack_content(app)
+        audit_log(
+            "names.group_saved",
+            actor_user_id=actor_user_id,
+            node_name=self._node_name(),
+            app_name=app.name,
+            group_id=group_id,
+            name_count=len(group.names),
+        )
+        if cancelled:
+            raise asyncio.CancelledError
+        return group
 
     def build_minecraft_recipe_workspace_state(
         self, app: App

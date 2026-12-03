@@ -2,41 +2,70 @@
 
 from __future__ import annotations
 
+import csv
 import re
 from dataclasses import dataclass, field, replace
+from io import StringIO
 
-_NAME_SEPARATOR = re.compile(r"[,\r\n\u2028\u2029]+")
-_INVALID_TEXT_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029]")
+from apps._names import NameGroup, validate_name
+
 NAMES_EDITOR_APP_SCOPES: frozenset[str] = frozenset({"minecraft", "sevendays"})
+_LINE_BREAKS = "\r\n\u2028\u2029"
+_NAME_DELIMITERS = "," + _LINE_BREAKS
+_NAME_DELIMITER = re.compile(f"[{_NAME_DELIMITERS}]")
 
 
-def _validate_name(name: str) -> str:
-    if not name or name != name.strip() or _NAME_SEPARATOR.search(name):
-        raise ValueError("Names must be non-empty, trimmed, and contain no commas or line breaks.")
-    if _INVALID_TEXT_CHARACTER.search(name):
-        raise ValueError("Names must not contain control characters or unpaired surrogates.")
-    return name
+def _quoted_name(text: str, position: int) -> tuple[str, int]:
+    parts: list[str] = []
+    position += 1
+    while True:
+        end = text.find('"', position)
+        if end == -1:
+            raise ValueError("Invalid quoted names: missing closing quote.")
+        parts.append(text[position:end])
+        position = end + 1
+        if position < len(text) and text[position] == '"':
+            parts.append('"')
+            position += 1
+        else:
+            break
+    name = "".join(parts)
+    if any(line_break in name for line_break in _LINE_BREAKS):
+        raise ValueError("Names must not contain quoted line breaks.")
+    return name.strip(), position
 
 
 def parse_names(text: str) -> tuple[str, ...]:
-    """Split comma/newline input, keeping order and intentional duplicates."""
-    return tuple(_validate_name(name) for part in _NAME_SEPARATOR.split(text) if (name := part.strip()))
+    """Read comma/newline-separated names, allowing whitespace around quoted fields."""
+    names: list[str] = []
+    position = 0
+    while position < len(text):
+        while position < len(text) and (text[position].isspace() or text[position] == ","):
+            position += 1
+        if position == len(text):
+            break
+        if text[position] == '"':
+            name, position = _quoted_name(text, position)
+            while position < len(text) and text[position].isspace() and text[position] not in _LINE_BREAKS:
+                position += 1
+            if position < len(text) and text[position] not in _NAME_DELIMITERS:
+                raise ValueError("Invalid quoted names: expected a comma or line break after the closing quote.")
+        else:
+            delimiter = _NAME_DELIMITER.search(text, position)
+            end = len(text) if delimiter is None else delimiter.start()
+            name = text[position:end].strip()
+            position = end
+        if name:
+            names.append(validate_name(name))
+        position += 1
+    return tuple(names)
 
 
-@dataclass(frozen=True, slots=True)
-class NameGroup:
-    group_id: str
-    label: str
-    names: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if any(
-            not value or value != value.strip() or _INVALID_TEXT_CHARACTER.search(value)
-            for value in (self.group_id, self.label)
-        ):
-            raise ValueError("Name groups require a non-empty, trimmed id and label without control characters.")
-        for name in self.names:
-            _validate_name(name)
+def format_names(names: tuple[str, ...]) -> str:
+    text = StringIO(newline="")
+    writer = csv.writer(text, lineterminator="\n")
+    writer.writerows((name,) for name in names)
+    return text.getvalue().removesuffix("\n")
 
 
 @dataclass(slots=True)
@@ -82,13 +111,13 @@ class NameGroupEditorState:
             self.selected_indices.clear()
 
     def _replace_names(self, names: tuple[str, ...]) -> None:
-        self._raw_text = "\n".join(names)
+        self._raw_text = format_names(names)
         self._names = names
         self._validation_error = None
         self.selected_indices.clear()
 
     def add_name(self, text: str) -> None:
-        name = _validate_name(text.strip())
+        name = validate_name(text.strip())
         self._replace_names((*self.names, name))
 
     def select(self, indices: set[int]) -> None:
@@ -104,9 +133,11 @@ class NameGroupEditorState:
         self.select(self.selected_indices)
         self._replace_names(tuple(name for index, name in enumerate(self.names) if index not in self.selected_indices))
 
-    def save(self) -> None:
-        """Accept this group's draft for the current page session."""
-        self.group = replace(self.group, names=self.names)
+    def save(self, group: NameGroup | None = None) -> None:
+        """Accept a saved response, or the draft in a standalone editor preview."""
+        if group is not None and group.group_id != self.group.group_id:
+            raise ValueError("The saved name group does not match this editor.")
+        self.group = replace(self.group, names=self.names) if group is None else group
         self._replace_names(self.group.names)
 
     def revert(self) -> None:
