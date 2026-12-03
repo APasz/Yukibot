@@ -1969,25 +1969,55 @@ class ModWebTheme:
                 }}
                 .mod-names-group {{
                     min-width: 0;
-                    gap: 0.85rem;
+                    display: block;
+                    padding: 1rem;
                 }}
-                .mod-names-view-panels,
-                .mod-names-table {{
+                .mod-names-group > * + * {{
+                    margin-top: 0.85rem;
+                }}
+                .mod-names-summary {{
+                    cursor: pointer;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.75rem;
+                    list-style: none;
+                }}
+                .mod-names-summary::-webkit-details-marker {{ display: none; }}
+                .mod-names-summary::after {{
+                    content: "▾";
+                    color: var(--mod-text);
+                    transition: transform 0.15s;
+                }}
+                .mod-names-group:not([open]) > .mod-names-summary::after {{ transform: rotate(-90deg); }}
+                .mod-names-summary:focus-visible {{ outline: 2px solid var(--mod-accent, #a78bfa); outline-offset: 4px; }}
+                .mod-names-status {{ color: #c4b5fd; }}
+                .mod-names-view-panels {{
                     background: transparent !important;
                     color: var(--mod-text) !important;
                 }}
-                .mod-names-view-panels .q-tab-panel {{
-                    padding: 0.5rem 0;
+                .mod-names-view-panels .q-tab-panel {{ padding: 0; }}
+                .mod-names-add, .mod-names-filter-bar {{ margin-bottom: 0.75rem; }}
+                .mod-names-add > .q-field, .mod-names-filter {{ flex: 1 1 12rem; }}
+                .mod-names-sort {{ flex: 0 1 14rem; min-width: 10rem; }}
+                .mod-names-add .mod-list-button {{
+                    height: 2.5rem;
+                    min-height: 2.5rem !important;
+                    padding-block: 0 !important;
                 }}
-                .mod-names-table td {{
+                .mod-names-chips {{ gap: 0.5rem; }}
+                .mod-names-chip {{
+                    min-height: 2.25rem;
+                    max-width: 100%;
                     overflow-wrap: anywhere;
-                    white-space: normal;
+                    text-align: left;
                 }}
+                .mod-names-chip .q-btn__content {{
+                    white-space: normal;
+                    overflow-wrap: anywhere;
+                }}
+                .mod-names-chip:focus-visible {{ outline: 2px solid #c4b5fd; outline-offset: 2px; }}
                 .mod-names-raw textarea {{
                     font-family: monospace;
-                }}
-                .mod-names-add > .q-field {{
-                    flex: 1 1 12rem;
                 }}
                 .mod-recipe-editor-shell,
                 .mod-recipe-browser-shell {{
@@ -3859,7 +3889,8 @@ class ModWebTheme:
                 }}
                 .mod-row-download:hover {{ color: #fca5a5 !important; }}
                 .mod-row-download.blocked {{ color: #52525b !important; pointer-events: none; }}
-                .mod-badge {{
+                .mod-badge,
+                .mod-names-chip {{
                     display: inline-flex;
                     align-items: center;
                     border-radius: 0 !important;
@@ -3872,6 +3903,17 @@ class ModWebTheme:
                     background: #111118 !important;
                     color: var(--mod-text) !important;
                     text-decoration: none !important;
+                }}
+                .mod-names-chip {{
+                    padding-inline: 0.75rem !important;
+                    font-size: 1rem !important;
+                    border-color: transparent;
+                    text-transform: none;
+                    letter-spacing: normal;
+                }}
+                .mod-names-chip.selected {{
+                    border-color: var(--mod-accent);
+                    background: var(--mod-accent-dark) !important;
                 }}
                 .mod-badge-link {{
                     transition: filter 120ms ease, border-color 120ms ease;
@@ -7072,12 +7114,17 @@ class ModWebTheme:
                     .mod-chat-send {{ width: 100%; }}
                 }}
                 @media (max-width: 30rem) {{
+                    .mod-names-add .mod-list-button {{ flex: 1 1 auto; }}
+                    .mod-names-sort {{ flex: 1 1 10rem; }}
                     .mod-section-tabs .q-tab {{
                         flex: 0 1 3rem;
                         min-width: 3rem;
                         padding-inline: 0.65rem;
                     }}
                     .mod-section-tabs .q-tab__label {{ display: none; }}
+                    .mod-names-tabs .q-tab {{ flex: 0 1 auto; min-width: 0; }}
+                    .mod-names-tabs .q-tab__label {{ display: block; }}
+                    .mod-names-tabs .q-tab__content {{ gap: 0.4rem; }}
                     .mod-section-tabs .q-tab__content {{ gap: 0; }}
                     .mod-section-tabs .q-tab__icon {{ font-size: 1.2rem; }}
                     .mod-inline-toolbar {{

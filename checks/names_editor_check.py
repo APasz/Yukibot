@@ -12,10 +12,9 @@ from nicegui import ui
 from nicegui.elements.button import Button
 from nicegui.elements.input import Input
 from nicegui.elements.label import Label
-from nicegui.elements.table import Table
+from nicegui.elements.select import Select
 from nicegui.elements.tabs import Tabs
 from nicegui.elements.textarea import Textarea
-from nicegui.events import GenericEventArguments
 from starlette.requests import Request
 
 from _security import Power_Level
@@ -317,13 +316,13 @@ def test_real_controls_share_the_raw_draft_and_save_only_their_group() -> None:
                 can_write=True,
             )
             raw_editors = [element for element in client.elements.values() if isinstance(element, Textarea)]
-            tables = [element for element in client.elements.values() if isinstance(element, Table)]
             buttons = [element for element in client.elements.values() if isinstance(element, Button)]
             saves = [button for button in buttons if button.text == "Save group"]
             reverts = [button for button in buttons if button.text == "Revert changes"]
             raw_editors[0].set_value("Alice,Charlie\n雪")
             raw_editors[1].set_value("Bob,Dave")
-            assert [row["name"] for row in tables[0].rows] == ["Alice", "Charlie", "雪"]
+            assert all(any(isinstance(e, Button) and e.text == name for e in client.elements.values())
+                       for name in ("Alice", "Charlie", "雪"))
             assert saves[0].enabled and saves[1].enabled
             with patch.object(ui, "notify"):
                 _click(saves[0])
@@ -334,14 +333,12 @@ def test_real_controls_share_the_raw_draft_and_save_only_their_group() -> None:
             assert raw_editors[0].value == "Alice\nCharlie\n雪"
             raw_editors[0].set_value("Bo\x00b")
             assert not saves[0].enabled
-            assert not tables[0].visible
             assert any(
                 isinstance(element, Label) and "control characters" in element.text
                 for element in client.elements.values()
             )
             _click(reverts[0])
             assert raw_editors[0].value == "Alice\nCharlie\n雪"
-            assert tables[0].visible
 
     asyncio.run(check())
 
@@ -392,31 +389,41 @@ def test_enter_submission_waits_for_composition_and_ignores_key_repeat() -> None
     assert result.stdout.strip() == "[0,0,0,1]"
 
 
-def test_raw_edits_defer_table_updates_until_the_list_is_visible() -> None:
+def test_raw_edits_defer_chip_updates_until_the_list_is_visible() -> None:
     async def check() -> None:
         with native_ui_client() as client:
             render_names_editor(
                 ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General", ("Alice",)),), can_write=True
             )
-            table = next(element for element in client.elements.values() if isinstance(element, Table))
             tabs = next(element for element in client.elements.values() if isinstance(element, Tabs))
             raw = next(element for element in client.elements.values() if isinstance(element, Textarea))
-            original_rows = table.rows
             tabs.set_value("raw")
-            raw.set_value("Bob,Charlie")
             raw.set_value("Bob,Charlie,Dave")
-            assert table.rows is original_rows
-            assert [row["name"] for row in table.rows] == ["Alice"]
+            assert any(isinstance(e, Button) and e.text == "Alice" for e in client.elements.values())
             tabs.set_value("list")
-            assert [row["name"] for row in table.rows] == ["Bob", "Charlie", "Dave"]
-            rendered_rows = table.rows
-            raw.set_value("Bob\nCharlie\nDave")
-            assert table.rows is rendered_rows
+            assert all(any(isinstance(e, Button) and e.text == name for e in client.elements.values())
+                       for name in ("Bob", "Charlie", "Dave"))
+            assert not any(isinstance(e, Button) and e.text == "Alice" for e in client.elements.values())
 
     asyncio.run(check())
 
 
-def test_stale_selection_cannot_delete_a_different_duplicate_after_list_changes() -> None:
+def test_switching_views_does_not_push_stale_raw_text() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General", ("Alice",)),), can_write=True
+            )
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            tabs = next(e for e in client.elements.values() if isinstance(e, Tabs))
+            with patch.object(raw, "update", wraps=raw.update) as update:
+                tabs.set_value("raw")
+                update.assert_not_called()
+
+    asyncio.run(check())
+
+
+def test_stale_chip_cannot_select_a_different_duplicate_after_list_changes() -> None:
     async def check() -> None:
         with native_ui_client() as client:
             render_names_editor(
@@ -424,41 +431,79 @@ def test_stale_selection_cannot_delete_a_different_duplicate_after_list_changes(
                 groups=(NameGroup("general", "General", ("Alice", "Alice", "Bob")),),
                 can_write=True,
             )
-            table = next(element for element in client.elements.values() if isinstance(element, Table))
-            raw = next(element for element in client.elements.values() if isinstance(element, Textarea))
-            delete = next(
-                element
-                for element in client.elements.values()
-                if isinstance(element, Button) and element.text == "Delete selected"
-            )
-            select = next(
-                listener.handler for listener in table._event_listeners.values() if listener.type == "selection"
-            )
-            assert select is not None
-            stale_row = dict(table.rows[1])
+            stale = [e for e in client.elements.values() if isinstance(e, Button) and e.text == "Alice"][1]
+            stale_handler = next(listener.handler for listener in stale._event_listeners.values() if listener.type == "click")
+            assert stale_handler is not None
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            delete = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected")
             raw.set_value("Bob,Alice")
-            with patch.object(ui, "notify") as notify:
-                select(
-                    GenericEventArguments(
-                        sender=table,
-                        client=client,
-                        args={"added": True, "rows": [stale_row], "keys": [stale_row["id"]]},
-                    )
-                )
-            notify.assert_called_once_with("The name list changed. Select names again.", type="warning")
-            assert not table.selected
+            stale_handler(None)
             assert not delete.enabled
-            current_row = dict(table.rows[0])
-            select(
-                GenericEventArguments(
-                    sender=table,
-                    client=client,
-                    args={"added": True, "rows": [current_row], "keys": [current_row["id"]]},
-                )
-            )
+            current = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Bob")
+            _click(current)
             assert delete.enabled
             _click(delete)
             assert raw.value == "Alice"
+
+    asyncio.run(check())
+
+
+def test_filter_preserves_selection_and_targets_duplicate_occurrences() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui),
+                groups=(NameGroup("general", "General", ("Alice", "Bob", "Alice")),),
+                can_write=True,
+            )
+            filter_input = next(e for e in client.elements.values() if isinstance(e, Input) and e._props.get("label") == "Filter names")
+            alice = [e for e in client.elements.values() if isinstance(e, Button) and e.text == "Alice"]
+            assert any(isinstance(e, Label) and e.text == "3 names · 2 unique" for e in client.elements.values())
+            _click(alice[1])
+            filter_input.set_value("bOB")
+            assert all(not e.visible for e in alice)
+            assert any(isinstance(e, Label) and e.text == "1 selected hidden by filter" and e.visible
+                       for e in client.elements.values())
+            delete = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected (1)")
+            assert delete.enabled
+            filter_input.set_value("alice")
+            assert all(e.visible for e in alice)
+            assert [e._props.get("aria-pressed") for e in alice] == ["false", "true"]
+            _click(delete)
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            assert raw.value == "Alice\nBob"
+            assert any(isinstance(e, Label) and e.text == "2 names · 2 unique" for e in client.elements.values())
+            filter_input.set_value("missing")
+            assert any(isinstance(e, Label) and e.text == "No matching names." for e in client.elements.values())
+
+    asyncio.run(check())
+
+
+def test_sort_changes_only_display_order_and_keeps_selection() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui),
+                groups=(NameGroup("general", "General", ("Bob", "Alice", "Charlie", "Alice")),),
+                can_write=True,
+            )
+            sort = next(e for e in client.elements.values() if isinstance(e, Select) and e._props.get("label") == "Sort")
+
+            def names() -> list[Button]:
+                return [e for e in client.elements.values() if isinstance(e, Button) and e.text in {"Bob", "Alice", "Charlie"}]
+
+            _click(names()[3])
+            sort.set_value("ascending")
+            assert [e.text for e in names()] == ["Alice", "Alice", "Bob", "Charlie"]
+            assert [e._props.get("aria-pressed") for e in names()] == ["false", "true", "false", "false"]
+            sort.set_value("descending")
+            assert [e.text for e in names()] == ["Charlie", "Bob", "Alice", "Alice"]
+            sort.set_value("original")
+            assert [e.text for e in names()] == ["Bob", "Alice", "Charlie", "Alice"]
+            delete = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected (1)")
+            _click(delete)
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            assert raw.value == "Bob\nAlice\nCharlie"
 
     asyncio.run(check())
 
@@ -473,10 +518,9 @@ def test_read_only_editor_controls_and_missing_group_validation() -> None:
             assert all(
                 not element.enabled or element._props.get("readonly")
                 for element in client.elements.values()
-                if isinstance(element, Input)
+                if isinstance(element, Input) and element._props.get("label") != "Filter names"
             )
-            table = next(element for element in client.elements.values() if isinstance(element, Table))
-            assert table.selection is None
+            assert any(isinstance(element, Label) and element.text == "Alice" for element in client.elements.values())
         with native_ui_client(), pytest.raises(ValueError, match="at least one supported name group"):
             render_names_editor(ui=_cast_mod_web_route_ui(ui), groups=(), can_write=True)
 

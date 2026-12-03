@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
-from typing import cast
+from collections.abc import Awaitable, Callable
+from typing import Literal, cast
 
-from nicegui.events import TableSelectionEventArguments, ValueChangeEventArguments
+from nicegui.element import Element
+from nicegui.elements.button import Button
+from nicegui.events import ValueChangeEventArguments
 
-from .names import NameGroup, NameGroupEditorState
+from apps._names import NameGroup
+
+from .names import NameGroupEditorState
 from .nicegui_protocols import ModWebUi
 from .runtime_imports import ModWebUser
 from .service_base import ModWebServiceSupport
 from .types import ModWebAppTabDefinition, ModWebBasePageModel, ModWebPageModel
+
+type NameSortOrder = Literal["original", "ascending", "descending"]
+
+_NAME_SORT_OPTIONS: dict[NameSortOrder, str] = {
+    "original": "Original order", "ascending": "A–Z", "descending": "Z–A",
+}
 
 type NameGroupSave = Callable[[NameGroup, tuple[str, ...]], Awaitable[NameGroup]]
 
@@ -32,35 +42,48 @@ def render_names_editor(
             "mod-subtitle text-sm"
         )
     else:
-        ui.label("Save each group independently. Duplicate entries retain their weighting.").classes(
+        ui.label("Save groups separately. Repeated names are more likely to be chosen.").classes(
             "mod-subtitle text-sm"
         )
     if not can_write:
         ui.label("You have read-only access to these name groups.").classes("mod-subtitle text-sm")
     with ui.column().classes("mod-names-groups w-full gap-4"):
+        first_group = True
         for group in groups:
             if group.load_error is not None:
                 with ui.card().classes("mod-card mod-names-group w-full"):
                     ui.label(group.label).classes("mod-title text-lg")
                     ui.label(f"Could not load names: {group.load_error}").classes("text-negative text-sm")
                 continue
-            _render_name_group(ui=ui, state=NameGroupEditorState(group), can_write=can_write, on_save=on_save)
+            _render_name_group(
+                ui=ui, state=NameGroupEditorState(group), can_write=can_write, on_save=on_save,
+                initially_open=first_group,
+            )
+            first_group = False
 
 
 def _render_name_group(
-    *, ui: ModWebUi, state: NameGroupEditorState, can_write: bool, on_save: NameGroupSave | None
+    *, ui: ModWebUi, state: NameGroupEditorState, can_write: bool, on_save: NameGroupSave | None, initially_open: bool
 ) -> None:
     rendered_names: tuple[str, ...] | None = None
-    table_revision = 0
+    list_revision = 0
+    rendered_filter: str | None = None
+    rendered_chips: list[tuple[str, Element]] = []
+    visible_count = 0
+    rendered_sort: NameSortOrder = "original"
     is_saving = False
 
     def update_selection_controls() -> None:
         count = len(state.selected_indices)
         delete_button.set_text(f"Delete selected ({count})" if count else "Delete selected")
         delete_button.set_enabled(can_write and not is_saving and bool(count))
+        query = (filter_input.value or "").strip().casefold()
+        hidden = sum(query not in state.names[index].casefold() for index in state.selected_indices) if query else 0
+        hidden_selection_label.set_text(f"{hidden} selected hidden by filter" if hidden else "")
+        hidden_selection_label.set_visibility(hidden > 0)
 
     def sync_views() -> None:
-        nonlocal rendered_names, table_revision
+        nonlocal rendered_names, rendered_filter, rendered_sort, list_revision, visible_count
         validation_message = state.validation_error
         dirty = state.dirty
         names = () if validation_message is not None else state.names
@@ -68,25 +91,42 @@ def _render_name_group(
         if dirty and not names and not state.group.allow_empty and save_validation_message is None:
             save_validation_message = "This mod requires at least one name in this group."
         count_label.set_text(
-            "Invalid names" if validation_message is not None else f"{len(names)} name{'s' if len(names) != 1 else ''}"
+            "Invalid names"
+            if validation_message is not None
+            else f"{len(names)} name{'s' if len(names) != 1 else ''} · {len(set(names))} unique"
         )
-        status_label.set_text("Saving…" if is_saving else "Unsaved changes" if dirty else "No unsaved changes")
+        status_label.set_text("Saving…" if is_saving else "Unsaved changes" if dirty else "")
         error_label.set_text(save_validation_message or "")
         error_label.set_visibility(bool(save_validation_message))
-        if view_tabs.value == "list":
-            name_table.set_visibility(validation_message is None)
-            if validation_message is None and names != rendered_names:
-                # An old index can point to a different occurrence after an edit.
-                table_revision += 1
-                name_table.rows = [
-                    {"id": f"{table_revision}:{index}", "index": index, "name": name}
-                    for index, name in enumerate(names)
-                ]
-            if validation_message is None:
+        query = (filter_input.value or "").strip().casefold()
+        sort_order = cast(NameSortOrder, sort_input.value)
+        if sort_order not in _NAME_SORT_OPTIONS:
+            raise ValueError(f"Invalid name sort order: {sort_order!r}")
+        if view_tabs.value == "list" and validation_message is None:
+            if names != rendered_names or sort_order != rendered_sort:
+                list_revision += 1
+                chips.clear()
+                rendered_chips.clear()
+                ordered_names = list(enumerate(names))
+                if sort_order != "original":
+                    ordered_names.sort(key=lambda item: item[1].casefold(), reverse=sort_order == "descending")
+                with chips:
+                    for index, name in ordered_names:
+                        chip = add_chip(index, name, list_revision) if can_write else ui.label(name).classes("mod-names-chip")
+                        rendered_chips.append((name.casefold(), chip))
                 rendered_names = names
-            if not state.selected_indices and name_table.selected:
-                name_table.selected.clear()
-        raw_editor.set_value(state.raw_text)
+                rendered_sort = sort_order
+                rendered_filter = None
+            if query != rendered_filter:
+                visible_count = 0
+                for name, chip in rendered_chips:
+                    visible = query in name
+                    chip.set_visibility(visible)
+                    visible_count += int(visible)
+                empty_label.set_text("No matching names." if names else "No names yet.")
+                rendered_filter = query
+        chips.set_visibility(validation_message is None)
+        empty_label.set_visibility(validation_message is None and visible_count == 0)
         save_button.set_enabled(can_write and not is_saving and dirty and save_validation_message is None)
         revert_button.set_enabled(can_write and not is_saving and dirty)
         add_button.set_enabled(can_write and not is_saving and validation_message is None)
@@ -95,11 +135,14 @@ def _render_name_group(
         update_selection_controls()
 
     def raw_changed(event: ValueChangeEventArguments[str]) -> None:
+        nonlocal rendered_names, list_revision
         if not can_write or is_saving:
             return
         text = event.value
         if text != state.raw_text:
             state.set_raw_text(text)
+            rendered_names = None
+            list_revision += 1
             sync_views()
 
     def add_name() -> None:
@@ -111,46 +154,49 @@ def _render_name_group(
             ui.notify(str(xcp), type="warning")
             return
         name_input.set_value("")
+        raw_editor.set_value(state.raw_text)
         sync_views()
 
-    def selection_changed(event: TableSelectionEventArguments) -> None:
-        if not can_write or is_saving:
-            return
-        selection_is_current = state.validation_error is None and rendered_names == state.names
-        indices: set[int] = set()
-        for row in cast(list[object], event.selection):
-            if not isinstance(row, Mapping):
-                raise ValueError("Name selection must contain a row index.")
-            selected_row = cast(Mapping[str, object], row)
-            index = selected_row.get("index")
-            row_id = selected_row.get("id")
-            if type(index) is not int or not isinstance(row_id, str):
-                raise ValueError("Name selection must contain a row id and index.")
-            if not selection_is_current or row_id != f"{table_revision}:{index}":
-                state.selected_indices.clear()
-                name_table.selected.clear()
-                update_selection_controls()
-                ui.notify("The name list changed. Select names again.", type="warning")
+    def add_chip(index: int, name: str, revision: int) -> Button:
+        def toggle() -> None:
+            if not can_write or is_saving or revision != list_revision:
                 return
-            indices.add(index)
-        state.select(indices)
-        update_selection_controls()
+            selected = state.selected_indices.copy()
+            if index in selected:
+                selected.remove(index)
+            else:
+                selected.add(index)
+            state.select(selected)
+            chip.classes(add="selected" if index in selected else None, remove=None if index in selected else "selected")
+            chip.props(f'aria-pressed="{"true" if index in selected else "false"}"')
+            update_selection_controls()
+
+        selected = index in state.selected_indices
+        chip = (
+            ui.button(name, on_click=toggle)
+            .props(f'no-caps flat aria-pressed="{str(selected).lower()}"')
+            .classes("mod-names-chip selected" if selected else "mod-names-chip")
+        )
+        return chip
 
     def delete_selected() -> None:
         if can_write and not is_saving:
             state.delete_selected()
+            raw_editor.set_value(state.raw_text)
             sync_views()
 
     async def persist() -> None:
-        nonlocal is_saving
+        nonlocal is_saving, rendered_names
         if is_saving or on_save is None:
             return
         state.select(set())
+        rendered_names = None
         is_saving = True
         sync_views()
         try:
             saved = await on_save(state.group, state.names)
             state.save(saved)
+            raw_editor.set_value(state.raw_text)
             message = (
                 "Restart the app to apply changes."
                 if saved.restart_required
@@ -164,11 +210,14 @@ def _render_name_group(
             sync_views()
 
     def save() -> Awaitable[None] | None:
+        nonlocal rendered_names
         if not can_write or is_saving:
             return None
         if on_save is not None:
             return persist()
         state.save()
+        raw_editor.set_value(state.raw_text)
+        rendered_names = None
         sync_views()
         ui.notify(f"{state.group.label} saved for this page session.", type="positive")
         return None
@@ -176,28 +225,30 @@ def _render_name_group(
     def revert() -> None:
         if can_write and not is_saving:
             state.revert()
+            raw_editor.set_value(state.raw_text)
             sync_views()
 
-    with ui.card().classes("mod-card mod-names-group w-full"):
-        with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
-            with ui.column().classes("gap-1"):
-                ui.label(state.group.label).classes("mod-title text-lg")
-                count_label = ui.label("").classes("mod-subtitle text-sm")
-            status_label = ui.label("").classes("mod-subtitle text-xs")
+    with ui.element("details").classes("mod-card mod-names-group w-full").props("open" if initially_open else ""):
+        with ui.element("summary").classes("mod-names-summary w-full"):
+            with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                with ui.column().classes("gap-1"):
+                    ui.label(state.group.label).classes("mod-title text-lg")
+                    count_label = ui.label("").classes("mod-subtitle text-sm")
+                status_label = ui.label("").classes("mod-names-status text-xs")
 
         if on_save is not None:
             ui.label(
-                "Changes apply after restarting the app."
+                "Restart the app to apply changes."
                 if state.group.restart_required
-                else "The mod reloads changes within about 5 seconds; existing names stay unchanged."
+                else "Reloads in about 5 seconds; existing names stay unchanged."
             ).classes("mod-subtitle text-sm")
         if not state.group.supports_commas:
-            ui.label("This mod cannot store commas inside names; commas will become spaces when saved.").classes(
+            ui.label("Commas in names become spaces when saved.").classes(
                 "mod-subtitle text-sm"
             )
 
         with ui.element("div").classes("mod-section-tabs-shell w-full"):
-            with ui.tabs().classes("mod-section-tabs").props('aria-label="Name editor views"') as view_tabs:
+            with ui.tabs().classes("mod-section-tabs mod-names-tabs").props('aria-label="Name editor views"') as view_tabs:
                 list_tab = ui.tab("list", label="List", icon="list").props('aria-label="List"').tooltip("List view")
                 raw_tab = (
                     ui.tab("raw", label="Raw text", icon="notes")
@@ -206,7 +257,7 @@ def _render_name_group(
                 )
         with ui.tab_panels(view_tabs, value="list", animated=False).classes("mod-names-view-panels w-full"):
             with ui.tab_panel(list_tab).classes("p-0"):
-                with ui.row().classes("mod-names-add w-full items-start gap-2"):
+                with ui.row().classes("mod-names-add w-full items-center gap-2"):
                     name_input = (
                         ui.input("Name", placeholder="Enter a name")
                         .props("filled square dense stack-label hide-bottom-space color=accent")
@@ -225,24 +276,31 @@ def _render_name_group(
                     add_button = (
                         ui.button("Add name", icon="add", on_click=add_name).props("no-caps").classes("mod-list-button")
                     )
-                delete_button = (
-                    ui.button("Delete selected", icon="delete", on_click=delete_selected)
-                    .props("no-caps flat")
-                    .classes("mod-list-button danger")
-                )
-                name_table = (
-                    ui.table(
-                        columns=[{"name": "name", "label": "Name", "field": "name", "align": "left"}],
-                        rows=[],
-                        row_key="id",
-                        selection="multiple" if can_write else None,
-                        pagination=25,
-                        on_select=selection_changed,
+                    delete_button = (
+                        ui.button("Delete selected", icon="delete", on_click=delete_selected)
+                        .props("no-caps flat")
+                        .classes("mod-list-button danger")
                     )
-                    .props("dark flat bordered wrap-cells")
-                    .classes("mod-names-table w-full")
-                )
-                name_table.add_slot("no-data", '<div class="mod-subtitle q-pa-md">No names in this group.</div>')
+                hidden_selection_label = ui.label("").classes("mod-subtitle text-xs")
+                with ui.row().classes("mod-names-filter-bar w-full items-center gap-2"):
+                    filter_input = (
+                        ui.input("Filter names", placeholder="Search names", on_change=lambda: sync_views())
+                        .props("filled square dense stack-label hide-bottom-space clearable color=accent")
+                        .classes("mod-config-input mod-names-filter grow min-w-0")
+                    )
+                    sort_input = (
+                        ui.select(
+                            _NAME_SORT_OPTIONS,
+                            value="original", label="Sort", on_change=lambda: sync_views(),
+                        )
+                        .props(
+                            "filled square dense stack-label hide-bottom-space color=accent options-dark "
+                            "popup-content-class=mod-setting-menu"
+                        )
+                        .classes("mod-config-input mod-names-sort")
+                    )
+                chips = ui.row().classes("mod-names-chips w-full")
+                empty_label = ui.label("").classes("mod-subtitle text-sm")
             with ui.tab_panel(raw_tab).classes("p-0"):
                 ui.label(
                     "Separate names with commas or line breaks. Quote names containing commas; double any quotes inside them. Blank entries are ignored."
