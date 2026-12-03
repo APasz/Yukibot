@@ -1967,6 +1967,28 @@ class ModWebTheme:
                     color: #d4d4d8 !important;
                     opacity: 1;
                 }}
+                .mod-names-group {{
+                    min-width: 0;
+                    gap: 0.85rem;
+                }}
+                .mod-names-view-panels,
+                .mod-names-table {{
+                    background: transparent !important;
+                    color: var(--mod-text) !important;
+                }}
+                .mod-names-view-panels .q-tab-panel {{
+                    padding: 0.5rem 0;
+                }}
+                .mod-names-table td {{
+                    overflow-wrap: anywhere;
+                    white-space: normal;
+                }}
+                .mod-names-raw textarea {{
+                    font-family: monospace;
+                }}
+                .mod-names-add > .q-field {{
+                    flex: 1 1 12rem;
+                }}
                 .mod-recipe-editor-shell,
                 .mod-recipe-browser-shell {{
                     background:

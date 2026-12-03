@@ -35,6 +35,7 @@ from .app_page_minecraft import (
     _MinecraftRecipeEditorSelection,
     _MinecraftRecipeEditorState,
 )
+from .app_page_names import ModWebAppPageNamesMixin
 from .app_page_sevendays import ModWebAppPageSevenDaysMixin
 from .app_page_updates import ModWebAppPageUpdateMixin
 from .constants import (
@@ -189,6 +190,7 @@ def _leaflet_vendor_asset(file_name: str) -> str:
 class ModWebAppPageMixin(
     ModWebAppPageFactorioMixin,
     ModWebAppPageMinecraftMixin,
+    ModWebAppPageNamesMixin,
     ModWebAppPageSevenDaysMixin,
     ModWebAppPageUpdateMixin,
     ModWebServiceSupport,

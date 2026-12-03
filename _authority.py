@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -144,7 +144,7 @@ def read_pending(path: Path) -> list[dict[str, object]]:
 
 
 @contextmanager
-def pending_file_lock(path: Path, *, operation: Literal["queue", "flush"]) -> Iterator[None]:
+def pending_file_lock(path: Path, *, operation: Literal["queue", "flush"]) -> Generator[None]:
     """Coordinate queue operations across the local processes sharing an authority cache."""
     if os.name != "posix":
         raise NotImplementedError("Authority queue locking requires POSIX file locks")

@@ -3,6 +3,13 @@ from __future__ import annotations
 from _utils import format_player_capacity as _format_player_capacity
 
 
+def _resolve_app_scope(*, app_name: str, app_scope: str | None) -> str:
+    """Use explicit scope metadata, falling back to the app name's scope prefix."""
+    if app_scope is not None and app_scope.strip():
+        return app_scope.strip().casefold()
+    return app_name.strip().split("_", maxsplit=1)[0].casefold()
+
+
 def _format_uptime_seconds(total_seconds: int) -> str:
     remaining = max(0, int(total_seconds))
     days, remaining = divmod(remaining, 24 * 60 * 60)
@@ -35,4 +42,5 @@ __all__: tuple[str, ...] = (
     "_format_uptime_seconds",
     "_http_exception",
     "_is_executor_shutdown_error",
+    "_resolve_app_scope",
 )

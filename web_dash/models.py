@@ -805,6 +805,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     minecraft_recipes=page_data.minecraft_recipes,
                     minecraft_item_registry=page_data.minecraft_item_registry,
                     sevendays_sandbox_options=page_data.sevendays_sandbox_options,
+                    name_groups=page_data.name_groups,
                     factorio_generation=page_data.factorio_generation,
                     factorio_mod_settings=page_data.factorio_mod_settings,
                     download_all_url=f"{app_api_url}/mods/download?{urlencode({'enabled_only': 'false'})}",

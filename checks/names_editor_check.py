@@ -1,0 +1,537 @@
+from __future__ import annotations
+
+import asyncio
+import shutil
+import subprocess
+from dataclasses import replace
+from typing import cast
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+from nicegui import ui
+from nicegui.elements.button import Button
+from nicegui.elements.input import Input
+from nicegui.elements.label import Label
+from nicegui.elements.table import Table
+from nicegui.elements.tabs import Tabs
+from nicegui.elements.textarea import Textarea
+from nicegui.events import GenericEventArguments
+from starlette.requests import Request
+
+from _security import Power_Level
+from checks.mod_page_helpers import mod_entry, native_ui_client, page_context
+from mod_web_auth import ModWebUser
+from node_api.app_state import NodeAppEntry
+from web_dash.app_page_names import render_names_editor
+from web_dash.names import NameGroup, NameGroupEditorState, parse_names
+from web_dash.nicegui_protocols import _cast_mod_web_route_ui
+from web_dash.page_data import AppPageData
+from web_dash.service import ModWebService
+from web_dash.types import ModWebNodeLink, ModWebPageModel
+
+
+def _click(button: Button) -> None:
+    handler = next(listener.handler for listener in button._event_listeners.values() if listener.type == "click")
+    assert handler is not None
+    handler(None)
+
+
+def test_parse_names_accepts_mixed_separators_and_preserves_duplicates() -> None:
+    assert parse_names(" Alice, Bob\r\n\nAlice, , 雪 ,\rCharlie\n") == ("Alice", "Bob", "Alice", "雪", "Charlie")
+    assert parse_names(" , \n\r\n") == ()
+    with pytest.raises(ValueError, match="control characters"):
+        parse_names("Alice,Bo\x00b")
+
+
+def test_unicode_names_round_trip_without_rejecting_formatting_characters() -> None:
+    names = ("👩‍🚀", "Mary\u00a0Jane", "雪")
+    group = NameGroup("general", "General", names)
+    state = NameGroupEditorState(group)
+    state.set_raw_text("👩‍🚀,Mary\u00a0Jane\u2028雪\u2029")
+    assert state.names == names
+    state.save()
+    assert state.group.names == names
+    with pytest.raises(ValueError, match="surrogates"):
+        parse_names("Alice,Bo\ud800b")
+
+
+@pytest.mark.parametrize("names", [("",), (" Bob",), ("Alice,Bob",), ("Alice\nBob",)])
+def test_group_rejects_invalid_names(names: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError):
+        NameGroup("tier-1", "Tier 1", names)
+
+
+def test_deletion_targets_selected_occurrences_and_raw_changes_clear_selection() -> None:
+    state = NameGroupEditorState(NameGroup("tier-1", "Tier 1", ("Alice", "Bob", "Alice")))
+    state.select({2})
+    state.delete_selected()
+    assert state.names == ("Alice", "Bob")
+    assert state.selected_indices == set()
+    state.select({0})
+    state.set_raw_text("Alice,Bob,Charlie")
+    assert state.selected_indices == set()
+    assert state.names == ("Alice", "Bob", "Charlie")
+    with pytest.raises(ValueError, match="no longer"):
+        state.select({3})
+
+
+def test_each_group_saves_and_reverts_independently() -> None:
+    first = NameGroupEditorState(NameGroup("tier-1", "Tier 1", ("Alice",)))
+    second = NameGroupEditorState(NameGroup("tier-2", "Tier 2", ("Bob",)))
+    first.add_name(" Charlie ")
+    second.set_raw_text("Bob,Dave")
+    first.save()
+    assert first.group.names == ("Alice", "Charlie")
+    assert not first.dirty
+    assert second.group.names == ("Bob",)
+    assert second.dirty
+    second.revert()
+    assert second.names == ("Bob",)
+    first.set_raw_text("")
+    first.save()
+    assert first.group.names == ()
+    assert not first.dirty
+
+
+def test_invalid_draft_cannot_replace_saved_names() -> None:
+    state = NameGroupEditorState(NameGroup("tier-1", "Tier 1", ("Alice",)))
+    with pytest.raises(ValueError, match="commas"):
+        state.add_name("Bob,Charlie")
+    state.set_raw_text("Bo\x00b")
+    assert state.dirty
+    state.select(set())
+    with pytest.raises(ValueError, match="control characters"):
+        state.save()
+    assert state.group.names == ("Alice",)
+    state.revert()
+    assert state.names == ("Alice",)
+
+
+def test_bulk_selection_parses_the_draft_once_and_preserves_unselected_names() -> None:
+    state = NameGroupEditorState(NameGroup("many", "Many"))
+    names = tuple(f"Name {index}" for index in range(2000))
+    with patch("web_dash.names.parse_names", wraps=parse_names) as parser:
+        state.set_raw_text(",".join(names))
+        state.select(set(range(0, len(names), 2)))
+        state.delete_selected()
+        assert state.names == names[1::2]
+        assert state.dirty
+        assert parser.call_count == 1
+    with pytest.raises(ValueError, match="no longer"):
+        state.select({True})
+
+
+@pytest.mark.parametrize("scope,available", [("minecraft", True), ("sevendays", True), ("factorio", False)])
+def test_names_tab_and_direct_link_are_available_for_initial_game_scopes(scope: str, available: bool) -> None:
+    service = ModWebService()
+    model = replace(
+        page_context(ui=_cast_mod_web_route_ui(ui)).model, app_name=f"{scope}_test", app_scope=scope, name_groups=()
+    )
+    tabs = service._resolved_page_tabs(model)
+    names_tabs = [tab for tab in tabs if tab.tab_id == "names"]
+    assert bool(names_tabs) is available
+    if names_tabs:
+        assert names_tabs[0].render_handler_name == "_render_names_section"
+        assert not names_tabs[0].show_on_app_card
+    request = Request({"type": "http", "query_string": b"tab=names"})
+    entry = NodeAppEntry(
+        name=model.app_name,
+        friendly=model.app_friendly,
+        scope=scope,
+        node="test-node",
+        running=False,
+        enabled=True,
+        supports_configs=False,
+        supports_mods=True,
+    )
+    requested = service._requested_app_tab_id(request=request, app_entry=entry, can_manage_app=True)
+    assert (requested == "names") is available
+
+
+@pytest.mark.parametrize("groups", [None, (), (NameGroup("general", "General"),)])
+def test_names_tab_requires_a_provider_and_handles_unsupported_direct_links(
+    groups: tuple[NameGroup, ...] | None,
+) -> None:
+    service = ModWebService()
+    model = replace(page_context(ui=_cast_mod_web_route_ui(ui)).model, name_groups=groups)
+    tabs = service._resolved_page_tabs(model)
+    assert any(tab.tab_id == "names" for tab in tabs) is (groups is not None)
+    assert service._initial_page_tab_id(current_url="/app?tab=names", tabs=tabs) == (
+        "mods" if groups is None else "names"
+    )
+
+
+@pytest.mark.parametrize(
+    "app_name,app_scope",
+    [("Minecraft", None), ("SEVENDAYS_alpha", None), ("custom_server", " MineCraft ")],
+)
+def test_names_direct_link_and_tab_use_the_same_scope_resolution(app_name: str, app_scope: str | None) -> None:
+    service = ModWebService()
+    model = replace(
+        page_context(ui=_cast_mod_web_route_ui(ui)).model, app_name=app_name, app_scope=app_scope, name_groups=()
+    )
+    assert any(tab.tab_id == "names" for tab in service._resolved_page_tabs(model))
+    entry = NodeAppEntry(
+        name=app_name,
+        friendly="Test app",
+        node="test-node",
+        scope=app_scope,
+        running=False,
+        enabled=True,
+        supports_configs=False,
+        supports_mods=True,
+    )
+    request = Request({"type": "http", "query_string": b"tab=names"})
+    assert service._requested_app_tab_id(request=request, app_entry=entry, can_manage_app=True) == "names"
+
+
+@pytest.mark.parametrize("is_current", [True, False])
+def test_page_data_preserves_name_groups_and_lazy_tab_loading_without_mod_io(is_current: bool) -> None:
+    service = ModWebService()
+    context = page_context(ui=_cast_mod_web_route_ui(ui))
+    groups = (NameGroup("general", "General", ("Alice",)),)
+    node = ModWebNodeLink(
+        node_name="test-node",
+        label="Test node",
+        url="/mod-web/nodes/test-node",
+        api_base_url="/api/node" if is_current else "https://node.example/api/node",
+        api_url="/api/node/apps",
+        is_current=is_current,
+    )
+    entry = NodeAppEntry(
+        name=context.model.app_name,
+        friendly=context.model.app_friendly,
+        node=node.node_name,
+        running=False,
+        enabled=True,
+        supports_mods=True,
+        supports_configs=False,
+        scope="minecraft",
+    )
+    data = AppPageData(
+        app_entry=entry,
+        configs=context.model.configs,
+        saves=None,
+        blueprints=None,
+        settings=None,
+        console_actions=None,
+        app_start_blocked=False,
+        mods=context.model.mods,
+        name_groups=groups,
+    )
+    model = service._mods_page_model(node=node, page_data=data, can_write_map_annotations=False, chat_url=None)
+    assert model.name_groups is groups
+    assert any(tab.tab_id == "names" for tab in model.tabs)
+    with patch.object(service, "_remote_json_async", new=AsyncMock()) as remote_io:
+        loaded = asyncio.run(
+            service._load_remote_app_tab(
+                tab_id="names",
+                model=model,
+                node=node,
+                app_entry=entry,
+                app_name=entry.name,
+                request=Request({"type": "http", "query_string": b"tab=names"}),
+                user=context.user,
+            )
+        )
+    assert loaded.model.name_groups is groups
+    remote_io.assert_not_awaited()
+
+
+def test_unsupported_names_deep_link_loads_mods_before_falling_back() -> None:
+    service = ModWebService()
+    context = page_context(ui=_cast_mod_web_route_ui(ui), mods=(mod_entry(name="OrdinaryMod"),), app_scope="sevendays")
+    node = ModWebNodeLink(
+        node_name="test-node",
+        label="Test node",
+        url="/mod-web/nodes/test-node",
+        api_base_url="https://node.example/api/node",
+        api_url="/api/node/apps",
+        is_current=False,
+    )
+    entry = NodeAppEntry(
+        name="sevendays_test",
+        friendly="7D2D Test",
+        node=node.node_name,
+        scope="sevendays",
+        running=False,
+        enabled=True,
+        supports_mods=True,
+        supports_configs=False,
+    )
+    mods = replace(context.model.mods, app_name=entry.name, app_friendly=entry.friendly)
+    remote_mods = AsyncMock(return_value=mods)
+    render_page = Mock()
+    current_url = f"/mod-web/nodes/{node.node_name}/mods/{entry.name}?tab=names"
+    with (
+        patch.object(service, "_authorised_page_user", new=AsyncMock(return_value=context.user)),
+        patch.object(service, "_remote_node_link", return_value=node),
+        patch.object(service, "_remote_app_entry_async", new=AsyncMock(return_value=entry)),
+        patch.object(service, "_remote_mod_list_async", new=remote_mods),
+        patch.object(service, "_remote_app_runtime_summary_async", new=AsyncMock(return_value=None)),
+        patch.object(service, "_remote_node_system_summary_or_none_async", new=AsyncMock(return_value=None)),
+        patch.object(service, "_render_page", new=render_page),
+        patch.object(service, "_request_path", return_value=current_url),
+    ):
+        asyncio.run(
+            service._render_node_mods_page(
+                ui=_cast_mod_web_route_ui(ui),
+                node_name=node.node_name,
+                app_name=entry.name,
+                request=Request({"type": "http", "query_string": b"tab=names"}),
+            )
+        )
+    remote_mods.assert_awaited_once_with(node, entry.name, context.user)
+    model = cast(ModWebPageModel, render_page.call_args.kwargs["model"])
+    assert model.mods.mods == mods.mods
+    assert model.name_groups is None
+    assert service._initial_page_tab_id(current_url=current_url, tabs=model.tabs) == "mods"
+
+
+def test_real_controls_share_the_raw_draft_and_save_only_their_group() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui),
+                groups=(NameGroup("tier-1", "Tier 1", ("Alice",)), NameGroup("tier-2", "Tier 2", ("Bob",))),
+                can_write=True,
+            )
+            raw_editors = [element for element in client.elements.values() if isinstance(element, Textarea)]
+            tables = [element for element in client.elements.values() if isinstance(element, Table)]
+            buttons = [element for element in client.elements.values() if isinstance(element, Button)]
+            saves = [button for button in buttons if button.text == "Save group"]
+            reverts = [button for button in buttons if button.text == "Revert changes"]
+            raw_editors[0].set_value("Alice,Charlie\n雪")
+            raw_editors[1].set_value("Bob,Dave")
+            assert [row["name"] for row in tables[0].rows] == ["Alice", "Charlie", "雪"]
+            assert saves[0].enabled and saves[1].enabled
+            with patch.object(ui, "notify"):
+                _click(saves[0])
+            assert not saves[0].enabled
+            assert saves[1].enabled
+            _click(reverts[1])
+            assert raw_editors[1].value == "Bob"
+            assert raw_editors[0].value == "Alice\nCharlie\n雪"
+            raw_editors[0].set_value("Bo\x00b")
+            assert not saves[0].enabled
+            assert not tables[0].visible
+            assert any(
+                isinstance(element, Label) and "control characters" in element.text
+                for element in client.elements.values()
+            )
+            _click(reverts[0])
+            assert raw_editors[0].value == "Alice\nCharlie\n雪"
+            assert tables[0].visible
+
+    asyncio.run(check())
+
+
+def test_enter_submission_waits_for_composition_and_ignores_key_repeat() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed for name input keyboard checks.")
+
+    async def key_handler() -> str:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General"),), can_write=True
+            )
+            name_input = next(
+                element
+                for element in client.elements.values()
+                if isinstance(element, Input) and not isinstance(element, Textarea)
+            )
+            listener = next(
+                listener for listener in name_input._event_listeners.values() if listener.type == "keydown.enter"
+            )
+            return listener.js_handler or "(event) => emit(event)"
+
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            """
+            let submissions = 0;
+            const source = require('node:fs').readFileSync(0, 'utf8');
+            const handler = new Function('emit', `return (${source});`)(() => submissions++);
+            const events = [
+                {isComposing: true, keyCode: 13, repeat: false},
+                {isComposing: false, keyCode: 229, repeat: false},
+                {isComposing: false, keyCode: 13, repeat: true},
+                {isComposing: false, keyCode: 13, repeat: false},
+            ];
+            console.log(JSON.stringify(events.map(event => { handler(event); return submissions; })));
+            """,
+        ],
+        input=asyncio.run(key_handler()),
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+    assert result.stdout.strip() == "[0,0,0,1]"
+
+
+def test_raw_edits_defer_table_updates_until_the_list_is_visible() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General", ("Alice",)),), can_write=True
+            )
+            table = next(element for element in client.elements.values() if isinstance(element, Table))
+            tabs = next(element for element in client.elements.values() if isinstance(element, Tabs))
+            raw = next(element for element in client.elements.values() if isinstance(element, Textarea))
+            original_rows = table.rows
+            tabs.set_value("raw")
+            raw.set_value("Bob,Charlie")
+            raw.set_value("Bob,Charlie,Dave")
+            assert table.rows is original_rows
+            assert [row["name"] for row in table.rows] == ["Alice"]
+            tabs.set_value("list")
+            assert [row["name"] for row in table.rows] == ["Bob", "Charlie", "Dave"]
+            rendered_rows = table.rows
+            raw.set_value("Bob\nCharlie\nDave")
+            assert table.rows is rendered_rows
+
+    asyncio.run(check())
+
+
+def test_stale_selection_cannot_delete_a_different_duplicate_after_list_changes() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui),
+                groups=(NameGroup("general", "General", ("Alice", "Alice", "Bob")),),
+                can_write=True,
+            )
+            table = next(element for element in client.elements.values() if isinstance(element, Table))
+            raw = next(element for element in client.elements.values() if isinstance(element, Textarea))
+            delete = next(
+                element
+                for element in client.elements.values()
+                if isinstance(element, Button) and element.text == "Delete selected"
+            )
+            select = next(
+                listener.handler for listener in table._event_listeners.values() if listener.type == "selection"
+            )
+            assert select is not None
+            stale_row = dict(table.rows[1])
+            raw.set_value("Bob,Alice")
+            with patch.object(ui, "notify") as notify:
+                select(
+                    GenericEventArguments(
+                        sender=table,
+                        client=client,
+                        args={"added": True, "rows": [stale_row], "keys": [stale_row["id"]]},
+                    )
+                )
+            notify.assert_called_once_with("The name list changed. Select names again.", type="warning")
+            assert not table.selected
+            assert not delete.enabled
+            current_row = dict(table.rows[0])
+            select(
+                GenericEventArguments(
+                    sender=table,
+                    client=client,
+                    args={"added": True, "rows": [current_row], "keys": [current_row["id"]]},
+                )
+            )
+            assert delete.enabled
+            _click(delete)
+            assert raw.value == "Alice"
+
+    asyncio.run(check())
+
+
+def test_read_only_editor_controls_and_missing_group_validation() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui), groups=(NameGroup("general", "General", ("Alice",)),), can_write=False
+            )
+            assert all(not element.enabled for element in client.elements.values() if isinstance(element, Button))
+            assert all(
+                not element.enabled or element._props.get("readonly")
+                for element in client.elements.values()
+                if isinstance(element, Input)
+            )
+            table = next(element for element in client.elements.values() if isinstance(element, Table))
+            assert table.selection is None
+        with native_ui_client(), pytest.raises(ValueError, match="at least one supported name group"):
+            render_names_editor(ui=_cast_mod_web_route_ui(ui), groups=(), can_write=True)
+
+    asyncio.run(check())
+
+
+def test_names_section_checks_read_access() -> None:
+    service = ModWebService()
+    model = replace(
+        page_context(ui=_cast_mod_web_route_ui(ui)).model, config_read_level=Power_Level.sudo, name_groups=()
+    )
+    user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
+
+    async def check() -> None:
+        with native_ui_client() as client, patch.object(service, "_user_has_level", return_value=False):
+            tab = next(tab for tab in service._resolved_page_tabs(model) if tab.tab_id == "names")
+            service._render_names_section(ui=_cast_mod_web_route_ui(ui), model=model, user=user, tab=tab)
+            assert any(
+                isinstance(element, Label) and "required to view names" in element.text
+                for element in client.elements.values()
+            )
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "groups,description",
+    [(None, "Names are not available for this app."), ((), "No name groups available yet.")],
+)
+def test_names_uses_the_shared_empty_state(groups: tuple[NameGroup, ...] | None, description: str) -> None:
+    service = ModWebService()
+    context = page_context(ui=_cast_mod_web_route_ui(ui))
+    model = replace(context.model, name_groups=groups)
+    tab = next(tab for tab in service._resolved_page_tabs(replace(model, name_groups=())) if tab.tab_id == "names")
+
+    async def check() -> None:
+        with (
+            native_ui_client() as client,
+            patch.object(service, "_user_has_level", return_value=True),
+            patch.object(
+                service, "_render_flat_tab_empty_state", wraps=service._render_flat_tab_empty_state
+            ) as empty_state,
+        ):
+            service._render_names_section(ui=_cast_mod_web_route_ui(ui), model=model, user=context.user, tab=tab)
+            assert empty_state.call_args.kwargs["description"] == description
+            assert any(
+                isinstance(element, Label) and element.text == description for element in client.elements.values()
+            )
+            assert not any(isinstance(element, Button) for element in client.elements.values())
+
+    asyncio.run(check())
+
+
+def test_names_section_uses_config_permissions_for_read_only_access() -> None:
+    service = ModWebService()
+    context = page_context(ui=_cast_mod_web_route_ui(ui))
+    model = replace(context.model, name_groups=(NameGroup("general", "General", ("Alice",)),))
+    tab = next(tab for tab in service._resolved_page_tabs(model) if tab.tab_id == "names")
+
+    async def check() -> None:
+        with (
+            native_ui_client() as client,
+            patch.object(
+                service, "_user_has_level", side_effect=lambda user, level: level == model.config_read_level
+            ) as permission,
+        ):
+            service._render_names_section(ui=_cast_mod_web_route_ui(ui), model=model, user=context.user, tab=tab)
+            assert [call.args[1] for call in permission.call_args_list] == [
+                model.config_read_level,
+                model.config_write_level,
+            ]
+            assert all(not element.enabled for element in client.elements.values() if isinstance(element, Button))
+            assert any(
+                isinstance(element, Label) and element.text == "You have read-only access to these name groups."
+                for element in client.elements.values()
+            )
+
+    asyncio.run(check())

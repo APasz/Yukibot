@@ -11,6 +11,7 @@ from .constants import (
     log,
 )
 from .links import mod_web_node_system_path
+from .names import NAMES_EDITOR_APP_SCOPES
 from .nicegui_protocols import ModWebUi
 from .page_data import AppPageData
 from .runtime_imports import (
@@ -37,7 +38,6 @@ from .runtime_imports import (
     Request,
     TypeVar,
     aiohttp,
-    app_scope_from_name,
     asyncio,
     cast,
     config,
@@ -59,6 +59,7 @@ from .types import (
     ModWebPageModel,
     ModWebSevenDaysSandboxOptionsSummary,
 )
+from .utils import _resolve_app_scope
 
 PageSection = TypeVar("PageSection")
 _NODE_RECONNECT_PROBE_INTERVAL_SECONDS = 2.0
@@ -91,8 +92,10 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         get_query_value = getattr(query_params, "get", None)
         raw_requested_tab_id = get_query_value("tab") if callable(get_query_value) else None
         requested_tab_id = raw_requested_tab_id.strip().casefold() if isinstance(raw_requested_tab_id, str) else ""
-        app_scope = (app_entry.scope or app_scope_from_name(app_entry.name) or "").casefold()
+        app_scope = _resolve_app_scope(app_name=app_entry.name, app_scope=app_entry.scope)
         if requested_tab_id == "recipes" and app_scope == "minecraft":
+            return requested_tab_id
+        if requested_tab_id == "names" and app_entry.supports_mods and app_scope in NAMES_EDITOR_APP_SCOPES:
             return requested_tab_id
         if requested_tab_id == "generation" and app_scope == "factorio":
             return requested_tab_id
@@ -698,11 +701,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 app_entry=app_entry,
                 can_manage_app=can_manage_app,
             )
-            resolved_app_scope = (
-                app_entry.scope.casefold()
-                if isinstance(app_entry.scope, str) and app_entry.scope.strip()
-                else app_scope_from_name(app_entry.name)
-            )
+            resolved_app_scope = _resolve_app_scope(app_name=app_entry.name, app_scope=app_entry.scope)
             load_warnings: list[ModWebPageLoadWarning] = []
             empty_configs = self._empty_config_list(
                 app_name=app_entry.name,
@@ -751,7 +750,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             )
             if app_entry.supports_mods:
                 empty_mods = self._empty_remote_mod_list(app_entry=app_entry, node=node)
-                load_mods = active_tab_id in {"mods", "recipes"} or resolved_app_scope == "minecraft"
+                load_mods = active_tab_id in {"mods", "recipes", "names"} or resolved_app_scope == "minecraft"
                 mods_job = (
                     self._remote_mod_list_async(node, app_name, user)
                     if load_mods

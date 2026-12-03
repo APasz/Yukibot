@@ -13,6 +13,7 @@ from node_api.files import NodeConfigList, NodeSaveList
 from node_api.mod import NodeModList
 from node_api.settings import NodeSettingList
 
+from .names import NameGroup
 from .types import (
     ModWebBasePageModel,
     ModWebMinecraftItemRegistrySummary,
@@ -37,6 +38,7 @@ class AppPageData:
     minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = None
     minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = None
     sevendays_sandbox_options: ModWebSevenDaysSandboxOptionsSummary | None = None
+    name_groups: tuple[NameGroup, ...] | None = None
     factorio_generation: NodeFactorioGenerationState | None = None
     factorio_mod_settings: NodeFactorioModSettings | None = None
     load_warnings: tuple[ModWebPageLoadWarning, ...] = ()

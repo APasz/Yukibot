@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .names import NAMES_EDITOR_APP_SCOPES
 from .runtime_imports import BadgeTone, replace
 from .service_base import ModWebServiceSupport
 from .types import (
@@ -14,6 +15,7 @@ from .types import (
     ModWebBasePageModel,
     ModWebPageModel,
 )
+from .utils import _resolve_app_scope
 
 _VERSION_TOKEN_RE: re.Pattern[str] = re.compile(r"\d+|[A-Za-z]+")
 _MINECRAFT_APP_SCOPE = "minecraft"
@@ -133,6 +135,19 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     badge_handler_name="_minecraft_recipes_tab_badges",
                 )
             )
+        if is_detail_page and self._names_tab_available(context):
+            definitions.append(
+                ModWebAppTabDefinition.custom(
+                    tab_id="names",
+                    label="Names",
+                    page_order=430,
+                    app_card_order=675,
+                    app_card_tone="grey",
+                    icon="badge",
+                    show_on_app_card=False,
+                    render_handler_name="_render_names_section",
+                )
+            )
         if is_detail_page and self._app_scope_matches(context, _FACTORIO_APP_SCOPE):
             definitions.append(
                 ModWebAppTabDefinition.custom(
@@ -184,6 +199,7 @@ class ModWebTabsMixin(ModWebServiceSupport):
             enabled_mod_names=enabled_mod_names,
             supports_map=model.map_api_url is not None,
             supports_blueprints=model.blueprints is not None,
+            supports_names=model.name_groups is not None,
             supports_sevendays_sandbox_options=model.sevendays_sandbox_options is not None,
         )
 
@@ -200,11 +216,13 @@ class ModWebTabsMixin(ModWebServiceSupport):
     def _minecraft_recipes_tab_available(cls, context: ModWebAppTabContext) -> bool:
         return cls._app_scope_matches(context, _MINECRAFT_APP_SCOPE) and cls._has_enabled_kubejs(context)
 
+    @classmethod
+    def _names_tab_available(cls, context: ModWebAppTabContext) -> bool:
+        return context.supports_names and cls._resolved_context_scope(context) in NAMES_EDITOR_APP_SCOPES
+
     @staticmethod
     def _resolved_context_scope(context: ModWebAppTabContext) -> str:
-        if context.app_scope is not None and context.app_scope.strip():
-            return context.app_scope.strip().casefold()
-        return context.app_name.strip().split("_", maxsplit=1)[0].casefold()
+        return _resolve_app_scope(app_name=context.app_name, app_scope=context.app_scope)
 
     @classmethod
     def _app_scope_matches(cls, context: ModWebAppTabContext, expected_scope: str) -> bool:
