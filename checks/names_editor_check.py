@@ -22,7 +22,8 @@ from checks.mod_page_helpers import mod_entry, native_ui_client, page_context
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from web_dash.app_page_names import render_names_editor
-from web_dash.names import NameGroup, NameGroupEditorState, parse_names
+from apps._names import NameGroup
+from web_dash.names import NameGroupEditorState, parse_names
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.page_data import AppPageData
 from web_dash.service import ModWebService
@@ -104,6 +105,44 @@ def test_invalid_draft_cannot_replace_saved_names() -> None:
     assert state.group.names == ("Alice",)
     state.revert()
     assert state.names == ("Alice",)
+
+
+def test_required_group_rejects_an_empty_draft() -> None:
+    state = NameGroupEditorState(NameGroup("required", "Required", ("Alice",), allow_empty=False))
+    state.set_raw_text("")
+    with pytest.raises(ValueError, match="requires at least one name"):
+        state.save()
+    assert state.group.names == ("Alice",)
+
+
+@pytest.mark.parametrize("text", ["Alice", "", '"unterminated'])
+@pytest.mark.parametrize("persisted", [False, True])
+def test_stale_save_click_rechecks_the_current_draft(text: str, persisted: bool) -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            save = AsyncMock()
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui),
+                groups=(NameGroup("required", "Required", ("Alice",), allow_empty=False),),
+                can_write=True,
+                on_save=save if persisted else None,
+            )
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            button = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Save group")
+            raw.set_value("Changed")
+            assert button.enabled
+            if persisted:
+                _click(button)
+            raw.set_value(text)
+            assert not button.enabled
+            with patch.object(ui, "notify") as notify:
+                _click(button)
+                await asyncio.sleep(0)
+            save.assert_not_awaited()
+            notify.assert_not_called()
+            assert raw.value == text
+
+    asyncio.run(check())
 
 
 def test_bulk_selection_parses_the_draft_once_and_preserves_unselected_names() -> None:
@@ -321,8 +360,10 @@ def test_real_controls_share_the_raw_draft_and_save_only_their_group() -> None:
             reverts = [button for button in buttons if button.text == "Revert changes"]
             raw_editors[0].set_value("Alice,Charlie\n雪")
             raw_editors[1].set_value("Bob,Dave")
-            assert all(any(isinstance(e, Button) and e.text == name for e in client.elements.values())
-                       for name in ("Alice", "Charlie", "雪"))
+            assert all(
+                any(isinstance(e, Button) and e.text == name for e in client.elements.values())
+                for name in ("Alice", "Charlie", "雪")
+            )
             assert saves[0].enabled and saves[1].enabled
             with patch.object(ui, "notify"):
                 _click(saves[0])
@@ -401,8 +442,10 @@ def test_raw_edits_defer_chip_updates_until_the_list_is_visible() -> None:
             raw.set_value("Bob,Charlie,Dave")
             assert any(isinstance(e, Button) and e.text == "Alice" for e in client.elements.values())
             tabs.set_value("list")
-            assert all(any(isinstance(e, Button) and e.text == name for e in client.elements.values())
-                       for name in ("Bob", "Charlie", "Dave"))
+            assert all(
+                any(isinstance(e, Button) and e.text == name for e in client.elements.values())
+                for name in ("Bob", "Charlie", "Dave")
+            )
             assert not any(isinstance(e, Button) and e.text == "Alice" for e in client.elements.values())
 
     asyncio.run(check())
@@ -432,7 +475,9 @@ def test_stale_chip_cannot_select_a_different_duplicate_after_list_changes() -> 
                 can_write=True,
             )
             stale = [e for e in client.elements.values() if isinstance(e, Button) and e.text == "Alice"][1]
-            stale_handler = next(listener.handler for listener in stale._event_listeners.values() if listener.type == "click")
+            stale_handler = next(
+                listener.handler for listener in stale._event_listeners.values() if listener.type == "click"
+            )
             assert stale_handler is not None
             raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
             delete = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected")
@@ -456,15 +501,21 @@ def test_filter_preserves_selection_and_targets_duplicate_occurrences() -> None:
                 groups=(NameGroup("general", "General", ("Alice", "Bob", "Alice")),),
                 can_write=True,
             )
-            filter_input = next(e for e in client.elements.values() if isinstance(e, Input) and e._props.get("label") == "Filter names")
+            filter_input = next(
+                e for e in client.elements.values() if isinstance(e, Input) and e._props.get("label") == "Filter names"
+            )
             alice = [e for e in client.elements.values() if isinstance(e, Button) and e.text == "Alice"]
             assert any(isinstance(e, Label) and e.text == "3 names · 2 unique" for e in client.elements.values())
             _click(alice[1])
             filter_input.set_value("bOB")
             assert all(not e.visible for e in alice)
-            assert any(isinstance(e, Label) and e.text == "1 selected hidden by filter" and e.visible
-                       for e in client.elements.values())
-            delete = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected (1)")
+            assert any(
+                isinstance(e, Label) and e.text == "1 selected hidden by filter" and e.visible
+                for e in client.elements.values()
+            )
+            delete = next(
+                e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected (1)"
+            )
             assert delete.enabled
             filter_input.set_value("alice")
             assert all(e.visible for e in alice)
@@ -487,10 +538,16 @@ def test_sort_changes_only_display_order_and_keeps_selection() -> None:
                 groups=(NameGroup("general", "General", ("Bob", "Alice", "Charlie", "Alice")),),
                 can_write=True,
             )
-            sort = next(e for e in client.elements.values() if isinstance(e, Select) and e._props.get("label") == "Sort")
+            sort = next(
+                e for e in client.elements.values() if isinstance(e, Select) and e._props.get("label") == "Sort"
+            )
 
             def names() -> list[Button]:
-                return [e for e in client.elements.values() if isinstance(e, Button) and e.text in {"Bob", "Alice", "Charlie"}]
+                return [
+                    e
+                    for e in client.elements.values()
+                    if isinstance(e, Button) and e.text in {"Bob", "Alice", "Charlie"}
+                ]
 
             _click(names()[3])
             sort.set_value("ascending")
@@ -500,7 +557,9 @@ def test_sort_changes_only_display_order_and_keeps_selection() -> None:
             assert [e.text for e in names()] == ["Charlie", "Bob", "Alice", "Alice"]
             sort.set_value("original")
             assert [e.text for e in names()] == ["Bob", "Alice", "Charlie", "Alice"]
-            delete = next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected (1)")
+            delete = next(
+                e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected (1)"
+            )
             _click(delete)
             raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
             assert raw.value == "Bob\nAlice\nCharlie"

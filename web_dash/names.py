@@ -99,6 +99,15 @@ class NameGroupEditorState:
     def dirty(self) -> bool:
         return self.validation_error is not None or self._names != self.group.names
 
+    @property
+    def save_error(self) -> str | None:
+        """Return the validation error that would prevent persisting this draft."""
+        if self.validation_error is not None:
+            return self.validation_error
+        if not self._names and not self.group.allow_empty:
+            return "This mod requires at least one name in this group."
+        return None
+
     def set_raw_text(self, text: str) -> None:
         if text != self.raw_text:
             self._raw_text = text
@@ -137,6 +146,8 @@ class NameGroupEditorState:
         """Accept a saved response, or the draft in a standalone editor preview."""
         if group is not None and group.group_id != self.group.group_id:
             raise ValueError("The saved name group does not match this editor.")
+        if (error := self.save_error) is not None:
+            raise ValueError(error)
         self.group = replace(self.group, names=self.names) if group is None else group
         self._replace_names(self.group.names)
 

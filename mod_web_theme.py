@@ -1990,7 +1990,7 @@ class ModWebTheme:
                 }}
                 .mod-names-group:not([open]) > .mod-names-summary::after {{ transform: rotate(-90deg); }}
                 .mod-names-summary:focus-visible {{ outline: 2px solid var(--mod-accent, #a78bfa); outline-offset: 4px; }}
-                .mod-names-status {{ color: #c4b5fd; }}
+                .mod-names-status {{ color: var(--mod-accent-text); }}
                 .mod-names-view-panels {{
                     background: transparent !important;
                     color: var(--mod-text) !important;
@@ -2015,7 +2015,7 @@ class ModWebTheme:
                     white-space: normal;
                     overflow-wrap: anywhere;
                 }}
-                .mod-names-chip:focus-visible {{ outline: 2px solid #c4b5fd; outline-offset: 2px; }}
+                .mod-names-chip:focus-visible {{ outline: 2px solid var(--mod-accent); outline-offset: 2px; }}
                 .mod-names-raw textarea {{
                     font-family: monospace;
                 }}
@@ -7124,8 +7124,8 @@ class ModWebTheme:
                     .mod-section-tabs .q-tab__label {{ display: none; }}
                     .mod-names-tabs .q-tab {{ flex: 0 1 auto; min-width: 0; }}
                     .mod-names-tabs .q-tab__label {{ display: block; }}
-                    .mod-names-tabs .q-tab__content {{ gap: 0.4rem; }}
                     .mod-section-tabs .q-tab__content {{ gap: 0; }}
+                    .mod-names-tabs .q-tab__content {{ gap: 0.4rem; }}
                     .mod-section-tabs .q-tab__icon {{ font-size: 1.2rem; }}
                     .mod-inline-toolbar {{
                         flex-wrap: wrap;
