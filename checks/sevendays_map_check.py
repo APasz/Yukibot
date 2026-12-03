@@ -60,6 +60,7 @@ def _app(root: Path, *, overhaul: bool = False) -> SevenDays:
     app._rendered_map_cache = SevenDaysMapCache()
     app._tail_matchers = set()
     app._console_response_matchers = set()
+    app._console_response_resetters = set()
     app._players = Players(app)
     _configure(app)
     return app

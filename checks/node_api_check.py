@@ -5222,6 +5222,7 @@ class NodeApiTests(unittest.TestCase):
         app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
         app._tail_matchers = set()
         app._console_response_matchers = set()
+        app._console_response_resetters = set()
         app._players = SevenDaysPlayers(app)
         service = NodeApiService()
 

@@ -6,8 +6,10 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from typing import Any, Never, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -56,6 +58,7 @@ from apps.sevendays import (
     parse_admin_add_value,
     parse_gamestat_value,
 )
+from apps.sevendays.horde import VagrantStormSnapshot, vagrant_storms_disable_vanilla
 from checks.rar_helpers import stored_rar
 
 
@@ -77,6 +80,7 @@ class _SevenDaysActivityAppStub:
         self.name = "sevendays_alpha"
         self._tail_matchers: set[object] = set()
         self._console_response_matchers: set[object] = set()
+        self._console_response_resetters: set[object] = set()
         self.providers: list[object] = []
 
     def set_activity_providers(self, providers: Sequence[object]) -> None:
@@ -538,6 +542,19 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             version = detect_sevendays_version(directory=root, server_log=log_path)
 
         self.assertEqual(version, AppVersion(main="3.0", build=259))
+
+    def test_detect_sevendays_version_accepts_meaton_34_build(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            log_path = root / "server_stdout.log"
+            log_path.write_text(
+                "2026-12-02T17:22:00 0.030 INF Version: V 3.4.0 (b10) "
+                "Compatibility Version: V 3.4.0, Build: LinuxServer 64 Bit\n"
+            )
+            self.assertEqual(
+                detect_sevendays_version(directory=root, server_log=log_path),
+                AppVersion(main="3.4.0", build=10),
+            )
 
     def test_version_detection_stops_reading_once_the_version_is_found(self) -> None:
         def lines() -> Iterator[str]:
@@ -1268,6 +1285,17 @@ class SevenDaysRelayFormattingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _sandbox_matcher() -> tuple[Matchers, list[SevenDaysSandboxOptionsSnapshot]]:
+        snapshots: list[SevenDaysSandboxOptionsSnapshot] = []
+        app = cast(SevenDays, SimpleNamespace(
+            name="sevendays_alpha", cfg=SimpleNamespace(version=AppVersion(main="3.4.0")),
+            _tail_matchers=set(), _console_response_matchers=set(),
+            _console_response_resetters=set(),
+            save_sandbox_options_snapshot=snapshots.append,
+        ))
+        return Matchers(app), snapshots
+
     def _console_app(self, *, version: AppVersion | None = None) -> SevenDays:
         app = cast(SevenDays, object.__new__(SevenDays))
         app.friendly = "7D2D Test"
@@ -1322,7 +1350,7 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
             raw_value=None,
         )
 
-        app._relay.send.assert_awaited_once_with("getsandboxoptions")
+        app._relay.send.assert_awaited_once_with(("getsandboxoptions", "gettime"))
         self.assertEqual(result.summary, "7D2D Test: sandbox options requested.")
         self.assertEqual(result.text, "Sandbox options are written to the 7D2D stdout feed.")
         self.assertEqual(result.source, ConsoleResponseSource.TELNET)
@@ -1348,7 +1376,7 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
 
         supported_app = self._console_app(version=AppVersion(main="3.0", build=259))
         await supported_app._request_startup_sandbox_options(delay_seconds=0.0, max_attempts=1)
-        supported_app._relay.send.assert_awaited_once_with("getsandboxoptions")
+        supported_app._relay.send.assert_awaited_once_with(("getsandboxoptions", "gettime"))
 
     def test_supports_sevendays_sandbox_options_is_version_gated_not_file_gated(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -1380,14 +1408,21 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
                 version=AppVersion(main="3.0", build=259),
             )
             app._tail_matchers = set()
+            app._console_response_matchers = set()
+            app._console_response_resetters = set()
             matcher = Matchers(app)
 
-            await matcher.match_sandbox_options("2026-06-26T10:17:36 2575.058 INF Sandbox Code: AACK")
-            await matcher.match_sandbox_options("2026-06-26T10:17:36 2575.058 INF Sandbox Options:")
-            await matcher.match_sandbox_options("2026-06-26T10:17:36 2575.058 INF *** GENERAL ***")
-            await matcher.match_sandbox_options(
-                "2026-06-26T10:17:36 2575.058 INF Option BlockDamage: 10/200% (default: 7/100%)"
-            )
+            with patch.object(app, "save_sandbox_options_snapshot", wraps=app.save_sandbox_options_snapshot) as save:
+                await matcher.match_sandbox_options("2026-06-26T10:17:36 2575.058 INF Sandbox Code: AACK")
+                await matcher.match_sandbox_options("2026-06-26T10:17:36 2575.058 INF Sandbox Options:")
+                await matcher.match_sandbox_options("2026-06-26T10:17:36 2575.058 INF *** GENERAL ***")
+                await matcher.match_sandbox_options(
+                    "2026-06-26T10:17:36 2575.058 INF Option BlockDamage: 10/200% (default: 7/100%)"
+                )
+                save.assert_not_called()
+                await matcher.match_sandbox_options("Day 42, 12:00")
+                await matcher.match_sandbox_options("Day 42, 12:01")
+                save.assert_called_once()
 
             snapshot = app.load_sandbox_options_snapshot()
 
@@ -1406,6 +1441,95 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
         )
+
+        self.assertIn(matcher.match_sandbox_options, app._console_response_matchers)
+
+    async def test_sandbox_options_dump_rejects_chat_and_clears_removed_overrides(self) -> None:
+        matcher, snapshots = self._sandbox_matcher()
+        for prefix in ("", "2026-12-03T10:00:00 123.4 INF "):
+            await matcher.match_sandbox_options(f"{prefix}Sandbox Code: AACK")
+            await matcher.match_sandbox_options(f"{prefix}Sandbox Options:")
+            await matcher.match_sandbox_options(f"{prefix}*** GENERAL ***")
+            await matcher.match_sandbox_options(f"{prefix}Option BloodMoonWarning: 0/None (default: 1/Morning)")
+            await matcher.match_sandbox_options(f"{prefix}Chat: 'APasz': Option BlockDamage: 10/200% (default: 7/100%)")
+            await matcher.match_sandbox_options(f"{prefix}Day 42, 12:00")
+            snapshot = snapshots[-1]
+            self.assertEqual([option.key for option in snapshot.options], ["BloodMoonWarning"])
+
+            await matcher.match_sandbox_options(f"{prefix}Sandbox Code:")
+            await matcher.match_sandbox_options(f"{prefix}Sandbox Options:")
+            await matcher.match_sandbox_options(f"{prefix}Day 42, 12:01")
+            snapshot = snapshots[-1]
+            self.assertIsNone(snapshot.sandbox_code)
+            self.assertEqual(snapshot.options, ())
+            self.assertEqual(SevenDaysSandboxOptionsSnapshot.from_mapping(snapshot.to_mapping()), snapshot)
+
+    async def test_sandbox_options_header_always_starts_a_new_dump(self) -> None:
+        matcher, snapshots = self._sandbox_matcher()
+        await matcher.match_sandbox_options("Sandbox Code: AACK")
+        for _ in range(2):
+            await matcher.match_sandbox_options("Sandbox Options:")
+            await matcher.match_sandbox_options("Option BloodMoonWarning: 0/None (default: 1/Morning)")
+            await matcher.match_sandbox_options("Day 42, 12:00")
+            self.assertEqual(len(snapshots[-1].options), 1)
+
+    async def test_invalid_sandbox_dumps_do_not_replace_the_saved_snapshot(self) -> None:
+        matcher, snapshots = self._sandbox_matcher()
+        for invalid in (
+            "  - Invalid code -",
+            "Option BloodMoonWarning: malformed",
+            "Option BloodMoonWarning: 0/ (default: 1/Morning)",
+        ):
+            with self.subTest(invalid=invalid):
+                await matcher.match_sandbox_options("Sandbox Code: AACK")
+                await matcher.match_sandbox_options("Sandbox Options:")
+                with self.assertLogs("apps.sevendays", level="ERROR"):
+                    await matcher.match_sandbox_options(invalid)
+                await matcher.match_sandbox_options("Day 42, 12:00")
+                self.assertEqual(snapshots, [])
+        await matcher.match_sandbox_options("Sandbox Options:")
+        await matcher.match_sandbox_options("Day 42, 12:00")
+        self.assertEqual(len(snapshots), 1)
+
+    async def test_cancelled_reader_finishes_its_save_before_a_replacement_can_save(self) -> None:
+        matcher, snapshots = self._sandbox_matcher()
+        first_started = Event()
+        release_first = Event()
+
+        def save(snapshot: SevenDaysSandboxOptionsSnapshot) -> None:
+            if snapshot.sandbox_code == "AACK":
+                first_started.set()
+                if not release_first.wait(timeout=2):
+                    raise TimeoutError("Test did not release the first sandbox write")
+            snapshots.append(snapshot)
+
+        matcher.app.save_sandbox_options_snapshot = save
+        writes: list[asyncio.Task[None]] = []
+        try:
+            await matcher.match_sandbox_options("Sandbox Code: AACK")
+            await matcher.match_sandbox_options("Sandbox Options:")
+            first = asyncio.create_task(matcher.match_sandbox_options("Day 42, 12:00"))
+            writes.append(first)
+            async with asyncio.timeout(2):
+                while not first_started.is_set():
+                    await asyncio.sleep(0.005)
+            first.cancel()
+            matcher.reset_console_state()
+            await matcher.match_sandbox_options("Sandbox Code: AACL")
+            await matcher.match_sandbox_options("Sandbox Options:")
+            second = asyncio.create_task(matcher.match_sandbox_options("Day 42, 12:01"))
+            writes.append(second)
+            await asyncio.sleep(0)
+            self.assertFalse(first.done())
+            self.assertFalse(second.done())
+            release_first.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            await second
+            self.assertEqual([snapshot.sandbox_code for snapshot in snapshots], ["AACK", "AACL"])
+        finally:
+            release_first.set()
+            await asyncio.gather(*writes, return_exceptions=True)
 
     def test_sandbox_options_snapshot_round_trips_mapping(self) -> None:
         snapshot = SevenDaysSandboxOptionsSnapshot(
@@ -1437,9 +1561,25 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
         relay.reader = None
         app = cast(SevenDays, SimpleNamespace(
             name="sevendays_udl", _tail_matchers=set(), _console_response_matchers=set(),
+            _console_response_resetters=set(),
             _relay=relay, _tail=None, check_running=lambda: True,
+            cfg=SimpleNamespace(version=AppVersion(main="2.6")), mods=None,
+            save_sandbox_options_snapshot=MagicMock(),
+            relay_notice_player_death_enabled=False,
         ))
         return Players(app)
+
+    def _clock(self, app: SevenDays | None = None) -> Provider_Time:
+        if app is None:
+            app = self._players().app
+        clock = Provider_Time(app)
+        app._matchers = Matchers(app, on_sandbox_options=clock.update_sandbox_options)
+        return clock
+
+    @staticmethod
+    async def _reply(clock: Provider_Time, line: str) -> None:
+        for matcher in clock.app._console_response_matchers:
+            await matcher(line)
 
     @staticmethod
     async def _wait_for_count(players: Players, expected: tuple[int, int]) -> None:
@@ -1658,7 +1798,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_file_log_mode_routes_time_and_horde_replies_without_replaying_chat(self) -> None:
         players = self._players()
-        clock = Provider_Time(players.app)
+        clock = self._clock(players.app)
         reader = asyncio.StreamReader()
         players.app._relay.reader = reader
         chat = AsyncMock()
@@ -1668,42 +1808,615 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             reader.feed_data(
                 b"Max players: 8\nTotal of 2 in the game\nDay 14, 18:30\n"
                 b"GameStat.BloodMoonDay = 14\nGameStat.BloodMoonWarning = 8\n"
+                b"GameStat.DayLightLength = 18\n"
                 b"GameStat.ZombieHordeMeter = True\nChat: 'APasz': hello\n"
             )
             async with asyncio.timeout(2):
-                while await clock.get() != "!D14/H18":
+                while await clock.get() != "!D14/H18" or clock.stats.get("DayLightLength") != 18:
                     await asyncio.sleep(0.01)
             self.assertEqual(await players.count(), (2, 8))
             chat.assert_not_awaited()
             second = asyncio.StreamReader()
             players.app._relay.reader = second
             await players._sync_response_reader()
-            second.feed_data(b"Day 15, 07:00\n")
+            self.assertIsNone(await clock.get())
+            self.assertEqual(clock.stats, {})
+            second.feed_data(
+                b"GameStat.BloodMoonDay = 14\nGameStat.BloodMoonWarning = 8\n"
+                b"GameStat.DayLightLength = 18\nDay 15, 02:00\n"
+            )
             async with asyncio.timeout(2):
-                while await clock.get() != "D15/H07":
+                while await clock.get() != "!D15/H02":
+                    await asyncio.sleep(0.01)
+            second.feed_data(b"Day 15, 04:00\n")
+            async with asyncio.timeout(2):
+                while await clock.get() != "D15/H04":
                     await asyncio.sleep(0.01)
         finally:
             await players.stop()
 
     async def test_time_parser_accepts_timestamped_logs_and_ignores_chat(self) -> None:
-        clock = Provider_Time(self._players().app)
-        await clock.match_time("2026-11-20T10:00:00 123 INF Day 14, 18:30")
+        clock = self._clock()
+        await self._reply(clock, "2026-11-20T10:00:00 123 INF Day 14, 18:30")
         self.assertEqual(await clock.get(), "D14/H18")
-        await clock.match_time("Chat: 'APasz': Day 99, 12:00")
+        await self._reply(clock, "Chat: 'APasz': Day 99, 12:00")
+        await self._reply(clock, "Chat: 'APasz': INF Day 99, 12:00")
         self.assertEqual(await clock.get(), "D14/H18")
-        await clock.match_stats("2026-11-20T10:00:00 123 INF GameStat.BloodMoonDay = 14")
+        await self._reply(clock, "2026-11-20T10:00:00 123 INF GameStat.BloodMoonDay = 14")
+        await self._reply(clock, "Chat: 'APasz': INF GameStat.BloodMoonDay = 99")
         self.assertEqual(clock.stats["BloodMoonDay"], 14)
-        with self.assertRaises(ValueError):
-            await clock.match_time("Day 14, 25:99")
+        with self.assertLogs("apps.sevendays", level="ERROR"):
+            await self._reply(clock, "Day 14, 25:99")
+        self.assertIsNone(await clock.get())
+
+    async def test_clock_expires_without_replies_and_recovers(self) -> None:
+        clock = self._clock()
+        with patch("apps.sevendays.time.monotonic", return_value=100.0) as monotonic:
+            await self._reply(clock, "Day 43, 02:00")
+            monotonic.return_value = 115.0
+            self.assertEqual(await clock.get(), "D43/H02")
+            monotonic.return_value = 115.001
+            self.assertIsNone(await clock.get())
+            self.assertIsNone(await clock.detail())
+            await self._reply(clock, "Day 43, 02:01")
+            self.assertEqual(await clock.get(), "D43/H02")
+
+    async def test_horde_schedule_expires_independently_of_the_clock(self) -> None:
+        clock = self._clock()
+        stats = ("BloodMoonDay = 42", "DayLightLength = 18", "BloodMoonWarning = 8")
+        with patch("apps.sevendays.time.monotonic", return_value=100.0) as monotonic:
+            for stat in stats:
+                await self._reply(clock, f"GameStat.{stat}")
+            await self._reply(clock, "Day 43, 02:00")
+            self.assertEqual(await clock.get(), "!D43/H02")
+            monotonic.return_value = 281.0
+            await self._reply(clock, "GameStat.ZombieHordeMeter = True")
+            await self._reply(clock, "Day 43, 02:30")
+            self.assertEqual(await clock.get(), "D43/H02")
+            self.assertEqual(await clock.detail(), "Day: 43\nHour: 2\nHorde status unavailable")
+            for stat in stats:
+                await self._reply(clock, f"GameStat.{stat}")
+            self.assertEqual(await clock.get(), "!D43/H02")
+
+    async def test_malformed_activity_replies_do_not_stop_the_console_reader(self) -> None:
+        players = self._players()
+        clock = self._clock(players.app)
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        clock._vagrant_enabled = True
+        clock._vagrant_disable_vanilla = True
+        reader = asyncio.StreamReader()
+        players.app._relay.reader = reader
+        try:
+            await players.start(save=None, read_telnet=True)
+            with self.assertLogs("apps.sevendays", level="ERROR") as errors:
+                reader.feed_data(
+                    b"Day 42, 25:99\nGameStat.BloodMoonDay = []\n"
+                    b"[VagrantStorms] phase=Active, unsupported format\n"
+                    b"Sandbox Options:\nOption BloodMoonWarning: 3/Unknown (default: 1/Morning)\n"
+                    b"Day 43, 02:00\n"
+                    + self._vagrant_status("Active", horde_active=True).encode() + b"\n"
+                )
+                async with asyncio.timeout(2):
+                    while await clock.get() != "!D43/H02":
+                        await asyncio.sleep(0.01)
+            self.assertEqual(len(errors.records), 4)
+            self.assertIsNotNone(players._response_tail)
+            assert players._response_tail is not None
+            self.assertTrue(players._response_tail.is_running)
+        finally:
+            await players.stop()
 
     async def test_blood_moon_warning_follows_the_announced_schedule(self) -> None:
-        clock = Provider_Time(self._players().app)
-        await clock.match_stats("GameStat.BloodMoonDay = 14")
-        await clock.match_stats("GameStat.ZombieHordeMeter = False")
+        clock = self._clock()
+        await self._reply(clock, "GameStat.BloodMoonDay = 14")
+        await self._reply(clock, "GameStat.ZombieHordeMeter = False")
         for warning, hour, expected in ((8, 7, "D14/H07"), (8, 8, "!D14/H08"), (-1, 22, "D14/H22")):
-            await clock.match_stats(f"GameStat.BloodMoonWarning = {warning}")
-            await clock.match_time(f"Day 14, {hour:02d}:00")
+            await self._reply(clock, f"GameStat.BloodMoonWarning = {warning}")
+            await self._reply(clock, f"Day 14, {hour:02d}:00")
             self.assertEqual(await clock.get(), expected)
+
+    async def test_blood_moon_continues_after_midnight_until_dawn(self) -> None:
+        clock = self._clock()
+        for line in (
+            "GameStat.BloodMoonDay = 42",
+            "GameStat.BloodMoonWarning = 8",
+            "GameStat.DayLightLength = 18",
+        ):
+            await self._reply(clock, line)
+        for day, game_time, expected in (
+            (42, "07:59", "D42/H07"),
+            (42, "08:00", "!D42/H08"),
+            (42, "23:59", "!D42/H23"),
+            (43, "00:00", "!D43/H00"),
+            (43, "02:00", "!D43/H02"),
+            (43, "03:59", "!D43/H03"),
+            (43, "04:00", "D43/H04"),
+            (44, "02:00", "D44/H02"),
+        ):
+            with self.subTest(day=day, game_time=game_time):
+                await self._reply(clock, f"Day {day}, {game_time}")
+                self.assertEqual(await clock.get(), expected)
+
+    async def test_blood_moon_dawn_follows_daylight_length(self) -> None:
+        clock = self._clock()
+        await self._reply(clock, "GameStat.BloodMoonDay = 42")
+        for daylight_length, hour, active in (
+            (0, 21, True), (0, 22, False),
+            (12, 9, True), (12, 10, False),
+            (16, 5, True), (16, 6, False),
+            (18, 3, True), (18, 4, False),
+            (20, 1, True), (20, 2, False),
+            (22, 0, False), (23, 0, False), (24, 0, False),
+        ):
+            with self.subTest(daylight_length=daylight_length, hour=hour):
+                await self._reply(clock, f"GameStat.DayLightLength = {daylight_length}")
+                await self._reply(clock, f"Day 43, {hour:02d}:00")
+                expected = f"{'!' if active else ''}D43/H{hour:02d}"
+                self.assertEqual(await clock.get(), expected)
+
+    async def test_disabled_warning_still_shows_an_active_blood_moon(self) -> None:
+        clock = self._clock()
+        for line in (
+            "GameStat.BloodMoonDay = 42",
+            "GameStat.BloodMoonWarning = -1",
+            "GameStat.DayLightLength = 18",
+        ):
+            await self._reply(clock, line)
+        for day, hour, active in ((42, 21, False), (42, 22, True), (43, 2, True), (43, 4, False)):
+            with self.subTest(day=day, hour=hour):
+                await self._reply(clock, f"Day {day}, {hour:02d}:00")
+                self.assertEqual(await clock.get(), f"{'!' if active else ''}D{day}/H{hour:02d}")
+
+    async def test_sandbox_daylight_uses_version_specific_horde_hours(self) -> None:
+        for version in ("3.0", "3.1", "3.4"):
+            clock = self._clock()
+            clock.app.cfg.version = AppVersion(main=version)
+            await self._reply(clock, "GameStat.BloodMoonDay = 42")
+            await self._reply(clock, "GameStat.BloodMoonWarning = -1")
+            for daylight_length, dusk, dawn in (
+                (0, 22, 4), (6, 15, 9), (8, 16, 8), (12, 18, 6),
+                (16, 20, 4), (17, 20, 3), (18, 22, 4), (20, 22, 2),
+                (22, 22, 0), (23, 23, 0), (24, 22, 4),
+            ):
+                await self._reply(clock, f"GameStat.DayLightLength = {daylight_length}")
+                boundary_cases = [
+                    (42, dusk - 1, False), (42, dusk, True),
+                    (43, dawn, False),
+                ]
+                if dawn > 0:
+                    boundary_cases.append((43, dawn - 1, True))
+                for day, hour, active in boundary_cases:
+                    with self.subTest(version=version, daylight_length=daylight_length, day=day, hour=hour):
+                        await self._reply(clock, f"Day {day}, {hour:02d}:00")
+                        self.assertEqual(await clock.get(), f"{'!' if active else ''}D{day}/H{hour:02d}")
+
+    async def test_blood_moon_requires_known_valid_daylight_length_after_midnight(self) -> None:
+        clock = self._clock()
+        await self._reply(clock, "GameStat.BloodMoonDay = 42")
+        await self._reply(clock, "GameStat.BloodMoonWarning = 8")
+        await self._reply(clock, "Day 43, 02:00")
+        self.assertEqual(await clock.get(), "D43/H02")
+        for value in ("True", "18.0", "'18'", "-1", "25"):
+            with self.subTest(value=value):
+                await self._reply(clock, f"GameStat.DayLightLength = {value}")
+                self.assertEqual(await clock.get(), "D43/H02")
+                self.assertEqual(await clock.detail(), "Day: 43\nHour: 2\nHorde status unavailable")
+
+    async def test_sandbox_warning_uses_current_option_instead_of_legacy_stat(self) -> None:
+        for version in ("3.1.0", "3.4.0"):
+            clock = self._clock()
+            clock.app.cfg.version = AppVersion(main=version, build=10)
+            await self._reply(clock, "GameStat.BloodMoonDay = 42")
+            await self._reply(clock, "GameStat.DayLightLength = 18")
+            await self._reply(clock, "GameStat.BloodMoonWarning = 8")
+            for index, label, hour, alert, detail in (
+                (2, "Evening", 8, False, None),
+                (2, "Evening", 17, False, None),
+                (2, "Evening", 18, True, "Blood moon warning"),
+                (0, "None", 18, False, None),
+                (0, "None", 22, True, "Blood moon active"),
+                (1, "Morning", 7, False, None),
+                (1, "Morning", 8, True, "Blood moon warning"),
+            ):
+                with self.subTest(version=version, index=index, hour=hour):
+                    await self._reply(clock, "Sandbox Options:")
+                    await self._reply(clock,
+                        f"2026-12-02T17:00:00 12.0 INF Option BloodMoonWarning: {index}/{label} (default: 1/Morning)"
+                    )
+                    await self._reply(clock, f"Day 42, {hour:02d}:00")
+                    self.assertEqual(await clock.get(), f"{'!' if alert else ''}D42/H{hour:02d}")
+                    self.assertEqual(await clock.detail(), f"Day: 42\nHour: {hour}\n{detail}" if detail else None)
+
+    @staticmethod
+    def _vagrant_status(phase: str, *, horde_active: bool | None) -> str:
+        return (
+            f"[VagrantStorms] phase={phase}, active={phase == 'Active'}, anchor=[desert], "
+            f"bloodMoonActive={'' if horde_active is None else horde_active}, bmPlayers=2, parties=1"
+            " | nomad_clock day=42: pine_forest=FALLEN desert=d49 "
+        )
+
+    async def test_vagrant_storms_tracks_random_and_permanent_hordes(self) -> None:
+        clock = self._clock()
+        clock._vagrant_enabled = True
+        clock._vagrant_disable_vanilla = True
+        await self._reply(clock, "GameStat.BloodMoonDay = 49")
+        await self._reply(clock, "Day 42, 12:00")
+        for phase, horde_active, expected_detail in (
+            ("Idle", False, None),
+            ("Warning", False, "VagrantStorms horde warning"),
+            ("Active", True, "VagrantStorms horde active"),
+            ("Idle", True, "VagrantStorms horde active"),
+            ("Idle", False, None),
+        ):
+            with self.subTest(phase=phase, horde_active=horde_active):
+                await self._reply(clock, self._vagrant_status(phase, horde_active=horde_active))
+                self.assertEqual(await clock.get(), f"{'!' if expected_detail else ''}D42/H12")
+                self.assertEqual(
+                    await clock.detail(), f"Day: 42\nHour: 12\n{expected_detail}" if expected_detail else None,
+                )
+
+    async def test_vagrant_storms_respects_disabled_vanilla_and_reported_active_state(self) -> None:
+        clock = self._clock()
+        clock._vagrant_enabled = True
+        for line in ("GameStat.BloodMoonDay = 42", "GameStat.BloodMoonWarning = 8", "GameStat.DayLightLength = 18"):
+            await self._reply(clock, line)
+        for disable_vanilla, hour, horde_active, expected in (
+            (True, 18, False, "D42/H18"),
+            (True, 23, False, "D42/H23"),
+            (False, 18, False, "!D42/H18"),
+            (False, 23, False, "D42/H23"),
+            (False, 23, True, "!D42/H23"),
+        ):
+            with self.subTest(disable_vanilla=disable_vanilla, hour=hour, horde_active=horde_active):
+                clock._vagrant_disable_vanilla = disable_vanilla
+                await self._reply(clock, f"Day 42, {hour:02d}:00")
+                await self._reply(clock, self._vagrant_status("Idle", horde_active=horde_active))
+                self.assertEqual(await clock.get(), expected)
+
+    async def test_vagrant_storms_rejects_stale_missing_or_invalid_state(self) -> None:
+        clock = self._clock()
+        clock._vagrant_enabled = True
+        clock._vagrant_disable_vanilla = True
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde status unavailable")
+        await self._reply(clock, self._vagrant_status("Active", horde_active=True))
+        assert clock._vagrant_snapshot is not None
+        clock._vagrant_snapshot = replace(clock._vagrant_snapshot, observed_at=time.monotonic() - 16)
+        self.assertEqual(await clock.get(), "D42/H12")
+        self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde status unavailable")
+        await self._reply(clock, self._vagrant_status("Idle", horde_active=None))
+        self.assertEqual(await clock.get(), "D42/H12")
+        for invalid in (
+            self._vagrant_status("Unknown", horde_active=True),
+            self._vagrant_status("Active", horde_active=True).replace("active=True", "active=False"),
+            "[VagrantStorms] phase=Active, unsupported format",
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    VagrantStormSnapshot.from_console(invalid)
+                with self.assertLogs("apps.sevendays", level="ERROR"):
+                    await self._reply(clock, invalid)
+                self.assertIsNone(clock._vagrant_snapshot)
+
+    async def test_horde_matcher_ignores_chat_and_unrequested_mod_replies(self) -> None:
+        clock = self._clock()
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        await self._reply(clock, self._vagrant_status("Active", horde_active=True))
+        self.assertIsNone(clock._vagrant_snapshot)
+        clock._vagrant_enabled = True
+        clock._vagrant_disable_vanilla = True
+        await self._reply(clock, f"Chat: 'APasz': {self._vagrant_status('Active', horde_active=True)}")
+        await self._reply(clock, f"Chat: 'APasz': INF {self._vagrant_status('Active', horde_active=True)}")
+        await self._reply(clock, "Chat: 'APasz': Option BloodMoonWarning: 2/Evening (default: 1/Morning)")
+        self.assertIsNone(clock._vagrant_snapshot)
+        self.assertIsNone(clock._sandbox_warning_hour)
+
+    async def test_polls_vagrant_status_only_for_an_enabled_native_mod(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Config").mkdir()
+            (root / "Config/vagrantstorms.xml").write_text(
+                '<config><set name="disable_vanilla_bloodmoon" value="true" /></config>'
+            )
+            mod = MagicMock(spec=Mod_7D2D)
+            mod.metadata_fallback_id.return_value = "vagrantstorms"
+            mod.enabled_path = root
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    clock = self._clock()
+                    manager = MagicMock(spec=Mod_Manager)
+                    manager.list_mods.return_value = [mod] if enabled else []
+                    clock.app.mods = manager
+                    clock.app._relay.send.side_effect = asyncio.CancelledError
+                    with self.assertRaises(asyncio.CancelledError):
+                        await clock._get_time()
+                    clock.app._relay.send.assert_awaited_once_with(
+                        ("gettime", "vagrantstorm status") if enabled else "gettime"
+                    )
+                    manager.list_mods.assert_called_once_with(state=True)
+                    self.assertIsNone(clock._vagrant_snapshot)
+                    self.assertFalse(clock._vagrant_enabled)
+                    self.assertIsNone(clock._vagrant_disable_vanilla)
+
+    async def test_invalid_mod_configuration_keeps_clock_and_live_horde_polling(self) -> None:
+        clock = self._clock()
+        mod = MagicMock(spec=Mod_7D2D)
+        mod.metadata_fallback_id.return_value = "vagrantstorms"
+        manager = MagicMock(spec=Mod_Manager)
+        manager.list_mods.return_value = [mod]
+        clock.app.mods = manager
+
+        async def send(commands: str | Sequence[str]) -> bool:
+            self.assertEqual(commands, ("gettime", "vagrantstorm status"))
+            self.assertTrue(clock._vagrant_enabled)
+            self.assertIsNone(clock._vagrant_disable_vanilla)
+            await self._reply(clock, "Day 42, 12:00")
+            await self._reply(clock, self._vagrant_status("Idle", horde_active=False))
+            self.assertIn("unavailable", await clock.detail() or "")
+            await self._reply(clock, self._vagrant_status("Active", horde_active=True))
+            self.assertEqual(await clock.get(), "!D42/H12")
+            raise asyncio.CancelledError
+
+        clock.app._relay.send.side_effect = send
+        with patch("apps.sevendays.vagrant_storms_disable_vanilla", side_effect=ValueError("invalid setting")):
+            with self.assertLogs("apps.sevendays", level="ERROR"):
+                with self.assertRaises(asyncio.CancelledError):
+                    await clock._get_time()
+        self.assertIsNone(await clock.get())
+        self.assertFalse(clock._vagrant_enabled)
+
+    async def test_invalid_mod_metadata_does_not_stop_clock_polling(self) -> None:
+        clock = self._clock()
+        mod = MagicMock(spec=Mod_7D2D)
+        mod.name = "broken-mod"
+        mod.metadata_fallback_id.side_effect = ValueError("invalid ModInfo.xml")
+        manager = MagicMock(spec=Mod_Manager)
+        manager.list_mods.return_value = [mod]
+        clock.app.mods = manager
+
+        async def send(commands: str | Sequence[str]) -> bool:
+            self.assertEqual(commands, "gettime")
+            self.assertIsNone(clock._vagrant_enabled)
+            await self._reply(clock, "Day 42, 12:00")
+            self.assertEqual(await clock.get(), "D42/H12")
+            self.assertIn("unavailable", await clock.detail() or "")
+            raise asyncio.CancelledError
+
+        clock.app._relay.send.side_effect = send
+        with self.assertLogs("apps.sevendays", level="ERROR"):
+            with self.assertRaises(asyncio.CancelledError):
+                await clock._get_time()
+        self.assertIsNone(await clock.get())
+
+    def test_vagrant_detection_continues_after_invalid_unrelated_mod_metadata(self) -> None:
+        clock = self._clock()
+        broken = MagicMock(spec=Mod_7D2D)
+        broken.name = "broken-mod"
+        broken.metadata_fallback_id.side_effect = ValueError("invalid ModInfo.xml")
+        vagrant = MagicMock(spec=Mod_7D2D)
+        vagrant.metadata_fallback_id.return_value = "vagrantstorms"
+        manager = MagicMock(spec=Mod_Manager)
+        manager.list_mods.return_value = [broken, vagrant]
+        clock.app.mods = manager
+        with (
+            self.assertLogs("apps.sevendays", level="ERROR"),
+            patch("apps.sevendays.vagrant_storms_disable_vanilla", return_value=True),
+        ):
+            clock._load_vagrant_storms()
+        self.assertTrue(clock._vagrant_enabled)
+        self.assertTrue(clock._vagrant_disable_vanilla)
+
+    async def test_gamestat_poll_shutdown_clears_sandbox_state(self) -> None:
+        for version in ("2.6", "3.1.0", "3.4.0"):
+            with self.subTest(version=version):
+                clock = self._clock()
+                clock.app.cfg.version = AppVersion(main=version)
+                clock.app._relay.send.side_effect = asyncio.CancelledError
+                with self.assertRaises(asyncio.CancelledError):
+                    await clock._getgamestats()
+                clock.app._relay.send.assert_awaited_once_with("getgamestat")
+                self.assertEqual(clock.stats, {})
+                self.assertIsNone(clock._sandbox_warning_hour)
+                self.assertIsNone(clock._sandbox_code)
+
+    async def test_sandbox_warning_refreshes_when_the_runtime_code_changes(self) -> None:
+        for version in ("3.1.0", "3.4.0"):
+            with self.subTest(version=version):
+                clock = self._clock()
+                clock.app.cfg.version = AppVersion(main=version)
+                await self._reply(clock, "GameStat.SandboxCode = AACK")
+                clock.app._relay.send.assert_awaited_once_with(("getsandboxoptions", "gettime"))
+                await self._reply(clock, "GameStat.SandboxCode = AACK")
+                self.assertEqual(clock.app._relay.send.await_count, 1)
+                await self._reply(clock, "Sandbox Code: AACK")
+                await self._reply(clock, "Sandbox Options:")
+                await self._reply(clock, "Day 42, 12:00")
+                await self._reply(clock, "GameStat.SandboxCode = AACK")
+                self.assertEqual(clock.app._relay.send.await_count, 1)
+                self.assertEqual(clock._sandbox_warning_hour, 8)
+                await self._reply(clock, "GameStat.SandboxCode = AACL")
+                self.assertEqual(clock.app._relay.send.await_count, 2)
+                self.assertIsNone(clock._sandbox_warning_hour)
+                clock.app._relay.send.return_value = False
+                await self._reply(clock, "GameStat.SandboxCode = AACP")
+                self.assertIsNone(clock._sandbox_code)
+                clock.app._relay.send.return_value = True
+                await self._reply(clock, "GameStat.SandboxCode = AACP")
+                self.assertEqual(clock._sandbox_code, "AACP")
+
+    async def test_sandbox_warning_returns_to_default_when_an_override_is_removed(self) -> None:
+        clock = self._clock()
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        await self._reply(clock, "Sandbox Options:")
+        await self._reply(clock, "Option BloodMoonWarning: 0/None (default: 1/Morning)")
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertEqual(clock._sandbox_warning_hour, -1)
+        await self._reply(clock, "2026-12-02T17:00:00 12.0 INF Sandbox Options:")
+        self.assertEqual(clock._sandbox_warning_hour, -1)
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertEqual(clock._sandbox_warning_hour, 8)
+        await self._reply(clock, "Sandbox Options:")
+        with self.assertLogs("apps.sevendays", level="ERROR"):
+            await self._reply(clock, "Option BloodMoonWarning: 3/Unknown (default: 1/Morning)")
+            await self._reply(clock, "Day 42, 12:00")
+        self.assertIsNone(clock._sandbox_warning_hour)
+
+    async def test_sandbox_warning_is_published_only_after_the_complete_dump(self) -> None:
+        clock = self._clock()
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        for stat in ("BloodMoonDay = 42", "DayLightLength = 18"):
+            await self._reply(clock, f"GameStat.{stat}")
+        await self._reply(clock, "Day 42, 12:00")
+        await self._reply(clock, "Sandbox Options:")
+        await self._reply(clock, "Option BloodMoonWarning: 0/None (default: 1/Morning)")
+        await self._reply(clock, "Day 42, 12:00")
+        for _ in range(2):
+            await self._reply(clock, "Sandbox Options:")
+            self.assertEqual(await clock.get(), "D42/H12")
+            await self._reply(clock, "Option BloodMoonWarning: 0/None (default: 1/Morning)")
+            self.assertEqual(await clock.get(), "D42/H12")
+            await self._reply(clock, "Day 42, 12:00")
+            self.assertEqual(await clock.get(), "D42/H12")
+        await self._reply(clock, "Sandbox Options:")
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertEqual(await clock.get(), "!D42/H12")
+
+    async def test_sandbox_warning_uses_the_same_validated_options_as_the_saved_dump(self) -> None:
+        clock = self._clock()
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        for stat in ("BloodMoonDay = 42", "DayLightLength = 18"):
+            await self._reply(clock, f"GameStat.{stat}")
+        for option in (
+            "Option   BloodMoonWarning: 2/Evening (default: 1/Morning)",
+            "option bloodmoonwarning: 2/Evening (default: 1/Morning)",
+        ):
+            with self.subTest(option=option):
+                await self._reply(clock, "Sandbox Options:")
+                await self._reply(clock, option)
+                await self._reply(clock, "Day 42, 12:00")
+                self.assertEqual(clock._sandbox_warning_hour, 18)
+                self.assertEqual(await clock.get(), "D42/H12")
+        await self._reply(clock, "Sandbox Options:")
+        with self.assertLogs("apps.sevendays", level="ERROR"):
+            await self._reply(clock, "Option BloodMoonWarning: 2/ (default: 1/Morning)")
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertIsNone(clock._sandbox_warning_hour)
+
+    async def test_sandbox_warning_ignores_a_completed_dump_for_an_old_runtime_code(self) -> None:
+        clock = self._clock()
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        await self._reply(clock, "GameStat.SandboxCode = AACK")
+        await self._reply(clock, "Sandbox Code: AACK")
+        await self._reply(clock, "Sandbox Options:")
+        await self._reply(clock, "Option BloodMoonWarning: 0/None (default: 1/Morning)")
+        await self._reply(clock, "GameStat.SandboxCode = AACL")
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertIsNone(clock._sandbox_warning_hour)
+        self.assertIsNotNone(clock._sandbox_requested_at)
+        await self._reply(clock, "Sandbox Code: AACL")
+        await self._reply(clock, "Sandbox Options:")
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertEqual(clock._sandbox_warning_hour, 8)
+        self.assertIsNone(clock._sandbox_requested_at)
+
+    async def test_missing_sandbox_reply_is_retried_after_the_request_expires(self) -> None:
+        clock = self._clock()
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        with patch("apps.sevendays.time.monotonic", return_value=100.0) as monotonic:
+            await self._reply(clock, "GameStat.SandboxCode = AACK ")
+            await self._reply(clock, "GameStat.SandboxCode = AACK")
+            self.assertEqual(clock.app._relay.send.await_count, 1)
+            monotonic.return_value = 116.0
+            await self._reply(clock, "GameStat.SandboxCode = AACK")
+            self.assertEqual(clock.app._relay.send.await_count, 2)
+        await self._reply(clock, "Sandbox Code: AACK")
+        await self._reply(clock, "Sandbox Options:")
+        await self._reply(clock, "Day 42, 12:00")
+        self.assertEqual(clock._sandbox_warning_hour, 8)
+
+    async def test_reconnect_discards_an_incomplete_sandbox_dump(self) -> None:
+        players = self._players()
+        clock = self._clock(players.app)
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        players.app._relay.reader = asyncio.StreamReader()
+        try:
+            await players.start(save=None, read_telnet=True)
+            async with asyncio.timeout(2):
+                while players._response_tail is None:
+                    await asyncio.sleep(0)
+            await self._reply(clock, "GameStat.SandboxCode = AACK")
+            await self._reply(clock, "Sandbox Code: AACK")
+            await self._reply(clock, "Sandbox Options:")
+            self.assertTrue(clock.app._matchers._sandbox_options_active)
+            players.app._relay.reader = asyncio.StreamReader()
+            await players._sync_response_reader()
+            self.assertFalse(clock.app._matchers._sandbox_options_active)
+            self.assertTrue(clock._stats_refresh_requested.is_set())
+            await self._reply(clock, "Day 42, 12:00")
+            self.assertIsNone(clock._sandbox_warning_hour)
+            clock.app.save_sandbox_options_snapshot.assert_not_called()
+        finally:
+            await players.stop()
+
+    async def test_reconnect_requests_game_stats_without_waiting_for_the_next_minute(self) -> None:
+        clock = self._clock()
+        task = asyncio.create_task(clock._getgamestats())
+        try:
+            async with asyncio.timeout(2):
+                while clock.app._relay.send.await_count != 1:
+                    await asyncio.sleep(0)
+                clock.reset_console_state()
+                while clock.app._relay.send.await_count != 2:
+                    await asyncio.sleep(0)
+            self.assertEqual(clock.app._relay.send.await_args_list, [call("getgamestat"), call("getgamestat")])
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+    async def test_file_log_cannot_refresh_live_console_state(self) -> None:
+        clock = self._clock()
+        app = clock.app
+        with patch("apps.sevendays.DC_Relay.add"):
+            for line in (
+                "2026-12-03T10:00:00 123.4 INF Day 42, 12:00",
+                "2026-12-03T10:00:00 123.4 INF GameStat.BloodMoonDay = 42",
+                "2026-12-03T10:00:00 123.4 INF Sandbox Options:",
+            ):
+                for matcher in app._tail_matchers:
+                    await matcher(line)
+        self.assertIsNone(await clock.get())
+        self.assertEqual(clock.stats, {})
+        self.assertFalse(app._matchers._sandbox_options_active)
+
+    async def test_invalid_sandbox_reply_does_not_publish_a_default_warning(self) -> None:
+        clock = self._clock()
+        clock.app.cfg.version = AppVersion(main="3.4.0")
+        for stat in ("BloodMoonDay = 42", "DayLightLength = 18"):
+            await self._reply(clock, f"GameStat.{stat}")
+        for invalid in ("  - Invalid code -", "Option BloodMoonWarning: malformed"):
+            with self.subTest(invalid=invalid):
+                await self._reply(clock, "Sandbox Options:")
+                with self.assertLogs("apps.sevendays", level="ERROR"):
+                    await self._reply(clock, invalid)
+                await self._reply(clock, "Day 42, 12:00")
+                self.assertEqual(await clock.get(), "D42/H12")
+                self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde status unavailable")
+
+    def test_vagrant_storms_configuration_uses_mod_defaults_and_validates_booleans(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertFalse(vagrant_storms_disable_vanilla(root))
+            (root / "Config").mkdir()
+            pointer = root / "Config/vagrantstorms.xml"
+            pointer.write_text("<config />")
+            self.assertFalse(vagrant_storms_disable_vanilla(root))
+            for raw, expected in (("true", True), ("false", False)):
+                pointer.write_text(f'<config><set name="disable_vanilla_bloodmoon" value="{raw}" /></config>')
+                self.assertEqual(vagrant_storms_disable_vanilla(root), expected)
+            pointer.write_text('<config><set name="disable_vanilla_bloodmoon" value="invalid" /></config>')
+            with self.assertRaises(ValueError):
+                vagrant_storms_disable_vanilla(root)
 
     async def test_reconnect_replaces_the_telnet_reply_reader(self) -> None:
         players = self._players()
@@ -1737,7 +2450,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
         tail = Tailer(lambda: True, first)
         players.app._tail = tail
         try:
-            await tail.start(players.app._tail_matchers)
+            await tail.start(players.app._tail_matchers | players.app._console_response_matchers)
             await players.start(save=None)
             first.feed_data(b"Max players: 8\nTotal of 1 in the game\n")
             await self._wait_for_count(players, (1, 8))
@@ -1768,6 +2481,27 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SevenDaysActivityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shutdown_cancels_all_pollers_before_waiting_for_cleanup(self) -> None:
+        app = _SevenDaysActivityAppStub(_RecordingActivityManager())
+        activities = SevenDaysActivities(cast(SevenDays, app))
+        started = (asyncio.Event(), asyncio.Event())
+        cancelled = (asyncio.Event(), asyncio.Event())
+
+        async def worker(index: int) -> None:
+            started[index].set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled[index].set()
+                await cancelled[1 - index].wait()
+
+        activities.time_provider.task_funcs = (partial(worker, 0), partial(worker, 1))
+        await activities.start()
+        async with asyncio.timeout(2):
+            await asyncio.gather(*(event.wait() for event in started))
+            await activities.stop()
+        self.assertTrue(all(event.is_set() for event in cancelled))
+        self.assertEqual(activities.tasks, set())
     async def test_sevendays_activities_track_started_tasks_and_deregister_provider(self) -> None:
         activity_manager = _RecordingActivityManager()
 
@@ -1923,6 +2657,8 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
                     scope="sevendays", version=current,
                 )
                 app._tail_matchers = set()
+                app._console_response_matchers = set()
+                app._console_response_resetters = set()
                 app._instance_config_change_handler = None
                 matcher = Matchers(app)
 
@@ -1936,6 +2672,8 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app.scope = "sevendays"
         app.cfg = SimpleNamespace(relay_notice_player_death=True)
         app._tail_matchers = set()
+        app._console_response_matchers = set()
+        app._console_response_resetters = set()
         app._server_ready = asyncio.Event()
         matcher = Matchers(app)
 
@@ -1952,6 +2690,8 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app.name = "sevendays_demo"
         app.scope = "sevendays"
         app._tail_matchers = set()
+        app._console_response_matchers = set()
+        app._console_response_resetters = set()
         app._server_ready = asyncio.Event()
         matcher = Matchers(app)
 
@@ -1968,7 +2708,9 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app.process = SimpleNamespace(stdout=object())
         app._server_ready = asyncio.Event()
         app._telnet_startup_error = None
-        app._tail_matchers = set()
+        app._tail_matchers = {AsyncMock()}
+        app._console_response_matchers = {AsyncMock()}
+        app._console_response_resetters = set()
         app._std_launch = AsyncMock()
         app._configure_telnet_client = AsyncMock()
         app.check_running = lambda: True
@@ -2013,7 +2755,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app._std_launch.assert_awaited_once()
         ensure_userdata_redirect.assert_not_called()
         app._relay.setup.assert_awaited_once()
-        tailer.start.assert_awaited_once_with(app._tail_matchers)
+        tailer.start.assert_awaited_once_with(app._tail_matchers | app._console_response_matchers)
         tailer_cls.assert_called_once()
         tailer_args = tailer_cls.call_args.args
         self.assertEqual(tailer_args[1:], (relay_reader, app.file_stdout))
@@ -2039,7 +2781,9 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             app.process = SimpleNamespace(stdout=object())
             app._server_ready = asyncio.Event()
             app._telnet_startup_error = None
-            app._tail_matchers = set()
+            app._tail_matchers = {AsyncMock()}
+            app._console_response_matchers = {AsyncMock()}
+            app._console_response_resetters = set()
             app._std_launch = AsyncMock(
                 side_effect=lambda: runtime_log.write_text("INF Version: V 2.0 (b1)\n", encoding="utf-8")
             )
@@ -2071,6 +2815,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result)
         tailer_cls.assert_called_once()
+        tailer.start.assert_awaited_once_with(app._tail_matchers)
         self.assertEqual(tailer_cls.call_args.args[1:], (runtime_log, app.file_stdout))
         app._players.start.assert_awaited_once_with(
             save=root / "userdata" / "Saves" / "Kotavu County" / "The Leg", read_telnet=True,
@@ -2091,6 +2836,8 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             app._server_ready = asyncio.Event()
             app._telnet_startup_error = None
             app._tail_matchers = set()
+            app._console_response_matchers = set()
+            app._console_response_resetters = set()
             app._configure_telnet_client = AsyncMock()
             app._std_launch = AsyncMock(
                 side_effect=lambda: runtime_log.write_text("INF StartAsServer\n", encoding="utf-8")

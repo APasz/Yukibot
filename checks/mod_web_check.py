@@ -17375,31 +17375,47 @@ class ModWebTests(unittest.TestCase):
             ),
             "Day 14 Hour 7",
         )
-        self.assertEqual(
-            ModWebService._app_activity_provider_badge_markup(
-                provider_id="time",
-                label="Game Time",
-                current_value="!D14/H21",
-            ),
-            'Day <span class="mod-app-activity-alert">14</span> Hour 21',
-        )
+        for current_value, day, hour in (("!D14/H21", 14, 21), ("!D43/H02", 43, 2)):
+            with self.subTest(current_value=current_value):
+                self.assertEqual(
+                    ModWebService._app_activity_provider_badge_markup(
+                        provider_id="time",
+                        label="Game Time",
+                        current_value=current_value,
+                    ),
+                    f'Day <span class="mod-app-activity-alert">{day}</span> Hour {hour}',
+                )
 
     def test_app_activity_provider_tooltips_explain_values_and_player_names(
         self,
     ) -> None:
         service = ModWebService()
 
-        self.assertEqual(
-            service._app_activity_provider_tooltip_html(
-                provider=NodeAppActivityProviderEntry(
-                    provider_id="time",
-                    label="Game Time",
-                    enabled=True,
-                    current_value="!D14/H21",
-                )
+        for current_value, detail_value, expected in (
+            ("!D14/H21", None, "Game Time<br>Day: 14<br>Hour: 21<br>Blood moon active"),
+            (
+                "!D42/H12", "Day: 42\nHour: 12\nVagrantStorms horde active",
+                "Game Time<br>Day: 42<br>Hour: 12<br>VagrantStorms horde active",
             ),
-            "Game Time<br>Day: 14<br>Hour: 21<br>Blood moon active",
-        )
+            (
+                "!D42/H18", "Day: 42\nHour: 18\nBlood moon warning",
+                "Game Time<br>Day: 42<br>Hour: 18<br>Blood moon warning",
+            ),
+            (
+                "D43/H02", "Day: 43\nHour: 2\nHorde status unavailable",
+                "Game Time<br>Day: 43<br>Hour: 2<br>Horde status unavailable",
+            ),
+        ):
+            with self.subTest(current_value=current_value, detail_value=detail_value):
+                self.assertEqual(
+                    service._app_activity_provider_tooltip_html(
+                        provider=NodeAppActivityProviderEntry(
+                            provider_id="time", label="Game Time", enabled=True,
+                            current_value=current_value, detail_value=detail_value,
+                        )
+                    ),
+                    expected,
+                )
         self.assertEqual(
             service._app_activity_provider_tooltip_html(
                 provider=NodeAppActivityProviderEntry(

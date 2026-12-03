@@ -16,6 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from re import Pattern
+from threading import Event
 from types import MappingProxyType
 from typing import Any, Final, cast
 from urllib.parse import quote, unquote, urlsplit
@@ -23,7 +24,7 @@ from urllib.parse import quote, unquote, urlsplit
 import hikari
 
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, run_blocking_cancellable
 from _discord import (
     App_Bound,
     DC_Bound,
@@ -82,6 +83,17 @@ from apps._settings import (
 from apps._tailer import Tailer
 from apps._telnet import TelnetClient
 from apps._updater import SteamCmd_Update_Manager
+from apps.sevendays.horde import (
+    DEFAULT_DAYLIGHT_LENGTH,
+    VAGRANT_STORMS_MOD_ID,
+    VAGRANT_STORMS_STATUS_COMMAND,
+    HordeStatus,
+    SandboxBloodMoonWarning,
+    VagrantStormPhase,
+    VagrantStormSnapshot,
+    blood_moon_status,
+    vagrant_storms_disable_vanilla,
+)
 from apps.sevendays.installation import (
     UNDEAD_LEGACY_LAUNCHER,
     UndeadLegacyInstallation,
@@ -248,7 +260,10 @@ _SEVENDAYS_VERSION_BUILD_RE = re.compile(
 )
 _SEVENDAYS_READY_RE: Pattern[str] = re.compile(r"\bStartAsServer\b")
 _SEVENDAYS_TELNET_STARTUP_ERROR_RE: Pattern[str] = re.compile(r"\bError in Telnet\.ctor\b", re.IGNORECASE)
-_SEVENDAYS_CONSOLE_LINE_PREFIX = r"^(?:\S+\s+\S+\s+INF\s+)?"
+_SEVENDAYS_CONSOLE_LINE_PREFIX = (
+    r"^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d+(?:\.\d+)?\s+INF\s+)?"
+)
+_SEVENDAYS_CONSOLE_LINE_PREFIX_RE = re.compile(_SEVENDAYS_CONSOLE_LINE_PREFIX)
 _SEVENDAYS_PLAYER_COUNT_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX + r"Total of\s+(?P<count>\d+)\s+in the game\s*$",
 )
@@ -263,6 +278,10 @@ _SEVENDAYS_PLAYER_CAPACITY_RE: Pattern[str] = re.compile(
     + r"(?:Max players\s*:\s*|GamePref\.ServerMaxPlayerCount\s*=\s*)(?P<capacity>\d+)\s*$",
 )
 _UNDEAD_LEGACY_BUSY_MESSAGE = "Undead Legacy startup or maintenance is already in progress."
+_SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS: Final[float] = 5.0
+_SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS: Final[float] = 3 * _SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS
+_SEVENDAYS_GAME_STATS_POLL_INTERVAL_SECONDS: Final[float] = 60.0
+_SEVENDAYS_GAME_STATS_MAX_AGE_SECONDS: Final[float] = 3 * _SEVENDAYS_GAME_STATS_POLL_INTERVAL_SECONDS
 _SEVENDAYS_GAME_TIME_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX + r"Day (?P<day>\d+),\s*(?P<hour>\d{1,2}):(?P<minute>\d{2})$",
 )
@@ -272,7 +291,7 @@ _SEVENDAYS_GAME_STAT_RE: Pattern[str] = re.compile(
 _SEVENDAYS_TRANSIENT_RE: Pattern[str] = re.compile(r"GMSG: Player '(.+?)' (joined|left) the game", re.IGNORECASE)
 _SEVENDAYS_DEATH_RE: Pattern[str] = re.compile(r"GMSG: Player '(?P<player>.+?)' died\b", re.IGNORECASE)
 _SEVENDAYS_CHAT_RE: Pattern[str] = re.compile(r"Chat.*?:\s*'(.*?)':\s*(.+)", re.IGNORECASE)
-_SEVENDAYS_SANDBOX_CODE_RE: Pattern[str] = re.compile(r"\bSandbox Code:\s*(?P<code>\S+)\s*$", re.IGNORECASE)
+_SEVENDAYS_SANDBOX_CODE_RE: Pattern[str] = re.compile(r"\bSandbox Code:\s*(?P<code>\S*)\s*$", re.IGNORECASE)
 _SEVENDAYS_SANDBOX_OPTIONS_RE: Pattern[str] = re.compile(r"\bSandbox Options:\s*$", re.IGNORECASE)
 _SEVENDAYS_SANDBOX_SECTION_RE: Pattern[str] = re.compile(r"\*\*\*\s*(?P<section>[^*]+?)\s*\*\*\*")
 _SEVENDAYS_SANDBOX_OPTION_RE: Pattern[str] = re.compile(
@@ -288,6 +307,8 @@ _SEVENDAYS_YUKIBOT_DATA_RELATIVE_PATH: Path = Path(".yukibot")
 _SEVENDAYS_SANDBOX_OPTIONS_FILE_NAME: str = "sandbox_options.json"
 _SEVENDAYS_SANDBOX_OPTIONS_SCHEMA_VERSION: int = 1
 _SEVENDAYS_SANDBOX_OPTIONS_MIN_VERSION: AppVersion = AppVersion(main="3.0", build=259)
+_SEVENDAYS_SANDBOX_OPTIONS_COMMANDS: Final[tuple[str, ...]] = ("getsandboxoptions", "gettime")
+_SEVENDAYS_SANDBOX_INVALID_CODE: Final[str] = "- Invalid code -"
 _SEVENDAYS_STARTUP_SANDBOX_OPTIONS_DELAY_SECONDS: float = 5.0
 _SEVENDAYS_STARTUP_SANDBOX_OPTIONS_MAX_ATTEMPTS = 6
 _SEVENDAYS_DEFAULT_SERVER_PORT: int = 26900
@@ -388,8 +409,6 @@ class SevenDaysSandboxOptionsSnapshot:
         object.__setattr__(self, "generated_at", self.generated_at.strip())
         object.__setattr__(self, "sandbox_code", self.sandbox_code.strip() if self.sandbox_code else None)
         object.__setattr__(self, "app_version", self.app_version.strip() if self.app_version else None)
-        if not self.options:
-            raise ValueError("Sandbox options snapshot requires at least one option")
 
     @classmethod
     def from_mapping(cls, payload: dict[str, object]) -> "SevenDaysSandboxOptionsSnapshot":
@@ -2112,7 +2131,7 @@ class SevenDays_Settings(App_Settings):
                 "Day Light Length",
                 "DayLightLength",
                 [],
-                default=18,
+                default=DEFAULT_DAYLIGHT_LENGTH,
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[bool](
@@ -2806,13 +2825,14 @@ class SevenDays(App[App_Config]):
         self._tail: Tailer | None = None
         self._tail_matchers: set[Callable[[str], Awaitable[None]]] = set()
         self._console_response_matchers: set[Callable[[str], Awaitable[None]]] = set()
+        self._console_response_resetters: set[Callable[[], None]] = set()
         self._server_ready = asyncio.Event()
         self._startup_sandbox_options_task: asyncio.Task[None] | None = None
         self._telnet_startup_error: str | None = None
         self.am_receiver = Receiver(self)
         self._players = Players(self)
         self._activities = Activities(self)
-        self._matchers = Matchers(self)
+        self._matchers = Matchers(self, on_sandbox_options=self._activities.time_provider.update_sandbox_options)
 
         log.debug(f"{__name__}.Created")
 
@@ -3351,7 +3371,7 @@ class SevenDays(App[App_Config]):
             else:
                 reader = await self._relay.setup()
                 self._tail = Tailer(lambda: self._relay.connected_event, reader, self.file_stdout)
-                await self._tail.start(self._tail_matchers)
+                await self._tail.start(self._tail_matchers | self._console_response_matchers)
                 await self.wait_for_ready_event(
                     self._server_ready,
                     timeout_seconds=900.0,
@@ -3416,7 +3436,7 @@ class SevenDays(App[App_Config]):
         app_version = getattr(cfg, "version", None)
         if not _sevendays_version_supports_sandbox_options(app_version):
             return False
-        return bool(await self._relay.send("getsandboxoptions"))
+        return bool(await self._relay.send(_SEVENDAYS_SANDBOX_OPTIONS_COMMANDS))
 
     def _schedule_startup_sandbox_options_request(self) -> None:
         existing_task = getattr(self, "_startup_sandbox_options_task", None)
@@ -3470,7 +3490,8 @@ class SevenDays(App[App_Config]):
         pointer = self.sandbox_options_path
         try:
             pointer.parent.mkdir(parents=True, exist_ok=True)
-            pointer.write_text(json.dumps(snapshot.to_mapping(), indent=4, sort_keys=True) + "\n", config.STR_ENCODE)
+            payload = json.dumps(snapshot.to_mapping(), indent=4, sort_keys=True) + "\n"
+            atomic_write_files({pointer: payload.encode(config.STR_ENCODE)})
         except OSError as xcp:
             raise ValueError(f"Unable to write 7D2D sandbox options at {pointer}: {xcp}") from xcp
 
@@ -3498,20 +3519,33 @@ class Receiver(AM_Receiver):
 
 
 class Matchers:
-    def __init__(self, app: SevenDays) -> None:
+    def __init__(
+        self, app: SevenDays, *,
+        on_sandbox_options: Callable[[SevenDaysSandboxOptionsSnapshot | None], None] | None = None,
+    ) -> None:
         self.app: SevenDays = app
+        self._on_sandbox_options = on_sandbox_options
         self._last_telnet: datetime = datetime.now()
         self._sandbox_options_active = False
         self._sandbox_code: str | None = None
         self._sandbox_section: str | None = None
         self._sandbox_options: list[SevenDaysSandboxOption] = []
+        self._sandbox_write_lock = asyncio.Lock()
         app._tail_matchers.add(self.match_version)
         app._tail_matchers.add(self.match_telnet_startup_error)
         app._tail_matchers.add(self.match_ready)
         app._tail_matchers.add(self.match_transiant)
         app._tail_matchers.add(self.match_chat)
         app._tail_matchers.add(self.match_death)
-        app._tail_matchers.add(self.match_sandbox_options)
+        _register_console_response_matchers(app, self.match_sandbox_options, on_reset=self.reset_console_state)
+
+    def reset_console_state(self) -> None:
+        self._sandbox_options_active = False
+        self._sandbox_code = None
+        self._sandbox_section = None
+        self._sandbox_options.clear()
+        if self._on_sandbox_options is not None:
+            self._on_sandbox_options(None)
 
     async def match_version(self, line: str) -> None:
         match = _SEVENDAYS_VERSION_RE.search(line) or _SEVENDAYS_GAME_VERSION_RE.search(line)
@@ -3534,44 +3568,69 @@ class Matchers:
             self.app._telnet_startup_error = line
 
     async def match_sandbox_options(self, line: str) -> None:
-        if match := _SEVENDAYS_SANDBOX_CODE_RE.search(line):
+        console_line = _SEVENDAYS_CONSOLE_LINE_PREFIX_RE.sub("", line.strip(), count=1)
+        if match := _SEVENDAYS_SANDBOX_CODE_RE.fullmatch(console_line):
             self._sandbox_options_active = False
             self._sandbox_code = match.group("code").strip()
             self._sandbox_section = None
             self._sandbox_options = []
             return
 
-        if _SEVENDAYS_SANDBOX_OPTIONS_RE.search(line):
+        if _SEVENDAYS_SANDBOX_OPTIONS_RE.fullmatch(console_line):
             self._sandbox_options_active = True
-            if self._sandbox_code is None:
-                self._sandbox_options = []
+            self._sandbox_options = []
             self._sandbox_section = None
             return
 
         if not self._sandbox_options_active:
             return
 
-        if section_match := _SEVENDAYS_SANDBOX_SECTION_RE.search(line):
-            self._sandbox_section = section_match.group("section").strip().title()
+        if console_line == _SEVENDAYS_SANDBOX_INVALID_CODE:
+            log.error("7D2D rejected sandbox code for %s: %s", self.app.name, self._sandbox_code)
+            self.reset_console_state()
             return
 
-        if option_match := _SEVENDAYS_SANDBOX_OPTION_RE.search(line):
-            option = SevenDaysSandboxOption(
-                section=self._sandbox_section or "Uncategorised",
-                key=option_match.group("key"),
-                value_index=int(option_match.group("value_index")),
-                value_label=option_match.group("value_label"),
-                default_index=int(option_match.group("default_index")),
-                default_label=option_match.group("default_label"),
-            )
-            self._sandbox_options.append(option)
+        if _SEVENDAYS_GAME_TIME_RE.fullmatch(line.strip()):
+            # The paired gettime reply marks the end of the synchronous options dump.
+            self._sandbox_options_active = False
             snapshot = SevenDaysSandboxOptionsSnapshot(
                 generated_at=datetime.now().isoformat(timespec="seconds"),
                 sandbox_code=self._sandbox_code,
                 app_version=self.app.cfg.version.display_value if self.app.cfg.version is not None else None,
                 options=tuple(self._sandbox_options),
             )
-            self.app.save_sandbox_options_snapshot(snapshot)
+            if self._on_sandbox_options is not None:
+                self._on_sandbox_options(snapshot)
+            try:
+                async with self._sandbox_write_lock:
+                    # A cancelled reader must finish its write before a new reader saves.
+                    await run_blocking_cancellable(Event(), self.app.save_sandbox_options_snapshot, snapshot)
+            except ValueError:
+                log.exception("Unable to save 7D2D sandbox options for %s", self.app.name)
+            return
+
+        if section_match := _SEVENDAYS_SANDBOX_SECTION_RE.fullmatch(console_line):
+            self._sandbox_section = section_match.group("section").strip().title()
+            return
+
+        if option_match := _SEVENDAYS_SANDBOX_OPTION_RE.fullmatch(console_line):
+            try:
+                option = SevenDaysSandboxOption(
+                    section=self._sandbox_section or "Uncategorised",
+                    key=option_match.group("key"),
+                    value_index=int(option_match.group("value_index")),
+                    value_label=option_match.group("value_label"),
+                    default_index=int(option_match.group("default_index")),
+                    default_label=option_match.group("default_label"),
+                )
+            except ValueError:
+                log.exception("Invalid 7D2D sandbox option for %s: %s", self.app.name, line)
+                self.reset_console_state()
+                return
+            self._sandbox_options.append(option)
+        elif console_line.startswith("Option "):
+            log.error("Invalid 7D2D sandbox option for %s: %s", self.app.name, line)
+            self.reset_console_state()
 
     async def match_transiant(self, line: str) -> None:
         if match := _SEVENDAYS_TRANSIENT_RE.search(line):
@@ -3631,9 +3690,12 @@ class Matchers:
 
 def _register_console_response_matchers(
     app: SevenDays, *matchers: Callable[[str], Awaitable[None]],
+    on_reset: Callable[[], None] | None = None,
 ) -> None:
-    app._tail_matchers.update(matchers)
+    """Keep live replies separate from replayable game logs."""
     app._console_response_matchers.update(matchers)
+    if on_reset is not None:
+        app._console_response_resetters.add(on_reset)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3667,7 +3729,7 @@ class Players:
         self._read_telnet = False
         self._telnet_reader: asyncio.StreamReader | None = None
         self._response_tail: Tailer | None = None
-        _register_console_response_matchers(app, self.match_players)
+        _register_console_response_matchers(app, self.match_players, on_reset=self._clear_player_snapshot)
 
     async def start(self, *, save: Path | None, read_telnet: bool = False) -> None:
         if self._players_task and not self._players_task.done():
@@ -3696,7 +3758,7 @@ class Players:
         finally:
             self._response_tail = None
             self._telnet_reader = None
-            self._clear_player_snapshot()
+            self._reset_console_state()
             self._runtime_save = None
             self._max = None
 
@@ -3704,6 +3766,10 @@ class Players:
         self._online = None
         self._snapshot = None
         self._pending_players.clear()
+
+    def _reset_console_state(self) -> None:
+        for reset in self.app._console_response_resetters:
+            reset()
 
     async def match_players(self, line: str) -> None:
         line = line.strip()
@@ -3751,16 +3817,17 @@ class Players:
         tail = self._response_tail if self._read_telnet else self.app._tail
         if reader is self._telnet_reader and (tail is None or tail.is_running):
             return
-        self._clear_player_snapshot()
         if not self._read_telnet:
             if reader is not None and tail is not None:
                 await tail.replace_stream_reader(reader)
                 self._telnet_reader = reader
+            self._reset_console_state()
             return
         if self._response_tail is not None:
             await self._response_tail.stop()
             self._response_tail = None
         self._telnet_reader = None
+        self._reset_console_state()
         if reader is not None:
             # Chat notices come from the file tail; command replies need their own stream reader.
             self._response_tail = Tailer(self.app.check_running, reader)
@@ -3803,7 +3870,8 @@ class Activities:
         self.app = app
         self._time_task: asyncio.Task[None] | None = None
         self._running = False
-        self.providers: list[AppActivityProvider[SevenDays]] = [Provider_Time(app)]
+        self.time_provider = Provider_Time(app)
+        self.providers: list[AppActivityProvider[SevenDays]] = [self.time_provider]
         self.app.set_activity_providers(self.providers)
         self.tasks: set[asyncio.Task[None]] = set()
 
@@ -3823,6 +3891,7 @@ class Activities:
         self.tasks.clear()
         for task in tasks:
             task.cancel()
+        for task in tasks:
             try:
                 await task
             except asyncio.CancelledError:
@@ -3837,30 +3906,145 @@ class Provider_Time(AppActivityProvider[SevenDays]):
     def __init__(self, app: SevenDays):
         super().__init__(app)
         self._time: tuple[int, int, int] | None = None
+        self._time_updated_at: float = 0.0
         self.stats: dict[str, GameStatValue] = {}
-        _register_console_response_matchers(app, self.match_time, self.match_stats)
+        self._stat_updated_at: dict[str, float] = {}
+        self._sandbox_warning_hour: int | None = None
+        self._sandbox_code: str | None = None
+        self._sandbox_requested_at: float | None = None
+        self._stats_refresh_requested = asyncio.Event()
+        self._vagrant_enabled: bool | None = False
+        self._vagrant_disable_vanilla: bool | None = None
+        self._vagrant_snapshot: VagrantStormSnapshot | None = None
+        _register_console_response_matchers(
+            app, self.match_time, self.match_stats, self.match_horde, on_reset=self.reset_console_state,
+        )
         self.task_funcs = (self._get_time, self._getgamestats)
 
-    async def get(self) -> str | None:
-        if not self._time:
-            return None
-        day = self._time[0]
-        hour = self._time[1]
-        blood_moon_day = self.stats.get("BloodMoonDay")
-        warning_hour = self.stats.get("BloodMoonWarning")
-        if type(blood_moon_day) is int and type(warning_hour) is int:
-            if day == blood_moon_day and 0 <= warning_hour <= hour:
-                return f"!D{day}/H{hour:02d}"
-        return f"D{day}/H{hour:02d}"
+    def reset_console_state(self) -> None:
+        self._time = None
+        self._vagrant_snapshot = None
+        self._clear_stats()
+        self._stats_refresh_requested.set()
 
-    async def _get_time(self):
+    def update_sandbox_options(self, snapshot: SevenDaysSandboxOptionsSnapshot | None) -> None:
+        if snapshot is None:
+            self._sandbox_warning_hour = None
+            self._sandbox_requested_at = None
+            return
+        if self._sandbox_code is not None and (snapshot.sandbox_code or "") != self._sandbox_code:
+            return
+        self._sandbox_requested_at = None
+        warning = SandboxBloodMoonWarning.MORNING
         try:
+            for option in snapshot.options:
+                if option.key.casefold() == "bloodmoonwarning":
+                    warning = SandboxBloodMoonWarning(option.value_index)
+                    break
+        except ValueError:
+            self._sandbox_warning_hour = None
+            log.exception("Invalid 7D2D blood moon warning option for %s", self.app.name)
+            return
+        self._sandbox_warning_hour = warning.hour
+
+    async def get(self) -> str | None:
+        game_time = self._current_time()
+        if game_time is None:
+            return None
+        day, hour, _ = game_time
+        prefix = "!" if self._horde_status(day, hour).alert else ""
+        return f"{prefix}D{day}/H{hour:02d}"
+
+    async def detail(self) -> str | None:
+        game_time = self._current_time()
+        if game_time is None:
+            return None
+        day, hour, _ = game_time
+        status = self._horde_status(day, hour)
+        if status is HordeStatus.CLEAR:
+            return None
+        return f"Day: {day}\nHour: {hour}\n{status.value}"
+
+    def _current_time(self) -> tuple[int, int, int] | None:
+        if time.monotonic() - self._time_updated_at > _SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS:
+            return None
+        return self._time
+
+    def _integer_stat(self, key: str) -> int | None:
+        value = self.stats.get(key)
+        updated_at = self._stat_updated_at.get(key)
+        if updated_at is None or time.monotonic() - updated_at > _SEVENDAYS_GAME_STATS_MAX_AGE_SECONDS:
+            return None
+        return value if type(value) is int else None
+
+    def _horde_status(self, day: int, hour: int) -> HordeStatus:
+        warning_hour = self._integer_stat("BloodMoonWarning")
+        if _sevendays_version_supports_sandbox_options(self.app.cfg.version):
+            warning_hour = self._sandbox_warning_hour
+        scheduled = blood_moon_status(
+            day=day, hour=hour, scheduled_day=self._integer_stat("BloodMoonDay"),
+            warning_hour=warning_hour, daylight_length=self._integer_stat("DayLightLength"),
+            app_version=self.app.cfg.version,
+        )
+        if self._vagrant_enabled is None:
+            return HordeStatus.UNAVAILABLE
+        if not self._vagrant_enabled:
+            return scheduled
+        snapshot = self._vagrant_snapshot
+        if snapshot is None or time.monotonic() - snapshot.observed_at > _SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS:
+            return HordeStatus.UNAVAILABLE
+        if snapshot.horde_active is None:
+            return HordeStatus.UNAVAILABLE
+        if snapshot.horde_active or snapshot.phase is VagrantStormPhase.ACTIVE:
+            if self._vagrant_disable_vanilla is False and scheduled is HordeStatus.BLOOD_MOON_ACTIVE:
+                return scheduled
+            return HordeStatus.VAGRANT_ACTIVE
+        if snapshot.phase is VagrantStormPhase.WARNING:
+            return HordeStatus.VAGRANT_WARNING
+        if self._vagrant_disable_vanilla is None:
+            return HordeStatus.UNAVAILABLE
+        if not self._vagrant_disable_vanilla and scheduled in (HordeStatus.BLOOD_MOON_WARNING, HordeStatus.UNAVAILABLE):
+            return scheduled
+        return HordeStatus.CLEAR
+
+    def _load_vagrant_storms(self) -> None:
+        self._vagrant_enabled = False
+        self._vagrant_disable_vanilla = None
+        manager = self.app.mods
+        if manager is None:
+            return
+        for mod in manager.list_mods(state=True):
+            try:
+                mod_id = mod.metadata_fallback_id()
+            except (OSError, ValueError, RuntimeError, ET.ParseError):
+                self._vagrant_enabled = None
+                log.exception("Unable to identify enabled 7D2D mod %s for %s", mod.name, self.app.name)
+                continue
+            if mod_id == VAGRANT_STORMS_MOD_ID:
+                self._vagrant_enabled = True
+                try:
+                    self._vagrant_disable_vanilla = vagrant_storms_disable_vanilla(mod.enabled_path)
+                except (OSError, UnicodeError, ET.ParseError, ValueError):
+                    log.exception("Unable to read VagrantStorms configuration for %s", self.app.name)
+                return
+
+    async def _get_time(self) -> None:
+        try:
+            self._load_vagrant_storms()
             while True:
-                if not await self.app._relay.send("gettime"):
+                commands = (
+                    ("gettime", VAGRANT_STORMS_STATUS_COMMAND)
+                    if self._vagrant_enabled else "gettime"
+                )
+                if not await self.app._relay.send(commands):
                     self._time = None
-                await asyncio.sleep(5)
+                    self._vagrant_snapshot = None
+                await asyncio.sleep(_SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS)
         finally:
             self._time = None
+            self._vagrant_snapshot = None
+            self._vagrant_enabled = False
+            self._vagrant_disable_vanilla = None
 
     async def match_time(self, line: str) -> None:
         match = _SEVENDAYS_GAME_TIME_RE.fullmatch(line.strip())
@@ -3868,28 +4052,76 @@ class Provider_Time(AppActivityProvider[SevenDays]):
             return
         day, hour, minute = (int(match.group(key)) for key in ("day", "hour", "minute"))
         if hour > 23 or minute > 59:
-            raise ValueError(f"Invalid 7D2D game time: {day}, {hour}:{minute}")
+            self._time = None
+            log.error("Invalid 7D2D game time for %s: %s", self.app.name, line)
+            return
         self._time = (day, hour, minute)
+        self._time_updated_at = time.monotonic()
         if not config.SILENT_DEBUG:
             log.debug(f"Match_Time: {self._time}")
 
-    async def _getgamestats(self):
+    async def _getgamestats(self) -> None:
         try:
             while True:
+                self._stats_refresh_requested.clear()
                 if not await self.app._relay.send("getgamestat"):
-                    self.stats.clear()
-                await asyncio.sleep(60)
+                    self._clear_stats()
+                try:
+                    await asyncio.wait_for(
+                        self._stats_refresh_requested.wait(), _SEVENDAYS_GAME_STATS_POLL_INTERVAL_SECONDS,
+                    )
+                except TimeoutError:
+                    pass
         finally:
-            self.stats.clear()
+            self._clear_stats()
+
+    def _clear_stats(self) -> None:
+        self.stats.clear()
+        self._stat_updated_at.clear()
+        self._sandbox_warning_hour = None
+        self._sandbox_code = None
+        self._sandbox_requested_at = None
+
+    async def match_horde(self, line: str) -> None:
+        console_line = _SEVENDAYS_CONSOLE_LINE_PREFIX_RE.sub("", line.strip(), count=1)
+        if self._vagrant_enabled:
+            try:
+                snapshot = VagrantStormSnapshot.from_console(console_line)
+            except ValueError:
+                self._vagrant_snapshot = None
+                log.exception("Invalid VagrantStorms reply for %s", self.app.name)
+                return
+            if snapshot is not None:
+                self._vagrant_snapshot = snapshot
 
     async def match_stats(self, line: str) -> None:
         match = _SEVENDAYS_GAME_STAT_RE.fullmatch(line.strip())
         if match is None:
             return
         key = match.group("key")
-        val = parse_gamestat_value(match.group("value"))
+        try:
+            val = parse_gamestat_value(match.group("value"))
+        except ValueError:
+            self.stats.pop(key, None)
+            self._stat_updated_at.pop(key, None)
+            log.exception("Invalid 7D2D GameStat for %s: %s", self.app.name, line)
+            return
 
         self.stats[key] = val
+        self._stat_updated_at[key] = time.monotonic()
+        if key == "SandboxCode" and _sevendays_version_supports_sandbox_options(self.app.cfg.version):
+            code = match.group("value").strip()
+            request_expired = (
+                self._sandbox_requested_at is None
+                or time.monotonic() - self._sandbox_requested_at > _SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS
+            )
+            if code != self._sandbox_code or (self._sandbox_warning_hour is None and request_expired):
+                self._sandbox_code = code
+                self._sandbox_warning_hour = None
+                self._sandbox_requested_at = time.monotonic()
+                if not await self.app._relay.send(_SEVENDAYS_SANDBOX_OPTIONS_COMMANDS):
+                    self._sandbox_code = None
+                    self._sandbox_requested_at = None
         if not config.SILENT_DEBUG:
             log.debug(f"Match_Stats: {key}={self.stats[key]}")
 
