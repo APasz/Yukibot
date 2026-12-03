@@ -119,7 +119,8 @@ from chat_hub import (
     ChatReferenceKind,
     ChatRoomUpdate,
 )
-from checks.mod_page_helpers import mod_entry, mod_list
+from checks.mod_page_helpers import mod_entry, mod_list, page_context
+from apps._names import NameGroup
 from config import BotConfiguration, BotMetadataSnapshot, ModWebServerConfig
 from currency_conversion import CurrencyConversionBatch, CurrencyRateProvider
 from deployment_metadata import DeploymentMetadata
@@ -21265,6 +21266,56 @@ class ModWebTests(unittest.TestCase):
             "mod-section-chrome w-full items-start justify-start gap-3 flex-wrap",
             ui.class_values,
         )
+
+    def test_names_saves_invalidate_mods_without_losing_unchanged_tabs_or_caching_stale_loads(self) -> None:
+        async def exercise(scenario: Literal["unchanged", "saved", "saved_during_load"]) -> None:
+            service = ModWebService()
+            ui = _FakeTabbedSectionUi()
+            context = page_context(cast(ModWebUi, cast(object, ui)))
+            model = replace(
+                context.model, supports_configs=True,
+                name_groups=(NameGroup("eko:custom", "Eko names", ("Alice",)),),
+            )
+            tabs = service._page_tabs(model)
+            names_saved: Callable[[], None] | None = None
+            save_during_load = scenario == "saved_during_load"
+
+            async def load(tab_id: str) -> ModWebAppTabLoadResult:
+                nonlocal save_during_load
+                if tab_id == "mods" and save_during_load:
+                    save_during_load = False
+                    assert names_saved is not None
+                    names_saved()
+                return ModWebAppTabLoadResult(model=model)
+
+            load_tab = AsyncMock(side_effect=load)
+            with (
+                patch.object(service, "_user_has_level", return_value=True),
+                patch.object(service, "_page_section_badges", return_value=()),
+                patch.object(service, "_page_tab_actions", return_value=()),
+                patch.object(service, "_render_page_section", return_value=None) as render,
+            ):
+                service._render_tabbed_page_sections(
+                    ui=cast(ModWebUi, cast(object, ui)), model=model, user=context.user,
+                    current_url="/app?tab=mods", tabs=tabs, chat_surface=None, load_tab=load_tab,
+                )
+                assert ui.tab_change_handler is not None
+                names_saved = cast(Callable[[], None], render.call_args.kwargs["on_names_saved"])
+                await cast(Any, ui.tab_change_handler)(SimpleNamespace(value="names"))
+                if scenario != "unchanged":
+                    names_saved()
+                for tab_id in ("configs", "mods", "configs", "mods"):
+                    await cast(Any, ui.tab_change_handler)(SimpleNamespace(value=tab_id))
+            expected_loads = [call("names"), call("configs")]
+            if scenario != "unchanged":
+                expected_loads.append(call("mods"))
+            if scenario == "saved_during_load":
+                expected_loads.append(call("mods"))
+            self.assertEqual(load_tab.await_args_list, expected_loads)
+
+        for scenario in ("unchanged", "saved", "saved_during_load"):
+            with self.subTest(scenario=scenario):
+                asyncio.run(exercise(scenario))
 
     def test_render_tabbed_page_sections_renders_properties_without_remote_load(
         self,

@@ -353,6 +353,7 @@ class ModWebAppPageNamesMixin(ModWebServiceSupport):
         model: ModWebBasePageModel,
         user: ModWebUser,
         tab: ModWebAppTabDefinition,
+        on_saved: Callable[[], None] | None = None,
     ) -> None:
         del tab
         if not isinstance(model, ModWebPageModel):
@@ -382,7 +383,10 @@ class ModWebAppPageNamesMixin(ModWebServiceSupport):
             return
 
         async def save_group(group: NameGroup, names: tuple[str, ...]) -> NameGroup:
-            return await self._save_name_group(model=model, group=group, names=names, user=user)
+            saved = await self._save_name_group(model=model, group=group, names=names, user=user)
+            if on_saved is not None and saved.revision != group.revision:
+                on_saved()
+            return saved
 
         render_names_editor(
             ui=ui,

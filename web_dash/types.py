@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from mod_web_theme import BadgeTone
 from node_api.route_contracts import DiscordServiceState
 
@@ -25,6 +27,7 @@ from .runtime_imports import (
     Label,
     Literal,
     NodeAppActivityProviderEntry,
+    NodeAppEntry,
     NodeAppInstallerSettingsState,
     NodeAppMutationAction,
     NodeAppResourcePointSummary,
@@ -852,6 +855,20 @@ class ModWebPageModel(ModWebBasePageModel):
     download_all_url: str
     download_enabled_url: str
     mod_download_urls: dict[str, str]
+
+    def with_client_pack_state(self, entry: NodeAppEntry) -> ModWebPageModel:
+        return replace(
+            self,
+            client_pack_content_dirty=entry.client_pack_content_dirty,
+            client_pack_published_version=entry.client_pack_published_version,
+            client_pack_next_version=entry.client_pack_next_version,
+            client_pack_published_changelog=entry.client_pack_published_changelog,
+            client_pack_releases=entry.client_pack_releases,
+            client_pack_kubejs_scripts=entry.client_pack_kubejs_scripts,
+            client_pack_metadata=entry.client_pack_metadata,
+            client_pack_file_previews=entry.client_pack_file_previews,
+            client_pack_automated_changelog=entry.client_pack_automated_changelog,
+        )
 
 
 @dataclass(frozen=True, slots=True)

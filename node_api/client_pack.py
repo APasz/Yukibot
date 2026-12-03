@@ -43,6 +43,8 @@ from apps._config import (
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackModSnapshot,
+    ClientPackNameChange,
+    append_client_pack_name_changes,
 )
 from apps._mod import Mod
 from apps.minecraft import Minecraft
@@ -330,11 +332,17 @@ class NodeClientPackService:
         except Exception as xcp:
             self._log.warning("Client-pack automated changelog failed: app=%s error=%s", app.name, xcp)
             return f"Automated client-pack changelog is unavailable: {xcp}"
-        return self._automated_changelog_text(
+        mod_changelog = self._automated_changelog_text(
             current=current,
             published=app.cfg.client_pack_published_mods,
             has_published_pack=app.cfg.client_pack_published_hash is not None,
         )
+        name_changes: tuple[ClientPackNameChange, ...] = app.cfg.client_pack_name_changes
+        if not name_changes:
+            return mod_changelog
+        if mod_changelog == "No automated client-pack changes detected.":
+            mod_changelog = ""
+        return append_client_pack_name_changes(mod_changelog, name_changes)
 
     async def update_config(
         self,
@@ -457,11 +465,14 @@ class NodeClientPackService:
                 )
                 raise http_exception(409, f"CurseForge client-pack preflight failed: {xcp}") from xcp
             validated_at = perf_counter()
-            version = app.publish_client_pack(
-                content_hash,
-                changelog=update.changelog,
-                mods=snapshots,
-            )
+            try:
+                version = app.publish_client_pack(
+                    content_hash,
+                    changelog=update.changelog,
+                    mods=snapshots,
+                )
+            except ValueError as xcp:
+                raise http_exception(400, str(xcp)) from xcp
             published_at = perf_counter()
         self._invalidate_app_state(app.name)
         self._log.info(

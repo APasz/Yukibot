@@ -40,12 +40,14 @@ class NodeAppGameService:
         http_exception: HttpExceptionFactory,
         traffic_log: logging.Logger,
         invalidate_client_pack_content: Callable[[App], None],
+        client_pack_lock: Callable[[str], asyncio.Lock],
     ) -> None:
         self._node_name = node_name
         self._require_acl = require_acl
         self._http_exception = http_exception
         self._traffic_log = traffic_log
         self._invalidate_client_pack_content = invalidate_client_pack_content
+        self._client_pack_lock = client_pack_lock
 
     async def name_groups(self, app: App) -> tuple[NameGroup, ...] | None:
         try:
@@ -62,27 +64,36 @@ class NodeAppGameService:
         actor_user_id: int,
     ) -> NameGroup:
         await self._require_acl().perm_check(actor_user_id, app.config_file_write_level)
-        try:
-            saving = asyncio.create_task(
-                run_blocking(save_name_group, app, group_id, update.names, expected_revision=update.expected_revision)
+        async with self._client_pack_lock(app.name):
+            try:
+                saving = asyncio.create_task(
+                    run_blocking(save_name_group, app, group_id, update.names, expected_revision=update.expected_revision)
+                )
+                cancelled = await wait_with_deferred_cancellation(saving)
+                group = saving.result()
+            except FileNotFoundError as xcp:
+                raise self._http_exception(404, str(xcp)) from xcp
+            except (OSError, ValueError) as xcp:
+                raise self._http_exception(400, str(xcp)) from xcp
+            except RuntimeError as xcp:
+                raise self._http_exception(409, str(xcp)) from xcp
+            audit_log(
+                "names.group_saved",
+                actor_user_id=actor_user_id,
+                node_name=self._node_name(),
+                app_name=app.name,
+                group_id=group_id,
+                name_count=len(group.names),
             )
-            cancelled = await wait_with_deferred_cancellation(saving)
-            group = saving.result()
-        except FileNotFoundError as xcp:
-            raise self._http_exception(404, str(xcp)) from xcp
-        except (OSError, ValueError) as xcp:
-            raise self._http_exception(400, str(xcp)) from xcp
-        except RuntimeError as xcp:
-            raise self._http_exception(409, str(xcp)) from xcp
-        self._invalidate_client_pack_content(app)
-        audit_log(
-            "names.group_saved",
-            actor_user_id=actor_user_id,
-            node_name=self._node_name(),
-            app_name=app.name,
-            group_id=group_id,
-            name_count=len(group.names),
-        )
+            if group.revision != update.expected_revision:
+                try:
+                    app.record_client_pack_name_change(group, previous_revision=update.expected_revision)
+                except OSError as xcp:
+                    raise self._http_exception(
+                        500, f"Names were saved, but client-pack change tracking could not be persisted: {xcp}",
+                    ) from xcp
+                finally:
+                    self._invalidate_client_pack_content(app)
         if cancelled:
             raise asyncio.CancelledError
         return group

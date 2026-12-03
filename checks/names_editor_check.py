@@ -284,6 +284,65 @@ def test_page_data_preserves_name_groups_and_lazy_tab_loading_refreshes_names(is
     assert remote_io.call_args.kwargs["path"] == f"/apps/{entry.name}/names"
 
 
+@pytest.mark.parametrize("saved_revision", ["a" * 64, "b" * 64])
+def test_successful_names_saves_invalidate_the_mods_tab_only_when_the_revision_changes(saved_revision: str) -> None:
+    service = ModWebService()
+    context = page_context(ui=_cast_mod_web_route_ui(ui))
+    group = NameGroup("eko:custom", "Eko names", ("Alice",), revision="a" * 64)
+    model = replace(context.model, name_groups=(group,))
+    tab = next(tab for tab in service._page_tabs(model) if tab.tab_id == "names")
+    saved = replace(group, revision=saved_revision)
+    on_saved = Mock()
+    with (
+        patch.object(service, "_user_has_level", return_value=True),
+        patch.object(service, "_save_name_group", new=AsyncMock(return_value=saved)),
+        patch("web_dash.app_page_names.render_names_editor") as render,
+    ):
+        service._render_page_section(
+            ui=_cast_mod_web_route_ui(ui), model=model, user=context.user, tab=tab,
+            chat_surface=None, on_names_saved=on_saved,
+        )
+        result = asyncio.run(render.call_args.kwargs["on_save"](group, group.names))
+    assert result is saved
+    assert on_saved.call_count == int(saved_revision != group.revision)
+
+
+@pytest.mark.parametrize("is_current", [False, True])
+def test_loading_mods_after_names_refreshes_the_client_pack_state(is_current: bool) -> None:
+    service = ModWebService()
+    context = page_context(ui=_cast_mod_web_route_ui(ui))
+    groups = (NameGroup("eko:custom", "Eko names", ("Alice",)),)
+    model = replace(context.model, name_groups=groups)
+    model = replace(model, tabs=service._page_tabs(model))
+    node = ModWebNodeLink(
+        node_name=model.node_name, label="Test", url="/mod-web/nodes/test-node",
+        api_base_url="/api/node" if is_current else "https://node.example/api/node",
+        api_url="/api/node/apps", is_current=is_current,
+    )
+    entry = NodeAppEntry(
+        name=model.app_name, friendly=model.app_friendly, node=node.node_name,
+        running=False, enabled=True, supports_mods=True, supports_configs=True, scope="minecraft",
+    )
+    current_entry = replace(
+        entry, client_pack_content_dirty=True, client_pack_published_version="2026-07-03",
+        client_pack_next_version="2026-07-04", client_pack_automated_changelog="Updated names lists:\n- Eko names",
+    )
+    with (
+        patch.object(service, "_remote_mod_list_async", new=AsyncMock(return_value=model.mods)) as load_mods,
+        patch.object(service, "_remote_app_entry_async", new=AsyncMock(return_value=current_entry)) as load_entry,
+    ):
+        loaded = asyncio.run(service._load_remote_app_tab(
+            tab_id="mods", model=model, node=node, app_entry=entry, app_name=model.app_name,
+            request=Request({"type": "http", "query_string": b"tab=mods"}), user=context.user,
+        ))
+    assert loaded.model.client_pack_content_dirty
+    assert loaded.model.client_pack_automated_changelog == current_entry.client_pack_automated_changelog
+    assert loaded.model.client_pack_next_version == current_entry.client_pack_next_version
+    assert loaded.model.name_groups is groups
+    load_mods.assert_awaited_once_with(node, model.app_name, context.user)
+    load_entry.assert_awaited_once_with(node, model.app_name, context.user)
+
+
 @pytest.mark.parametrize("supports_names", [False, True])
 def test_names_deep_link_loads_groups_or_falls_back_to_loaded_mods(supports_names: bool) -> None:
     service = ModWebService()

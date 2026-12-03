@@ -5,11 +5,15 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Annotated, cast
+
+from pydantic import Field
 
 from apps._node_api import optional_string, required_bool, required_string, required_text, string_tuple
 
 _INVALID_TEXT_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029]")
+
+type NameRevision = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
 
 
 def validate_name(name: str) -> str:

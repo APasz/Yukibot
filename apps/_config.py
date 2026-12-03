@@ -21,11 +21,13 @@ import config
 from archive_safety import validated_archive_member_path
 from _resolator import Resolutator
 from _security import Access_Control, Power_Level
+from apps._names import NameRevision, validate_name
 
 log = logging.getLogger(__name__)
 
 _CLIENT_PACK_VERSION_RE: Pattern[str] = re.compile(r"(?:\d+|\d{4}-\d{2}-\d{2}(?:\.\d+)?)")
 CLIENT_PACK_CHANGELOG_MAX_LENGTH = 4000
+_CLIENT_PACK_NAMES_CHANGELOG_HEADING = "Updated names lists:"
 CLIENT_PACK_METADATA_NAME_MAX_LENGTH = 100
 CLIENT_PACK_METADATA_DESCRIPTION_MAX_LENGTH = 1000
 CLIENT_PACK_FILENAME_TEMPLATE_MAX_LENGTH = 200
@@ -256,6 +258,47 @@ class ClientPackModSnapshot(BaseModel):
     @classmethod
     def validate_optional_version(cls, raw: object) -> str | None:
         return normalise_optional_text(raw)
+
+
+class ClientPackNameChange(BaseModel):
+    """A names pool edited since publication, retaining its revision for reverts."""
+
+    group_id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    original_revision: NameRevision
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    @field_validator("group_id", "label")
+    @classmethod
+    def validate_group_text(cls, value: str) -> str:
+        return validate_name(value)
+
+
+def append_client_pack_name_changes(changelog: str, changes: tuple[ClientPackNameChange, ...]) -> str:
+    """Append pending names entries that are not already present in the submitted notes."""
+    if not changes:
+        return changelog
+    existing_lines: set[str] = set()
+    in_names_section = False
+    for raw_line in changelog.splitlines():
+        line = raw_line.strip()
+        if line == _CLIENT_PACK_NAMES_CHANGELOG_HEADING:
+            in_names_section = True
+        elif in_names_section and line.startswith("- "):
+            existing_lines.add(line)
+        elif line:
+            in_names_section = False
+    missing_lines: list[str] = []
+    for change in changes:
+        line = f"- {change.label}"
+        if line not in existing_lines:
+            missing_lines.append(line)
+            existing_lines.add(line)
+    if not missing_lines:
+        return changelog
+    names_changelog = _CLIENT_PACK_NAMES_CHANGELOG_HEADING + "\n" + "\n".join(missing_lines)
+    return f"{changelog}\n\n{names_changelog}" if changelog else names_changelog
 
 
 def normalise_client_pack_mod_snapshots(
@@ -2046,6 +2089,7 @@ class App_Config(BaseModel):
     client_pack_published_changelog: str | None = None
     client_pack_releases: tuple[ClientPackRelease, ...] = ()
     client_pack_published_mods: tuple[ClientPackModSnapshot, ...] = ()
+    client_pack_name_changes: tuple[ClientPackNameChange, ...] = ()
     client_pack_verified_hash: str | None = None
     client_pack_content_dirty: bool = False
     client_pack_excluded_kubejs_scripts: tuple[str, ...] = ()
@@ -2145,6 +2189,16 @@ class App_Config(BaseModel):
         mods: tuple[ClientPackModSnapshot, ...],
     ) -> tuple[ClientPackModSnapshot, ...]:
         return normalise_client_pack_mod_snapshots(mods)
+
+    @field_validator("client_pack_name_changes")
+    @classmethod
+    def validate_client_pack_name_changes(
+        cls, changes: tuple[ClientPackNameChange, ...],
+    ) -> tuple[ClientPackNameChange, ...]:
+        group_ids = [change.group_id for change in changes]
+        if len(group_ids) != len(set(group_ids)):
+            raise ValueError("client pack name change group ids must be unique")
+        return tuple(sorted(changes, key=lambda change: change.label.casefold()))
 
     @field_validator("client_pack_published_changelog", mode="before")
     @classmethod

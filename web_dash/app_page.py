@@ -1840,6 +1840,12 @@ class ModWebAppPageMixin(
         section_runtime_appliers: list[Callable[[ModWebBasePageModel], None]] = []
         loaded_tab_ids: set[str] = {initial_tab_id}
         loading_tab_ids: set[str] = set()
+        names_revision = 0
+
+        def names_saved() -> None:
+            nonlocal names_revision
+            names_revision += 1
+            loaded_tab_ids.discard("mods")
 
         def set_section_chrome_visibility(tab_id: str) -> None:
             for chrome_tab_id, chrome in section_chrome_by_tab_id.items():
@@ -1963,6 +1969,7 @@ class ModWebAppPageMixin(
                     chat_endpoint_tooltip=chrome_bindings.endpoint_count_tooltip,
                     chat_endpoint_tooltip_content=chrome_bindings.endpoint_count_tooltip_content,
                     mod_update_check_badge=chrome_bindings.mod_update_check_badge,
+                    on_names_saved=names_saved,
                 )
             if section_runtime_model is not None:
                 section_runtime_appliers.append(section_runtime_model)
@@ -1998,9 +2005,13 @@ class ModWebAppPageMixin(
                     "role=status aria-live=polite"
                 )
             try:
-                loaded = await load_tab(next_tab_id)
-                if not self._ui_client_is_alive(ui=ui):
-                    return
+                while True:
+                    loading_names_revision = names_revision
+                    loaded = await load_tab(next_tab_id)
+                    if not self._ui_client_is_alive(ui=ui):
+                        return
+                    if next_tab_id != "mods" or loading_names_revision == names_revision:
+                        break
                 render_section(
                     tab=next_tab,
                     tab_model=loaded.model,
@@ -2091,10 +2102,14 @@ class ModWebAppPageMixin(
         chat_endpoint_tooltip: Tooltip | None = None,
         chat_endpoint_tooltip_content: Html | None = None,
         mod_update_check_badge: Label | None = None,
+        on_names_saved: Callable[[], None] | None = None,
     ) -> Callable[[ModWebBasePageModel], None] | None:
         if tab.builtin_kind is None:
             if tab.render_handler_name is None:
                 raise ValueError(f"Custom app tab {tab.tab_id} is missing its render handler.")
+            if tab.render_handler_name == "_render_names_section":
+                self._render_names_section(ui=ui, model=model, user=user, tab=tab, on_saved=on_names_saved)
+                return None
             render_handler = getattr(self, tab.render_handler_name, None)
             if render_handler is None:
                 raise ValueError(f"Unknown app tab render handler: {tab.render_handler_name}")

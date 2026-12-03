@@ -29,6 +29,7 @@ import authority_service
 import identity
 import config
 import node_api.service as node_api
+from _async_utils import run_blocking
 from _manager import AppStartBlocker, AppStartBlockerKind
 from _mod_ops import ArchiveDataEntry, ArchiveEntry, ClientPackSelection, WritableArchiveEntry, client_pack_content_hash
 from _security import Access_Control, Power_Level
@@ -43,6 +44,7 @@ from apps._app import (
     ChatRelaySupport,
 )
 from apps._config import (
+    CLIENT_PACK_CHANGELOG_MAX_LENGTH,
     App_Config,
     AppTitleFont,
     AppVersion,
@@ -53,6 +55,7 @@ from apps._config import (
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackModSnapshot,
+    ClientPackNameChange,
     ClientPackPolicy,
     ClientPackRelease,
     LauncherMetadataDiscovery,
@@ -83,6 +86,8 @@ from apps._console import (
     ConsoleResponseSource,
 )
 from apps._mod import Mod
+from apps._name_files import load_name_groups
+from apps._names import NameGroup
 from apps._mod_catalog import (
     LocalModSource,
     ModAction,
@@ -210,6 +215,7 @@ from node_api.chat import (
     NodeWebChatRequest,
 )
 from node_api.client_pack import NodeClientPackService
+from node_api.names import NodeNameGroupUpdate
 from node_api.console import (
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
@@ -7179,7 +7185,7 @@ class NodeApiTests(unittest.TestCase):
                 first = asyncio.create_task(service.content_hash(app=app, entries=entries))
                 second: asyncio.Task[str] | None = None
                 try:
-                    self.assertTrue(await asyncio.to_thread(started.wait, 1))
+                    self.assertTrue(await run_blocking(started.wait, 1))
                     if cancel_first:
                         first.cancel()
                     second = asyncio.create_task(service.content_hash(app=app, entries=entries))
@@ -7211,6 +7217,223 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertTrue(app.cfg.client_pack_content_dirty)
         self.assertTrue(persisted_overrides[-1]["client_pack_content_dirty"])
+
+    def test_saved_names_automatically_supply_a_client_pack_changelog(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            mod = Mock(spec=Mod)
+            mod.name = "eko"
+            mod.path = root / "Mods" / mod.name
+            mod.native_metadata_id.return_value = "EkoZombieNames_UL"
+            path = mod.path / "Config/SupporterNames.txt"
+            path.parent.mkdir(parents=True)
+            path.write_text("Alice\n", encoding="utf-8")
+            manager = Mock()
+            manager.list_mods.return_value = (mod,)
+            app = _build_app(manager)
+            app.directory = root
+            app.scope = "sevendays"
+            snapshot = ClientPackModSnapshot(name=mod.name, friendly="Eko", version="1.0")
+            app.cfg.client_pack_published_mods = (snapshot,)
+            app.cfg.client_pack_published_hash = "a" * 64
+            service = NodeApiService()
+            acl = Mock(spec=Access_Control)
+            acl.perm_check = AsyncMock()
+            service.set_acl(acl)
+            groups = load_name_groups(app)
+            assert groups is not None
+            group = groups[0]
+
+            saved = asyncio.run(service.app_games.update_name_group(
+                app=app,
+                group_id=group.group_id,
+                update=NodeNameGroupUpdate(names=("Alice", "Bob"), expected_revision=group.revision),
+                actor_user_id=42,
+            ))
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "Alice\nBob\n")
+            self.assertTrue(app.cfg.client_pack_content_dirty)
+            self.assertEqual(app.cfg.client_pack_name_changes[0].original_revision, group.revision)
+            with patch.object(service._client_packs, "default_mod_snapshots", return_value=(snapshot,)):
+                changelog = service._client_packs.automated_changelog(app)
+                self.assertEqual(changelog, f"Updated names lists:\n- {saved.label}")
+                app.publish_client_pack("b" * 64, changelog=changelog, mods=(snapshot,))
+                self.assertEqual(service._client_packs.automated_changelog(app), "No automated client-pack changes detected.")
+            self.assertEqual(app.cfg.client_pack_published_changelog, changelog)
+            self.assertEqual(app.instance_config_overrides["client_pack_name_changes"], [])
+
+    def test_pending_names_entries_survive_reload_without_duplicates_and_support_reverts(self) -> None:
+        app = _build_app(Mock())
+        persisted_overrides: list[dict[str, object]] = []
+        app.set_instance_config_change_handler(
+            lambda changed_app: persisted_overrides.append(dict(changed_app.instance_config_overrides))
+        )
+        first = NameGroup("rebirth:RandomNamesGroup1", "Rebirth Light · Zombies", revision="b" * 64)
+        second = NameGroup("rebirth:RandomNamesGroup2", "Rebirth Light · Feral", revision="d" * 64)
+        app.record_client_pack_name_change(first, previous_revision="a" * 64)
+        app.record_client_pack_name_change(replace(first, revision="c" * 64), previous_revision=first.revision)
+        app.record_client_pack_name_change(second, previous_revision="e" * 64)
+
+        app.cfg = App_Config.model_validate({**app.cfg.model_dump(), **persisted_overrides[-1]})
+        self.assertEqual(len(app.cfg.client_pack_name_changes), 2)
+        self.assertEqual(len(persisted_overrides), 2)
+        self.assertTrue(app.cfg.client_pack_content_dirty)
+        service = NodeApiService()._client_packs
+        with patch.object(service, "default_mod_snapshots", return_value=()):
+            self.assertEqual(
+                service.automated_changelog(app),
+                f"Updated names lists:\n- {second.label}\n- {first.label}",
+            )
+        app.record_client_pack_name_change(replace(first, revision="a" * 64), previous_revision="c" * 64)
+        self.assertEqual(tuple(change.group_id for change in app.cfg.client_pack_name_changes), (second.group_id,))
+        app.record_client_pack_name_change(replace(second, revision="e" * 64), previous_revision=second.revision)
+        self.assertEqual(app.cfg.client_pack_name_changes, ())
+        self.assertEqual(persisted_overrides[-1]["client_pack_name_changes"], [])
+
+    def test_unchanged_names_and_rejected_publications_preserve_pending_entries(self) -> None:
+        app = _build_app(Mock())
+        group = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+        with patch.object(app, "persist_instance_config_overrides") as persist:
+            app.record_client_pack_name_change(group, previous_revision=group.revision)
+            persist.assert_not_called()
+            self.assertEqual(app.cfg.client_pack_name_changes, ())
+        app.record_client_pack_name_change(group, previous_revision="a" * 64)
+        changes = app.cfg.client_pack_name_changes
+        with self.assertRaisesRegex(ValueError, "must be at most"):
+            app.publish_client_pack("a" * 64, changelog="x" * (CLIENT_PACK_CHANGELOG_MAX_LENGTH + 1))
+        self.assertEqual(app.cfg.client_pack_name_changes, changes)
+
+    def test_names_changelog_is_appended_to_automated_mod_changes(self) -> None:
+        app = _build_app(Mock())
+        group = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+        app.record_client_pack_name_change(group, previous_revision="a" * 64)
+        snapshot = ClientPackModSnapshot(name="alpha.jar", friendly="Alpha", version="2.0")
+        service = NodeApiService()._client_packs
+        with patch.object(service, "default_mod_snapshots", return_value=(snapshot,)):
+            self.assertEqual(
+                service.automated_changelog(app),
+                "Initial client pack contents:\n- Alpha (2.0)\n\nUpdated names lists:\n- Eko names",
+            )
+            app.cfg.client_pack_published_hash = "a" * 64
+            app.cfg.client_pack_published_mods = (snapshot.model_copy(update={"version": "1.0"}),)
+            self.assertEqual(
+                service.automated_changelog(app),
+                "Updated mods:\n- Alpha: 1.0 -> 2.0\n\nUpdated names lists:\n- Eko names",
+            )
+
+    def test_publication_adds_missing_names_entries_without_duplicating_existing_entries(self) -> None:
+        changes = (
+            ClientPackNameChange(group_id="eko:custom", label="Eko names", original_revision="a" * 64),
+            ClientPackNameChange(group_id="rebirth:RandomNamesGroup1", label="Rebirth zombies:", original_revision="b" * 64),
+        )
+        for notes in (
+            "", "Manual notes.", "Updated names lists:\n- Eko names", "Added mods:\n- Eko names",
+            "Updated names lists:\n- Eko names\n- Rebirth zombies:",
+        ):
+            with self.subTest(notes=notes):
+                app = _build_app(Mock())
+                app.cfg.client_pack_name_changes = changes
+                app.publish_client_pack("c" * 64, changelog=notes)
+                published = app.cfg.client_pack_published_changelog
+                assert published is not None
+                self.assertIn("Updated names lists:\n", published)
+                self.assertEqual(published.count("- Rebirth zombies:"), 1)
+                self.assertEqual(published.count("- Eko names"), 2 if notes.startswith("Added mods:") else 1)
+                self.assertEqual(app.cfg.client_pack_name_changes, ())
+
+    def test_failed_publication_persistence_restores_pack_state_and_pending_names(self) -> None:
+        app = _build_app(Mock())
+        app.cfg.client_pack_published_hash = "a" * 64
+        app.cfg.client_pack_published_version = "2026-07-03"
+        app.cfg.client_pack_published_changelog = "Previous release."
+        group = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+        app.record_client_pack_name_change(group, previous_revision="a" * 64)
+        original_config = app.cfg
+        original_state = app.cfg.model_dump()
+        with patch.object(app, "persist_instance_config_overrides", side_effect=OSError("Disk full")):
+            with self.assertRaisesRegex(OSError, "Disk full"):
+                app.publish_client_pack("c" * 64, changelog="New release.")
+        self.assertIs(app.cfg, original_config)
+        self.assertEqual(app.cfg.model_dump(), original_state)
+        app.publish_client_pack("c" * 64, changelog="New release.")
+        self.assertEqual(app.cfg.client_pack_name_changes, ())
+        self.assertEqual(app.cfg.client_pack_published_changelog, "New release.\n\nUpdated names lists:\n- Eko names")
+
+    def test_matching_content_hash_does_not_clear_pending_names_changes(self) -> None:
+        app = _build_app(Mock())
+        app.cfg.client_pack_published_hash = "a" * 64
+        app.record_client_pack_name_change(NameGroup("eko:custom", "Eko names", revision="b" * 64), previous_revision="a" * 64)
+        changes = app.cfg.client_pack_name_changes
+        app.record_client_pack_content_hash(app.cfg.client_pack_published_hash)
+        self.assertTrue(app.cfg.client_pack_content_dirty)
+        self.assertEqual(app.cfg.client_pack_name_changes, changes)
+
+    def test_names_save_waits_for_publication_before_recording_the_next_release(self) -> None:
+        async def exercise() -> None:
+            app = _build_app(Mock(reload_mods=AsyncMock()))
+            service = NodeApiService()
+            acl = Mock(spec=Access_Control)
+            acl.perm_check = AsyncMock()
+            service.set_acl(acl)
+            preflight_started, finish_publication = asyncio.Event(), asyncio.Event()
+            saved = NameGroup("eko:custom", "Eko names", revision="b" * 64)
+
+            async def preflight(**_kwargs: object) -> None:
+                preflight_started.set()
+                await finish_publication.wait()
+
+            with (
+                patch.object(service._client_packs, "entries", return_value=(ArchiveDataEntry(PurePosixPath("mod.bin"), b"mod"),)),
+                patch.object(service._client_packs, "content_hash", new=AsyncMock(return_value="a" * 64)),
+                patch.object(service._client_packs, "default_mod_snapshots", return_value=()),
+                patch.object(service._client_packs, "_preflight_curseforge_client_pack", new=preflight),
+                patch("node_api.app_game_service.save_name_group", return_value=saved) as save,
+            ):
+                publishing = asyncio.create_task(service.publish_client_pack_config(
+                    app=app, update=NodeClientPackPublishRequest(changelog="Initial release."), actor_user_id=42,
+                ))
+                saving: asyncio.Task[NameGroup] | None = None
+                try:
+                    await asyncio.wait_for(preflight_started.wait(), timeout=2)
+                    saving = asyncio.create_task(service.app_games.update_name_group(
+                        app=app, group_id=saved.group_id,
+                        update=NodeNameGroupUpdate(names=("New",), expected_revision="a" * 64), actor_user_id=42,
+                    ))
+                    await asyncio.sleep(0)
+                    save.assert_not_called()
+                finally:
+                    finish_publication.set()
+                    await publishing
+                    if saving is not None:
+                        await saving
+            self.assertTrue(app.cfg.client_pack_content_dirty)
+            self.assertEqual(tuple(change.group_id for change in app.cfg.client_pack_name_changes), (saved.group_id,))
+            self.assertEqual(app.cfg.client_pack_published_changelog, "Initial release.")
+
+        asyncio.run(exercise())
+
+    def test_publication_reports_a_validation_error_if_automatic_names_notes_exceed_the_limit(self) -> None:
+        app = _build_app(Mock(reload_mods=AsyncMock()))
+        app.record_client_pack_name_change(NameGroup("eko:custom", "Eko names", revision="b" * 64), previous_revision="a" * 64)
+        service = NodeApiService()
+        acl = Mock(spec=Access_Control)
+        acl.perm_check = AsyncMock()
+        service.set_acl(acl)
+        changes = app.cfg.client_pack_name_changes
+        with (
+            patch.object(service._client_packs, "entries", return_value=(ArchiveDataEntry(PurePosixPath("mod.bin"), b"mod"),)),
+            patch.object(service._client_packs, "content_hash", new=AsyncMock(return_value="a" * 64)),
+            patch.object(service._client_packs, "default_mod_snapshots", return_value=()),
+            patch.object(service._client_packs, "_preflight_curseforge_client_pack", new=AsyncMock()),
+        ):
+            with self.assertRaisesRegex(HTTPException, "must be at most") as invalid:
+                asyncio.run(service.publish_client_pack_config(
+                    app=app,
+                    update=NodeClientPackPublishRequest(changelog="x" * CLIENT_PACK_CHANGELOG_MAX_LENGTH), actor_user_id=42,
+                ))
+        self.assertEqual(invalid.exception.status_code, 400)
+        self.assertEqual(app.cfg.client_pack_name_changes, changes)
+        self.assertIsNone(app.cfg.client_pack_published_hash)
 
     def test_publish_client_pack_requires_changelog(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a changelog"):

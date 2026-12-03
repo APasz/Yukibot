@@ -269,6 +269,8 @@ def save_name_group(app: App, group_id: str, names: tuple[str, ...], *, expected
                 raise ValueError("Rebirth Light requires at least one name in each pool.")
             if file.format is _NameFormat.EKO and any(name.startswith("#") for name in normalized):
                 raise ValueError("Eko names cannot start with # because the mod treats those lines as comments.")
+            if normalized == current.names:
+                return current
             updated = _serialize_names(file, group_id, normalized, data)
             if len(updated) > MAX_CONFIG_FILE_BYTES:
                 raise ValueError(f"Name file exceeds {MAX_CONFIG_FILE_BYTES} bytes.")

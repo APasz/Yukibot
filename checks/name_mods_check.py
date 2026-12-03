@@ -293,11 +293,13 @@ def test_node_api_checks_permissions_revision_and_invalidates_client_pack(tmp_pa
     acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
     invalidate.assert_called_once_with()
     assert saved.names == ("New",)
+    app.record_client_pack_name_change.assert_called_once_with(saved, previous_revision=group.revision)
     with pytest.raises(HTTPException) as conflict:
         asyncio.run(
             service.app_games.update_name_group(app=app, group_id=group.group_id, update=update, actor_user_id=42)
         )
     assert conflict.value.status_code == 409
+    assert app.record_client_pack_name_change.call_count == 1
     acl.perm_check.side_effect = PermissionError("Denied")
     before = path.read_bytes()
     with pytest.raises(PermissionError):
@@ -305,6 +307,70 @@ def test_node_api_checks_permissions_revision_and_invalidates_client_pack(tmp_pa
             service.app_games.update_name_group(app=app, group_id=group.group_id, update=update, actor_user_id=42)
         )
     assert path.read_bytes() == before
+    assert app.record_client_pack_name_change.call_count == 1
+
+
+@pytest.mark.parametrize("mod_id", ["EkoZombieNames_UL", "zzz_RebirthModsLight", "villagernames"])
+def test_unchanged_names_do_not_rewrite_files_or_invalidate_the_client_pack(tmp_path: Path, mod_id: str) -> None:
+    if mod_id == "EkoZombieNames_UL":
+        app, path = _eko(tmp_path)
+    elif mod_id == "zzz_RebirthModsLight":
+        app, path = _rebirth(tmp_path)
+    else:
+        app = _app(tmp_path, "minecraft", mod_id)
+        path = tmp_path / "config/villagernames/customnames.txt"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"Alice, Bob\r\n")
+    group = _first_group(app)
+    original_bytes = path.read_bytes()
+    service = NodeApiService()
+    acl = Mock(spec=Access_Control)
+    acl.perm_check = AsyncMock()
+    service._acl = acl
+    with patch("apps._name_files.atomic_write_bytes") as write:
+        saved = asyncio.run(service.app_games.update_name_group(
+            app=app,
+            group_id=group.group_id,
+            update=NodeNameGroupUpdate(names=group.names, expected_revision=group.revision),
+            actor_user_id=42,
+        ))
+    assert saved == group
+    write.assert_not_called()
+    app.record_client_pack_name_change.assert_not_called()
+    app.invalidate_client_pack_content.assert_not_called()
+    assert path.read_bytes() == original_bytes
+
+
+def test_normalized_names_that_are_unchanged_do_not_rewrite_the_file(tmp_path: Path) -> None:
+    app = _app(tmp_path, "minecraft", "villagernames")
+    path = tmp_path / "config/villagernames/customnames.txt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"Smith Alex\n")
+    group = _first_group(app)
+    with patch("apps._name_files.atomic_write_bytes") as write:
+        assert save_name_group(app, group.group_id, ("Smith, Alex",), expected_revision=group.revision) == group
+    write.assert_not_called()
+
+
+def test_tracking_persistence_failure_still_invalidates_and_audits_the_saved_names(tmp_path: Path) -> None:
+    app, path = _eko(tmp_path)
+    group = _first_group(app)
+    service = NodeApiService()
+    acl = Mock(spec=Access_Control)
+    acl.perm_check = AsyncMock()
+    service._acl = acl
+    app.record_client_pack_name_change.side_effect = OSError("Disk full")
+    with patch("node_api.app_game_service.audit_log") as audit:
+        with pytest.raises(HTTPException, match="Names were saved") as failed:
+            asyncio.run(service.app_games.update_name_group(
+                app=app, group_id=group.group_id,
+                update=NodeNameGroupUpdate(names=("New",), expected_revision=group.revision), actor_user_id=42,
+            ))
+    assert failed.value.status_code == 500
+    assert _first_group(app).names == ("New",)
+    assert b"New\r\n" in path.read_bytes()
+    app.invalidate_client_pack_content.assert_called_once_with()
+    audit.assert_called_once()
 
 
 def test_cancelled_save_finishes_writing_invalidating_and_auditing(tmp_path: Path) -> None:
@@ -338,6 +404,7 @@ def test_cancelled_save_finishes_writing_invalidating_and_auditing(tmp_path: Pat
             task.cancel()
             await asyncio.sleep(0)
             assert not task.done()
+            assert service._client_packs._client_pack_lock(app.name).locked()
         finally:
             release.set()
             with pytest.raises(asyncio.CancelledError):
@@ -350,7 +417,9 @@ def test_cancelled_save_finishes_writing_invalidating_and_auditing(tmp_path: Pat
     ):
         asyncio.run(exercise())
     assert _first_group(app).names == ("New",)
+    assert not service._client_packs._client_pack_lock(app.name).locked()
     invalidate.assert_called_once_with()
+    app.record_client_pack_name_change.assert_called_once_with(_first_group(app), previous_revision=group.revision)
     audit.assert_called_once_with(
         "names.group_saved", actor_user_id=42, node_name=service.node_name,
         app_name=app.name, group_id=group.group_id, name_count=1,

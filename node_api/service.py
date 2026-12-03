@@ -353,6 +353,7 @@ class NodeApiService:
             http_exception=_http_exception,
             traffic_log=traffic_log,
             invalidate_client_pack_content=self._invalidate_client_pack_content,
+            client_pack_lock=self._client_packs._client_pack_lock,
         )
         self._factorio = factorio_node_api.FactorioNodeApiService(
             node_name=lambda: self.node_name,

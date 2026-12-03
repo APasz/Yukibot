@@ -24,6 +24,7 @@ from apps._config import (
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackModSnapshot,
+    ClientPackNameChange,
     ClientPackRelease,
     ModDistributionMode,
     mod_capabilities_for_scope,
@@ -199,6 +200,28 @@ class AppModCapabilitiesTests(unittest.TestCase):
                     ClientPackModSnapshot(name="duplicate mod", friendly="Second"),
                 ),
                 scope="minecraft",
+            )
+
+    def test_client_pack_names_changes_reject_invalid_text_and_revisions(self) -> None:
+        invalid_values: tuple[tuple[str, object], ...] = (
+            ("group_id", "eko:\ncustom"),
+            ("label", "Eko\x00names"),
+            ("label", " "),
+            ("original_revision", "invalid"),
+            ("original_revision", b"a" * 64),
+        )
+        for field, value in invalid_values:
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                ClientPackNameChange.model_validate({
+                    "group_id": "eko:custom", "label": "Eko names", "original_revision": "a" * 64, field: value,
+                })
+
+    def test_app_config_rejects_duplicate_names_changes(self) -> None:
+        change = ClientPackNameChange(group_id="eko:custom", label="Eko names", original_revision="a" * 64)
+        with self.assertRaisesRegex(ValueError, "group ids must be unique"):
+            App_Config(
+                name="sevendays_test", instance_key="test", directory=Path("/tmp/sevendays-test"),
+                apps_dir=Path("/tmp"), scope="sevendays", client_pack_name_changes=(change, change),
             )
 
     def test_client_pack_metadata_validates_and_renders_filename_template(self) -> None:

@@ -426,10 +426,14 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             )
             loaded_model = replace(loaded_model, console_actions=console_actions, app_stats=app_stats)
         elif normalized_tab_id == "mods" and isinstance(model, ModWebPageModel):
-            mods = await self._remote_mod_list_async(node, app_name, user)
+            mods, current_entry = await asyncio.gather(
+                self._remote_mod_list_async(node, app_name, user),
+                self._remote_app_entry_async(node, app_name, user),
+            )
             app_api_url: str = model.download_all_url.partition("/mods/download")[0]
             loaded_model = replace(
-                loaded_model,
+                model,
+                search_query="",
                 mods=mods,
                 app_stats=mods.app_stats,
                 mod_download_urls={
@@ -437,7 +441,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     for mod in mods.mods
                     if mod.source is ModSourceKind.LOCAL and mod.supports_action(ModAction.DOWNLOAD)
                 },
-            )
+            ).with_client_pack_state(current_entry)
         elif normalized_tab_id == "recipes" and isinstance(model, ModWebPageModel):
             recipes, item_registry = await self._remote_minecraft_recipe_summaries_async(
                 node,

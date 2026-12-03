@@ -24,17 +24,19 @@ from _async_utils import run_blocking
 from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
 from apps._config import (
-    CLIENT_PACK_CHANGELOG_MAX_LENGTH,
     App_Config,
     AppModCapabilities,
     AppVersion,
     ClientPackModSnapshot,
+    ClientPackNameChange,
     ClientPackRelease,
     Mod_Config,
     RelayChannelSource,
+    append_client_pack_name_changes,
     mod_capabilities_for_scope,
     next_client_pack_version,
     normalise_app_version,
+    normalise_client_pack_changelog,
     normalise_client_pack_mod_snapshots,
 )
 from apps._config_files import (
@@ -54,6 +56,7 @@ from apps._config_files import (
 from apps._console import ConsoleAction, ConsoleResponseSource
 from apps._mod import Mod, Mod_Manager
 from apps._mod_catalog import LocalModSource, ModCatalog, ModInventorySource
+from apps._names import NameGroup
 from apps._platform import AppPlatform, LINUX_X86_64
 from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files, resolve_app_save_path
 from apps._settings import App_Settings, Settings_Manager
@@ -630,6 +633,9 @@ class App(Generic[ConfigT], ABC):
             overrides["client_pack_verified_hash"] = self.cfg.client_pack_verified_hash
         if self.cfg.client_pack_published_hash is not None or self.cfg.client_pack_content_dirty:
             overrides["client_pack_content_dirty"] = self.cfg.client_pack_content_dirty
+            overrides["client_pack_name_changes"] = [
+                change.model_dump(mode="json") for change in self.cfg.client_pack_name_changes
+            ]
         if self.cfg.client_pack_excluded_kubejs_scripts:
             overrides["client_pack_excluded_kubejs_scripts"] = list(
                 self.cfg.client_pack_excluded_kubejs_scripts
@@ -733,22 +739,15 @@ class App(Generic[ConfigT], ABC):
         changelog: str,
         mods: Collection[ClientPackModSnapshot] | None = None,
     ) -> str:
-        normalised_changelog = changelog.strip()
-        if not normalised_changelog:
-            raise ValueError("Client pack publication requires a changelog.")
-        if len(normalised_changelog) > CLIENT_PACK_CHANGELOG_MAX_LENGTH:
-            raise ValueError(
-                f"Client pack changelog must be at most {CLIENT_PACK_CHANGELOG_MAX_LENGTH} characters."
-            )
+        normalised_changelog = normalise_client_pack_changelog(
+            append_client_pack_name_changes(changelog.strip(), self.cfg.client_pack_name_changes), required=True,
+        )
+        assert normalised_changelog is not None
         published_mods = None if mods is None else normalise_client_pack_mod_snapshots(mods)
         releases = list(self.client_pack_releases)
-        self.cfg.client_pack_current_hash = content_hash
         published_version = self.cfg.client_pack_published_version
         if published_version is None or self.cfg.client_pack_published_hash != content_hash:
             published_version = next_client_pack_version(published_version)
-            self.cfg.client_pack_published_version = published_version
-        self.cfg.client_pack_published_hash = content_hash
-        self.cfg.client_pack_published_changelog = normalised_changelog
         release = ClientPackRelease(version=published_version, changelog=normalised_changelog)
         for index, existing_release in enumerate(releases):
             if existing_release.version == published_version:
@@ -756,11 +755,22 @@ class App(Generic[ConfigT], ABC):
                 break
         else:
             releases.append(release)
+        previous_config = self.cfg.model_copy()
+        self.cfg.client_pack_current_hash = content_hash
+        self.cfg.client_pack_published_version = published_version
+        self.cfg.client_pack_published_hash = content_hash
+        self.cfg.client_pack_published_changelog = normalised_changelog
         self.cfg.client_pack_releases = tuple(releases)
         if published_mods is not None:
             self.cfg.client_pack_published_mods = published_mods
+        self.cfg.client_pack_name_changes = ()
         self.cfg.client_pack_content_dirty = False
-        self.persist_instance_config_overrides()
+        try:
+            self.persist_instance_config_overrides()
+        except Exception:
+            for field_name in type(self.cfg).model_fields:
+                setattr(self.cfg, field_name, getattr(previous_config, field_name))
+            raise
         return published_version
 
     @property
@@ -789,12 +799,34 @@ class App(Generic[ConfigT], ABC):
 
     def record_client_pack_content_hash(self, content_hash: str) -> None:
         self.cfg.client_pack_current_hash = content_hash
-        self.cfg.client_pack_content_dirty = self.cfg.client_pack_published_hash != content_hash
+        self.cfg.client_pack_content_dirty = (
+            bool(self.cfg.client_pack_name_changes) or self.cfg.client_pack_published_hash != content_hash
+        )
         self.persist_instance_config_overrides()
 
     def invalidate_client_pack_content(self) -> None:
         if self.cfg.client_pack_content_dirty:
             return
+        self.cfg.client_pack_content_dirty = True
+        self.persist_instance_config_overrides()
+
+    def record_client_pack_name_change(self, group: NameGroup, *, previous_revision: str) -> None:
+        """Keep one pending entry per changed pool, removing it when edits are reverted."""
+        if not self.mod_capabilities.supports_client_pack or group.revision == previous_revision:
+            return
+        changes = {change.group_id: change for change in self.cfg.client_pack_name_changes}
+        existing = changes.get(group.group_id)
+        original_revision = previous_revision if existing is None else existing.original_revision
+        if group.revision == original_revision:
+            changes.pop(group.group_id)
+        elif existing is None or existing.label != group.label:
+            changes[group.group_id] = ClientPackNameChange(
+                group_id=group.group_id, label=group.label, original_revision=original_revision,
+            )
+        updated_changes = tuple(sorted(changes.values(), key=lambda change: change.label.casefold()))
+        if updated_changes == self.cfg.client_pack_name_changes and self.cfg.client_pack_content_dirty:
+            return
+        self.cfg.client_pack_name_changes = updated_changes
         self.cfg.client_pack_content_dirty = True
         self.persist_instance_config_overrides()
 

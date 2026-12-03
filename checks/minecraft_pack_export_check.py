@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import config
 import httpx
+from _async_utils import run_blocking
 from _mod_ops import (
     ArchiveDataEntry,
     ArchiveEntry,
@@ -399,7 +400,7 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                 self._entries(), self._spec(PackFormat.CURSEFORGE), "cancelled", unique_output=True,
             ))
             try:
-                self.assertTrue(await asyncio.to_thread(started.wait, 1))
+                self.assertTrue(await run_blocking(started.wait, 1))
             finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
