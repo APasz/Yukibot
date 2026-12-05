@@ -53,6 +53,8 @@ from cmd_voice_common import (
     VoiceLinkSimpleRuleSpec,
     VoiceRuntimeResetResult,
     log,
+    normalise_voice_text_key,
+    resolve_voice_text_rule_key,
 )
 from cmd_voice_synthesis import VoiceTTSSynthesis
 from voice_common import (
@@ -69,6 +71,21 @@ from voice_links import (
 
 tts_log = logging.getLogger(config.LOGGER_TTS)
 _BlockingReturnT = TypeVar("_BlockingReturnT")
+_VoiceTextEntryT = TypeVar("_VoiceTextEntryT")
+
+
+def _add_loaded_voice_text_entry(entries: dict[str, _VoiceTextEntryT], key: str, entry: _VoiceTextEntryT) -> None:
+    if key in entries:
+        raise ValueError(f"Voice text sources normalize to duplicate key {key!r}")
+    entries[key] = entry
+
+
+def _validate_shared_substitution_keys(
+    slang: Mapping[str, TextSubstitutionRule], typos: Mapping[str, TextSubstitutionRule]
+) -> None:
+    duplicates = slang.keys() & typos.keys()
+    if duplicates:
+        raise ValueError(f"Shared slang and typo sources normalize to duplicate keys: {', '.join(sorted(duplicates))}")
 
 
 class VoiceTTSCoreMixin(VoiceTTSSynthesis):
@@ -911,7 +928,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
     @staticmethod
     def _substitution_sort_key(item: tuple[str, TextSubstitutionRule]) -> tuple[str, int, str]:
         key, rule = item
-        return (key.lower(), 0 if not rule.case_sensitive else 1, key)
+        return (normalise_voice_text_key(key), 0 if not rule.case_sensitive else 1, key)
 
     @classmethod
     def _sorted_substitution_map(
@@ -923,17 +940,9 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
     @staticmethod
     def _resolve_substitution_storage_key(
         source: str,
-        substitutions: dict[str, TextSubstitutionRule],
+        substitutions: Mapping[str, TextSubstitutionRule],
     ) -> str | None:
-        exact = source.strip()
-        if exact in substitutions:
-            return exact
-
-        lowered = exact.lower()
-        rule = substitutions.get(lowered)
-        if rule is not None and not rule.case_sensitive:
-            return lowered
-        return None
+        return resolve_voice_text_rule_key(source.strip(), substitutions)
 
     def user_mention_overrides(self, user_id: hikari.Snowflakeish) -> dict[int, str]:
         settings = self._user_settings.get(int(user_id))
@@ -1091,7 +1100,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         case_sensitive: bool = False,
     ) -> tuple[str, str, TextSubstitutionRule, bool]:
         normalised = self._normalise_text_correction_category(category)
-        key = self._normalise_text_correction_key(source, case_sensitive=case_sensitive)
+        key = self._normalise_substitution_key(source, case_sensitive=case_sensitive)
         value = self._normalise_substitution_value(target)
         rule = TextSubstitutionRule(source=key, target=value, case_sensitive=case_sensitive)
 
@@ -1104,8 +1113,8 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         target_map[key] = rule
         other_map.pop(key, None)
         self._replace_text_corrections(
-            slang=self._sorted_substitution_map(slang),
-            typos=self._sorted_substitution_map(typos),
+            slang=slang,
+            typos=typos,
             pronunciations=self.all_global_pronunciations(),
             mention_overrides=dict(self._text_corrections.mention_overrides),
             protected=set(self._text_corrections.protected),
@@ -1115,28 +1124,27 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
 
     def remove_global_text_substitution(self, category: str, source: str) -> tuple[str, str, bool]:
         normalised = self._normalise_text_correction_category(category)
+        key = self._resolve_substitution_storage_key(source, self._text_correction_map(normalised))
+        if key is None:
+            try:
+                key = self._normalise_substitution_key(source)
+            except ValueError:
+                key = source.strip()
+            return normalised, key, False
 
         slang = dict(self._text_corrections.slang)
         typos = dict(self._text_corrections.typos)
         corrections = slang if normalised == "slang" else typos
-        key = self._resolve_substitution_storage_key(source, corrections)
-        if key is None:
-            try:
-                key = self._normalise_text_correction_key(source)
-            except ValueError:
-                key = source.strip()
-        removed = corrections.pop(key, None) is not None
-
-        if removed:
-            self._replace_text_corrections(
-                slang=self._sorted_substitution_map(slang),
-                typos=self._sorted_substitution_map(typos),
-                pronunciations=self.all_global_pronunciations(),
-                mention_overrides=dict(self._text_corrections.mention_overrides),
-                protected=set(self._text_corrections.protected),
-            )
-            self._save_text_corrections()
-        return normalised, key, removed
+        del corrections[key]
+        self._replace_text_corrections(
+            slang=slang,
+            typos=typos,
+            pronunciations=self.all_global_pronunciations(),
+            mention_overrides=dict(self._text_corrections.mention_overrides),
+            protected=set(self._text_corrections.protected),
+        )
+        self._save_text_corrections()
+        return normalised, key, True
 
     def global_protected_text_tokens(self) -> list[str]:
         return sorted(self._text_corrections.protected)
@@ -1441,7 +1449,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
                 key = self._normalise_substitution_key(source)
             except ValueError:
                 continue
-            pronunciations[key] = entry
+            _add_loaded_voice_text_entry(pronunciations, key, entry)
 
         return dict(sorted(pronunciations.items()))
 
@@ -1503,35 +1511,27 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         self,
         source: str,
         raw: object,
-        *,
-        allow_symbols: bool,
     ) -> tuple[str, TextSubstitutionRule] | None:
         case_sensitive = False
         target_raw = raw
         if isinstance(raw, dict):
             target_raw = raw.get("value")
-            case_sensitive = bool(raw.get("case_sensitive"))
+            case_sensitive_raw = raw.get("case_sensitive", False)
+            if not isinstance(case_sensitive_raw, bool):
+                raise ValueError(f"case_sensitive must be a boolean for source {source!r}")
+            case_sensitive = case_sensitive_raw
 
         if not isinstance(target_raw, str):
             return None
 
         try:
-            key = (
-                self._normalise_text_correction_key(source, case_sensitive=case_sensitive)
-                if allow_symbols
-                else self._normalise_substitution_key(source, case_sensitive=case_sensitive)
-            )
+            key = self._normalise_substitution_key(source, case_sensitive=case_sensitive)
             value = self._normalise_substitution_value(target_raw)
         except ValueError:
             return None
         return key, TextSubstitutionRule(source=key, target=value, case_sensitive=case_sensitive)
 
-    def _load_substitution_map(
-        self,
-        raw: object,
-        *,
-        allow_symbols: bool,
-    ) -> dict[str, TextSubstitutionRule]:
+    def _load_substitution_map(self, raw: object) -> dict[str, TextSubstitutionRule]:
         if not isinstance(raw, dict):
             return {}
 
@@ -1539,11 +1539,11 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         for source, target in raw.items():
             if not isinstance(source, str):
                 continue
-            loaded = self._load_substitution_rule(source, target, allow_symbols=allow_symbols)
+            loaded = self._load_substitution_rule(source, target)
             if loaded is None:
                 continue
             key, rule = loaded
-            substitutions[key] = rule
+            _add_loaded_voice_text_entry(substitutions, key, rule)
         return self._sorted_substitution_map(substitutions)
 
     def _load_mention_override_map(self, raw: object) -> dict[int, str]:
@@ -1600,9 +1600,9 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
     async def available_variants_for_voice(self, voice: str, force_refresh: bool = False) -> list[str]:
         return await self._available_variants_for_voice(voice, force_refresh=force_refresh)
 
-    def _load_user_settings(self):
-        self._user_settings.clear()
+    def _load_user_settings(self) -> None:
         if not self._users_path.exists():
+            self._user_settings.clear()
             return
 
         try:
@@ -1615,6 +1615,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         if not isinstance(users_raw, dict):
             return
 
+        loaded_users: dict[int, UserVoiceSettings] = {}
         for user_id, values in users_raw.items():
             try:
                 uid = int(user_id)
@@ -1643,9 +1644,9 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             legacy_voice = selected_voice or self.voice
             pronunciations = self._load_pronunciation_voice_map(pronunciations_raw, legacy_voice=legacy_voice)
             mention_overrides = self._load_mention_override_map(mention_overrides_raw)
-            substitutions = self._load_substitution_map(substitutions_raw, allow_symbols=False)
+            substitutions = self._load_substitution_map(substitutions_raw)
 
-            self._user_settings[uid] = UserVoiceSettings(
+            loaded_users[uid] = UserVoiceSettings(
                 enabled=enabled,
                 autocorrect=autocorrect,
                 voice=selected_voice,
@@ -1654,6 +1655,8 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
                 mention_overrides=mention_overrides,
                 substitutions=substitutions,
             )
+
+        self._user_settings = loaded_users
 
     def _save_user_settings(self):
         users: dict[str, dict[str, object]] = {}
@@ -1716,8 +1719,9 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             mention_overrides_raw = raw.get("mention_overrides", {})
             protected_raw = raw.get("protected", ())
 
-        slang = self._load_substitution_map(slang_raw, allow_symbols=True)
-        typos = self._load_substitution_map(typos_raw, allow_symbols=True)
+        slang = self._load_substitution_map(slang_raw)
+        typos = self._load_substitution_map(typos_raw)
+        _validate_shared_substitution_keys(slang, typos)
         pronunciations = self._load_pronunciation_voice_map(pronunciations_raw)
         mention_overrides = self._load_mention_override_map(mention_overrides_raw)
         protected = self._load_protected_text_tokens(protected_raw)
@@ -1795,19 +1799,6 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             raise ValueError("category must be `slang` or `typo`")
         return normalised
 
-    def _normalise_text_correction_key(self, source: str, *, case_sensitive: bool = False) -> str:
-        key = source.strip()
-        if not key:
-            raise ValueError("source must not be empty")
-        if not case_sensitive:
-            key = key.lower()
-        max_chars = getattr(self, "_MAX_SUBSTITUTION_KEY_CHARS", 40)
-        if len(key) > max_chars:
-            raise ValueError(f"source is too long (max {max_chars} chars)")
-        if any(char.isspace() for char in key):
-            raise ValueError("source must be a single token without whitespace")
-        return key
-
     def _text_correction_map(self, category: str) -> dict[str, TextSubstitutionRule]:
         if category == "slang":
             return self._text_corrections.slang
@@ -1824,6 +1815,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         mention_overrides: dict[int, str],
         protected: set[str],
     ) -> None:
+        _validate_shared_substitution_keys(slang, typos)
         self._text_corrections = TextCorrectionCatalog(
             slang=self._sorted_substitution_map(slang),
             typos=self._sorted_substitution_map(typos),

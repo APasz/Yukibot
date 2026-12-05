@@ -269,6 +269,15 @@ renders WAV audio independently of playback and owns synthesis subprocess cleanu
 The voice service follows one inheritance path through runtime, core, synthesis,
 and model ownership. Shared link rendering lives in `voice_links`.
 
+Voice substitution and pronunciation sources accept Unicode and symbols, with
+one whitespace-free token per rule. Matching uses canonical Unicode equivalence
+and case folding unless a substitution is case-sensitive; accents remain
+significant. Saved sources that normalize to the same key are reported as errors.
+English remains the default for slang and spoken labels. Fuzzy autocorrection
+only considers ASCII words; explicit rules support the full range of scripts.
+Long sources remain selectable in the voice editors; slash-command autocomplete
+only lists sources that fit Discord's 100-character choice limit.
+
 ### Regression Checks
 
 Regression tests live in `checks/` and use the `*_check.py` naming convention.

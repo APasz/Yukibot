@@ -8,13 +8,18 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 
+import emoji
 import hikari
 import pytest
 
 from _async_utils import run_blocking
 from cmd_voice_common import (
+    EMOJI_TAG_RE,
+    SUBSTITUTION_TOKEN_RE,
+    SUBSTITUTION_TOKEN_RES,
     PiperPythonVoiceRuntime,
     PronunciationFormat,
     PronunciationOverride,
@@ -76,6 +81,199 @@ def test_normalisation_never_splits_an_emoji_repeat_at_the_limit() -> None:
     assert speech.render() == "hi"
     assert speech.tokens[0].kind is SpeechTokenKind.TEXT
     assert normaliser.normalise("abcdefgh", _context()).render() == "abcdefg"
+
+
+@pytest.mark.parametrize("scope", ["personal", "slang", "typos", "pronunciation"])
+@pytest.mark.parametrize(
+    ("source", "text", "expected"),
+    [
+        ("café", "(cafe\u0301!)", "(spoken!)"),
+        ("strasse", "(straße!)", "(spoken!)"),
+        ("οσ", "(ος!)", "(spoken!)"),
+        ("привет", "(привет!)", "(spoken!)"),
+        ("مَرْحَبًا", "«مَرْحَبًا!»", "«spoken!»"),
+        ("नमस्ते", "(नमस्ते!)", "(spoken!)"),
+        ("می\u200cروم", "(می\u200cروم!)", "(spoken!)"),
+        ("क्\u200dष", "(क्\u200dष!)", "(spoken!)"),
+        ("こんにちは", "「こんにちは！」", "「spoken！」"),
+        ("don’t", "(don’t!)", "(spoken!)"),
+        ("well‑known", "(well‑known!)", "(spoken!)"),
+        ("<3", "<3", "spoken"),
+        ("w/", "w/", "spoken"),
+        ("w/", "(w/!)", "(spoken!)"),
+        ("c++", "「c++！」", "「spoken！」"),
+        ("<3", "(<3!)", "(spoken!)"),
+        ("foo.bar", "(foo.bar!)", "(spoken!)"),
+        ("end.", "(end.)", "(spoken)"),
+        (r"¯\_(ツ)_/¯", r"¯\_(ツ)_/¯", "spoken"),
+        (r"¯\_(ツ)_/¯", r"hello ¯\_(ツ)_/¯ bye", "hello spoken bye"),
+    ],
+)
+def test_unicode_rules_share_matching_and_preserve_punctuation(
+    scope: Literal["personal", "slang", "typos", "pronunciation"], source: str, text: str, expected: str
+) -> None:
+    rule = TextSubstitutionRule(source, "spoken")
+    rules = {source: rule}
+    catalog = TextCorrectionCatalog(slang=rules if scope == "slang" else {}, typos=rules if scope == "typos" else {})
+    context = replace(
+        _context(),
+        substitutions=rules if scope == "personal" else {},
+        pronunciations={source: PronunciationOverride(PronunciationFormat.TEXT, "spoken")}
+        if scope == "pronunciation"
+        else {},
+        fuzzy_autocorrect_enabled=False,
+    )
+    assert _normaliser(catalog).normalise(text, context).render() == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("_hello_", "italic hello"),
+        (r"\_hello_", r"\_hello_"),
+        (r"_hello\_", r"_hello\_"),
+    ],
+)
+def test_underscore_italics_preserve_escaped_delimiters(text: str, expected: str) -> None:
+    assert _normaliser(TextCorrectionCatalog()).normalise(text, _context()).render() == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "text"),
+    [("cafe", "cafe\u0301"), ("ب", "بَ"), ("東京", "東京都"), ("café", "café,other")],
+)
+def test_unicode_rules_preserve_marks_and_require_a_whole_token(source: str, text: str) -> None:
+    context = replace(_context(), substitutions={source: TextSubstitutionRule(source, "spoken")})
+
+    assert _normaliser(TextCorrectionCatalog()).normalise(text, context).render() == text
+
+
+@pytest.mark.parametrize(
+    ("shared", "expected"),
+    [(False, "specific general general accented café"), (True, "specific GENERAL general accented café")],
+)
+def test_unicode_case_sensitive_rule_precedes_casefolded_rule(shared: bool, expected: str) -> None:
+    rules = {
+        "strasse": TextSubstitutionRule("strasse", "general"),
+        "Straße": TextSubstitutionRule("Straße", "specific", case_sensitive=True),
+        "Café": TextSubstitutionRule("Café", "accented", case_sensitive=True),
+    }
+    context = replace(_context(), substitutions={} if shared else rules)
+    catalog = TextCorrectionCatalog(slang=rules if shared else {})
+
+    assert _normaliser(catalog).normalise("Straße STRASSE straße Cafe\u0301 café", context).render() == expected
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_unicode_url_substitution_uses_canonical_identity(shared: bool) -> None:
+    source = "https://example.com/café"
+    rules = {source: TextSubstitutionRule(source, "coffee link")}
+    context = replace(_context(), substitutions={} if shared else rules)
+    catalog = TextCorrectionCatalog(slang=rules if shared else {})
+
+    assert _normaliser(catalog).normalise("https://example.com/cafe\u0301", context).render() == "coffee link"
+
+
+def test_symbol_rule_takes_precedence_over_its_word_fragment() -> None:
+    context = replace(
+        _context(),
+        substitutions={"c": TextSubstitutionRule("c", "letter"), "c++": TextSubstitutionRule("c++", "language")},
+    )
+
+    assert _normaliser(TextCorrectionCatalog()).normalise("(c++!)", context).render() == "(language!)"
+
+
+@pytest.mark.parametrize("text", ["café", "cafe\u0301", "рour", "ſans"])
+def test_english_fuzzy_correction_does_not_remove_unicode_marks_or_change_scripts(text: str) -> None:
+    catalog = TextCorrectionCatalog(fuzzy_targets=("cafe", "pour", "sans"))
+
+    assert _normaliser(catalog).normalise(text, _context()).render() == text
+
+
+def test_all_builtin_english_emoji_names_are_recognized() -> None:
+    for entry in emoji.EMOJI_DATA.values():
+        assert EMOJI_TAG_RE.fullmatch(entry["en"]) is not None, entry["en"]
+
+
+@pytest.mark.parametrize(
+    ("text", "source"),
+    [("🇨🇮", "côte_d’ivoire"), ("🇨🇼", "curaçao"), ("🆎", "ab_button_(blood_type)"), ("#️⃣", "keycap_#")],
+)
+def test_unicode_and_symbol_emoji_aliases_support_overrides_and_repeats(text: str, source: str) -> None:
+    context = replace(_context(), substitutions={source: TextSubstitutionRule(source, "spoken")})
+
+    assert _normaliser(TextCorrectionCatalog()).normalise(text * 2, context).render() == "spoken x2"
+
+
+def test_canonically_equivalent_emoji_aliases_merge_repeats() -> None:
+    assert (
+        _normaliser(TextCorrectionCatalog()).normalise(":Curaçao::Curac\u0327ao:", _context()).render()
+        == "curaçao x2"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("hi😭", "hi loudly crying face"),
+        ("(😭)", "( loudly crying face )"),
+        ("hi😭😭bye", "hi loudly crying face x2 bye"),
+        ("東京😭大阪", "東京 loudly crying face 大阪"),
+        ("hello<:sob:123456>", "hello sob"),
+        ("12:30:45", "12:30:45"),
+        ("hello:sob:", "hello:sob:"),
+    ],
+)
+def test_real_emoji_and_custom_emoji_are_separated_from_adjacent_text(text: str, expected: str) -> None:
+    assert _normaliser(TextCorrectionCatalog()).normalise(text, _context()).render() == expected
+
+
+@pytest.mark.parametrize("prefix", ["-", "’", ")", "."])
+def test_punctuation_heavy_token_matching_has_bounded_runtime(prefix: str) -> None:
+    text = prefix * 16_000 + "a,b"
+    for pattern in SUBSTITUTION_TOKEN_RES:
+        pattern.fullmatch(text, timeout=0.1)
+    assert SUBSTITUTION_TOKEN_RE.fullmatch(text, timeout=0.1) is None
+
+
+def test_unicode_pronunciation_precedence_and_ipa_text_are_preserved() -> None:
+    context = replace(
+        _context(),
+        pronunciations={"café": PronunciationOverride(PronunciationFormat.IPA, "kafe\u0301")},
+        substitutions={"café": TextSubstitutionRule("café", "personal")},
+    )
+    catalog = TextCorrectionCatalog(slang={"café": TextSubstitutionRule("café", "shared")})
+
+    assert _normaliser(catalog).normalise("(cafe\u0301!)", context).render() == "([[kafe\u0301]]!)"
+
+
+def test_ipa_phonemes_are_protected_from_text_substitutions_and_expansions() -> None:
+    context = replace(
+        _context(),
+        pronunciations={"word": PronunciationOverride(PronunciationFormat.IPA, "im")},
+        substitutions={"im": TextSubstitutionRule("im", "personal")},
+    )
+    catalog = TextCorrectionCatalog(slang={"im": TextSubstitutionRule("im", "shared")})
+    speech = _normaliser(catalog).normalise("(word!)", context)
+
+    assert speech.render() == "([[im]]!)"
+    assert speech.tokens[0].kind is SpeechTokenKind.PHONEMES
+
+
+def test_speech_limit_does_not_cut_through_an_ipa_command() -> None:
+    context = replace(_context(), pronunciations={"word": PronunciationOverride(PronunciationFormat.IPA, "im")})
+
+    assert _normaliser(TextCorrectionCatalog(), limit=5).normalise("hi word", context).render() == "hi"
+
+
+@pytest.mark.parametrize(
+    ("replacement", "limit", "expected"),
+    [("ae\u0301b", 2, "a"), ("ae\u0301b", 3, "ae\u0301"), ("a👩\u200d💻b", 3, "a"), ("नमस्ते", 3, "नम")],
+)
+def test_speech_limit_keeps_grapheme_clusters_intact(replacement: str, limit: int, expected: str) -> None:
+    context = replace(_context(), substitutions={"word": TextSubstitutionRule("word", replacement)})
+
+    assert _normaliser(TextCorrectionCatalog(), limit=limit).normalise("word", context).render() == expected
 
 
 def test_voice_link_previews_and_speech_share_host_aliases_and_template_rendering() -> None:

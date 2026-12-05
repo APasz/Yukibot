@@ -5,6 +5,7 @@ import json
 import os
 import time
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from modmux.providers.modrinth import ModrinthCreds
 from modmux.providers.nexusmods import NexusCreds
 from modmux.providers.wube import WubeCreds
 from pydantic import SecretStr
+from hikari_ui import EditorLayout
 
 import config
 from cmd_voice import (
@@ -36,11 +38,16 @@ from cmd_voice import (
     VoiceSettingsSection,
     VoiceSettingsState,
     _builtin_voice_names,
+    _component_text,
     _normalise_voice_source,
+    _resolve_voice_entry_selection,
+    _voice_entry_selection_value,
+    _voice_pronunciation_value,
     _voice_admin_state_from_action,
     _voice_admin_state_value,
     _voice_settings_state_from_action,
     _voice_settings_state_value,
+    _voice_source_autocomplete_choices,
 )
 from cmd_voice_common import (
     MAX_TTS_VOICES,
@@ -344,6 +351,257 @@ class VoiceCorrectionTests(unittest.TestCase):
         self.assertEqual(source.key, "sob")
         self.assertTrue(source.is_emoji)
         self.assertEqual(source.display(), "`<:sob:123456>` (`sob`)")
+
+    def test_unicode_sources_round_trip_for_all_rule_types(self) -> None:
+        sources = [
+            ("cafe\u0301", "café"),
+            ("Straße", "strasse"),
+            ("ΟΣ", "οσ"),
+            ("Привет", "привет"),
+            ("مَرْحَبًا", "مَرْحَبًا"),
+            ("नमस्ते", "नमस्ते"),
+            ("می\u200cروم", "می\u200cروم"),
+            ("क्\u200dष", "क्\u200dष"),
+            ("こんにちは", "こんにちは"),
+            ("don’t", "don’t"),
+            ("well‑known", "well‑known"),
+            ("<3", "<3"),
+            ("w/", "w/"),
+            ("https://example.com/café", "https://example.com/café"),
+        ]
+        target = "発音 cafe\u0301 नमस्ते"
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "voice_corrections.json"
+            runtime = _CorrectionCore(path)
+            for source, expected in sources:
+                with self.subTest(source=source):
+                    key, rule, _ = runtime.set_user_text_substitution(42, source, target)
+                    self.assertEqual(key, expected)
+                    self.assertEqual(rule.target, target)
+                    runtime.set_global_text_substitution("slang", source, target)
+                    runtime.set_user_pronunciation(42, "default-voice", source, target, PronunciationFormat.TEXT)
+                    runtime.set_global_pronunciation("default-voice", source, target, PronunciationFormat.TEXT)
+                    runtime.add_global_protected_text_token(source)
+
+            runtime.set_user_text_substitution(42, "Cafe\u0301", target, case_sensitive=True)
+            runtime.set_global_text_substitution("slang", "Cafe\u0301", target, case_sensitive=True)
+
+            loaded = _CorrectionCore(path)
+            loaded._text_corrections = loaded._load_text_corrections()
+            loaded._load_user_settings()
+            expected_keys = {key for _, key in sources}
+            self.assertEqual(set(loaded.user_text_substitutions(42)), expected_keys | {"Café"})
+            self.assertEqual(set(loaded.global_text_substitutions("slang")), expected_keys | {"Café"})
+            self.assertEqual(set(loaded.user_pronunciation_overrides(42, "default-voice")), expected_keys)
+            self.assertEqual(set(loaded.global_pronunciations("default-voice")), expected_keys)
+            self.assertEqual(set(loaded.global_protected_text_tokens()), expected_keys)
+            self.assertTrue(all(rule.target == target for rule in loaded.user_text_substitutions(42).values()))
+            self.assertTrue(loaded.user_text_substitutions(42)["Café"].case_sensitive)
+            self.assertTrue(loaded.global_text_substitutions("slang")["Café"].case_sensitive)
+
+    def test_unicode_removal_uses_the_same_identity_and_case_precedence_as_matching(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            runtime.set_user_text_substitution(42, "straße", "general")
+            runtime.set_user_text_substitution(42, "Straße", "specific", case_sensitive=True)
+            runtime.set_global_text_substitution("slang", "straße", "general")
+            runtime.set_global_text_substitution("slang", "Straße", "specific", case_sensitive=True)
+            self.assertEqual(runtime.remove_user_text_substitution(42, "Straße"), ("Straße", True))
+            self.assertEqual(runtime.remove_global_text_substitution("slang", "Straße"), ("slang", "Straße", True))
+            self.assertEqual(runtime.remove_user_text_substitution(42, "STRASSE"), ("strasse", True))
+            self.assertEqual(runtime.remove_global_text_substitution("slang", "STRASSE"), ("slang", "strasse", True))
+
+            runtime.set_user_pronunciation(42, "default-voice", "café", "coffee", PronunciationFormat.TEXT)
+            runtime.set_global_pronunciation("default-voice", "café", "coffee", PronunciationFormat.TEXT)
+            runtime.add_global_protected_text_token("café")
+            self.assertEqual(runtime.remove_user_pronunciation(42, "default-voice", "cafe\u0301"), ("café", True))
+            self.assertEqual(
+                runtime.remove_global_pronunciation("default-voice", "cafe\u0301"), ("default-voice", "café", True)
+            )
+            self.assertEqual(runtime.remove_global_protected_text_token("cafe\u0301"), ("café", True))
+
+    def test_invalid_sources_are_rejected_before_persisting(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "voice_corrections.json"
+            runtime = _CorrectionCore(path)
+            invalid_sources = (
+                "", "two words", "two\u00a0words", "nul\x00", "zero\u200bwidth", "bidi\u202e", "bad\ud800", "a" * 257
+            )
+            for source in invalid_sources:
+                with self.subTest(source=source), self.assertRaises(ValueError):
+                    runtime.set_user_text_substitution(42, source, "spoken")
+                with self.subTest(shared_source=source), self.assertRaises(ValueError):
+                    runtime.set_global_text_substitution("slang", source, "spoken")
+            self.assertFalse(path.exists())
+            self.assertFalse(runtime._users_path.exists())
+
+    def test_loading_reports_unicode_key_collisions(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            for entries in (
+                {"straße": "one", "strasse": "two"},
+                {"café": "one", "cafe\u0301": "two"},
+                {
+                    "Café": {"value": "one", "case_sensitive": True},
+                    "Cafe\u0301": {"value": "two", "case_sensitive": True},
+                },
+            ):
+                with self.subTest(entries=entries), self.assertRaisesRegex(ValueError, "duplicate key"):
+                    runtime._load_substitution_map(entries)
+            with self.assertRaisesRegex(ValueError, "duplicate key"):
+                runtime._load_pronunciation_entries({"straße": "one", "strasse": "two"})
+
+            corrections = json.dumps({"slang": {"straße": "one", "strasse": "two"}})
+            runtime._corrections_path.write_text(corrections, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate key"):
+                runtime._load_text_corrections()
+            self.assertEqual(runtime._corrections_path.read_text(encoding="utf-8"), corrections)
+
+            settings = json.dumps({"users": {"42": {"substitutions": {"café": "one", "cafe\u0301": "two"}}}})
+            runtime._users_path.write_text(settings, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate key"):
+                runtime._load_user_settings()
+            self.assertEqual(runtime._users_path.read_text(encoding="utf-8"), settings)
+
+    def test_failed_settings_reload_preserves_all_previous_users(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            runtime.set_user_text_substitution(42, "hello", "existing")
+            previous_settings = runtime._user_settings.copy()
+            runtime._users_path.write_text(
+                json.dumps(
+                    {
+                        "users": {
+                            "43": {"substitutions": {"hello": "new"}},
+                            "44": {"substitutions": {"straße": "one", "strasse": "two"}},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate key"):
+                runtime._load_user_settings()
+            self.assertEqual(runtime._user_settings, previous_settings)
+
+    def test_case_mismatched_removal_preserves_sensitive_global_rules(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            runtime.set_global_text_substitution("slang", "café", "coffee", case_sensitive=True)
+            previous_file = runtime._corrections_path.read_bytes()
+
+            self.assertEqual(runtime.remove_global_text_substitution("slang", "CAFÉ"), ("slang", "café", False))
+            self.assertIn("café", runtime.global_text_substitutions("slang"))
+            self.assertEqual(runtime._corrections_path.read_bytes(), previous_file)
+
+    def test_saved_case_sensitivity_requires_a_boolean(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            for flag in ("false", 0, 1, None):
+                with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "case_sensitive must be a boolean"):
+                    runtime._load_substitution_map({"Café": {"value": "coffee", "case_sensitive": flag}})
+
+    def test_shared_categories_reject_colliding_normalized_keys(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            for slang_source, typo_source in (("straße", "strasse"), ("café", "cafe\u0301")):
+                runtime._corrections_path.write_text(
+                    json.dumps({"slang": {slang_source: "one"}, "typos": {typo_source: "two"}}), encoding="utf-8"
+                )
+                with self.subTest(source=slang_source), self.assertRaisesRegex(ValueError, "duplicate keys"):
+                    runtime._load_text_corrections()
+
+    def test_replacing_shared_rules_validates_before_changing_the_catalog(self) -> None:
+        with TemporaryDirectory() as tmp:
+            runtime = _CorrectionCore(Path(tmp) / "voice_corrections.json")
+            original = runtime._text_corrections
+            rules = {"same": _substitution_rule("same", "spoken")}
+            with self.assertRaisesRegex(ValueError, "duplicate keys"):
+                runtime._replace_text_corrections(
+                    slang=rules, typos=rules, pronunciations={}, mention_overrides={}, protected=set()
+                )
+            self.assertIs(runtime._text_corrections, original)
+
+    def test_unicode_autocomplete_and_command_sources_use_canonical_matching(self) -> None:
+        sources = ["Straße", "café", "ος", "hello"]
+        for query, expected in (("STRASSE", ["Straße"]), ("cafe\u0301", ["café"]), ("ΟΣ", ["ος"])):
+            with self.subTest(query=query):
+                self.assertEqual(_voice_source_autocomplete_choices(sources, query), expected)
+        self.assertEqual(_normalise_voice_source(" Cafe\u0301 ").key, "Café")
+
+    def test_autocomplete_stops_after_twenty_five_matches(self) -> None:
+        def sources() -> Iterator[str]:
+            yield "not a match"
+            yield from (f"term-{index}" for index in range(25))
+            raise AssertionError("Autocomplete consumed unnecessary sources")
+
+        self.assertEqual(_voice_source_autocomplete_choices(sources(), "term"), [f"term-{index}" for index in range(25)])
+
+    def test_autocomplete_omits_values_that_discord_cannot_accept(self) -> None:
+        sources = ["a" * 101, "café" * 25, "short"]
+        self.assertEqual(_voice_source_autocomplete_choices(sources, ""), ["café" * 25, "short"])
+
+    def test_entry_selections_preserve_long_keys_across_reordering_and_deletion(self) -> None:
+        source = "café" * 60
+        choice = _voice_entry_selection_value(source)
+        self.assertLessEqual(len(choice), 100)
+        self.assertEqual(_resolve_voice_entry_selection(choice, ["before", source, "after"]), source)
+        self.assertEqual(_resolve_voice_entry_selection(choice, ["after", source, "before"]), source)
+        self.assertIsNone(_resolve_voice_entry_selection(choice, ["before", "after"]))
+        self.assertEqual(_component_text("e\u0301" * 60), "e\u0301" * 48 + "...")
+
+    def test_personal_entry_menus_keep_long_keys_in_bounded_selection_values(self) -> None:
+        service = VoiceSettingsEditorService()
+        user_id = hikari.Snowflake(123)
+        context = service._editor.context(scope_id=user_id, user_id=user_id, locale=hikari.Locale.EN_GB)
+        layout = EditorLayout(context)
+        source = "café" * 60
+        rules = {source: _substitution_rule(source, "spoken")}
+        asyncio.run(
+            service._render_entry_section(
+                embed=hikari.Embed(), layout=layout,
+                state=VoiceSettingsState(section=VoiceSettingsSection.SUBSTITUTIONS, page=0),
+                items=rules, session_message_id=None, selected_key=source, section_title="Substitutions",
+                select_action=VoiceSettingsActionKind.SELECT_SUBSTITUTION,
+                add_action=VoiceSettingsActionKind.ADD_SUBSTITUTION,
+                edit_action=VoiceSettingsActionKind.EDIT_SUBSTITUTION,
+                remove_action=VoiceSettingsActionKind.REMOVE_SUBSTITUTION,
+                summary_lines=(), item_description=lambda rule: rule.target,
+            )
+        )
+        menu = layout.build()[0].components[0]
+        option = menu.options[0]
+        self.assertLessEqual(len(option.label), 100)
+        self.assertLessEqual(len(option.value), 100)
+        self.assertEqual(_resolve_voice_entry_selection(option.value, rules), source)
+
+    def test_global_pronunciation_menu_keeps_long_unicode_keys_selectable(self) -> None:
+        service = VoiceAdminEditorService()
+        user_id = hikari.Snowflake(123)
+        context = service._editor.context(scope_id=user_id, user_id=user_id, locale=hikari.Locale.EN_GB)
+        layout = EditorLayout(context)
+        source = "café" * 60
+        voice = "custom-voice"
+        entry = PronunciationOverride(PronunciationFormat.TEXT, "spoken")
+        voice_tts = _VoiceAdminRenderStub()
+        with patch.object(voice_tts, "voice_supports_ipa_pronunciations", return_value=False):
+            service._render_global_pronunciations_section(
+                embed=hikari.Embed(), layout=layout,
+                state=VoiceAdminState(section=VoiceAdminSection.PRONUNCIATIONS, page=0),
+                flattened_pronunciations=[(voice, source, entry)], global_pronunciations={voice: {source: entry}},
+                selected_value=None, voice_tts=voice_tts,
+            )
+        menu = layout.build()[0].components[0]
+        option = menu.options[0]
+        selection = _voice_pronunciation_value(voice, source)
+        self.assertLessEqual(len(option.value), 100)
+        self.assertEqual(_resolve_voice_entry_selection(option.value, [selection]), selection)
+
+    def test_command_sources_recognize_unicode_and_symbol_emoji_aliases(self) -> None:
+        for source, key in (("🇨🇮", "côte_d’ivoire"), ("🆎", "ab_button_(blood_type)"), ("#️⃣", "keycap_#")):
+            with self.subTest(source=source):
+                normalized = _normalise_voice_source(source)
+                self.assertTrue(normalized.is_emoji)
+                self.assertEqual(normalized.key, key)
 
     def test_builtin_voice_names_excludes_custom_models_case_insensitively(self) -> None:
         voices = ["en-us", "custom-voice", "En-GB", "CUSTOM-VOICE-2"]
@@ -734,6 +992,17 @@ class VoiceCorrectionTests(unittest.TestCase):
             (":party_parrot:", ":blob-dance:"),
         )
         self.assertEqual(runtime._normalise_for_speech(":party_parrot:").render(), "party parrot")
+
+    def test_unicode_sticker_names_preserve_written_characters_and_support_overrides(self) -> None:
+        runtime = _CorrectionRuntime(
+            catalog=TextCorrectionCatalog(slang={"café_世界": _substitution_rule("café_世界", "greeting")})
+        )
+        fragment = runtime._sticker_name_to_speech_fragment("Cafe\u0301 世界!!!")
+        self.assertEqual(fragment, ":café_世界:")
+        self.assertIsNotNone(fragment)
+        self.assertEqual(runtime._normalise_for_speech(fragment or "").render(), "greeting")
+        self.assertEqual(runtime._sticker_name_to_speech_fragment("Party 👩\u200d💻 Time!!!"), ":party_time:")
+        self.assertEqual(runtime._sticker_name_to_speech_fragment("می\u200cروم"), ":می\u200cروم:")
 
     def test_forwarded_snapshot_content_includes_content_and_extras(self) -> None:
         runtime = _CorrectionRuntime(catalog=TextCorrectionCatalog())

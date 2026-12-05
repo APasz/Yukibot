@@ -4,8 +4,9 @@ import asyncio
 import enum
 import logging
 import re
+import unicodedata
 import wave
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +14,7 @@ from typing import Any, cast
 import hikari
 import hikariwave
 import lightbulb
+import regex
 
 log = logging.getLogger(__name__)
 
@@ -24,15 +26,67 @@ VOICE_TARGET_LABELS_FILE = Path("voice_target_labels.json")
 VOICE_LINK_RULES_FILE = Path("voice_link_rules.json")
 DISCORD_CUSTOM_EMOJI_RE = re.compile(r"<a?:(\w+):\d+>")
 URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
-EMOJI_TAG_RE = re.compile(r":[a-z0-9_+\-]+:", re.IGNORECASE)
-TOKEN_RE = re.compile(r":[a-z0-9_+\-]+:|[^\s]+", re.IGNORECASE)
-SUBSTITUTION_TOKEN_RE = re.compile(r"^([^\w]*)([\w'-]+)([^\w]*)$")
+_VOICE_WORD_CHARS = r"\p{L}\p{M}\p{N}\p{Pc}\p{Join_Control}"
+STICKER_NAME_SEPARATOR_RE = regex.compile(rf"[^{_VOICE_WORD_CHARS}+\-]+", regex.VERSION1)
+_EMOJI_TAG_PATTERN = rf":[{_VOICE_WORD_CHARS}+\-’&().!#*]+:"
+EMOJI_TAG_RE = regex.compile(_EMOJI_TAG_PATTERN, regex.VERSION1)
+TOKEN_RE = regex.compile(rf"{_EMOJI_TAG_PATTERN}|[^\s]+", regex.VERSION1)
+# Possessive runs prevent quadratic backtracking on punctuation-heavy tokens.
+SUBSTITUTION_TOKEN_RE = regex.compile(
+    rf"^([^{_VOICE_WORD_CHARS}]*+)([{_VOICE_WORD_CHARS}'’\p{{Pd}}]++)([^{_VOICE_WORD_CHARS}]*+)$",
+    regex.VERSION1,
+)
+_VOICE_OPENING_PUNCTUATION = r"\p{Ps}\p{Pi}\p{Quotation_Mark}"
+_VOICE_CLOSING_PUNCTUATION = r"\p{Pe}\p{Pf}\p{Quotation_Mark}"
+_SUBSTITUTION_WRAPPER_RES = tuple(
+    regex.compile(
+        rf"^([{_VOICE_OPENING_PUNCTUATION}{terminal}]*+)(.*[^{_VOICE_CLOSING_PUNCTUATION}{terminal}])"
+        rf"([{_VOICE_CLOSING_PUNCTUATION}{terminal}]*+)$",
+        regex.VERSION1,
+    )
+    for terminal in ("", r"\p{Terminal_Punctuation}")
+)
+# Keep punctuation belonging to a source (such as "end.") before stripping sentence punctuation.
+SUBSTITUTION_TOKEN_RES = (*_SUBSTITUTION_WRAPPER_RES, SUBSTITUTION_TOKEN_RE)
+_VOICE_GRAPHEME_RE = regex.compile(r"\X", regex.VERSION1)
 VOICE_LINE_RE = re.compile(r"^\s*\d+\s+(\S+)\s+")
 VARIANT_FILE_RE = re.compile(r"!v/(.+?)(?:\s{2,}|\s*$)")
 USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
 HUGGINGFACE_HOSTS = frozenset({"huggingface.co", "www.huggingface.co"})
 MAX_TTS_VOICES = 25
+
+
+def normalise_voice_text_key(source: str, *, case_sensitive: bool = False) -> str:
+    """Canonical identity for speech rule sources, without changing spoken text."""
+    key = unicodedata.normalize("NFC", source)
+    return key if case_sensitive else unicodedata.normalize("NFC", key.casefold())
+
+
+def normalise_voice_text_source(source: str, *, case_sensitive: bool, max_chars: int) -> str:
+    """Validate a single speech-rule source, including symbols and script joiners."""
+    key = normalise_voice_text_key(source.strip(), case_sensitive=case_sensitive)
+    if not key:
+        raise ValueError("source must not be empty")
+    if len(key) > max_chars:
+        raise ValueError(f"source is too long (max {max_chars} chars)")
+    if any(char.isspace() for char in key):
+        raise ValueError("source must be a single token without whitespace")
+    if any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} and char not in "\u200c\u200d" for char in key):
+        raise ValueError("source may not include control characters other than script joiners")
+    return key
+
+
+def truncate_voice_text(text: str, max_chars: int) -> str:
+    """Keep the code-point budget without cutting through a grapheme cluster."""
+    if len(text) <= max_chars:
+        return text
+    end = 0
+    for match in _VOICE_GRAPHEME_RE.finditer(text):
+        if match.end() > max_chars:
+            break
+        end = match.end()
+    return text[:end]
 
 
 @dataclass(slots=True, frozen=True)
@@ -67,6 +121,7 @@ class PlaybackWaitResult(enum.StrEnum):
 class SpeechTokenKind(enum.StrEnum):
     TEXT = "text"
     EMOJI = "emoji"
+    PHONEMES = "phonemes"
 
 
 @dataclass(slots=True, frozen=True)
@@ -217,6 +272,22 @@ class TextSubstitutionRule:
     source: str
     target: str
     case_sensitive: bool = False
+
+
+def resolve_voice_text_rule_key(source: str, rules: Mapping[str, TextSubstitutionRule]) -> str | None:
+    """Prefer an exact case-sensitive rule over its case-folded counterpart."""
+    exact = normalise_voice_text_key(source, case_sensitive=True)
+    direct = rules.get(exact)
+    if direct is not None and direct.case_sensitive:
+        return exact
+
+    folded = normalise_voice_text_key(source)
+    insensitive = rules.get(folded)
+    if insensitive is not None and not insensitive.case_sensitive:
+        return folded
+    if direct is not None and not direct.case_sensitive:
+        return exact
+    return None
 
 
 @dataclass(slots=True)

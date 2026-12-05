@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import enum
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from hashlib import sha256
+from itertools import islice
 from pathlib import Path
 from typing import Generic, TypeVar
 
@@ -40,6 +42,8 @@ from cmd_voice_common import (
     TextSubstitutionRule,
     VoiceLinkRule,
     VoiceLinkRuleMode,
+    normalise_voice_text_key,
+    truncate_voice_text,
 )
 from cmd_voice_service import (
     HFRepoRef,
@@ -64,6 +68,7 @@ _VOICE_SETTINGS_MENTION_USER_FIELD_ID = "user"
 _VOICE_SETTINGS_PRONUNCIATION_FORMAT_FIELD_ID = "format"
 _VOICE_SUBSTITUTION_SOURCE_FIELD_MAX_LENGTH = VoiceTTSService._MAX_SUBSTITUTION_KEY_CHARS
 _VOICE_SETTINGS_PAGE_SIZE = 25
+_VOICE_OPTION_MAX_CHARS = 100
 _VOICE_SETTINGS_VARIANT_PAGE_SIZE = MAX_TTS_VOICES - 1
 _VOICE_SETTINGS_CLEAR_VARIANT_VALUE = "__clear__"
 _VOICE_ADMIN_COMMAND = "/voice admin"
@@ -121,16 +126,16 @@ def _normalise_voice_source(source: str) -> NormalizedVoiceSource:
 
     tag: str | None = None
     if match := DISCORD_CUSTOM_EMOJI_RE.fullmatch(value):
-        tag = f":{match.group(1).lower()}:"
+        tag = f":{normalise_voice_text_key(match.group(1))}:"
     elif EMOJI_TAG_RE.fullmatch(value):
-        tag = value.lower()
+        tag = normalise_voice_text_key(value)
     else:
         demojized = emoji.demojize(value, language="en")
         if demojized != value and EMOJI_TAG_RE.fullmatch(demojized):
-            tag = demojized.lower()
+            tag = normalise_voice_text_key(demojized)
 
     if tag is None:
-        return NormalizedVoiceSource(raw=value, key=value)
+        return NormalizedVoiceSource(raw=value, key=normalise_voice_text_key(value, case_sensitive=True))
     return NormalizedVoiceSource(raw=value, key=tag.strip(":"), emoji_token=value)
 
 
@@ -323,13 +328,22 @@ def _editor_flags(is_public: bool) -> hikari.MessageFlag | hikari.UndefinedType:
     return hikari.MessageFlag.EPHEMERAL
 
 
-def _component_text(value: str, /, *, limit: int = 100) -> str:
+def _component_text(value: str, /, *, limit: int = _VOICE_OPTION_MAX_CHARS) -> str:
     stripped = value.strip()
     if len(stripped) <= limit:
         return stripped
     if limit <= 3:
-        return stripped[:limit]
-    return stripped[: limit - 3].rstrip() + "..."
+        return truncate_voice_text(stripped, limit)
+    return truncate_voice_text(stripped, limit - 3).rstrip() + "..."
+
+
+def _voice_entry_selection_value(source: str) -> str:
+    """Keep selection values bounded and stable as entries are added or reordered."""
+    return sha256(source.encode(config.STR_ENCODE)).hexdigest()
+
+
+def _resolve_voice_entry_selection(value: str, sources: Iterable[str]) -> str | None:
+    return next((source for source in sources if _voice_entry_selection_value(source) == value), None)
 
 
 def _display_value(values: Sequence[str]) -> str:
@@ -624,16 +638,23 @@ async def ac_tts_variants(ctx: lightbulb.AutocompleteContext[str], voice_tts: Vo
     await ctx.respond(voice_tts.variant_autocomplete_choices(selected_voice, variants, needle))
 
 
+def _voice_source_autocomplete_choices(sources: Iterable[str], query: str) -> list[str]:
+    needle = normalise_voice_text_key(query.strip())
+    matches = (
+        source
+        for source in sources
+        if len(source) <= _VOICE_OPTION_MAX_CHARS and (not needle or needle in normalise_voice_text_key(source))
+    )
+    return list(islice(matches, 25))
+
+
 async def ac_tts_substitution_sources(ctx: lightbulb.AutocompleteContext[str], voice_tts: VoiceTTSService) -> None:
     if not isinstance(ctx.focused.value, str):
         await ctx.respond([])
         return
 
-    needle = ctx.focused.value.strip().lower()
-    sources = list(voice_tts.user_text_substitutions(ctx.interaction.user.id))
-    if needle:
-        sources = [source for source in sources if needle in source.lower()]
-    await ctx.respond(sources[:25])
+    sources = voice_tts.user_text_substitutions(ctx.interaction.user.id)
+    await ctx.respond(_voice_source_autocomplete_choices(sources, ctx.focused.value))
 
 
 async def ac_tts_pronunciation_sources(ctx: lightbulb.AutocompleteContext[str], voice_tts: VoiceTTSService) -> None:
@@ -641,12 +662,9 @@ async def ac_tts_pronunciation_sources(ctx: lightbulb.AutocompleteContext[str], 
         await ctx.respond([])
         return
 
-    needle = ctx.focused.value.strip().lower()
     current_voice, _ = voice_tts.user_voice_variant(ctx.interaction.user.id)
-    sources = list(voice_tts.user_pronunciations(ctx.interaction.user.id, current_voice))
-    if needle:
-        sources = [source for source in sources if needle in source.lower()]
-    await ctx.respond(sources[:25])
+    sources = voice_tts.user_pronunciations(ctx.interaction.user.id, current_voice)
+    await ctx.respond(_voice_source_autocomplete_choices(sources, ctx.focused.value))
 
 
 async def ac_tts_global_substitution_sources(
@@ -663,15 +681,12 @@ async def ac_tts_global_substitution_sources(
         category = category_opt.value
 
     try:
-        sources = list(voice_tts.global_text_substitutions(category))
+        sources = voice_tts.global_text_substitutions(category)
     except ValueError:
         await ctx.respond([])
         return
 
-    needle = ctx.focused.value.strip().lower()
-    if needle:
-        sources = [source for source in sources if needle in source.lower()]
-    await ctx.respond(sources[:25])
+    await ctx.respond(_voice_source_autocomplete_choices(sources, ctx.focused.value))
 
 
 @group_voice.register
@@ -1119,13 +1134,11 @@ class VoiceSettingsEditorService:
                 return EditorResponse.ephemeral("Voice settings editor state is invalid.")
             if not req.values:
                 return EditorResponse.ephemeral("Choose a substitution first.")
-            selected_source = req.values[0]
             substitutions = voice_tts.user_text_substitutions(user_id)
-            page = (
-                _page_for_value(list(substitutions), selected_source)
-                if selected_source in substitutions
-                else state.page
-            )
+            selected_source = _resolve_voice_entry_selection(req.values[0], substitutions)
+            if selected_source is None:
+                return EditorResponse.ephemeral("That substitution no longer exists.")
+            page = _page_for_value(list(substitutions), selected_source)
             self._selection_state_for_message(session_message_id).substitution_source = selected_source
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1258,13 +1271,11 @@ class VoiceSettingsEditorService:
                 return EditorResponse.ephemeral("Voice settings editor state is invalid.")
             if not req.values:
                 return EditorResponse.ephemeral("Choose a pronunciation first.")
-            selected_source = req.values[0]
             pronunciations = voice_tts.user_pronunciations(user_id, voice_tts.user_voice_variant(user_id)[0])
-            page = (
-                _page_for_value(list(pronunciations), selected_source)
-                if selected_source in pronunciations
-                else state.page
-            )
+            selected_source = _resolve_voice_entry_selection(req.values[0], pronunciations)
+            if selected_source is None:
+                return EditorResponse.ephemeral("That pronunciation no longer exists.")
+            page = _page_for_value(list(pronunciations), selected_source)
             self._selection_state_for_message(session_message_id).pronunciation_source = selected_source
             return await self._build_editor_response(
                 user_id=user_id,
@@ -1677,7 +1688,7 @@ class VoiceSettingsEditorService:
                 options=[
                     EditorSelectOption(
                         label=_component_text(item_label(source, target)),
-                        value=source,
+                        value=_voice_entry_selection_value(source),
                         description=_component_text(item_description(target)),
                         is_default=source == selected_key,
                     )
@@ -1849,7 +1860,7 @@ class VoiceSettingsEditorService:
                 options=[
                     EditorSelectOption(
                         label=_component_text(source),
-                        value=source,
+                        value=_voice_entry_selection_value(source),
                         description=_component_text(_pronunciation_override_display(target)),
                         is_default=source == selected_source,
                     )
@@ -2684,19 +2695,19 @@ class VoiceAdminEditorService:
         if kind is VoiceAdminActionKind.SELECT_PRONUNCIATION:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a pronunciation first.")
-            selected_value = req.values[0]
             flattened_pronunciations = [
                 (entry_voice, entry_source, entry)
                 for entry_voice, entries in sorted(voice_tts.all_global_pronunciations().items())
                 for entry_source, entry in entries.items()
             ]
-            page = _page_for_value(
-                [
-                    _voice_pronunciation_value(entry_voice, entry_source)
-                    for entry_voice, entry_source, _ in flattened_pronunciations
-                ],
-                selected_value,
-            )
+            sources = [
+                _voice_pronunciation_value(entry_voice, entry_source)
+                for entry_voice, entry_source, _ in flattened_pronunciations
+            ]
+            selected_value = _resolve_voice_entry_selection(req.values[0], sources)
+            if selected_value is None:
+                return EditorResponse.ephemeral("That pronunciation no longer exists.")
+            page = _page_for_value(sources, selected_value)
             self._selection_state_for_message(session_message_id).pronunciation_value = selected_value
             return await self._action_response(
                 req=req,
@@ -2985,13 +2996,11 @@ class VoiceAdminEditorService:
         if kind is VoiceAdminActionKind.SELECT_SUBSTITUTION:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a substitution first.")
-            selected_source = req.values[0]
             substitutions = voice_tts.global_text_substitutions(state.substitution_category.value)
-            page = (
-                _page_for_value(list(substitutions), selected_source)
-                if selected_source in substitutions
-                else state.page
-            )
+            selected_source = _resolve_voice_entry_selection(req.values[0], substitutions)
+            if selected_source is None:
+                return EditorResponse.ephemeral("That substitution no longer exists.")
+            page = _page_for_value(list(substitutions), selected_source)
             self._selection_state_for_message(session_message_id).substitution_source = selected_source
             return await self._action_response(
                 req=req,
@@ -3071,9 +3080,9 @@ class VoiceAdminEditorService:
         if kind is VoiceAdminActionKind.SELECT_PROTECTED:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a protected token first.")
-            selected_token = req.values[0]
             protected = voice_tts.global_protected_text_tokens()
-            if selected_token not in protected:
+            selected_token = _resolve_voice_entry_selection(req.values[0], protected)
+            if selected_token is None:
                 return EditorResponse.ephemeral("That protected token no longer exists.")
             page = _page_for_value(protected, selected_token)
             self._selection_state_for_message(session_message_id).protected_token = selected_token
@@ -3128,9 +3137,9 @@ class VoiceAdminEditorService:
         if kind is VoiceAdminActionKind.SELECT_LINK_HOST:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a host label first.")
-            selected_host = req.values[0]
             link_hosts = voice_tts.voice_link_host_labels()
-            if selected_host not in link_hosts:
+            selected_host = _resolve_voice_entry_selection(req.values[0], link_hosts)
+            if selected_host is None:
                 return EditorResponse.ephemeral("That host label no longer exists.")
             page = _page_for_value(list(link_hosts), selected_host)
             self._selection_state_for_message(session_message_id).link_host = selected_host
@@ -4313,7 +4322,7 @@ class VoiceAdminEditorService:
                 edit_action=None,
                 remove_action=VoiceAdminActionKind.REMOVE_PROTECTED,
                 add_label="Add Token",
-                item_description=lambda _value: "Protected from shared substitutions and typo fixes.",
+                item_description=lambda _value: "Protected from fuzzy typo correction.",
             )
             return embed, layout.build()
 
@@ -4459,7 +4468,7 @@ class VoiceAdminEditorService:
                 options=[
                     EditorSelectOption(
                         label=_component_text(item_label(source, target)),
-                        value=source,
+                        value=_voice_entry_selection_value(source),
                         description=_component_text(item_description(target)),
                         is_default=source == selected_key,
                     )
@@ -4689,7 +4698,7 @@ class VoiceAdminEditorService:
                 options=[
                     EditorSelectOption(
                         label=_component_text(f"{voice} / {source}"),
-                        value=_voice_pronunciation_value(voice, source),
+                        value=_voice_entry_selection_value(_voice_pronunciation_value(voice, source)),
                         description=_component_text(_pronunciation_override_display(entry)),
                         is_default=_voice_pronunciation_value(voice, source) == selected_value,
                     )

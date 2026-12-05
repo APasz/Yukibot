@@ -22,8 +22,14 @@ from cmd_voice import (
     VoiceAdminEditorService,
     VoiceAdminSection,
     VoiceAdminState,
+    VoiceSettingsActionKind,
+    VoiceSettingsEditorService,
+    VoiceSettingsSection,
+    _voice_entry_selection_value,
+    _voice_pronunciation_value,
     _voice_admin_state_value,
 )
+from cmd_voice_common import PronunciationFormat, PronunciationOverride, TextSubstitutionRule
 from cmd_voice_service import VoiceTTSService
 
 
@@ -43,6 +49,88 @@ def _request(action: str, *, values: tuple[str, ...] = ()) -> EditorRequest:
         locale=hikari.Locale.EN_GB,
         values=values,
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "section", "field"),
+    [
+        (VoiceAdminActionKind.SELECT_SUBSTITUTION, VoiceAdminSection.SUBSTITUTIONS, "substitution_source"),
+        (VoiceAdminActionKind.SELECT_PRONUNCIATION, VoiceAdminSection.PRONUNCIATIONS, "pronunciation_value"),
+        (VoiceAdminActionKind.SELECT_PROTECTED, VoiceAdminSection.PROTECTED, "protected_token"),
+        (VoiceAdminActionKind.SELECT_LINK_HOST, VoiceAdminSection.LINKS, "link_host"),
+    ],
+)
+@pytest.mark.parametrize("exists", [True, False])
+def test_voice_admin_entry_selection_resolves_bounded_values_and_rejects_removed_entries(
+    kind: VoiceAdminActionKind, section: VoiceAdminSection, field: str, exists: bool
+) -> None:
+    service = VoiceAdminEditorService()
+    source = "café" * 60
+    voice = "custom-voice"
+    pronunciation = PronunciationOverride(PronunciationFormat.TEXT, "spoken")
+    voice_tts = Mock(spec=VoiceTTSService)
+    voice_tts.global_text_substitutions.return_value = {source: TextSubstitutionRule(source, "spoken")} if exists else {}
+    voice_tts.all_global_pronunciations.return_value = {voice: {source: pronunciation}} if exists else {}
+    voice_tts.global_protected_text_tokens.return_value = [source] if exists else []
+    voice_tts.voice_link_host_labels.return_value = {source: "spoken"} if exists else {}
+    selected_key = _voice_pronunciation_value(voice, source) if kind is VoiceAdminActionKind.SELECT_PRONUNCIATION else source
+    state = VoiceAdminState(section=section, page=0)
+    req = _request(
+        service._action_codec.build(kind, value=_voice_admin_state_value(state)),
+        values=(_voice_entry_selection_value(selected_key),),
+    )
+    selection = service._selection_state_for_message(456)
+    setattr(selection, field, "previous")
+    with (
+        patch.object(service, "_require_acl", return_value=Mock(perm_check=AsyncMock())),
+        patch.object(service, "_require_voice_tts", return_value=voice_tts),
+        patch.object(service, "_action_response", new_callable=AsyncMock, return_value=EditorResponse.update("selected")) as render,
+    ):
+        result = asyncio.run(service._on_editor_action(req, {}))
+
+    assert result is not None
+    assert getattr(selection, field) == (selected_key if exists else "previous")
+    assert render.await_count == int(exists)
+    if not exists:
+        assert "no longer exists" in result.content
+
+
+@pytest.mark.parametrize(
+    ("kind", "section", "field"),
+    [
+        (VoiceSettingsActionKind.SELECT_SUBSTITUTION, VoiceSettingsSection.SUBSTITUTIONS, "substitution_source"),
+        (VoiceSettingsActionKind.SELECT_PRONUNCIATION, VoiceSettingsSection.PRONUNCIATIONS, "pronunciation_source"),
+    ],
+)
+@pytest.mark.parametrize("exists", [True, False])
+def test_personal_entry_selection_resolves_bounded_values_and_rejects_removed_entries(
+    kind: VoiceSettingsActionKind, section: VoiceSettingsSection, field: str, exists: bool
+) -> None:
+    service = VoiceSettingsEditorService()
+    source = "café" * 60
+    voice_tts = Mock(spec=VoiceTTSService)
+    voice_tts.user_text_substitutions.return_value = {source: TextSubstitutionRule(source, "spoken")} if exists else {}
+    voice_tts.user_pronunciations.return_value = (
+        {source: PronunciationOverride(PronunciationFormat.TEXT, "spoken")} if exists else {}
+    )
+    voice_tts.user_voice_variant.return_value = ("custom-voice", None)
+    req = _request(service._action_codec.build(kind, value=section.value), values=(_voice_entry_selection_value(source),))
+    selection = service._selection_state_for_message(456)
+    setattr(selection, field, "previous")
+    with (
+        patch.object(service, "_require_acl", return_value=Mock(perm_check=AsyncMock())),
+        patch.object(service, "_require_voice_tts", return_value=voice_tts),
+        patch.object(
+            service, "_build_editor_response", new_callable=AsyncMock, return_value=EditorResponse.update("selected")
+        ) as render,
+    ):
+        result = asyncio.run(service._on_editor_action(req, {}))
+
+    assert result is not None
+    assert getattr(selection, field) == (source if exists else "previous")
+    assert render.await_count == int(exists)
+    if not exists:
+        assert "no longer exists" in result.content
 
 
 @pytest.mark.parametrize("mode", [AppManageMode.SETTINGS, AppManageMode.SETTING_CHOICES])

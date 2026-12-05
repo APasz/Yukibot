@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import ClassVar
@@ -14,6 +14,7 @@ from cmd_voice_common import (
     DISCORD_CUSTOM_EMOJI_RE,
     EMOJI_TAG_RE,
     SUBSTITUTION_TOKEN_RE,
+    SUBSTITUTION_TOKEN_RES,
     TOKEN_RE,
     URL_RE,
     PronunciationFormat,
@@ -25,6 +26,9 @@ from cmd_voice_common import (
     TextSubstitutionRule,
     VoiceLinkRules,
     log,
+    normalise_voice_text_key,
+    resolve_voice_text_rule_key,
+    truncate_voice_text,
 )
 from voice_links import (
     parse_voice_link_url,
@@ -43,7 +47,7 @@ DISCORD_UNDERLINE_RE = re.compile(r"__(.+?)__", re.DOTALL)
 DISCORD_TRIPLE_STAR_RE = re.compile(r"\*\*\*(.+?)\*\*\*", re.DOTALL)
 DISCORD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
 DISCORD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?![\s*])(.+?)(?<![\s*])\*(?!\*)", re.DOTALL)
-DISCORD_ITALIC_UNDERSCORE_RE = re.compile(r"(?<![\w_])_(?![\s_])(.+?)(?<![\s_])_(?![\w_])", re.DOTALL)
+DISCORD_ITALIC_UNDERSCORE_RE = re.compile(r"(?<![\w_\\])_(?![\s_])(.+?)(?<![\s_\\])_(?![\w_])", re.DOTALL)
 NUMERIC_VALUE_RE = r"\d+(?:\.\d+)?"
 COMPACT_UNIT_RE = re.compile(rf"^([^\w.]*)({NUMERIC_VALUE_RE})(km|m|s|h|d)([^\w]*)$", re.IGNORECASE)
 SLASH_RATIO_RE = re.compile(rf"^([^\w.]*)({NUMERIC_VALUE_RE})/({NUMERIC_VALUE_RE})([^\w]*)$")
@@ -124,8 +128,8 @@ class SpeechNormaliser:
         if not links_resolved:
             text = URL_RE.sub(lambda match: self.replace_link(match.group(0), substitutions=substitutions), text)
         text = self._replace_discord_formatting(text)
-        text = DISCORD_CUSTOM_EMOJI_RE.sub(lambda m: f":{m.group(1)}:", text)
-        text = emoji.demojize(text, language="en")
+        text = DISCORD_CUSTOM_EMOJI_RE.sub(lambda m: f" :{m.group(1)}: ", text)
+        text = emoji.demojize(text, language="en", delimiters=(" :", ": "))
         text = self._expand_currency_speech_text(text)
 
         spoken_tokens: list[SpeechToken] = []
@@ -144,7 +148,7 @@ class SpeechNormaliser:
 
         for token in TOKEN_RE.findall(text):
             if EMOJI_TAG_RE.fullmatch(token):
-                token = token.lower()
+                token = normalise_voice_text_key(token)
                 if token == repeat_tag:
                     repeat_count += 1
                 else:
@@ -154,19 +158,21 @@ class SpeechNormaliser:
                 continue
 
             flush_repeat()
+            token_kind = SpeechTokenKind.TEXT
             if pronunciations:
-                token = self._apply_pronunciation_token(token, selected_voice, pronunciations)
-            if substitutions:
-                token = self._apply_substitution_token(token, substitutions)
-            token = self._expand_compact_speech_token(token)
-            token = self._apply_exact_correction_token(token, self.corrections.slang)
-            token = self._apply_exact_correction_token(token, self.corrections.typos)
-            token = self._expand_common_shorthand_token(token)
-            if fuzzy_autocorrect_enabled:
-                token = self._apply_fuzzy_typo_correction(token)
+                token, token_kind = self._apply_pronunciation_token(token, selected_voice, pronunciations)
+            if token_kind is not SpeechTokenKind.PHONEMES:
+                if substitutions:
+                    token = self._apply_substitution_token(token, substitutions)
+                token = self._expand_compact_speech_token(token)
+                token = self._apply_substitution_token(token, self.corrections.slang, match_case=True)
+                token = self._apply_substitution_token(token, self.corrections.typos, match_case=True)
+                token = self._expand_common_shorthand_token(token)
+                if fuzzy_autocorrect_enabled:
+                    token = self._apply_fuzzy_typo_correction(token)
             clean = re.sub(r"\s+", " ", token).strip()
             if clean:
-                spoken_tokens.append(SpeechToken(clean, SpeechTokenKind.TEXT))
+                spoken_tokens.append(SpeechToken(clean, token_kind))
 
         flush_repeat()
 
@@ -320,14 +326,14 @@ class SpeechNormaliser:
                 total_len = next_len
                 continue
 
-            if token.kind is SpeechTokenKind.EMOJI:
+            if token.kind is not SpeechTokenKind.TEXT:
                 break
 
             remaining = self.max_spoken_chars - total_len - separator_len
             if remaining <= 0:
                 break
 
-            clipped = token.text[:remaining].rstrip()
+            clipped = truncate_voice_text(token.text, remaining).rstrip()
             if clipped:
                 trimmed.append(SpeechToken(clipped, token.kind, token.repeat_count))
             break
@@ -339,65 +345,53 @@ class SpeechNormaliser:
         source: str,
         substitutions: Mapping[str, TextSubstitutionRule],
     ) -> TextSubstitutionRule | None:
-        direct = substitutions.get(source)
-        if direct is not None and direct.case_sensitive:
-            return direct
-
-        lowered = substitutions.get(source.lower())
-        if lowered is not None and not lowered.case_sensitive:
-            return lowered
-
-        if direct is not None and not direct.case_sensitive:
-            return direct
-        return None
+        key = resolve_voice_text_rule_key(source, substitutions)
+        return substitutions[key] if key is not None else None
 
     @classmethod
-    def _apply_substitution_token(cls, token: str, substitutions: Mapping[str, TextSubstitutionRule]) -> str:
-        match = SUBSTITUTION_TOKEN_RE.fullmatch(token)
-        if not match:
+    def _apply_substitution_token(
+        cls, token: str, substitutions: Mapping[str, TextSubstitutionRule], *, match_case: bool = False
+    ) -> str:
+        if not substitutions:
             return token
+        for lead, core, tail in cls._token_match_candidates(token):
+            rule = cls._lookup_substitution_rule(core, substitutions)
+            if rule is not None:
+                replacement = rule.target
+                if match_case and not rule.case_sensitive:
+                    replacement = cls._match_token_case(replacement, core)
+                return f"{lead}{replacement}{tail}"
+        return token
 
-        lead, core, tail = match.groups()
-        rule = cls._lookup_substitution_rule(core, substitutions)
-        if rule is None:
-            return token
-        return f"{lead}{rule.target}{tail}"
+    @staticmethod
+    def _token_match_candidates(token: str) -> Iterable[tuple[str, str, str]]:
+        yield "", token, ""
+        previous_core = token
+        for pattern in SUBSTITUTION_TOKEN_RES:
+            match = pattern.fullmatch(token)
+            if match is None:
+                continue
+            lead, core, tail = match.groups()
+            if core != previous_core:
+                yield lead, core, tail
+                previous_core = core
 
     def _apply_pronunciation_token(
         self,
         token: str,
         voice: str,
         pronunciations: Mapping[str, PronunciationOverride],
-    ) -> str:
-        match = SUBSTITUTION_TOKEN_RE.fullmatch(token)
-        if not match:
-            return token
-
-        lead, core, tail = match.groups()
-        replacement = pronunciations.get(core.lower())
-        if replacement is None:
-            return token
-        return f"{lead}{self._render_pronunciation_override(voice, replacement)}{tail}"
-
-    def _apply_exact_correction_token(self, token: str, corrections: dict[str, TextSubstitutionRule]) -> str:
-        direct_rule = self._lookup_substitution_rule(token, corrections)
-        if direct_rule is not None:
-            return (
-                direct_rule.target if direct_rule.case_sensitive else self._match_token_case(direct_rule.target, token)
-            )
-
-        match = SUBSTITUTION_TOKEN_RE.fullmatch(token)
-        if not match:
-            return token
-
-        lead, core, tail = match.groups()
-        rule = self._lookup_substitution_rule(core, corrections)
-        if rule is None:
-            return token
-        replacement = rule.target if rule.case_sensitive else self._match_token_case(rule.target, core)
-        return f"{lead}{replacement}{tail}"
+    ) -> tuple[str, SpeechTokenKind]:
+        for lead, core, tail in self._token_match_candidates(token):
+            replacement = pronunciations.get(normalise_voice_text_key(core))
+            if replacement is not None:
+                kind = SpeechTokenKind.PHONEMES if replacement.format is PronunciationFormat.IPA else SpeechTokenKind.TEXT
+                return f"{lead}{self._render_pronunciation_override(voice, replacement)}{tail}", kind
+        return token, SpeechTokenKind.TEXT
 
     def _apply_fuzzy_typo_correction(self, token: str) -> str:
+        if not self.corrections.fuzzy_targets:
+            return token
         match = SUBSTITUTION_TOKEN_RE.fullmatch(token)
         if not match:
             return token
@@ -413,7 +407,7 @@ class SpeechNormaliser:
         if not self._is_fuzzy_autocorrect_candidate(token):
             return None
 
-        lower = token.lower()
+        lower = normalise_voice_text_key(token)
         if lower in self.corrections.protected:
             return None
 
@@ -444,7 +438,9 @@ class SpeechNormaliser:
         return best_candidate
 
     def _is_fuzzy_autocorrect_candidate(self, token: str) -> bool:
-        return len(token) >= self.fuzzy_autocorrect_min_len and token.isalpha() and token.islower()
+        return (
+            len(token) >= self.fuzzy_autocorrect_min_len and token.isascii() and token.isalpha() and token.islower()
+        )
 
     @staticmethod
     def _bounded_edit_distance(source: str, target: str, limit: int) -> int | None:
@@ -493,7 +489,7 @@ class SpeechNormaliser:
         pronunciations: Mapping[str, PronunciationOverride] | None = None,
         substitutions: Mapping[str, TextSubstitutionRule] | None = None,
     ) -> str:
-        raw_name = tag.strip(":").strip().lower()
+        raw_name = normalise_voice_text_key(tag.strip(":").strip())
         for key in self._emoji_tag_substitution_keys(raw_name):
             pronunciation = pronunciations.get(key) if pronunciations else None
             replacement = self._render_pronunciation_override(voice, pronunciation) if pronunciation else None

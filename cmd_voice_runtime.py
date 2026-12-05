@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Iterable, Mapping, Sized
 from typing import ClassVar, cast
 
+import emoji
 import hikari
 import hikariwave
 from hikari import messages as hikari_messages
@@ -16,6 +17,7 @@ import config
 from _async_utils import wait_with_deferred_cancellation
 from cmd_voice_common import (
     CHANNEL_MENTION_RE,
+    STICKER_NAME_SEPARATOR_RE,
     URL_RE,
     USER_MENTION_RE,
     ActivePlayback,
@@ -25,6 +27,7 @@ from cmd_voice_common import (
     TextSubstitutionRule,
     VoiceJob,
     log,
+    normalise_voice_text_key,
 )
 from cmd_voice_core import VoiceTTSCoreMixin
 from voice_common import (
@@ -278,7 +281,9 @@ class VoiceTTSRuntimeMixin(VoiceTTSCoreMixin):
         if not cleaned_name:
             return None
 
-        tag_name = re.sub(r"[^a-z0-9_+\-]+", "_", cleaned_name.casefold())
+        # Remove whole emoji sequences so their joiners cannot survive as orphaned name characters.
+        spoken_name = emoji.replace_emoji(cleaned_name, replace="_")
+        tag_name = STICKER_NAME_SEPARATOR_RE.sub("_", normalise_voice_text_key(spoken_name))
         tag_name = re.sub(r"_+", "_", tag_name).strip("_")
         if tag_name:
             return f":{tag_name}:"

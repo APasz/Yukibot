@@ -20,6 +20,7 @@ from cmd_voice_common import (
     PiperPythonVoiceRuntime,
     PronunciationFormat,
     log,
+    normalise_voice_text_source,
 )
 
 tts_log = logging.getLogger(config.LOGGER_TTS)
@@ -743,21 +744,9 @@ class VoiceTTSModelMixin:
 
     @classmethod
     def _normalise_substitution_key(cls, source: str, *, case_sensitive: bool = False) -> str:
-        key = source.strip()
-        if not key:
-            raise ValueError("source must not be empty")
-        if not case_sensitive:
-            key = key.lower()
-        if len(key) > cls._MAX_SUBSTITUTION_KEY_CHARS:
-            raise ValueError(f"source is too long (max {cls._MAX_SUBSTITUTION_KEY_CHARS} chars)")
-        if re.fullmatch(r"(?:https?://|www\.)\S+", key, re.IGNORECASE):
-            return key
-        pattern = r"[A-Za-z0-9][A-Za-z0-9'_-]*" if case_sensitive else r"[a-z0-9][a-z0-9'_-]*"
-        if not re.fullmatch(pattern, key):
-            raise ValueError(
-                "source may only include letters, numbers, apostrophes, underscores, hyphens, or a full URL"
-            )
-        return key
+        return normalise_voice_text_source(
+            source, case_sensitive=case_sensitive, max_chars=cls._MAX_SUBSTITUTION_KEY_CHARS
+        )
 
     @classmethod
     def _normalise_substitution_value(cls, target: str) -> str:
