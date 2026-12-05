@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from threading import Event
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -15,19 +21,23 @@ from nicegui import ui
 from nicegui.elements.button import Button
 from nicegui.elements.textarea import Textarea
 
+import config
 from _security import Access_Control, Power_Level
 from apps._app import App
 from apps._config import Mod_Config
 from apps._mod import Mod, Mod_Manager
-from apps._name_files import load_name_groups, save_name_group, supports_name_groups
+from apps._name_files import build_name_list_archive, load_name_groups, save_name_group, supports_name_groups
 from apps._names import NameGroup, name_groups_from_mapping
 from apps.sevendays import Mod_7D2D
 from checks.mod_page_helpers import native_ui_client, page_context
 from node_api.app_state import NodeAppEntry
 from node_api.app_routes import register_app_routes
 from node_api.names import NodeNameGroupUpdate
+from node_api.downloads import NodeDownloadStore
+from node_api.request_auth import NodeRequestAuth, NodeRequestContext
+from node_api.route_contracts import NodeAuthenticatedRouteService
 from node_api.service import NodeApiService
-from node_auth import NodeApiScope
+from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 from web_dash.app_page_names import render_names_editor
 from web_dash.names import NameGroupEditorState, format_names, parse_names
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
@@ -35,9 +45,9 @@ from web_dash.node_access import LocalNodeAppAccess
 from web_dash.service import ModWebService
 
 
-def _app(directory: Path, scope: str, mod_id: str) -> App:
+def _app(directory: Path, scope: str, mod_id: str, *, mod_name: str = "renamed-mod-folder") -> App:
     mod = Mock(spec=Mod)
-    mod.name = "renamed-mod-folder"
+    mod.name = mod_name
     mod.path = directory / "Mods" / mod.name
     mod.path.mkdir(parents=True)
     mod.native_metadata_id.return_value = mod_id
@@ -67,9 +77,9 @@ def _first_group(app: App) -> NameGroup:
     return groups[0]
 
 
-def _rebirth(directory: Path) -> tuple[App, Path]:
-    app = _app(directory, "sevendays", "zzz_RebirthModsLight")
-    path = directory / "Mods/renamed-mod-folder/Config/blocks.xml"
+def _rebirth(directory: Path, *, mod_name: str = "renamed-mod-folder") -> tuple[App, Path]:
+    app = _app(directory, "sevendays", "zzz_RebirthModsLight", mod_name=mod_name)
+    path = directory / "Mods" / mod_name / "Config/blocks.xml"
     path.parent.mkdir()
     path.write_bytes(
         b'\xef\xbb\xbf<configs>\r\n<!-- Keep formatting and comments -->\r\n<append xpath="/blocks">'
@@ -83,6 +93,38 @@ def _rebirth(directory: Path) -> tuple[App, Path]:
         b"</property></block></append></configs>\r\n"
     )
     return app, path
+
+
+@pytest.fixture
+def name_downloads(tmp_path: Path) -> Iterator[NodeDownloadStore]:
+    with patch.object(config, "DIR_ZIPS", tmp_path / "downloads"):
+        downloads = NodeDownloadStore()
+        try:
+            yield downloads
+        finally:
+            downloads.close()
+
+
+def _names_api(
+    app: App, service: NodeApiService, auth: NodeAuthenticatedRouteService, downloads: NodeDownloadStore,
+) -> FastAPI:
+    api = FastAPI()
+    register_app_routes(
+        api,
+        auth=auth,
+        resolve_app=lambda _name: app,
+        mod_service=Mock(),
+        build_cached_runtime_summary=AsyncMock(),
+        build_process_summary=Mock(),
+        games=service.app_games,
+        mutations=Mock(),
+        realtime=Mock(),
+        api_prefix="/api/node",
+        http_exception=HTTPException,
+        traffic_log=Mock(),
+        downloads=downloads,
+    )
+    return api
 
 
 def test_quoted_raw_names_round_trip_and_preserve_occurrences() -> None:
@@ -129,6 +171,97 @@ def test_eko_preserves_comments_encoding_duplicates_permissions_and_literal_comm
     assert cleared.names == ()
     assert b"# Keep this header" in path.read_bytes()
     assert load_name_groups(app) == (cleared,)
+
+
+def test_name_download_contains_only_saved_native_files_under_mod_folders(tmp_path: Path) -> None:
+    app, path = _eko(tmp_path)
+    (path.parent.parent / "EkoZombieNames_UL.dll").write_bytes(b"Not a names file")
+    original = path.read_bytes()
+    with ZipFile(BytesIO(build_name_list_archive(app))) as archive:
+        assert archive.namelist() == ["renamed-mod-folder/Config/SupporterNames.txt"]
+        assert archive.read(archive.namelist()[0]) == original
+    assert path.read_bytes() == original
+    group = _first_group(app)
+    save_name_group(app, group.group_id, ("New saved name",), expected_revision=group.revision)
+    with ZipFile(BytesIO(build_name_list_archive(app))) as archive:
+        assert archive.read(archive.namelist()[0]) == path.read_bytes()
+        assert b"New saved name" in archive.read(archive.namelist()[0])
+
+
+def test_name_download_keeps_a_snapshot_without_blocking_saves_during_compression(tmp_path: Path) -> None:
+    app, path = _eko(tmp_path)
+    original = path.read_bytes()
+    group = _first_group(app)
+    write_member = ZipFile.writestr
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        def save_during_compression(archive: ZipFile, member: str, content: bytes) -> None:
+            executor.submit(
+                save_name_group, app, group.group_id, ("Changed during download",), expected_revision=group.revision,
+            ).result(timeout=2)
+            write_member(archive, member, content)
+
+        with patch.object(ZipFile, "writestr", new=save_during_compression):
+            content = build_name_list_archive(app)
+    with ZipFile(BytesIO(content)) as archive:
+        assert archive.read(archive.namelist()[0]) == original
+    assert _first_group(app).names == ("Changed during download",)
+
+
+def test_rebirth_download_includes_its_shared_config_once_for_all_four_pools(tmp_path: Path) -> None:
+    app, path = _rebirth(tmp_path)
+    with ZipFile(BytesIO(build_name_list_archive(app))) as archive:
+        assert archive.namelist() == ["renamed-mod-folder/Config/blocks.xml"]
+        assert archive.read(archive.namelist()[0]) == path.read_bytes()
+
+
+def test_name_download_includes_all_enabled_naming_mods(tmp_path: Path) -> None:
+    app, eko_path = _eko(tmp_path)
+    rebirth_app, rebirth_path = _rebirth(tmp_path, mod_name="RebirthLight")
+    eko_mod = app.mods.list_mods()[0]
+    rebirth_mod = rebirth_app.mods.list_mods()[0]
+    cast(Mock, app.mods).list_mods.return_value = (eko_mod, rebirth_mod)
+    with ZipFile(BytesIO(build_name_list_archive(app))) as archive:
+        assert set(archive.namelist()) == {
+            "renamed-mod-folder/Config/SupporterNames.txt", "RebirthLight/Config/blocks.xml",
+        }
+        assert archive.read("renamed-mod-folder/Config/SupporterNames.txt") == eko_path.read_bytes()
+        assert archive.read("RebirthLight/Config/blocks.xml") == rebirth_path.read_bytes()
+
+
+def test_name_download_rejects_apps_without_client_name_files_and_disabled_mods(tmp_path: Path) -> None:
+    minecraft = _app(tmp_path / "minecraft", "minecraft", "villagernames")
+    with pytest.raises(FileNotFoundError, match="does not require"):
+        build_name_list_archive(minecraft)
+    app, _path = _eko(tmp_path / "sevendays")
+    cast(Mock, app.mods).list_mods.return_value = ()
+    with pytest.raises(FileNotFoundError, match="No enabled naming mods"):
+        build_name_list_archive(app)
+
+
+@pytest.mark.parametrize("contents", [None, b"Invalid\xff", b"Invalid\x00name\n"])
+def test_name_download_rejects_missing_or_invalid_files(tmp_path: Path, contents: bytes | None) -> None:
+    app, path = _eko(tmp_path)
+    if contents is None:
+        path.unlink()
+    else:
+        path.write_bytes(contents)
+    with pytest.raises((FileNotFoundError, ValueError)):
+        build_name_list_archive(app)
+
+
+def test_name_download_rejects_escaping_symlinks_and_invalid_archive_paths(tmp_path: Path) -> None:
+    app, path = _eko(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("Outside", encoding="utf-8")
+    path.unlink()
+    path.symlink_to(outside)
+    with pytest.raises(ValueError, match="outside"):
+        build_name_list_archive(app)
+    path.unlink()
+    path.write_text("Names", encoding="utf-8")
+    app.mods.list_mods()[0].name = "../escaped"
+    with pytest.raises(ValueError, match="path is invalid"):
+        build_name_list_archive(app)
 
 
 @pytest.mark.parametrize("separator", ["\u2028", "\x85", "\v"])
@@ -426,27 +559,14 @@ def test_cancelled_save_finishes_writing_invalidating_and_auditing(tmp_path: Pat
     )
 
 
-def test_names_http_routes_use_config_scopes_and_access_levels(tmp_path: Path) -> None:
-    app, _path = _eko(tmp_path)
-    api = FastAPI()
+def test_names_http_routes_use_config_scopes_and_access_levels(tmp_path: Path, name_downloads: NodeDownloadStore) -> None:
+    app, path = _eko(tmp_path)
     service = NodeApiService()
-    auth = Mock()
+    auth = Mock(spec=NodeAuthenticatedRouteService)
+    auth.require_access.return_value = NodeRequestContext(grant=None, actor_user_id=42)
     auth.require_actor_level = AsyncMock()
     auth.require_actor.return_value.require_actor_user_id.return_value = 42
-    register_app_routes(
-        api,
-        auth=auth,
-        resolve_app=lambda _name: app,
-        mod_service=Mock(),
-        build_cached_runtime_summary=AsyncMock(),
-        build_process_summary=Mock(),
-        games=service.app_games,
-        mutations=Mock(),
-        realtime=Mock(),
-        api_prefix="/api/node",
-        http_exception=lambda status, detail: HTTPException(status, detail),
-        traffic_log=Mock(),
-    )
+    api = _names_api(app, service, auth, name_downloads)
 
     async def exercise() -> None:
         async with AsyncClient(transport=ASGITransport(app=api), base_url="http://test") as client:
@@ -476,7 +596,55 @@ def test_names_http_routes_use_config_scopes_and_access_levels(tmp_path: Path) -
             )
             assert invalid.status_code == 422
 
+            auth.require_actor_level.reset_mock()
+            download = await client.get(f"/api/node/apps/{app.name}/names/download")
+            assert download.status_code == 200
+            assert download.headers["content-type"] == "application/zip"
+            assert f"{app.name}-names.zip" in download.headers["content-disposition"]
+            assert auth.require_access.call_args.kwargs["scopes"] == (NodeApiScope.MODS_DOWNLOAD,)
+            auth.require_actor_level.assert_not_awaited()
+            with ZipFile(BytesIO(download.content)) as archive:
+                assert archive.read("renamed-mod-folder/Config/SupporterNames.txt") == path.read_bytes()
+
+            save_name_group(app, group.group_id, ("New saved names",), expected_revision=group.revision)
+            resume_headers = {"Range": "bytes=13-", "If-Range": download.headers["etag"]}
+            resumed = await client.get(f"/api/node/apps/{app.name}/names/download", headers=resume_headers)
+            assert resumed.status_code == 206
+            assert resumed.content == download.content[13:]
+            fresh = await client.get(f"/api/node/apps/{app.name}/names/download")
+            assert fresh.status_code == 200
+            assert fresh.headers["etag"] != download.headers["etag"]
+            with ZipFile(BytesIO(fresh.content)) as archive:
+                assert archive.read("renamed-mod-folder/Config/SupporterNames.txt") == path.read_bytes()
+
+            auth.require_access.side_effect = HTTPException(403, "Mod downloads denied")
+            denied = await client.get(f"/api/node/apps/{app.name}/names/download", headers=resume_headers)
+            assert denied.status_code == 403
+
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("scope", [NodeApiScope.MODS_DOWNLOAD, NodeApiScope.MODS_READ, NodeApiScope.CONFIGS_READ])
+def test_names_download_verifies_real_token_scopes(
+    tmp_path: Path, name_downloads: NodeDownloadStore, scope: NodeApiScope,
+) -> None:
+    app, _path = _eko(tmp_path)
+    secret = "name-download-test-secret"
+    auth = NodeRequestAuth(node_name=lambda: "test", http_exception=HTTPException, logger=logging.getLogger(__name__))
+    api = _names_api(app, NodeApiService(), auth, name_downloads)
+    token = issue_node_token(secret=secret, grant=NodeAccessGrant(
+        subject="web:42", node="test", app=app.name, scopes=frozenset({scope}), expires_at=int(time.time()) + 60,
+    ))
+
+    async def exercise() -> None:
+        async with AsyncClient(transport=ASGITransport(app=api), base_url="http://test") as client:
+            response = await client.get(
+                f"/api/node/apps/{app.name}/names/download", headers={"Authorization": f"Bearer {token}"},
+            )
+            assert response.status_code == (200 if scope is NodeApiScope.MODS_DOWNLOAD else 403)
+
+    with patch.object(config, "MOD_WEB_SERVER", replace(config.MOD_WEB_SERVER, token_secret=secret)):
+        asyncio.run(exercise())
 
 
 def test_editor_preserves_failed_draft_and_uses_actual_saved_names() -> None:

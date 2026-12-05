@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from urllib.parse import quote
 
 from fastapi.responses import Response
 
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _audit import audit_log
-from apps._name_files import load_name_groups, save_name_group
-from apps._names import NameGroup
+from apps._name_files import build_name_list_archive, load_name_groups, save_name_group
+from apps._names import NameGroup, name_list_archive_filename
 import apps.minecraft.node_api as minecraft_node_api
 import apps.sevendays.node_api as sevendays_node_api
 from _security import Access_Control, Power_Level
@@ -54,6 +55,22 @@ class NodeAppGameService:
             return await run_blocking(load_name_groups, app)
         except (OSError, ValueError) as xcp:
             raise self._http_exception(400, str(xcp)) from xcp
+
+    async def build_name_download_response(self, app: App) -> Response:
+        try:
+            content = await run_blocking(build_name_list_archive, app)
+        except FileNotFoundError as xcp:
+            raise self._http_exception(404, str(xcp)) from xcp
+        except (OSError, ValueError) as xcp:
+            raise self._http_exception(400, str(xcp)) from xcp
+        return Response(
+            content=content,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name_list_archive_filename(app.name), safe='')}",
+                "Cache-Control": "no-store",
+            },
+        )
 
     async def update_name_group(
         self,

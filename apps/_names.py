@@ -16,6 +16,10 @@ _INVALID_TEXT_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2
 type NameRevision = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
 
 
+def name_list_archive_filename(app_name: str) -> str:
+    return f"{app_name}-names.zip"
+
+
 def validate_name(name: str) -> str:
     if not name or name != name.strip():
         raise ValueError("Names must be non-empty and trimmed.")

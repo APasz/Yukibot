@@ -977,7 +977,9 @@ class ModBrowser:
                 ):
                     self.page.ui.label(
                         "Mods from the server package export. To change this list, export your updated "
-                        "game setup and upload both server_packages.sii and server_packages.dat in Saves."
+                        "game setup via the `export_server_packages` command in the console `~`. The files "
+                        "will be dumped into your ETS2 Documents (homedir) folder. "
+                        "Upload both `server_packages.sii` and `server_packages.dat` in the Saves tab."
                     ).classes("mod-subtitle text-sm")
                 for source_status in self.page.model.mods.source_statuses:
                     if (

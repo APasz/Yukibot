@@ -102,6 +102,7 @@ def test_download_that_never_starts_releases_its_slot(backend: ModWebDashboardBa
 
 @pytest.mark.parametrize(("path", "parameters", "read_timeout"), [
     ("mods/download", {}, 600.0),
+    ("names/download", {}, 600.0),
     ("configs/roots/{root_id}/download", {"root_id": "config"}, 600.0),
     ("saves/{save_id:path}/download", {"save_id": "world"}, 600.0),
     ("mods/{mod_name}/download", {"mod_name": "mod"}, 600.0),
@@ -139,7 +140,7 @@ def test_only_download_routes_use_the_long_preparation_timeout(
         patch.object(service._backend, "register_node_api_routes"),
         patch.object(service, "_require_http_user", return_value=_USER),
         patch.object(service, "_remote_node_link", return_value=_NODE),
-        patch.object(service, "_remote_token", return_value="review"),
+        patch.object(service, "_remote_token", return_value="review") as token,
         patch.object(service, "_remote_http_client", AsyncMock(return_value=session)),
     ):
         service._register_routes(nicegui_app=cast(ModWebFastApiApp, app), ui=cast(ModWebRouteUi, Mock()))
@@ -149,6 +150,8 @@ def test_only_download_routes_use_the_long_preparation_timeout(
     assert timeout.sock_read == read_timeout
     assert timeout.total is None
     context.__aexit__.assert_awaited_once()
+    if path == "names/download":
+        assert token.call_args.kwargs["scopes"] == (NodeApiScope.MODS_DOWNLOAD,)
 
 
 def test_stream_progress_counts_sent_bytes_and_throttles_updates(backend: ModWebDashboardBackend) -> None:

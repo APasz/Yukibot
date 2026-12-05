@@ -705,6 +705,7 @@ class NodeApiService:
             games=self.app_games,
             mutations=self._app_mutations,
             realtime=self.realtime,
+            downloads=self._downloads,
             api_prefix=_NODE_API_PREFIX,
             http_exception=_http_exception,
             traffic_log=traffic_log,

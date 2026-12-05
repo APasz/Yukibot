@@ -951,6 +951,22 @@ class ModWebRoutesMixin(ModWebNetworkMixin):
                 scopes=scopes,
             )
 
+        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/names/download")
+        async def _proxy_names_download(
+            node_name: str, app_name: str, request: Request,
+        ) -> StarletteResponse:
+            user = self._require_http_user(request=request, required_level=self._mod_download_required_level(None))
+            node = self._remote_node_link(node_name)
+            return await self._remote_stream_response_async(
+                node=node,
+                app_name=app_name,
+                path=f"/apps/{quote(app_name, safe='')}/names/download",
+                request=request,
+                timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
+                user=user,
+                scopes=(NodeApiScope.MODS_DOWNLOAD,),
+            )
+
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/configs")
         async def _proxy_configs(node_name: str, app_name: str, request: Request) -> dict[str, object]:
             user = self._require_http_user(request=request, required_level=Power_Level.visitor)

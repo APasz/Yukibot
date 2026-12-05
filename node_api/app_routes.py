@@ -21,6 +21,7 @@ from .app_state import (
     required_app_mutation_scope,
 )
 from .mod_service import NodeModService
+from .downloads import NodeDownloadStore
 from .names import NodeNameGroupUpdate
 from .process import NodeAppProcessSummary
 from .realtime_service import NodeRealtimeService
@@ -45,8 +46,22 @@ def register_app_routes(
     api_prefix: str,
     http_exception: HttpExceptionFactory,
     traffic_log: logging.Logger,
+    downloads: NodeDownloadStore | None = None,
 ) -> None:
     """Register app catalogue extensions, runtime, and app-control endpoints."""
+    download_store = downloads if downloads is not None else NodeDownloadStore()
+
+    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/names/download")
+    async def _download_names(
+        app_name: str, request: Request, access_token: str | None = None
+    ) -> Response:
+        context = auth.require_access(
+            request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_DOWNLOAD,)
+        )
+        app = resolve_app(app_name)
+        return await download_store.response(
+            request=request, context=context, build=lambda: games.build_name_download_response(app),
+        )
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/names")
     async def _name_groups(

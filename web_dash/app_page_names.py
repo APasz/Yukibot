@@ -4,18 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from typing import Literal, cast
+from urllib.parse import quote
 
 from nicegui.element import Element
 from nicegui.elements.button import Button
 from nicegui.events import ValueChangeEventArguments
 
-from apps._names import NameGroup
+from apps._config import mod_capabilities_for_scope
+from apps._names import NameGroup, name_list_archive_filename
 
+from .constants import _SAME_ORIGIN_NODE_PROXY_BASE
 from .names import NameGroupEditorState
 from .nicegui_protocols import ModWebUi
 from .runtime_imports import ModWebUser
 from .service_base import ModWebServiceSupport
 from .types import ModWebAppTabDefinition, ModWebBasePageModel, ModWebPageModel
+from .utils import _resolve_app_scope
 
 type NameSortOrder = Literal["original", "ascending", "descending"]
 
@@ -28,8 +32,28 @@ _NAME_SORT_OPTIONS: dict[NameSortOrder, str] = {
 type NameGroupSave = Callable[[NameGroup, tuple[str, ...]], Awaitable[NameGroup]]
 
 
+def _name_apply_message(group: NameGroup, *, client_installation_required: bool) -> str:
+    if client_installation_required:
+        if group.restart_required:
+            return "Each player must install the updated name files and restart their game."
+        return (
+            "Each player uses their own name files. After installation, new name assignments use the updated list "
+            "within about 5 seconds; existing names stay unchanged."
+        )
+    return (
+        "Restart the app to apply changes."
+        if group.restart_required
+        else "Reloads in about 5 seconds; existing names stay unchanged."
+    )
+
+
 def render_names_editor(
-    *, ui: ModWebUi, groups: tuple[NameGroup, ...], can_write: bool, on_save: NameGroupSave | None = None
+    *,
+    ui: ModWebUi,
+    groups: tuple[NameGroup, ...],
+    can_write: bool,
+    on_save: NameGroupSave | None = None,
+    client_installation_required: bool = False,
 ) -> None:
     """Keep each draft independent, accepting changes only after persistence succeeds."""
     group_ids = [group.group_id for group in groups]
@@ -61,12 +85,19 @@ def render_names_editor(
                 can_write=can_write,
                 on_save=on_save,
                 initially_open=first_group,
+                client_installation_required=client_installation_required,
             )
             first_group = False
 
 
 def _render_name_group(
-    *, ui: ModWebUi, state: NameGroupEditorState, can_write: bool, on_save: NameGroupSave | None, initially_open: bool
+    *,
+    ui: ModWebUi,
+    state: NameGroupEditorState,
+    can_write: bool,
+    on_save: NameGroupSave | None,
+    initially_open: bool,
+    client_installation_required: bool,
 ) -> None:
     rendered_names: tuple[str, ...] | None = None
     list_revision = 0
@@ -209,11 +240,7 @@ def _render_name_group(
             saved = await on_save(state.group, state.names)
             state.save(saved)
             raw_editor.set_value(state.raw_text)
-            message = (
-                "Restart the app to apply changes."
-                if saved.restart_required
-                else "New name assignments use the updated list."
-            )
+            message = _name_apply_message(saved, client_installation_required=client_installation_required)
             ui.notify(f"{saved.label} saved. {message}", type="positive")
         except Exception as xcp:
             ui.notify(f"Could not save names: {xcp}", type="negative")
@@ -250,9 +277,7 @@ def _render_name_group(
 
         if on_save is not None:
             ui.label(
-                "Restart the app to apply changes."
-                if state.group.restart_required
-                else "Reloads in about 5 seconds; existing names stay unchanged."
+                _name_apply_message(state.group, client_installation_required=client_installation_required)
             ).classes("mod-subtitle text-sm")
         if not state.group.supports_commas:
             ui.label("Commas in names become spaces when saved.").classes("mod-subtitle text-sm")
@@ -358,11 +383,35 @@ class ModWebAppPageNamesMixin(ModWebServiceSupport):
         del tab
         if not isinstance(model, ModWebPageModel):
             raise TypeError("The Names tab requires a full mod page model.")
+        app_scope = _resolve_app_scope(app_name=model.app_name, app_scope=model.app_scope)
+        client_installation_required = mod_capabilities_for_scope(app_scope).requires_client_name_files
+        if model.name_groups is not None and client_installation_required:
+
+            async def download_names() -> None:
+                await self._start_download(
+                    ui=ui,
+                    user=user,
+                    model=model,
+                    url=(
+                        f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(model.node_name, safe='')}"
+                        f"/apps/{quote(model.app_name, safe='')}/names/download"
+                    ),
+                    message=f"Preparing name files for {model.app_friendly}.",
+                    filenames=(name_list_archive_filename(model.app_name),),
+                )
+
+            ui.button("Download names", icon="download", on_click=download_names).props("no-caps").classes(
+                "mod-list-button"
+            )
+            ui.label(
+                "Download the saved name files and extract the ZIP into your game’s Mods directory, "
+                "replacing the existing files. Requires the matching naming mods from the client pack."
+            ).classes("mod-subtitle text-sm")
         if not self._user_has_level(user, model.config_read_level):
             self._render_flat_tab_empty_state(
                 ui=ui,
                 title="Names",
-                description=f"{model.config_read_level.name.title()} access is required to view names.",
+                description=f"{model.config_read_level.name.title()} access is required to use the Names editor.",
             )
             return
         if model.name_groups is None:
@@ -393,4 +442,5 @@ class ModWebAppPageNamesMixin(ModWebServiceSupport):
             groups=model.name_groups,
             can_write=self._user_has_level(user, model.config_write_level),
             on_save=save_group,
+            client_installation_required=client_installation_required,
         )

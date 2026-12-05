@@ -19,6 +19,8 @@ class SevenDaysSettingGroup(Setting_Group):
 
 
 def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
+    """Return preferences using the pinned UL release's native defaults."""
+
     settings: tuple[Setting[int] | Setting[bool], ...] = (
         Setting[int](
             IntSettingSpec(
@@ -55,7 +57,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "Wandering Horde Enemies",
             "WanderingHordeEnemyCount",
             [],
-            default=10,
+            default=5,
             desc="Base wandering horde size. Base plus random range must not exceed 64 zombies.",
         ),
         Setting[int](
@@ -142,8 +144,8 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "Trader Mission Cooldown",
             "TraderMissionCooldown",
             [],
-            default=20,
-            desc="In-game hours before a trader mission can be offered again.",
+            default=30,
+            desc="In-game days before a completed mission's POI can be offered again by traders.",
         ),
         Setting[int](
             IntSettingSpec(min_value=0, max_value=100),
@@ -155,11 +157,11 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
         ),
         Setting[bool](
             BoolSettingSpec(),
-            "Heatmap Scout Spawns",
+            "Heat Map Screamers",
             "AIHeatMapScoutsEnabled",
             [],
             default=True,
-            desc="Allow heatmap activity to attract scout zombies.",
+            desc="Allow heat map buildup to spawn screamer scouts.",
         ),
         Setting[int](
             IntSettingSpec(

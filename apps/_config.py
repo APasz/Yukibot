@@ -73,6 +73,7 @@ class AppModCapabilities:
     supports_launcher_formats: bool = False
     include_client_overrides: bool = False
     launcher_metadata_providers: tuple[Provider, ...] = ()
+    requires_client_name_files: bool = False
 
 
 _DEFAULT_MOD_CAPABILITIES = AppModCapabilities(mode=ModDistributionMode.NONE)
@@ -92,6 +93,7 @@ _MOD_CAPABILITIES_BY_SCOPE: dict[str, AppModCapabilities] = {
         supports_client_only=True,
         supports_client_pack=True,
         include_client_overrides=True,
+        requires_client_name_files=True,
     ),
     "factorio": AppModCapabilities(
         mode=ModDistributionMode.RAW_ENABLED,

@@ -5,9 +5,10 @@ import operator
 import tomllib
 import unittest
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 from unittest.mock import patch
 
 from _security import Power_Level
@@ -31,7 +32,7 @@ from apps.minecraft import Minecraft_Settings
 from apps.sevendays import SevenDays_Settings
 from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UNDEAD_LEGACY_RELEASE, UndeadLegacyInstallation
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
-from cmd_app import AppManageMode, AppManageState, _state_from_value, _state_value
+from cmd_app_manage import AppManageMode, AppManageState, _state_from_value, _state_value
 
 
 class _TestSettingGroup(Setting_Group):
@@ -1046,8 +1047,10 @@ class SettingTests(unittest.TestCase):
             "PlayerSafeZoneLevel": "5",
             "PlayerSafeZoneHours": "5",
             "BuildCreate": "false",
+            "PersistentPlayerProfiles": "false",
             "BedrollDeadZoneSize": "15",
             "BedrollExpiryTime": "45",
+            "MaxChunkAge": "-1",
             "AllowSpawnNearFriend": "2",
             "MaxSpawnedZombies": "64",
             "MaxSpawnedAnimals": "50",
@@ -1079,6 +1082,7 @@ class SettingTests(unittest.TestCase):
             "DropOnQuit": "0",
             "CameraRestrictionMode": "0",
             "JarRefund": "0",
+            "EnemySpawnMode": "true",
             "EnemyDifficulty": "0",
             "ZombieFeralSense": "0",
             "ZombieMove": "0",
@@ -1089,6 +1093,7 @@ class SettingTests(unittest.TestCase):
             "BloodMoonFrequency": "10",
             "BloodMoonRange": "0",
             "BloodMoonWarning": "6",
+            "BloodMoonEnemyCount": "8",
             "LootAbundance": "100",
             "LootRespawnDays": "7",
             "AirDropFrequency": "72",
@@ -1149,8 +1154,10 @@ class SettingTests(unittest.TestCase):
                 "PlayerSafeZoneLevel": "8",
                 "PlayerSafeZoneHours": "6",
                 "BuildCreate": "true",
+                "PersistentPlayerProfiles": "true",
                 "BedrollDeadZoneSize": "20",
                 "BedrollExpiryTime": "30",
+                "MaxChunkAge": "37",
                 "AllowSpawnNearFriend": "Always",
                 "MaxSpawnedZombies": "80",
                 "MaxSpawnedAnimals": "60",
@@ -1166,6 +1173,8 @@ class SettingTests(unittest.TestCase):
                 "EACEnabled": "false",
                 "BiomeProgression": "false",
                 "JarRefund": "60",
+                "EnemySpawnMode": "false",
+                "BloodMoonEnemyCount": "32",
                 "AirDropMarker": "false",
                 "WorldGenSize": "Medium",
                 "QuestProgressionDailyLimit": "6",
@@ -1193,8 +1202,10 @@ class SettingTests(unittest.TestCase):
             self.assertIn('name="PlayerSafeZoneLevel" value="8"', saved)
             self.assertIn('name="PlayerSafeZoneHours" value="6"', saved)
             self.assertIn('name="BuildCreate" value="true"', saved)
+            self.assertIn('name="PersistentPlayerProfiles" value="true"', saved)
             self.assertIn('name="BedrollDeadZoneSize" value="20"', saved)
             self.assertIn('name="BedrollExpiryTime" value="30"', saved)
+            self.assertIn('name="MaxChunkAge" value="37"', saved)
             self.assertIn('name="AllowSpawnNearFriend" value="1"', saved)
             self.assertIn('name="MaxSpawnedZombies" value="80"', saved)
             self.assertIn('name="MaxSpawnedAnimals" value="60"', saved)
@@ -1210,12 +1221,44 @@ class SettingTests(unittest.TestCase):
             self.assertIn('name="EACEnabled" value="false"', saved)
             self.assertIn('name="BiomeProgression" value="false"', saved)
             self.assertIn('name="JarRefund" value="60"', saved)
+            self.assertIn('name="EnemySpawnMode" value="false"', saved)
+            self.assertIn('name="BloodMoonEnemyCount" value="32"', saved)
             self.assertIn('name="AirDropMarker" value="false"', saved)
             self.assertIn('name="WorldGenSize" value="8192"', saved)
             self.assertIn('name="QuestProgressionDailyLimit" value="6"', saved)
             rwgmixer_saved = (Path(temp_dir) / "Data" / "Config" / "rwgmixer.xml").read_text(encoding="utf-8")
             self.assertIn('partial_name="trader_rekt" biomeTags="burntforest"', rwgmixer_saved)
             self.assertIn('partial_name="trader_jen" biomeTags="forest"', rwgmixer_saved)
+
+    def test_sevendays_chunk_reset_time_saves_disabled_and_custom_days(self) -> None:
+        for version in ("2.6", "3.4"):
+            with self.subTest(version=version), TemporaryDirectory() as temporary:
+                pointer, _ = _write_sevendays_xml_files(Path(temporary), server_properties={})
+                app_version = AppVersion(main=version)
+                settings = SevenDays_Settings(pointer, version_getter=lambda: app_version)
+                manager = _sevendays_settings_manager(settings)
+                manager.config.version = app_version
+                reset_time = settings.get_setting("MaxChunkAge")
+                profiles = settings.get_setting("PersistentPlayerProfiles")
+                assert reset_time is not None and profiles is not None
+                self.assertEqual(reset_time.value, -1)
+                self.assertIs(profiles.value, False)
+                manager.update_setting(42, profiles, "true")
+
+                for value, expected in (("37", 37), ("Disabled", -1), ("-1", -1)):
+                    with self.subTest(value=value):
+                        manager.update_setting(42, reset_time, value)
+                        manager.save(42)
+                        settings.load()
+                        self.assertEqual(_read_sevendays_properties(pointer)[reset_time.key], str(expected))
+                        self.assertEqual(reset_time.value, expected)
+                        self.assertIs(profiles.value, True)
+
+                for parse in (reset_time.update, reset_time.load_value):
+                    for value in ("-2", "1.5", "invalid"):
+                        with self.subTest(parse=parse, value=value), self.assertRaises(ValueError):
+                            parse(value)
+                        self.assertEqual(reset_time.value, -1)
 
     def test_sevendays_map_rendering_enables_webdashboard_and_keeps_it_after_disabling(self) -> None:
         for version in ("2.6", "3.4"):
@@ -1285,7 +1328,7 @@ class SettingTests(unittest.TestCase):
             self.assertIs(pending.value_for(rendering), True)
             self.assertIs(manager.snapshot(42).value_for(rendering), False)
             with self.assertRaises(TypeError):
-                operator.setitem(pending.values, rendering.key, False)
+                operator.setitem(cast(MutableMapping[str, object], pending.values), rendering.key, False)
 
     def test_sevendays_cancelled_map_rendering_draft_does_not_enable_webdashboard(self) -> None:
         with TemporaryDirectory[str]() as temp_dir:
@@ -1676,13 +1719,23 @@ class SettingTests(unittest.TestCase):
             self.assertIn('name="CameraRestrictionMode" value="0"', saved)
 
     def test_sevendays_save_loads_settings_when_the_version_becomes_supported(self) -> None:
-        properties = {"BiomeProgression": "false", "GameDifficulty": "4", "XPMultiplier": "150"}
+        properties = {
+            "BiomeProgression": "false", "GameDifficulty": "4", "XPMultiplier": "150",
+            "EnemySpawnMode": "false", "BloodMoonEnemyCount": "32",
+        }
         for initial_version in (None, AppVersion(main="3.0")):
             with self.subTest(initial_version=initial_version), TemporaryDirectory() as temp:
                 pointer, _ = _write_sevendays_xml_files(Path(temp), server_properties=properties)
                 version = initial_version
                 settings = SevenDays_Settings(pointer, version_getter=lambda: version)
                 self.assertIsNone(settings.get_setting("BiomeProgression"))
+                self.assertIsNone(settings.get_setting("EnemySpawnMode"))
+                self.assertIsNone(settings.get_setting("BloodMoonEnemyCount"))
+
+                settings.save()
+                persisted = _read_sevendays_properties(pointer)
+                for key, value in properties.items():
+                    self.assertEqual(persisted[key], value, key)
 
                 version = AppVersion(main="2.6")
                 settings.save()
@@ -2095,6 +2148,10 @@ class UndeadLegacySettingTests(unittest.TestCase):
             "QuestProgressionDailyLimit": "-1",
             "DuskTime": "24",
             "WorldGenSize": "14336",
+            "EnemySpawnMode": "false",
+            "BloodMoonEnemyCount": "32",
+            "MaxChunkAge": "37",
+            "PersistentPlayerProfiles": "true",
         }
         with TemporaryDirectory() as temp:
             pointer = self._settings(Path(temp), **properties).pointer
@@ -2147,19 +2204,28 @@ class UndeadLegacySettingTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             settings = self._settings(Path(temp), CustomPreference="untouched", OverrideBrightness="-1")
             manager = _sevendays_settings_manager(settings)
+            manager.config.version = AppVersion(main="2.6")
             for key, value in (
                 ("ActionSkillXPMultiplier", "125"),
                 ("AIHeatMapScoutsEnabled", "false"),
                 ("OverrideBrightness", "-1"),
+                ("EnemySpawnMode", "false"),
+                ("BloodMoonEnemyCount", "32"),
+                ("MaxChunkAge", "37"),
+                ("PersistentPlayerProfiles", "true"),
             ):
                 setting = settings.get_setting(key)
-                assert setting is not None
+                assert setting is not None, key
                 manager.update_setting(42, setting, value)
             manager.save(42)
             persisted = {node.get("name"): node.get("value") for node in ET.parse(settings.pointer).getroot()}
             self.assertEqual(persisted["ActionSkillXPMultiplier"], "125")
             self.assertEqual(persisted["AIHeatMapScoutsEnabled"], "false")
             self.assertEqual(persisted["OverrideBrightness"], "-1")
+            self.assertEqual(persisted["EnemySpawnMode"], "false")
+            self.assertEqual(persisted["BloodMoonEnemyCount"], "32")
+            self.assertEqual(persisted["MaxChunkAge"], "37")
+            self.assertEqual(persisted["PersistentPlayerProfiles"], "true")
             self.assertEqual(persisted["CustomPreference"], "untouched")
             manager.load()
             setting = settings.get_setting("ActionSkillXPMultiplier")
@@ -2208,6 +2274,29 @@ class UndeadLegacySettingTests(unittest.TestCase):
             stored_keys = {node.get("name") for node in ET.parse(settings.pointer).getroot()}
             ul_keys = {setting.key for setting in settings.options if setting.group is SevenDaysSettingGroup.UNDEAD_LEGACY}
             self.assertFalse(stored_keys & ul_keys)
+
+    def test_ul_horde_size_and_cooldown_overrides_are_saved_against_native_defaults(self) -> None:
+        with TemporaryDirectory() as temp:
+            settings = self._settings(Path(temp))
+            manager = _sevendays_settings_manager(settings)
+            for key, native_default, override in (
+                ("WanderingHordeEnemyCount", 5, 10),
+                ("TraderMissionCooldown", 30, 20),
+            ):
+                setting = settings.get_setting(key)
+                assert setting is not None
+                self.assertEqual(setting.value, native_default)
+                manager.update_setting(42, setting, str(override))
+
+            manager.save(42)
+            persisted = _read_sevendays_properties(settings.pointer)
+            self.assertEqual(persisted["WanderingHordeEnemyCount"], "10")
+            self.assertEqual(persisted["TraderMissionCooldown"], "20")
+            manager.load()
+            for key in ("WanderingHordeEnemyCount", "TraderMissionCooldown"):
+                setting = settings.get_setting(key)
+                assert setting is not None
+                self.assertEqual(setting.serialise_value(), persisted[key])
 
     def test_conflicting_user_drafts_do_not_change_saved_values_after_a_failed_save(self) -> None:
         with TemporaryDirectory() as temp:

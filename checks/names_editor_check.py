@@ -657,7 +657,7 @@ def test_names_section_checks_read_access() -> None:
             tab = next(tab for tab in service._resolved_page_tabs(model) if tab.tab_id == "names")
             service._render_names_section(ui=_cast_mod_web_route_ui(ui), model=model, user=user, tab=tab)
             assert any(
-                isinstance(element, Label) and "required to view names" in element.text
+                isinstance(element, Label) and "required to use the Names editor" in element.text
                 for element in client.elements.values()
             )
 
@@ -715,5 +715,66 @@ def test_names_section_uses_config_permissions_for_read_only_access() -> None:
                 isinstance(element, Label) and element.text == "You have read-only access to these name groups."
                 for element in client.elements.values()
             )
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("scope", ["sevendays", "minecraft", None])
+@pytest.mark.parametrize("can_read", [False, True])
+def test_names_download_uses_app_capability_and_works_without_config_access(scope: str | None, can_read: bool) -> None:
+    service = ModWebService()
+    context = page_context(ui=_cast_mod_web_route_ui(ui))
+    app_name = "sevendays_alpha" if scope is None else "game alpha"
+    model = replace(
+        context.model, node_name="test node", app_name=app_name, app_scope=scope,
+        name_groups=(NameGroup("eko:custom", "Eko", ("Saved",)),) if can_read else (),
+    )
+    tab = next(tab for tab in service._resolved_page_tabs(model) if tab.tab_id == "names")
+
+    async def check() -> None:
+        with (
+            native_ui_client() as client,
+            patch.object(service, "_user_has_level", side_effect=lambda user, level: can_read and level == model.config_read_level),
+            patch.object(service, "_start_download", new=AsyncMock()) as download,
+        ):
+            service._render_names_section(ui=_cast_mod_web_route_ui(ui), model=model, user=context.user, tab=tab)
+            buttons = [e for e in client.elements.values() if isinstance(e, Button) and e.text == "Download names"]
+            assert bool(buttons) is (scope != "minecraft")
+            if buttons:
+                assert buttons[0].enabled
+                if can_read:
+                    raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+                    assert raw.value == "Saved"
+                _click(buttons[0])
+                await asyncio.sleep(0)
+                download.assert_awaited_once()
+                app_path = "sevendays_alpha" if scope is None else "game%20alpha"
+                assert download.call_args.kwargs["url"] == f"/api/node-proxy/test%20node/apps/{app_path}/names/download"
+                assert download.call_args.kwargs["filenames"] == (f"{app_name}-names.zip",)
+            else:
+                download.assert_not_awaited()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("restart_required", [False, True])
+def test_client_names_instructions_apply_to_both_editor_and_save_feedback(restart_required: bool) -> None:
+    async def check() -> None:
+        with native_ui_client() as client, patch.object(ui, "notify") as notify:
+            group = NameGroup("eko:custom", "Eko", ("Saved",), restart_required=restart_required)
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui), groups=(group,), can_write=True,
+                on_save=AsyncMock(return_value=replace(group, names=("Changed",))),
+                client_installation_required=True,
+            )
+            instructions = next(
+                e.text for e in client.elements.values() if isinstance(e, Label) and e.text.startswith("Each player")
+            )
+            assert ("restart their game" in instructions) is restart_required
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            raw.set_value("Changed")
+            _click(next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Save group"))
+            await asyncio.sleep(0)
+            assert notify.call_args.args == (f"Eko saved. {instructions}",)
 
     asyncio.run(check())

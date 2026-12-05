@@ -1903,6 +1903,14 @@ class SevenDays_Settings(App_Settings):
                 power_level=Power_Level.sudo,
                 desc="Enable creative build mode cheats.",
             ),
+            Setting[bool](
+                BoolSettingSpec(),
+                "Persistent Player Profiles",
+                "PersistentPlayerProfiles",
+                [],
+                default=False,
+                desc="Require players to keep the character profile they first joined with.",
+            ),
             Setting[int](
                 IntSettingSpec(),
                 "Bedroll Dead Zone Size",
@@ -1918,6 +1926,18 @@ class SevenDays_Settings(App_Settings):
                 [],
                 default=45,
                 desc="Real-world days a bedroll remains active after the owner was last online.",
+            ),
+            Setting[int](
+                IntSettingSpec(
+                    ChoiceSpec(ChoiceOption("-1", "Disabled"), strict=False),
+                    allow_negative=True,
+                    raw_validator=lambda value: int(value) >= -1,
+                ),
+                "Chunk Reset Time",
+                "MaxChunkAge",
+                [],
+                default=-1,
+                desc="In-game days before unvisited, unprotected chunks reset to their original state. -1 disables resets.",
             ),
             Setting[int](
                 IntSettingSpec(_ALLOW_SPAWN_NEAR_FRIEND_CHOICES),
@@ -2213,6 +2233,15 @@ class SevenDays_Settings(App_Settings):
                 min_app_version=AppVersion(main="2.0"),
                 max_app_version=AppVersion(main="2.6"),
             ),
+            Setting[bool](
+                BoolSettingSpec(),
+                "Enemy Spawning",
+                "EnemySpawnMode",
+                [],
+                default=True,
+                desc="Enable zombie spawning in the world.",
+                max_app_version=AppVersion(main="2.6"),
+            ),
             Setting[int](
                 IntSettingSpec(_ENEMY_DIFFICULTY_CHOICES),
                 "Enemy Difficulty",
@@ -2292,6 +2321,15 @@ class SevenDays_Settings(App_Settings):
                 "BloodMoonWarning",
                 [],
                 default=8,
+                max_app_version=AppVersion(main="2.6"),
+            ),
+            Setting[int](
+                IntSettingSpec(),
+                "Blood Moon Enemy Count",
+                "BloodMoonEnemyCount",
+                [],
+                default=8,
+                desc="Maximum simultaneous Blood Moon zombies per player, limited by game stage and Max Spawned Zombies.",
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](

@@ -7,14 +7,17 @@ import json
 import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from io import StringIO
-from pathlib import Path
+from io import BytesIO, StringIO
+from pathlib import Path, PurePosixPath
 from threading import RLock
 from xml.parsers import expat
 from xml.sax.saxutils import quoteattr
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from _file import atomic_write_bytes
+from archive_safety import validate_archive_member_layout
 from apps._app import App
+from apps._config import mod_capabilities_for_scope
 from apps._config_files import MAX_CONFIG_FILE_BYTES
 from apps._names import NameGroup, validate_name
 from apps._mod import Mod
@@ -216,6 +219,33 @@ def load_name_groups(app: App) -> tuple[NameGroup, ...] | None:
         except (OSError, ValueError) as xcp:
             groups.extend(replace(group, load_error=str(xcp) or type(xcp).__name__) for group in file.groups)
     return tuple(groups)
+
+
+def build_name_list_archive(app: App) -> bytes:
+    """Snapshot saved naming files for extraction directly into the client's Mods directory."""
+    if not mod_capabilities_for_scope(app.scope).requires_client_name_files:
+        raise FileNotFoundError("This app does not require client name files.")
+    with _NAME_FILE_LOCK:
+        files = _name_files(app)
+        if not files:
+            raise FileNotFoundError("No enabled naming mods provide client name files.")
+        validate_archive_member_layout(
+            ((PurePosixPath(file.source_path), False) for file in files), archive_label="Name lists",
+        )
+        snapshots: list[tuple[_NameFile, bytes]] = []
+        for file in files:
+            data = _read_bytes(file.path)
+            if data is None:
+                raise FileNotFoundError(f"Name file is missing: {file.source_path}")
+            snapshots.append((file, data))
+    output = BytesIO()
+    with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+        for file, data in snapshots:
+            for group in _load_groups(file, data):
+                if group.load_error is not None:
+                    raise ValueError(group.load_error)
+            archive.writestr(file.source_path, data)
+    return output.getvalue()
 
 
 def _serialize_names(file: _NameFile, group_id: str, names: tuple[str, ...], data: bytes | None) -> bytes:
