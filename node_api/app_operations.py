@@ -427,6 +427,8 @@ class NodeAppOperationsService:
             group_id=setting.group.name if setting.group is not None else None,
             group_label=setting.group.value if setting.group is not None else None,
             forced_states=cls._setting_forced_states(setting, settings_manager=settings_manager),
+            uses_slider=setting.spec.slider,
+            input_unit=setting.spec.input_unit,
         )
 
     @staticmethod

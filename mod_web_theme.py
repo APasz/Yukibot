@@ -2667,6 +2667,26 @@ class ModWebTheme:
                         inset 0 1px 0 rgba(255, 255, 255, 0.02),
                         inset 0 -1px 0 rgba(63, 63, 70, 0.3) !important;
                 }}
+                .mod-setting-slider-surface {{
+                    padding: 0.45rem 0.65rem;
+                    gap: 0.25rem;
+                }}
+                .mod-setting-slider-value {{
+                    color: var(--mod-text);
+                    font-weight: 700;
+                    font-size: 0.85rem;
+                    overflow-wrap: anywhere;
+                }}
+                .mod-setting-slider-mode {{
+                    font-size: 0.75rem;
+                }}
+                .mod-setting-slider {{
+                    width: 100%;
+                }}
+                .mod-setting-slider-input {{
+                    width: 100%;
+                    min-width: 0;
+                }}
                 .mod-setting-main {{
                     min-width: 0;
                     align-self: stretch;

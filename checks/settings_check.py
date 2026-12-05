@@ -18,6 +18,7 @@ from apps._settings import (
     BoolSettingSpec,
     ChoiceOption,
     ChoiceSpec,
+    FloatSettingSpec,
     ForcedSettingState,
     IntSettingSpec,
     Setting,
@@ -142,6 +143,70 @@ def _factorio_settings_with_instance_config(root: Path) -> tuple[Factorio_Settin
 
 
 class SettingTests(unittest.TestCase):
+    def test_slider_presets_preserve_numeric_parsing_and_allow_custom_values(self) -> None:
+        choices = ChoiceSpec(ChoiceOption("-1", "Default"), ChoiceOption("60", "1h"), strict=False)
+        setting = Setting(
+            IntSettingSpec(choices, slider=True, input_unit="minutes", allow_negative=True),
+            "Timer", "timer", [], default=-1,
+        )
+        for raw_value, expected in (("Default", -1), ("1h", 60), ("75", 75), ("1", 1), ("10000", 10000)):
+            with self.subTest(raw_value=raw_value):
+                setting.update(raw_value)
+                self.assertEqual(setting.require_value(), expected)
+                self.assertEqual(setting.serialise_value(), str(expected))
+
+    def test_slider_choices_fail_early_for_invalid_presets(self) -> None:
+        for choices in (
+            None,
+            ChoiceSpec(ChoiceOption("1")),
+            ChoiceSpec(ChoiceOption("1", "First"), ChoiceOption("01", "Second")),
+            ChoiceSpec(ChoiceOption("1", "Same"), ChoiceOption("2", "Same")),
+            ChoiceSpec(ChoiceOption("1", "Same"), ChoiceOption("2", "same")),
+            ChoiceSpec(ChoiceOption("1", "2"), ChoiceOption("2", "1")),
+            ChoiceSpec(ChoiceOption("1", "02"), ChoiceOption("2", "Second")),
+            ChoiceSpec(ChoiceOption("1", "2.0"), ChoiceOption("2", "Second")),
+            ChoiceSpec(ChoiceOption("1", " First "), ChoiceOption("2", "Second")),
+            ChoiceSpec(ChoiceOption("1"), ChoiceOption("invalid")),
+            ChoiceSpec(ChoiceOption("1"), ChoiceOption("11")),
+        ):
+            with self.subTest(choices=choices), self.assertRaises(ValueError):
+                IntSettingSpec(choices, slider=True, max_value=10)
+        choices = ChoiceSpec(ChoiceOption("1"), ChoiceOption("2"))
+        with self.assertRaisesRegex(ValueError, "visible numeric"):
+            IntSettingSpec(choices, slider=True, do_hide=Power_Level.admin)
+        with self.assertRaisesRegex(ValueError, "paragraph"):
+            Setting(IntSettingSpec(choices, slider=True), "Count", "count", [], default=1, paragraph=True)
+
+    def test_float_sliders_accept_fractional_presets_and_reject_non_finite_stops(self) -> None:
+        spec = FloatSettingSpec(
+            ChoiceSpec(ChoiceOption("0.5", "Half"), ChoiceOption("2", "Double"), strict=False), slider=True,
+        )
+        self.assertEqual(spec.parse_input("Half"), 0.5)
+        self.assertEqual(spec.parse_input("1.25"), 1.25)
+        for invalid in ("nan", "inf", "-inf"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "finite"):
+                FloatSettingSpec(ChoiceSpec(ChoiceOption("0"), ChoiceOption(invalid)), slider=True)
+            with self.subTest(input_value=invalid), self.assertRaisesRegex(ValueError, "finite"):
+                spec.parse_input(invalid)
+            with self.subTest(typed_value=invalid), self.assertRaisesRegex(ValueError, "finite"):
+                spec.validate_value(float(invalid))
+
+    def test_strict_numeric_sliders_round_trip_noncanonical_preset_spellings(self) -> None:
+        integer = Setting(
+            IntSettingSpec(ChoiceSpec(ChoiceOption("01", "One"), ChoiceOption("02", "Two")), slider=True),
+            "Count", "count", [], default=1,
+        )
+        fractional = Setting(
+            FloatSettingSpec(ChoiceSpec(ChoiceOption("0.50", "Half"), ChoiceOption("2.00", "Double")), slider=True),
+            "Scale", "scale", [], default=0.5,
+        )
+        for setting, edit, expected in ((integer, "2", 2), (fractional, "2.0", 2.0)):
+            with self.subTest(setting=setting.key):
+                setting.update(edit)
+                self.assertEqual(setting.require_value(), expected)
+                setting.load_value(setting.serialise_value())
+                self.assertEqual(setting.require_value(), expected)
+
     def test_required_text_rejects_blank_direct_updates_without_losing_loaded_value(self) -> None:
         setting = Setting(StringSettingSpec(), "Name", "name", [], default="Name")
         setting.load_value("Loaded")

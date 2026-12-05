@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel
 from pydantic.config import ConfigDict
 
 from _security import Access_Control, Power_Level
+from apps._settings import validate_slider_choices
 from apps._node_api import (
     optional_string as _optional_string,
     required_bool as _required_bool,
@@ -93,10 +94,56 @@ class NodeSettingEntry:
     group_id: str | None = None
     group_label: str | None = None
     forced_states: tuple[NodeSettingForcedState, ...] = ()
+    uses_slider: bool = False
+    input_unit: str | None = None
+    _slider_values: tuple[int | float, ...] = field(default=(), init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if (self.group_id is None) != (self.group_label is None):
             raise ValueError("Node setting group id and label must either both be set or both be absent.")
+        if not isinstance(self.uses_slider, bool):
+            raise ValueError("Node setting entry uses_slider is invalid.")
+        if self.input_unit is not None and (not isinstance(self.input_unit, str) or not self.input_unit.strip()):
+            raise ValueError("Node setting entry input_unit is invalid.")
+        if self.uses_slider and (
+            self.type_name not in {"int", "float"}
+            or self.value_is_hidden or self.is_sensitive or self.paragraph
+        ):
+            raise ValueError("Node setting sliders require visible numeric choices.")
+        if self.uses_slider:
+            if self.allows_text_input == self.strict_choice:
+                raise ValueError("Slider numeric input must match the choice strictness.")
+            values = validate_slider_choices(
+                tuple((choice.label, choice.raw_value) for choice in self.choices),
+                int if self.type_name == "int" else float,
+            )
+            object.__setattr__(self, "_slider_values", values)
+
+    @property
+    def slider_values(self) -> tuple[int | float, ...]:
+        """Return validated stop values independently of their storage spelling."""
+        return self._slider_values
+
+    def slider_index_for(self, value: str) -> int | None:
+        """Resolve a numeric value or preset label without rounding custom values."""
+        if not self.uses_slider:
+            raise ValueError("Slider positions require a slider setting.")
+        raw = value.strip()
+        try:
+            parsed = int(raw) if self.type_name == "int" else float(raw)
+        except ValueError:
+            return next(
+                (index for index, choice in enumerate(self.choices) if choice.label.casefold() == raw.casefold()),
+                None,
+            )
+        try:
+            return self._slider_values.index(parsed)
+        except ValueError:
+            return None
+
+    def slider_input_value(self, value: str) -> str:
+        index = self.slider_index_for(value)
+        return self.choices[index].raw_value if index is not None else value.strip()
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSettingEntry:
@@ -164,6 +211,8 @@ class NodeSettingEntry:
             group_id=group_id,
             group_label=group_label,
             forced_states=tuple(forced_states),
+            uses_slider=_required_bool(payload, "uses_slider") if "uses_slider" in payload else False,
+            input_unit=_optional_string(payload, "input_unit"),
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -192,6 +241,8 @@ class NodeSettingEntry:
             "group_id": self.group_id,
             "group_label": self.group_label,
             "forced_states": [state.to_mapping() for state in self.forced_states],
+            "uses_slider": self.uses_slider,
+            "input_unit": self.input_unit,
         }
 
 

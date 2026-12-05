@@ -29,6 +29,7 @@ from apps.sevendays.bag_timers import (
 )
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
 from node_api.app_operations import NodeAppOperationsService
+from node_api.settings import NodeSettingEntry
 from checks import settings_check as settings_fixtures
 from checks.settings_check import (
     _read_sevendays_properties,
@@ -194,6 +195,20 @@ def test_dashboard_contract_exposes_editable_minutes_with_a_default_choice(timer
         assert entry.can_edit and entry.allows_text_input and not entry.strict_choice
         assert entry.current_input_value == entry.default_text == "Use game/mod default"
         assert entry.choices[0].label == "Use game/mod default"
+        assert entry.uses_slider and entry.input_unit == "minutes"
+        expected = (1, 2, 5, 10, 20, 30, 45, 60, 120, 240) if key is BagTimerKey.ITEM_DROP else (
+            10, 20, 30, 45, 60, 120, 240, 360, 720, 1440,
+        )
+        assert tuple(int(choice.raw_value) for choice in entry.choices) == (-1, *expected)
+        assert entry.choices[-1].label == ("4h" if key is BagTimerKey.ITEM_DROP else "24h")
+        assert NodeSettingEntry.from_mapping(entry.to_mapping()) == entry
+        legacy = entry.to_mapping()
+        legacy.pop("uses_slider")
+        legacy.pop("input_unit")
+        assert not NodeSettingEntry.from_mapping(legacy).uses_slider
+        for invalid in (None, "true", 1):
+            with pytest.raises(ValueError):
+                NodeSettingEntry.from_mapping({**legacy, "uses_slider": invalid})
         assert entry.description is not None and "Requires a server restart" in entry.description
 
 

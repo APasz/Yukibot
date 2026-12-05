@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from contextlib import nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -2431,6 +2432,14 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                         )
                         if not setting.can_edit:
                             switch_control.disable()
+                    elif control_kind is ModWebSettingControlKind.SLIDER:
+                        if not isinstance(draft_value, str):
+                            raise TypeError(f"Slider setting {setting.key!r} requires a string draft value.")
+                        self._render_setting_slider(
+                            ui=ui, setting=setting, draft_value=draft_value,
+                            draft_values=draft_values,
+                            set_draft_value=set_draft_value, set_setting_validity=set_setting_validity,
+                        )
                     elif control_kind in {
                         ModWebSettingControlKind.CHOICE_SELECT,
                         ModWebSettingControlKind.EDITABLE_CHOICE_SELECT,
@@ -2585,6 +2594,105 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 )
                 if setting.has_pending_value:
                     self._badge(ui=ui, text="Draft", tone="grey", extra_classes="mod-setting-badge")
+
+    def _render_setting_slider(
+        self,
+        *,
+        ui: ModWebUi,
+        setting: NodeSettingEntry,
+        draft_value: str,
+        draft_values: Mapping[str, bool | str],
+        set_draft_value: Callable[[NodeSettingEntry, bool | str, bool], None],
+        set_setting_validity: Callable[[NodeSettingEntry, bool], None],
+    ) -> None:
+        selected_value = self._setting_control_value_to_submit(setting, draft_value)
+        initial_index = setting.slider_index_for(selected_value)
+        syncing = False
+
+        def numeric_input_text(index: int | None) -> str:
+            return str(setting.slider_values[index]) if index is not None else selected_value
+
+        def sync_controls(*, sync_input: bool = True) -> None:
+            nonlocal syncing
+            syncing = True
+            try:
+                index = setting.slider_index_for(selected_value)
+                text = setting.choices[index].label if index is not None else f"Custom: {selected_value}"
+                value_label.set_text(text)
+                slider.set_value(index)
+                slider._props["aria-valuetext"] = text
+                slider.update()
+                if sync_input:
+                    value_input.set_value(numeric_input_text(index))
+            finally:
+                syncing = False
+
+        def update_feedback(message: str | None) -> None:
+            set_setting_validity(setting, message is None)
+            self._update_setting_text_input_feedback(
+                input_control=value_input, feedback_label=feedback, message=message,
+            )
+
+        def update_value(value: str, *, sync_input: bool = True) -> None:
+            nonlocal selected_value
+            selected_value = self._setting_control_value_to_submit(setting, value)
+            set_draft_value(setting, selected_value, False)
+            update_feedback(self._setting_text_validation_message(setting, selected_value))
+            sync_controls(sync_input=sync_input)
+
+        def slider_changed(event: ModWebValueContainer) -> None:
+            if syncing or not setting.can_edit:
+                return
+            raw_index = _value_as_object(event)
+            if (
+                isinstance(raw_index, bool) or not isinstance(raw_index, (int, float))
+                or (isinstance(raw_index, float) and not math.isfinite(raw_index))
+            ):
+                raise ValueError("Slider position must be a whole-number index.")
+            index = int(raw_index)
+            if index != raw_index or not 0 <= index < len(setting.choices):
+                raise ValueError("Slider position is outside its choices.")
+            update_value(setting.choices[index].raw_value)
+
+        def numeric_changed(event: ModWebValueContainer) -> None:
+            if not syncing and setting.can_edit:
+                update_value(_value_as_text(event), sync_input=False)
+
+        def change_mode(event: ModWebValueContainer) -> None:
+            numeric = _value_as_object(event)
+            if not isinstance(numeric, bool):
+                raise TypeError("Numeric input mode must be a bool.")
+            slider.set_visibility(not numeric)
+            value_input.set_visibility(numeric)
+
+        with ui.column().classes(
+            f"{self._setting_control_surface_classes(can_edit=setting.can_edit)} mod-setting-slider-surface"
+        ):
+            value_label = ui.label("").classes("mod-setting-slider-value")
+            if setting.allows_text_input:
+                ui.switch(
+                    "Numeric input", value=initial_index is None, on_change=change_mode,
+                ).props("dense color=accent").classes("mod-setting-slider-mode")
+            slider = ui.slider(
+                min=0, max=len(setting.choices) - 1, step=1, value=initial_index,
+                on_change=slider_changed,
+            ).props("markers snap dark color=accent").classes("mod-setting-slider")
+            slider._props["aria-label"] = setting.label
+            value_input = ui.input(
+                label=setting.input_unit or "Value",
+                value=numeric_input_text(initial_index), on_change=numeric_changed,
+            ).props(self._setting_text_input_props(setting)).classes("mod-config-input mod-setting-slider-input")
+            value_input._props["aria-label"] = setting.label
+            feedback = ui.label("").classes("mod-setting-input-feedback")
+            slider.set_visibility(initial_index is not None or not setting.allows_text_input)
+            value_input.set_visibility(initial_index is None and setting.allows_text_input)
+            if not setting.can_edit:
+                slider.disable()
+                value_input.disable()
+            sync_controls()
+            update_feedback(self._setting_text_draft_validation_message(
+                setting=setting, value=selected_value, draft_values=draft_values,
+            ))
 
     def _render_config_editor(self, *, ui: ModWebUi, model: ModWebBasePageModel, user: ModWebUser) -> None:
         if not model.supports_configs:
@@ -4469,6 +4577,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
     @classmethod
     def _setting_control_kind(cls, setting: NodeSettingEntry) -> ModWebSettingControlKind:
+        if setting.uses_slider:
+            return ModWebSettingControlKind.SLIDER
         if cls._is_boolean_setting(setting):
             return ModWebSettingControlKind.BOOLEAN_SWITCH
         if setting.choices and setting.strict_choice:
@@ -4481,6 +4591,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
     def _setting_current_control_value(cls, setting: NodeSettingEntry) -> bool | str:
         if cls._setting_control_kind(setting) is ModWebSettingControlKind.BOOLEAN_SWITCH:
             return cls._setting_switch_value(setting)
+        if setting.uses_slider:
+            return cls._setting_control_value_to_submit(setting, setting.current_input_value)
         return setting.current_input_value
 
     @classmethod
@@ -4491,6 +4603,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             return cls._setting_boolean_submit_value(setting, value)
         if not isinstance(value, str):
             raise TypeError(f"Setting {setting.key!r} requires a string value.")
+        if setting.uses_slider:
+            return setting.slider_input_value(value)
         return value.strip()
 
     @staticmethod
@@ -4713,6 +4827,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
     def _setting_text_input_props(setting: NodeSettingEntry) -> str:
         if setting.type_name.casefold() == "int":
             return "filled square dense clearable hide-bottom-space color=accent type=number inputmode=numeric step=1"
+        if setting.uses_slider and setting.type_name == "float":
+            return "filled square dense clearable hide-bottom-space color=accent type=number inputmode=decimal step=any"
         if setting.value_is_hidden:
             return "filled square dense clearable hide-bottom-space color=accent type=password autocomplete=off"
         return "filled square dense clearable hide-bottom-space color=accent"
@@ -4881,6 +4997,12 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 int(trimmed_value)
             except ValueError:
                 return "Enter a whole number."
+        if setting.uses_slider and setting.type_name == "float":
+            try:
+                if not math.isfinite(float(trimmed_value)):
+                    return "Enter a finite number."
+            except ValueError:
+                return "Enter a number."
         return None
 
     @classmethod

@@ -19,6 +19,7 @@ from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
 
 USE_GAME_DEFAULT = -1
 SECONDS_PER_MINUTE = 60
+MINUTES_PER_HOUR = 60
 # The game converts XML seconds to a signed 32-bit count of 20 Hz ticks.
 # Leave a whole minute below the limit to allow for its float conversion.
 MAX_TIMER_MINUTES = (2**31 - 1) // (20 * SECONDS_PER_MINUTE) - 1
@@ -32,7 +33,23 @@ _RUNTIME_NAME = "Yukibot.BagTimers.dll"
 _MOD_RUNTIME_PATH = _MOD_INFO_PATH.parent / _RUNTIME_NAME
 _RUNTIME_SOURCE = Path(__file__).with_name("bag_timer_mod") / _RUNTIME_NAME
 _MOD_ID = "Yukibot_BagTimers"
-_DEFAULT_CHOICE = ChoiceSpec(ChoiceOption(str(USE_GAME_DEFAULT), "Use game/mod default"), strict=False)
+_COMMON_TIMER_STOPS = (10, 20, 30, 45, 60, 120, 240)
+_BAG_TIMER_STOPS = (*_COMMON_TIMER_STOPS, 360, 720, 1440)
+_ITEM_DROP_TIMER_STOPS = (1, 2, 5, *_COMMON_TIMER_STOPS)
+
+
+def _timer_choices(minutes: tuple[int, ...]) -> ChoiceSpec:
+    return ChoiceSpec(
+        ChoiceOption(str(USE_GAME_DEFAULT), "Use game/mod default"),
+        *(ChoiceOption(
+            str(value), f"{value // MINUTES_PER_HOUR}h" if value % MINUTES_PER_HOUR == 0 else f"{value}m",
+        ) for value in minutes),
+        strict=False,
+    )
+
+
+_BAG_TIMER_CHOICES = _timer_choices(_BAG_TIMER_STOPS)
+_ITEM_DROP_TIMER_CHOICES = _timer_choices(_ITEM_DROP_TIMER_STOPS)
 
 
 class BagTimerKey(StrEnum):
@@ -52,6 +69,7 @@ class BagTimerDefinition:
     entity_names: tuple[str, ...]
     description: str
     max_minutes: int = MAX_TIMER_MINUTES
+    choices: ChoiceSpec = _BAG_TIMER_CHOICES
 
     @property
     def xpath(self) -> str:
@@ -91,6 +109,7 @@ BAG_TIMER_DEFINITIONS = (
         "New brown inventory-drop sacks and other items using the shared item-drop timer. "
         "Existing saved drops keep their remaining time. Per-chunk drop limits still apply.",
         max_minutes=MAX_ITEM_DROP_TIMER_MINUTES,
+        choices=_ITEM_DROP_TIMER_CHOICES,
     ),
 )
 BAG_TIMER_KEYS = frozenset(definition.key for definition in BAG_TIMER_DEFINITIONS)
@@ -119,8 +138,9 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
     return tuple(
         Setting[int](
             IntSettingSpec(
-                _DEFAULT_CHOICE, allow_negative=True,
+                definition.choices, allow_negative=True,
                 raw_validator=partial(_valid_timer_input, max_minutes=definition.max_minutes),
+                slider=True, input_unit="minutes",
             ),
             definition.label,
             definition.key,

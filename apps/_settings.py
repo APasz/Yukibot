@@ -1,4 +1,5 @@
 import logging
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -99,6 +100,44 @@ class ChoiceSpec:
         return frozenset[str](option.value for option in self.options)
 
 
+def validate_slider_choices(
+    choices: Sequence[tuple[str, str]], parse_value: Callable[[str], object],
+) -> tuple[int | float, ...]:
+    """Validate ordered slider stops and return their numeric values."""
+    if len(choices) < 2:
+        raise ValueError("Sliders require at least two choices.")
+    values: set[int | float] = set()
+    labels: set[str] = set()
+    parsed_values: list[int | float] = []
+    for label, raw_value in choices:
+        value = parse_value(raw_value)
+        if (
+            not isinstance(value, (int, float)) or isinstance(value, bool)
+            or (isinstance(value, float) and not math.isfinite(value))
+        ):
+            raise ValueError("Slider choices must be finite numbers.")
+        if not label.strip() or label != label.strip():
+            raise ValueError("Slider labels must not be blank or contain surrounding whitespace.")
+        if value in values or label.casefold() in labels:
+            raise ValueError("Slider choices require distinct values and labels.")
+        numeric_type = type(value)
+        if numeric_type(raw_value) != value:
+            raise ValueError("Slider labels must not shadow another numeric value.")
+        try:
+            numeric_label = int(label)
+        except ValueError:
+            try:
+                numeric_label = float(label)
+            except ValueError:
+                numeric_label = None
+        if numeric_label is not None and numeric_label != value:
+            raise ValueError("Slider labels must not represent a different numeric value.")
+        values.add(value)
+        labels.add(label.casefold())
+        parsed_values.append(value)
+    return tuple(parsed_values)
+
+
 @dataclass(frozen=True, slots=True)
 class ForcedSettingState:
     setting_key: str
@@ -123,7 +162,10 @@ class SettingStateForceRule:
 
 
 class SettingSpec(Generic[T]):
-    """Shared parsing, validation, and UI metadata for a setting type."""
+    """Shared parsing, validation, and UI metadata for a setting type.
+
+    Numeric sliders use choices as ordered stops; non-strict choices also allow numeric input.
+    """
 
     def __init__(
         self,
@@ -134,6 +176,8 @@ class SettingSpec(Generic[T]):
         is_sensitive: bool = False,
         do_hide: HideRevealLevel = None,
         raw_validator: Callable[[str], bool] | None = None,
+        slider: bool = False,
+        input_unit: str | None = None,
     ) -> None:
         self.python_type: type[T] = python_type
         self.allow_blank: bool = allow_blank
@@ -141,6 +185,19 @@ class SettingSpec(Generic[T]):
         self.do_hide: HideRevealLevel = do_hide
         self.choice_spec: ChoiceSpec | None = choice_spec
         self.raw_validator: Callable[[str], bool] | None = raw_validator
+        self.slider: bool = slider
+        self.input_unit: str | None = input_unit
+        if not isinstance(slider, bool):
+            raise TypeError("Setting slider must be a bool.")
+        if input_unit is not None and (not isinstance(input_unit, str) or not input_unit.strip()):
+            raise ValueError("Setting input unit must not be blank.")
+        if slider and (python_type not in {int, float} or is_sensitive or do_hide is not None):
+            raise ValueError("Sliders require a visible numeric setting.")
+
+    def _validate_slider_choices(self) -> None:
+        if not self.slider:
+            return
+        validate_slider_choices(self.choice_items(), self.parse_input)
 
     @property
     def type_name(self) -> str:
@@ -161,7 +218,16 @@ class SettingSpec(Generic[T]):
     def normalise_input(self, value: str) -> str:
         if self.choice_spec is None:
             return value
-        return self.choice_spec.normalise_input(value)
+        normalised = self.choice_spec.normalise_input(value)
+        if self.slider:
+            try:
+                parsed = self.parse(normalised)
+            except ValueError:
+                return normalised
+            for option in self.choice_spec.options:
+                if self.parse(option.value) == parsed:
+                    return option.value
+        return normalised
 
     def choice_items(self) -> tuple[tuple[str, str], ...]:
         if self.choice_spec is None:
@@ -305,6 +371,8 @@ class IntSettingSpec(SettingSpec[int]):
         is_sensitive: bool = False,
         do_hide: HideRevealLevel = None,
         raw_validator: Callable[[str], bool] | None = None,
+        slider: bool = False,
+        input_unit: str | None = None,
     ) -> None:
         self.allow_negative = allow_negative
         builtin_validator = _is_signed_int_text if allow_negative else _is_non_negative_int_text
@@ -314,9 +382,12 @@ class IntSettingSpec(SettingSpec[int]):
             is_sensitive=is_sensitive,
             do_hide=do_hide,
             raw_validator=_compose_raw_validator(builtin_validator, raw_validator),
+            slider=slider,
+            input_unit=input_unit,
         )
         self.min_value = min_value
         self.max_value = max_value
+        self._validate_slider_choices()
 
     def parse(self, raw_value: str) -> int:
         return int(raw_value)
@@ -345,6 +416,8 @@ class FloatSettingSpec(SettingSpec[float]):
         is_sensitive: bool = False,
         do_hide: HideRevealLevel = None,
         raw_validator: Callable[[str], bool] | None = None,
+        slider: bool = False,
+        input_unit: str | None = None,
     ) -> None:
         super().__init__(
             float,
@@ -352,14 +425,19 @@ class FloatSettingSpec(SettingSpec[float]):
             is_sensitive=is_sensitive,
             do_hide=do_hide,
             raw_validator=raw_validator,
+            slider=slider,
+            input_unit=input_unit,
         )
         self.min_value = min_value
         self.max_value = max_value
+        self._validate_slider_choices()
 
     def parse(self, raw_value: str) -> float:
         return float(raw_value)
 
     def validate_value(self, value: float) -> None:
+        if self.slider and not math.isfinite(value):
+            raise ValueError("Slider values must be finite numbers.")
         if self.min_value is not None and value < self.min_value:
             raise ValueError(f"{value} must be at least {self.min_value}")
         if self.max_value is not None and value > self.max_value:
@@ -419,6 +497,8 @@ class Setting(Generic[T]):
             raise TypeError("Setting group must be a Setting_Group value or None.")
         self.group = group
         self.desc = desc
+        if paragraph and self.spec.slider:
+            raise ValueError("Slider settings cannot use paragraph input.")
         self.paragraph = paragraph
         self.min_app_version = normalise_app_version(min_app_version)
         self.max_app_version = normalise_app_version(max_app_version)

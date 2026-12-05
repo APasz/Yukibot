@@ -18304,6 +18304,196 @@ class ModWebTests(unittest.TestCase):
                 self.assertEqual(control.options.count("11"), 1)
                 set_draft.assert_called_with(setting, "11", False)
 
+    def test_slider_modes_preserve_custom_values_and_submit_only_selected_minutes(self) -> None:
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.elements.input import Input
+        from nicegui.elements.slider import Slider
+        from nicegui.elements.switch import Switch
+
+        service = ModWebService()
+        client = Client(ui.page("/_test/slider-settings"))
+        self.addCleanup(client.delete)
+        for current, numeric_mode in (("Default", False), ("75", True), ("1h", False)):
+            with self.subTest(current=current), client:
+                setting = replace(self._setting_entry(
+                    key="timer", label="Timer", type_name="int", current_input_value=current,
+                    choices=(
+                        NodeSettingChoice(label="Default", raw_value="-1"),
+                        NodeSettingChoice(label="10m", raw_value="10"),
+                        NodeSettingChoice(label="1h", raw_value="60"),
+                    ),
+                ), uses_slider=True, input_unit="minutes")
+                drafts: dict[str, bool | str] = {}
+                set_draft = Mock(side_effect=lambda setting, value, force: service._set_setting_draft_value(
+                    setting=setting, value=value, draft_values=drafts, force_draft=force,
+                ))
+                validity = Mock()
+                with ui.column() as container:
+                    service._render_setting_card(
+                        ui=cast(ModWebUi, ui), setting=setting,
+                        draft_value=cast(str, service._setting_current_control_value(setting)),
+                        draft_values=drafts, set_draft_value=set_draft, set_setting_validity=validity,
+                    )
+                slider = next(element for element in container.descendants() if isinstance(element, Slider))
+                number = next(element for element in container.descendants() if isinstance(element, Input))
+                mode = next(element for element in container.descendants() if isinstance(element, Switch))
+                self.assertEqual(mode.value, numeric_mode)
+                self.assertEqual(number.visible, numeric_mode)
+                self.assertEqual(slider.visible, not numeric_mode)
+                self.assertEqual(drafts, {})
+                self.assertEqual(service._setting_control_kind(setting), ModWebSettingControlKind.SLIDER)
+
+                mode.set_value(True)
+                mode.set_value(False)
+                set_draft.assert_not_called()
+                mode.set_value(True)
+                number.set_value("75")
+                self.assertEqual(number.value, "75")
+                self.assertIsNone(slider.value)
+                mode.set_value(False)
+                self.assertEqual(number.value, "75")
+                self.assertEqual(service._setting_effective_control_value(setting=setting, draft_values=drafts), "75")
+                value_label = next(element for element in container.descendants() if "mod-setting-slider-value" in element.classes)
+                self.assertEqual(value_label.text, "Custom: 75")
+
+                slider.set_value(2)
+                self.assertEqual(drafts, {} if current == "1h" else {"timer": "60"})
+                self.assertEqual(number.value, "60")
+                self.assertEqual(value_label.text, "1h")
+                slider.set_value(0)
+                self.assertEqual(service._setting_effective_control_value(setting=setting, draft_values=drafts), "-1")
+                self.assertEqual(value_label.text, "Default")
+                mode.set_value(True)
+                number.set_value("")
+                validity.assert_called_with(setting, False)
+                slider.set_value(1)
+                validity.assert_called_with(setting, True)
+
+    def test_restricted_slider_controls_are_disabled_and_cannot_create_drafts(self) -> None:
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.elements.input import Input
+        from nicegui.elements.slider import Slider
+
+        client = Client(ui.page("/_test/restricted-slider"))
+        self.addCleanup(client.delete)
+        setting = replace(self._setting_entry(
+            key="timer", label="Timer", type_name="int", current_input_value="10m", can_edit=False,
+            choices=(NodeSettingChoice("Default", "-1"), NodeSettingChoice("10m", "10")),
+        ), uses_slider=True)
+        set_draft = Mock()
+        with client, ui.column() as container:
+            ModWebService()._render_setting_card(
+                ui=cast(ModWebUi, ui), setting=setting, draft_value="10", draft_values={},
+                set_draft_value=set_draft, set_setting_validity=Mock(),
+            )
+        for element in container.descendants():
+            if isinstance(element, (Slider, Input)):
+                self.assertFalse(element.enabled)
+                element.set_value(0 if isinstance(element, Slider) else "75")
+        set_draft.assert_not_called()
+
+    def test_rebuilt_slider_restores_invalid_draft_feedback_without_editing_the_value(self) -> None:
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.elements.label import Label
+
+        client = Client(ui.page("/_test/rebuilt-slider"))
+        self.addCleanup(client.delete)
+        setting = replace(self._setting_entry(
+            key="timer", label="Timer", type_name="int", current_input_value="10m",
+            choices=(NodeSettingChoice("Default", "-1"), NodeSettingChoice("10m", "10")),
+        ), uses_slider=True)
+        for draft in ("", "1.5"):
+            with self.subTest(draft=draft), client, ui.column() as container:
+                set_draft, validity = Mock(), Mock()
+                ModWebService()._render_setting_card(
+                    ui=cast(ModWebUi, ui), setting=setting, draft_value=draft, draft_values={"timer": draft},
+                    set_draft_value=set_draft, set_setting_validity=validity,
+                )
+                feedback = next(element for element in container.descendants()
+                                if isinstance(element, Label) and "mod-setting-input-feedback" in element.classes)
+                self.assertTrue(feedback.text)
+                validity.assert_called_with(setting, False)
+                set_draft.assert_not_called()
+
+    def test_slider_transport_rejects_ambiguous_labels_and_preserves_numeric_equivalents(self) -> None:
+        setting = replace(self._setting_entry(
+            key="scale", label="Scale", type_name="float", current_input_value="Half",
+            choices=(NodeSettingChoice("Half", "0.50"), NodeSettingChoice("Double", "2.00")),
+        ), uses_slider=True)
+        for value in ("Half", "0.5", "0.50", "5e-1"):
+            with self.subTest(value=value):
+                self.assertEqual(ModWebService._setting_control_value_to_submit(setting, value), "0.50")
+        self.assertEqual(ModWebService._setting_control_value_to_submit(setting, "0.75"), "0.75")
+        for choices in (
+            (NodeSettingChoice("Same", "1"), NodeSettingChoice("same", "2")),
+            (NodeSettingChoice("2", "1"), NodeSettingChoice("1", "2")),
+        ):
+            with self.subTest(choices=choices), self.assertRaises(ValueError):
+                replace(setting, choices=choices)
+        for unit in ("", " "):
+            with self.subTest(unit=unit), self.assertRaises(ValueError):
+                replace(setting, input_unit=unit)
+        with self.assertRaisesRegex(ValueError, "strictness"):
+            replace(setting, strict_choice=True)
+
+    def test_float_slider_preserves_typed_text_and_unit_casing(self) -> None:
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.elements.input import Input
+
+        client = Client(ui.page("/_test/float-slider"))
+        self.addCleanup(client.delete)
+        setting = replace(self._setting_entry(
+            key="scale", label="Scale", type_name="float", current_input_value="0.75",
+            choices=(NodeSettingChoice("Half", "0.50"), NodeSettingChoice("Double", "2.00")),
+        ), uses_slider=True, input_unit="MB/s")
+        set_draft = Mock()
+        with client, ui.column() as container:
+            ModWebService()._render_setting_card(
+                ui=cast(ModWebUi, ui), setting=setting, draft_value="0.75", draft_values={},
+                set_draft_value=set_draft, set_setting_validity=Mock(),
+            )
+        number = next(element for element in container.descendants() if isinstance(element, Input))
+        self.assertEqual(number.label, "MB/s")
+        number.set_value("0.5")
+        self.assertEqual(number.value, "0.5")
+        set_draft.assert_called_with(setting, "0.50", False)
+        number.set_value("0.512")
+        self.assertEqual(number.value, "0.512")
+        set_draft.assert_called_with(setting, "0.512", False)
+
+    def test_slider_displays_preset_numbers_separately_from_their_storage_spelling(self) -> None:
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.elements.input import Input
+        from nicegui.elements.slider import Slider
+        from nicegui.elements.switch import Switch
+
+        client = Client(ui.page("/_test/slider-preset-spelling"))
+        self.addCleanup(client.delete)
+        setting = replace(self._setting_entry(
+            key="scale", label="Scale", type_name="float", current_input_value="Half",
+            choices=(NodeSettingChoice("Half", "+0.50"), NodeSettingChoice("Double", " 2.00 ")),
+        ), uses_slider=True)
+        set_draft = Mock()
+        with client, ui.column() as container:
+            ModWebService()._render_setting_card(
+                ui=cast(ModWebUi, ui), setting=setting, draft_value="+0.50", draft_values={},
+                set_draft_value=set_draft, set_setting_validity=Mock(),
+            )
+        number = next(element for element in container.descendants() if isinstance(element, Input))
+        slider = next(element for element in container.descendants() if isinstance(element, Slider))
+        mode = next(element for element in container.descendants() if isinstance(element, Switch))
+        mode.set_value(True)
+        self.assertEqual(number.value, "0.5")
+        set_draft.assert_not_called()
+        slider.set_value(1)
+        self.assertEqual(number.value, "2.0")
+        set_draft.assert_called_with(setting, " 2.00 ", False)
+
     def test_setting_aux_select_props_adds_integrated_prefix(self) -> None:
         self.assertEqual(
             ModWebService._setting_aux_select_props(prefix="Preset"),
