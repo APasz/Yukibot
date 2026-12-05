@@ -2701,6 +2701,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_start_waits_for_ready_signal_before_marking_app_running(self) -> None:
         app = cast(Any, object.__new__(SevenDays))
+        app._maintenance_lock = asyncio.Lock()
         app.name = "sevendays_demo"
         app.directory = Path("/tmp/sevendays_demo")
         app.server_log = None
@@ -2774,6 +2775,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             older_runtime_log.write_text("old\n", encoding="utf-8")
             runtime_log = log_dir / "output_log__2026-06-17__03-27-35.txt"
             app = cast(Any, object.__new__(SevenDays))
+            app._maintenance_lock = asyncio.Lock()
             app.name = "sevendays_demo"
             app.directory = root
             app.server_log = None
@@ -2829,6 +2831,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             root = Path(tmp)
             runtime_log = root / "output_log__2026-06-27__06-40-00.txt"
             app = cast(Any, object.__new__(SevenDays))
+            app._maintenance_lock = asyncio.Lock()
             app.name = "sevendays_demo"
             app.directory = root
             app.server_log = None

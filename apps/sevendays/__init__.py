@@ -24,7 +24,7 @@ from urllib.parse import quote, unquote, urlsplit
 import hikari
 
 import config
-from _async_utils import run_blocking, run_blocking_cancellable
+from _async_utils import run_blocking, run_blocking_cancellable, wait_with_deferred_cancellation
 from _discord import (
     App_Bound,
     DC_Bound,
@@ -83,6 +83,15 @@ from apps._settings import (
 from apps._tailer import Tailer
 from apps._telnet import TelnetClient
 from apps._updater import SteamCmd_Update_Manager
+from apps.sevendays.bag_timers import (
+    BAG_TIMER_KEYS,
+    BAG_TIMER_MOD_NAME,
+    USE_GAME_DEFAULT,
+    bag_timer_files,
+    bag_timer_settings,
+    load_bag_timers,
+    sync_bag_timer_mod,
+)
 from apps.sevendays.horde import (
     DEFAULT_DAYLIGHT_LENGTH,
     VAGRANT_STORMS_MOD_ID,
@@ -277,7 +286,7 @@ _SEVENDAYS_PLAYER_CAPACITY_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX
     + r"(?:Max players\s*:\s*|GamePref\.ServerMaxPlayerCount\s*=\s*)(?P<capacity>\d+)\s*$",
 )
-_UNDEAD_LEGACY_BUSY_MESSAGE = "Undead Legacy startup or maintenance is already in progress."
+_SEVENDAYS_BUSY_MESSAGE = "7D2D startup or maintenance is already in progress."
 _SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS: Final[float] = 5.0
 _SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS: Final[float] = 3 * _SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS
 _SEVENDAYS_GAME_STATS_POLL_INTERVAL_SECONDS: Final[float] = 60.0
@@ -1425,7 +1434,7 @@ _SEVENDAYS_ADMIN_ADD_PARAMETER = ConsoleActionParameter[SevenDaysAdminAddRequest
 async def _console_check_undead_legacy(app_obj: object, value: object | None) -> ConsoleActionResult:
     app = cast(SevenDays, app_obj)
     if app._maintenance_lock.locked():
-        raise RuntimeError(_UNDEAD_LEGACY_BUSY_MESSAGE)
+        raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
     async with app._maintenance_lock:
         issues = await run_blocking(
             inspect_undead_legacy_installation,
@@ -1448,7 +1457,7 @@ async def _console_repair_undead_legacy(app_obj: object, value: object | None) -
     if app.check_running():
         raise RuntimeError("Stop the server before repairing Undead Legacy.")
     if app._maintenance_lock.locked():
-        raise RuntimeError(_UNDEAD_LEGACY_BUSY_MESSAGE)
+        raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
     async with app._maintenance_lock:
         messages: list[str] = []
         await repair_undead_legacy_installation(
@@ -1661,23 +1670,29 @@ class Mod_7D2D(Mod):
         )
 
     def default_mod_type(self) -> ModType:
-        if self.name in _SEVENDAYS_BUILTIN_MOD_NAMES or self._managed_overhaul_component:
+        if self.name in _SEVENDAYS_BUILTIN_MOD_NAMES or self._managed_component:
             return ModType.BUILTIN
         return ModType.REGULAR
 
     @property
     def mod_type(self) -> ModType:
-        return ModType.BUILTIN if self._managed_overhaul_component else super().mod_type
+        return ModType.BUILTIN if self._managed_component else super().mod_type
 
     @property
     def download_block_reason(self) -> ModDownloadBlockReason | None:
-        return ModDownloadBlockReason.BUILTIN if self._managed_overhaul_component else super().download_block_reason
+        return ModDownloadBlockReason.BUILTIN if self._managed_component else super().download_block_reason
 
     @property
     def _managed_overhaul_component(self) -> bool:
         return self._overhaul_installation is not None
 
+    @property
+    def _managed_component(self) -> bool:
+        return self._managed_overhaul_component or self.name == BAG_TIMER_MOD_NAME
+
     def _require_mutable_component(self) -> None:
+        if self.name == BAG_TIMER_MOD_NAME:
+            raise ValueError("Bag timers are managed in Settings. Use game/mod default to remove an override.")
         if self._managed_overhaul_component:
             raise ValueError("Undead Legacy components are managed by the instance and cannot be replaced, removed, or disabled as add-on mods.")
 
@@ -2396,6 +2411,7 @@ class SevenDays_Settings(App_Settings):
         ]
         if self._undead_legacy:
             options.extend(undead_legacy_settings())
+        options.extend(bag_timer_settings())
         super().__init__(pointer, options, version_getter=version_getter)
 
     @property
@@ -2636,9 +2652,14 @@ class SevenDays_Settings(App_Settings):
                 setting.label,
             )
 
+    def _require_no_maintenance(self) -> None:
+        if self._maintenance_lock is not None and self._maintenance_lock.locked():
+            raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
+
     def load(self) -> None:
+        self._require_no_maintenance()
         data = ET.parse(self.pointer).getroot().findall("property")
-        settings_by_key = {setting.key: setting for setting in super().options}
+        settings_by_key = {setting.key: setting for setting in super().options if setting.key not in BAG_TIMER_KEYS}
         seen_keys: set[str] = set()
         for setting in settings_by_key.values():
             setting.value = setting.default
@@ -2695,6 +2716,11 @@ class SevenDays_Settings(App_Settings):
             self._setting_for_key(definition.key).load_value(biome_value)
         self._validate_trader_biome_assignments()
         self._validate_undead_legacy_settings({})
+        timers = load_bag_timers(self.pointer.parent)
+        for key in BAG_TIMER_KEYS:
+            setting = self._setting_for_exact_key(key)
+            if setting is not None:
+                setting.value = timers.get(key, USE_GAME_DEFAULT)
 
     def _validate_undead_legacy_settings(self, drafts: dict[str, DraftSettingValue]) -> None:
         if not self._undead_legacy:
@@ -2709,8 +2735,7 @@ class SevenDays_Settings(App_Settings):
             )
 
     def save(self) -> list[ET.Element]:
-        if self._maintenance_lock is not None and self._maintenance_lock.locked():
-            raise RuntimeError(_UNDEAD_LEGACY_BUSY_MESSAGE)
+        self._require_no_maintenance()
         self._validate_trader_biome_assignments()
         self._validate_undead_legacy_settings({})
 
@@ -2731,7 +2756,10 @@ class SevenDays_Settings(App_Settings):
         tree = ET.parse(self.pointer)
         root = tree.getroot()
         data = root.findall("property")
-        settings_by_key = {setting.key: setting for setting in super().options if setting.key not in _TRADER_BIOME_KEYS}
+        settings_by_key = {
+            setting.key: setting for setting in super().options
+            if setting.key not in _TRADER_BIOME_KEYS and setting.key not in BAG_TIMER_KEYS
+        }
         seen_keys: set[str] = set()
         for element in data:
             property_name = element.attrib.get("name")
@@ -2773,9 +2801,26 @@ class SevenDays_Settings(App_Settings):
             if element is None:
                 raise ValueError(f"rwgmixer.xml is missing prefab_spawn_adjust for {definition.partial_name}")
             element.attrib["biomeTags"] = setting.value
+        timers = load_bag_timers(self.pointer.parent)
+        for key in BAG_TIMER_KEYS:
+            setting = self.get_setting(key)
+            if setting is None:
+                continue
+            value = setting.require_value()
+            if type(value) is not int:
+                raise TypeError(f"{setting.label} must be a whole number of minutes.")
+            setting.spec.validate_value(value)
+            if value == USE_GAME_DEFAULT:
+                timers.pop(key, None)
+            else:
+                timers[key] = value
+        timer_files = bag_timer_files(self.pointer.parent, timers)
+        for path in timer_files:
+            path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_files({
             self.pointer: ET.tostring(root, encoding=config.STR_ENCODE),
             self.rwgmixer_pointer: ET.tostring(rwg_root, encoding=config.STR_ENCODE),
+            **timer_files,
         })
         name_setting.value = game_name
         return root.findall("property")
@@ -3346,15 +3391,14 @@ class SevenDays(App[App_Config]):
         await self._cleanup_runtime_component("Telnet", self._relay.teardown)
 
     async def start(self) -> bool:
-        if self._overhaul_installation is None:
-            return await self._start()
         if self._maintenance_lock.locked():
-            raise RuntimeError(_UNDEAD_LEGACY_BUSY_MESSAGE)
+            raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
         async with self._maintenance_lock:
             return await self._start()
 
     async def _start(self) -> bool:
         log.info(f"{__name__}.start")
+        await run_blocking_cancellable(Event(), sync_bag_timer_mod, self.directory)
         serverconfig_path = self.directory / "serverconfig.xml"
         if serverconfig_path.is_file():
             _ensure_serverconfig_userdata_redirect(serverconfig_path)
@@ -3375,14 +3419,13 @@ class SevenDays(App[App_Config]):
             directory=self.directory,
             server_log=self.server_log,
         )
-        # Settings may select another save while the game is still starting.
+        # Poll the save selected for this launch.
         runtime_save = self._save_directory_path() if serverconfig_path.is_file() else None
         self._map_rendering_at_start = _sevendays_serverconfig_bool_from_value(
             self._load_serverconfig_snapshot().value("EnableMapRendering"), property_name="EnableMapRendering",
         ) if serverconfig_path.is_file() else None
-        await self._std_launch()
-
         try:
+            await self._std_launch()
             while not self.check_running():
                 log.debug(f"Waiting for {self.name}.check_running...")
                 await asyncio.sleep(5)
@@ -3420,10 +3463,18 @@ class SevenDays(App[App_Config]):
             self._running = True
             self._schedule_startup_sandbox_options_request()
             return True
-        except Exception:
+        except (asyncio.CancelledError, Exception) as error:
             self._running = False
-            await self._cleanup_runtime_components()
-            await self._terminate()
+
+            async def cleanup_failed_start() -> None:
+                try:
+                    await self._cleanup_runtime_components()
+                finally:
+                    await self._terminate()
+
+            cancelled = await wait_with_deferred_cancellation(asyncio.create_task(cleanup_failed_start()))
+            if cancelled and not isinstance(error, asyncio.CancelledError):
+                raise asyncio.CancelledError from error
             raise
 
     async def stop(self) -> bool:

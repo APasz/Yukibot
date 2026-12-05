@@ -1,4 +1,4 @@
-"""Undead Legacy server preferences exposed through the shared Settings editor."""
+"""7D2D setting groups and Undead Legacy server preferences."""
 
 from apps._settings import (
     BoolSettingSpec,
@@ -16,6 +16,7 @@ MAX_WANDERING_HORDE_ENEMIES = 64
 
 class SevenDaysSettingGroup(Setting_Group):
     UNDEAD_LEGACY = "Undead Legacy"
+    BAG_TIMERS = "Bag Timers"
 
 
 def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
