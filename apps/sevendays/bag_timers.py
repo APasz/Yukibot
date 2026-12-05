@@ -1,12 +1,12 @@
 """Dashboard-controlled bag durations and their managed server-only mod."""
 
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from typing import Annotated
-import xml.etree.ElementTree as ET
 
 from pydantic import AfterValidator, Field, TypeAdapter
 
@@ -15,7 +15,6 @@ from apps._config import AppVersion
 from apps._settings import ChoiceOption, ChoiceSpec, IntSettingSpec, Setting
 from apps.sevendays.installation import _managed_path
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
-
 
 USE_GAME_DEFAULT = -1
 SECONDS_PER_MINUTE = 60
@@ -40,10 +39,14 @@ _ITEM_DROP_TIMER_STOPS = (1, 2, 5, *_COMMON_TIMER_STOPS)
 
 def _timer_choices(minutes: tuple[int, ...]) -> ChoiceSpec:
     return ChoiceSpec(
-        ChoiceOption(str(USE_GAME_DEFAULT), "Use game/mod default"),
-        *(ChoiceOption(
-            str(value), f"{value // MINUTES_PER_HOUR}h" if value % MINUTES_PER_HOUR == 0 else f"{value}m",
-        ) for value in minutes),
+        ChoiceOption(str(USE_GAME_DEFAULT), "Use default"),
+        *(
+            ChoiceOption(
+                str(value),
+                f"{value // MINUTES_PER_HOUR}h" if value % MINUTES_PER_HOUR == 0 else f"{value}m",
+            )
+            for value in minutes
+        ),
         strict=False,
     )
 
@@ -84,9 +87,15 @@ BAG_TIMER_DEFINITIONS = (
         BagTimerKey.ZOMBIE_LOOT,
         "Zombie Lootbag Timer",
         (
-            "EntityLootContainerRegular", "EntityLootContainerNurse", "EntityLootContainerLab",
-            "EntityLootContainerUtility", "EntityLootContainerSoldier", "EntityLootContainerThug",
-            "EntityLootContainerStrong", "EntityLootContainerBoss", "EntityLootContainerPlague",
+            "EntityLootContainerRegular",
+            "EntityLootContainerNurse",
+            "EntityLootContainerLab",
+            "EntityLootContainerUtility",
+            "EntityLootContainerSoldier",
+            "EntityLootContainerThug",
+            "EntityLootContainerStrong",
+            "EntityLootContainerBoss",
+            "EntityLootContainerPlague",
         ),
         "Zombie loot bags, including special and plague bags.",
     ),
@@ -94,7 +103,7 @@ BAG_TIMER_DEFINITIONS = (
         BagTimerKey.DROPPED_LOOT,
         "Dropped Loot Timer",
         ("DroppedLootContainer", "DroppedVehicleContainer", "DroppedLootContainerTwitch", "twitch_crate_template"),
-        "Spilled container/vehicle storage and Twitch loot crates. Brown inventory-drop sacks use a separate timer.",
+        "Spilled container/vehicle storage and Twitch loot crates.",
     ),
     BagTimerDefinition(
         BagTimerKey.PLAYER_BAG,
@@ -106,8 +115,7 @@ BAG_TIMER_DEFINITIONS = (
         BagTimerKey.ITEM_DROP,
         "Item Drop Timer",
         (),
-        "New brown inventory-drop sacks and other items using the shared item-drop timer. "
-        "Existing saved drops keep their remaining time. Per-chunk drop limits still apply.",
+        "Inventory-drop sacks and other items using the shared item-drop timer.",
         max_minutes=MAX_ITEM_DROP_TIMER_MINUTES,
         choices=_ITEM_DROP_TIMER_CHOICES,
     ),
@@ -138,9 +146,11 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
     return tuple(
         Setting[int](
             IntSettingSpec(
-                definition.choices, allow_negative=True,
+                definition.choices,
+                allow_negative=True,
                 raw_validator=partial(_valid_timer_input, max_minutes=definition.max_minutes),
-                slider=True, input_unit="minutes",
+                slider=True,
+                input_unit="minutes",
             ),
             definition.label,
             definition.key,
@@ -150,7 +160,6 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
             min_app_version=AppVersion(main="1.4"),
             desc=(
                 f"{definition.description} Duration in real-time minutes while the area is loaded. "
-                "Use game/mod default preserves each bag's own duration. Requires a server restart. "
                 f"Maximum {definition.max_minutes:,} minutes."
             ),
         )
@@ -185,7 +194,7 @@ def _has_mod_identity(pointer: Path, name: str) -> bool:
 
 def _require_item_drop_dependencies(directory: Path) -> None:
     harmony = directory / "Mods/0_TFP_Harmony"
-    message = "Item Drop Timer requires the game's enabled 0_TFP_Harmony mod. Restore it or choose Use game/mod default."
+    message = "Item Drop Timer requires the game's enabled 0_TFP_Harmony mod. Restore it or choose Use default."
     if not all((harmony / name).is_file() for name in ("ModInfo.xml", "0Harmony.dll", "TfpHarmony.dll")):
         raise ValueError(message)
     if any((harmony / name).exists() for name in ("ModInfo.xml.disabled", "ModInfo.xml.client")):

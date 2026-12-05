@@ -2,19 +2,19 @@
 
 import asyncio
 import json
+import xml.etree.ElementTree as ET
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from typing import Literal, cast
 from unittest.mock import AsyncMock, patch
-import xml.etree.ElementTree as ET
 
 import pytest
 
+from _security import Access_Control
 from apps._config import AppVersion, Mod_Config, ModDownloadBlockReason, ModType
 from apps._settings import IntSettingSpec, Setting, Settings_Manager
-from _security import Access_Control
 from apps.sevendays import Mod_7D2D, SevenDays, SevenDays_Settings
 from apps.sevendays.bag_timers import (
     BAG_TIMER_CONFIG_PATH,
@@ -28,15 +28,14 @@ from apps.sevendays.bag_timers import (
     sync_bag_timer_mod,
 )
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
-from node_api.app_operations import NodeAppOperationsService
-from node_api.settings import NodeSettingEntry
 from checks import settings_check as settings_fixtures
 from checks.settings_check import (
     _read_sevendays_properties,
     _sevendays_settings_manager,
     _write_sevendays_xml_files,
 )
-
+from node_api.app_operations import NodeAppOperationsService
+from node_api.settings import NodeSettingEntry
 
 _EXPECTED_GROUPS = {
     BagTimerKey.ZOMBIE_LOOT: (
@@ -95,7 +94,7 @@ def test_dashboard_drafts_save_reload_and_revert_independently(timer_root: Path,
     manager = _manager(settings, version)
     options = {setting.key: setting for setting in settings.options if setting.group is SevenDaysSettingGroup.BAG_TIMERS}
     assert set(options) == set(BagTimerKey)
-    assert all(manager.label_text(setting, 123) == "Use game/mod default" for setting in options.values())
+    assert all(manager.label_text(setting, 123) == "Use default" for setting in options.values())
     settings.save()
     assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
     assert not (timer_root / "Mods" / BAG_TIMER_MOD_NAME).exists()
@@ -112,12 +111,12 @@ def test_dashboard_drafts_save_reload_and_revert_independently(timer_root: Path,
     loaded = SevenDays_Settings(settings.pointer, version_getter=lambda: AppVersion(main=version))
     assert {key: _timer(loaded, key).value for key in BagTimerKey} == expected
 
-    manager.update_setting(123, options[BagTimerKey.DROPPED_LOOT], "Use game/mod default")
+    manager.update_setting(123, options[BagTimerKey.DROPPED_LOOT], "Use default")
     manager.save(123)
     assert len(ET.parse(_patch_path(timer_root)).getroot()) == 2
     assert BagTimerKey.DROPPED_LOOT not in load_bag_timers(timer_root)
     for option in options.values():
-        manager.update_setting(123, option, "Use game/mod default")
+        manager.update_setting(123, option, "Use default")
     manager.save(123)
     assert load_bag_timers(timer_root) == {}
     assert len(ET.parse(_patch_path(timer_root)).getroot()) == 0
@@ -193,8 +192,8 @@ def test_dashboard_contract_exposes_editable_minutes_with_a_default_choice(timer
         assert entry.group_label == "Bag Timers"
         assert entry.type_name == "int"
         assert entry.can_edit and entry.allows_text_input and not entry.strict_choice
-        assert entry.current_input_value == entry.default_text == "Use game/mod default"
-        assert entry.choices[0].label == "Use game/mod default"
+        assert entry.current_input_value == entry.default_text == "Use default"
+        assert entry.choices[0].label == "Use default"
         assert entry.uses_slider and entry.input_unit == "minutes"
         expected = (1, 2, 5, 10, 20, 30, 45, 60, 120, 240) if key is BagTimerKey.ITEM_DROP else (
             10, 20, 30, 45, 60, 120, 240, 360, 720, 1440,
@@ -209,7 +208,7 @@ def test_dashboard_contract_exposes_editable_minutes_with_a_default_choice(timer
         for invalid in (None, "true", 1):
             with pytest.raises(ValueError):
                 NodeSettingEntry.from_mapping({**legacy, "uses_slider": invalid})
-        assert entry.description is not None and "Requires a server restart" in entry.description
+        assert entry.description is not None
 
 
 @pytest.mark.parametrize("value", ["0", "-2", "1.5", "forever", str(MAX_TIMER_MINUTES + 1)])
@@ -261,7 +260,7 @@ def test_item_drop_duration_boundaries_and_runtime_deployment(timer_root: Path, 
     runtime.write_bytes(b"corrupted")
     sync_bag_timer_mod(timer_root)
     assert runtime.read_bytes()[:2] == b"MZ"
-    manager.update_setting(123, timer, "Use game/mod default")
+    manager.update_setting(123, timer, "Use default")
     manager.save(123)
     assert load_bag_timers(timer_root) == {}
     assert runtime.is_file()
@@ -357,7 +356,7 @@ def test_returning_to_default_allows_missing_harmony(timer_root: Path) -> None:
     manager.update_setting(123, timer, "30")
     manager.save(123)
     (timer_root / "Mods/0_TFP_Harmony/0Harmony.dll").unlink()
-    manager.update_setting(123, timer, "Use game/mod default")
+    manager.update_setting(123, timer, "Use default")
     manager.save(123)
     sync_bag_timer_mod(timer_root)
     assert load_bag_timers(timer_root) == {}

@@ -1692,7 +1692,7 @@ class Mod_7D2D(Mod):
 
     def _require_mutable_component(self) -> None:
         if self.name == BAG_TIMER_MOD_NAME:
-            raise ValueError("Bag timers are managed in Settings. Use game/mod default to remove an override.")
+            raise ValueError("Bag timers are managed in Settings. Use default to remove an override.")
         if self._managed_overhaul_component:
             raise ValueError("Undead Legacy components are managed by the instance and cannot be replaced, removed, or disabled as add-on mods.")
 

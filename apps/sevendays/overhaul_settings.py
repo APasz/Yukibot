@@ -9,7 +9,6 @@ from apps._settings import (
     Setting_Group,
 )
 
-
 MIN_WANDERING_HORDE_ENEMIES = 2
 MAX_WANDERING_HORDE_ENEMIES = 64
 
@@ -35,7 +34,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             "RecipeFilter",
             [],
             default=0,
-            desc="Which recipes players can see. Requires a server restart.",
+            desc="Which recipes players can see.",
         ),
         Setting[int](
             IntSettingSpec(min_value=1),
