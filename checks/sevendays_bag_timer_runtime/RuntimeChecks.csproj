@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <GameManaged>$(GameDirectory)/7DaysToDieServer_Data/Managed</GameManaged>
+    <FrameworkPathOverride>$(GameManaged)</FrameworkPathOverride>
+    <EnableFrameworkPathOverride>true</EnableFrameworkPathOverride>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../apps/sevendays/bag_timer_mod/ItemDropTimer.cs" Link="ItemDropTimer.cs" />
+    <Reference Include="0Harmony" HintPath="$(GameDirectory)/Mods/0_TFP_Harmony/0Harmony.dll" Private="false" />
+    <Reference Include="netstandard" HintPath="$(GameManaged)/netstandard.dll" Private="false" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(GameManaged)/Newtonsoft.Json.dll" Private="false" />
+  </ItemGroup>
+</Project>

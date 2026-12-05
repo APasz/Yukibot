@@ -1,13 +1,14 @@
-"""Dashboard-controlled bag durations, compiled into a server-only XML modlet."""
+"""Dashboard-controlled bag durations and their managed server-only mod."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 import xml.etree.ElementTree as ET
 
-from pydantic import Field, TypeAdapter
+from pydantic import AfterValidator, Field, TypeAdapter
 
 from _file import atomic_write_files
 from apps._config import AppVersion
@@ -21,10 +22,15 @@ SECONDS_PER_MINUTE = 60
 # The game converts XML seconds to a signed 32-bit count of 20 Hz ticks.
 # Leave a whole minute below the limit to allow for its float conversion.
 MAX_TIMER_MINUTES = (2**31 - 1) // (20 * SECONDS_PER_MINUTE) - 1
+# Above 2**20 seconds, subtracting the native 0.05f tick stops changing the float.
+MAX_ITEM_DROP_TIMER_MINUTES = (2**20 - 1) // SECONDS_PER_MINUTE
 BAG_TIMER_MOD_NAME = "zzzz_Yukibot_BagTimers"
 BAG_TIMER_CONFIG_PATH = Path(".yukibot/bag-timers.json")
 _MOD_INFO_PATH = Path("Mods") / BAG_TIMER_MOD_NAME / "ModInfo.xml"
 _MOD_PATCH_PATH = _MOD_INFO_PATH.parent / "Config/entityclasses.xml"
+_RUNTIME_NAME = "Yukibot.BagTimers.dll"
+_MOD_RUNTIME_PATH = _MOD_INFO_PATH.parent / _RUNTIME_NAME
+_RUNTIME_SOURCE = Path(__file__).with_name("bag_timer_mod") / _RUNTIME_NAME
 _MOD_ID = "Yukibot_BagTimers"
 _DEFAULT_CHOICE = ChoiceSpec(ChoiceOption(str(USE_GAME_DEFAULT), "Use game/mod default"), strict=False)
 
@@ -33,11 +39,10 @@ class BagTimerKey(StrEnum):
     ZOMBIE_LOOT = "ZombieLootbagTimer"
     DROPPED_LOOT = "DroppedLootTimer"
     PLAYER_BAG = "PlayerBagTimer"
+    ITEM_DROP = "ItemDropTimer"
 
 
 TimerMinutes = Annotated[int, Field(strict=True, ge=1, le=MAX_TIMER_MINUTES)]
-_MINUTES = TypeAdapter(TimerMinutes)
-_TIMERS = TypeAdapter(dict[BagTimerKey, TimerMinutes])
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,9 +51,12 @@ class BagTimerDefinition:
     label: str
     entity_names: tuple[str, ...]
     description: str
+    max_minutes: int = MAX_TIMER_MINUTES
 
     @property
     def xpath(self) -> str:
+        if not self.entity_names:
+            raise ValueError(f"{self.label} has no XML timer targets.")
         names = " or ".join(f"@name='{name}'" for name in self.entity_names)
         return f"/entity_classes/entity_class[{names}]/property[@name='TimeStayAfterDeath']/@value"
 
@@ -76,25 +84,44 @@ BAG_TIMER_DEFINITIONS = (
         ("Backpack",),
         "The backpack left behind when a player dies.",
     ),
+    BagTimerDefinition(
+        BagTimerKey.ITEM_DROP,
+        "Item Drop Timer",
+        (),
+        "New brown inventory-drop sacks and other items using the shared item-drop timer. "
+        "Existing saved drops keep their remaining time. Per-chunk drop limits still apply.",
+        max_minutes=MAX_ITEM_DROP_TIMER_MINUTES,
+    ),
 )
 BAG_TIMER_KEYS = frozenset(definition.key for definition in BAG_TIMER_DEFINITIONS)
+_DEFINITIONS_BY_KEY = {definition.key: definition for definition in BAG_TIMER_DEFINITIONS}
 
 
-def _valid_timer_input(raw: str) -> bool:
+def _validate_timers(timers: dict[BagTimerKey, int]) -> dict[BagTimerKey, int]:
+    for key, minutes in timers.items():
+        definition = _DEFINITIONS_BY_KEY[key]
+        if minutes > definition.max_minutes:
+            raise ValueError(f"{definition.label} cannot exceed {definition.max_minutes:,} minutes.")
+    return timers
+
+
+_TIMERS = TypeAdapter(Annotated[dict[BagTimerKey, TimerMinutes], AfterValidator(_validate_timers)])
+
+
+def _valid_timer_input(raw: str, *, max_minutes: int) -> bool:
     value = int(raw)
     if value == USE_GAME_DEFAULT:
         return True
-    try:
-        _MINUTES.validate_python(value)
-    except ValueError:
-        return False
-    return True
+    return 1 <= value <= max_minutes
 
 
 def bag_timer_settings() -> tuple[Setting[int], ...]:
     return tuple(
         Setting[int](
-            IntSettingSpec(_DEFAULT_CHOICE, allow_negative=True, raw_validator=_valid_timer_input),
+            IntSettingSpec(
+                _DEFAULT_CHOICE, allow_negative=True,
+                raw_validator=partial(_valid_timer_input, max_minutes=definition.max_minutes),
+            ),
             definition.label,
             definition.key,
             [],
@@ -103,7 +130,8 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
             min_app_version=AppVersion(main="1.4"),
             desc=(
                 f"{definition.description} Duration in real-time minutes while the area is loaded. "
-                "Use game/mod default preserves each bag's own duration. Requires a server restart."
+                "Use game/mod default preserves each bag's own duration. Requires a server restart. "
+                f"Maximum {definition.max_minutes:,} minutes."
             ),
         )
         for definition in BAG_TIMER_DEFINITIONS
@@ -129,9 +157,32 @@ def load_bag_timers(directory: Path) -> dict[BagTimerKey, int]:
     return _TIMERS.validate_json(pointer.read_bytes())
 
 
+def _has_mod_identity(pointer: Path, name: str) -> bool:
+    metadata = ET.parse(pointer).getroot()
+    names = metadata.findall("Name")
+    return metadata.tag == "xml" and len(names) == 1 and names[0].get("value") == name
+
+
+def _require_item_drop_dependencies(directory: Path) -> None:
+    harmony = directory / "Mods/0_TFP_Harmony"
+    message = "Item Drop Timer requires the game's enabled 0_TFP_Harmony mod. Restore it or choose Use game/mod default."
+    if not all((harmony / name).is_file() for name in ("ModInfo.xml", "0Harmony.dll", "TfpHarmony.dll")):
+        raise ValueError(message)
+    if any((harmony / name).exists() for name in ("ModInfo.xml.disabled", "ModInfo.xml.client")):
+        raise ValueError(message)
+    try:
+        valid_identity = _has_mod_identity(harmony / "ModInfo.xml", "TFP_Harmony")
+    except ET.ParseError as error:
+        raise ValueError(message) from error
+    if not valid_identity:
+        raise ValueError(message)
+
+
 def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[Path, bytes]:
     """Validate and return changed files for the settings save transaction."""
     validated = _TIMERS.validate_python(dict(timers))
+    if BagTimerKey.ITEM_DROP in validated:
+        _require_item_drop_dependencies(directory)
     configuration = _path(directory, BAG_TIMER_CONFIG_PATH)
     mod_directory = directory / _MOD_INFO_PATH.parent
     if not validated and not configuration.exists() and not mod_directory.exists():
@@ -141,9 +192,7 @@ def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[
     if info.exists():
         if not info.is_file() or info.stat().st_size > 4096:
             raise ValueError(f"Cannot use the bag timer mod folder: {info.parent}")
-        metadata = ET.parse(info).getroot()
-        names = metadata.findall("Name")
-        if metadata.tag != "xml" or len(names) != 1 or names[0].get("value") != _MOD_ID:
+        if not _has_mod_identity(info, _MOD_ID):
             raise ValueError("The bag timer mod folder belongs to another mod.")
     elif info.parent.exists() and any(path.is_file() or path.is_symlink() for path in info.parent.rglob("*")):
         raise ValueError(f"The bag timer mod folder contains unrecognised files: {info.parent}")
@@ -151,13 +200,14 @@ def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[
         raise ValueError("The managed bag timer mod must remain server-enabled. Change its timers in Settings.")
 
     configs = ET.Element("configs")
-    if validated:
+    xml_timers = {key: minutes for key, minutes in validated.items() if _DEFINITIONS_BY_KEY[key].entity_names}
+    if xml_timers:
         entities = ET.parse(directory / "Data/Config/entityclasses.xml").getroot()
         if entities.tag != "entity_classes":
             raise ValueError("Bag timers require an entity_classes root in entityclasses.xml.")
         entity_classes = entities.findall("entity_class")
         for definition in BAG_TIMER_DEFINITIONS:
-            minutes = validated.get(definition.key)
+            minutes = xml_timers.get(definition.key)
             if minutes is None:
                 continue
             matches = [entity for entity in entity_classes if entity.get("name") in definition.entity_names]
@@ -172,7 +222,7 @@ def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[
         ("DisplayName", "Yukibot Bag Timers"),
         ("Description", "Managed in Yukibot Settings. Server-side bag timers; restart after changes."),
         ("Author", "Yukibot"),
-        ("Version", "1.0.0"),
+        ("Version", "1.1.0"),
     ):
         ET.SubElement(metadata, name, value=value)
     files = {
@@ -180,6 +230,11 @@ def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[
         patch: ET.tostring(configs, encoding="utf-8", xml_declaration=True),
         info: ET.tostring(metadata, encoding="utf-8", xml_declaration=True),
     }
+    # Keep a previously installed runtime current even after returning to default;
+    # it remains inert when ItemDropTimer is absent from the source configuration.
+    runtime = _path(directory, _MOD_RUNTIME_PATH)
+    if BagTimerKey.ITEM_DROP in validated or runtime.exists():
+        files[runtime] = _RUNTIME_SOURCE.read_bytes()
     changed: dict[Path, bytes] = {}
     for pointer, contents in files.items():
         if pointer.exists():

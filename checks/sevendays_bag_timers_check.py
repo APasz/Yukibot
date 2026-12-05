@@ -1,4 +1,4 @@
-"""Bag timer settings, generated mod ownership, and XML scope regressions."""
+"""Bag timer settings, atomic runtime deployment, ownership, and XML scope."""
 
 import asyncio
 import json
@@ -20,6 +20,7 @@ from apps.sevendays.bag_timers import (
     BAG_TIMER_CONFIG_PATH,
     BAG_TIMER_DEFINITIONS,
     BAG_TIMER_MOD_NAME,
+    MAX_ITEM_DROP_TIMER_MINUTES,
     MAX_TIMER_MINUTES,
     BagTimerKey,
     bag_timer_files,
@@ -61,6 +62,15 @@ def timer_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
+@pytest.fixture
+def harmony(timer_root: Path) -> None:
+    folder = timer_root / "Mods/0_TFP_Harmony"
+    folder.mkdir(parents=True)
+    (folder / "ModInfo.xml").write_text('<xml><Name value="TFP_Harmony"/></xml>')
+    for filename in ("0Harmony.dll", "TfpHarmony.dll"):
+        (folder / filename).write_bytes(b"test dependency")
+
+
 def _patch_path(root: Path) -> Path:
     return root / "Mods" / BAG_TIMER_MOD_NAME / "Config/entityclasses.xml"
 
@@ -78,26 +88,28 @@ def _timer(settings: SevenDays_Settings, key: BagTimerKey) -> Setting[int]:
 
 
 @pytest.mark.parametrize("version", ["1.4", "2.6", "3.3", "3.5"])
+@pytest.mark.usefixtures("harmony")
 def test_dashboard_drafts_save_reload_and_revert_independently(timer_root: Path, version: str) -> None:
     settings = SevenDays_Settings(timer_root / "serverconfig.xml", version_getter=lambda: AppVersion(main=version))
     manager = _manager(settings, version)
     options = {setting.key: setting for setting in settings.options if setting.group is SevenDaysSettingGroup.BAG_TIMERS}
-    assert set(options) == set(_EXPECTED_GROUPS)
+    assert set(options) == set(BagTimerKey)
     assert all(manager.label_text(setting, 123) == "Use game/mod default" for setting in options.values())
     settings.save()
     assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
     assert not (timer_root / "Mods" / BAG_TIMER_MOD_NAME).exists()
     original_entities = (timer_root / "Data/Config/entityclasses.xml").read_bytes()
 
-    for key, minutes in zip(_EXPECTED_GROUPS, (120, 45, 180), strict=True):
+    expected = dict(zip(BagTimerKey, (120, 45, 180, 30), strict=True))
+    for key, minutes in expected.items():
         manager.update_setting(123, options[key], str(minutes))
     assert not _patch_path(timer_root).exists()
     manager.save(123)
-    assert load_bag_timers(timer_root) == dict(zip(_EXPECTED_GROUPS, (120, 45, 180), strict=True))
-    assert not set(_EXPECTED_GROUPS).intersection(_read_sevendays_properties(settings.pointer))
+    assert load_bag_timers(timer_root) == expected
+    assert not set(BagTimerKey).intersection(_read_sevendays_properties(settings.pointer))
     assert (timer_root / "Data/Config/entityclasses.xml").read_bytes() == original_entities
     loaded = SevenDays_Settings(settings.pointer, version_getter=lambda: AppVersion(main=version))
-    assert [_timer(loaded, key).value for key in _EXPECTED_GROUPS] == [120, 45, 180]
+    assert {key: _timer(loaded, key).value for key in BagTimerKey} == expected
 
     manager.update_setting(123, options[BagTimerKey.DROPPED_LOOT], "Use game/mod default")
     manager.save(123)
@@ -114,8 +126,9 @@ def test_patches_have_the_requested_scope_and_convert_minutes(timer_root: Path) 
     timers = dict(zip(_EXPECTED_GROUPS, (121, 47, 181), strict=True))
     files = bag_timer_files(timer_root, timers)
     root = ET.fromstring(files[_patch_path(timer_root)])
-    assert {definition.key: definition.entity_names for definition in BAG_TIMER_DEFINITIONS} == _EXPECTED_GROUPS
-    for element, definition in zip(root, BAG_TIMER_DEFINITIONS, strict=True):
+    xml_definitions = tuple(definition for definition in BAG_TIMER_DEFINITIONS if definition.entity_names)
+    assert {definition.key: definition.entity_names for definition in xml_definitions} == _EXPECTED_GROUPS
+    for element, definition in zip(root, xml_definitions, strict=True):
         assert element.tag == "set"
         assert element.attrib["xpath"] == definition.xpath
         assert element.text == str(timers[definition.key] * 60)
@@ -170,7 +183,7 @@ def test_dashboard_contract_exposes_editable_minutes_with_a_default_choice(timer
     users.write_text('{"admin": [123]}')
     acl = Access_Control(users)
     snapshot = manager.snapshot(123)
-    for key in _EXPECTED_GROUPS:
+    for key in BagTimerKey:
         setting = settings.get_setting(key)
         assert setting is not None
         entry = NodeAppOperationsService._setting_entry(
@@ -193,7 +206,10 @@ def test_invalid_durations_are_rejected_before_creating_files(timer_root: Path, 
     assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
 
 
-@pytest.mark.parametrize("stored", ['{"ZombieLootbagTimer": 0}', '{"UnknownTimer": 60}', '{"PlayerBagTimer": true}', '[]'])
+@pytest.mark.parametrize("stored", [
+    '{"ZombieLootbagTimer": 0}', '{"UnknownTimer": 60}', '{"PlayerBagTimer": true}', '[]',
+    '{"ItemDropTimer": 17477}', '{"ItemDropTimer": -1}', '{"ItemDropTimer": true}',
+])
 def test_invalid_persisted_state_fails_loudly(timer_root: Path, stored: str) -> None:
     pointer = timer_root / BAG_TIMER_CONFIG_PATH
     pointer.parent.mkdir()
@@ -210,6 +226,126 @@ def test_duration_boundaries_round_trip_through_settings_and_xml(timer_root: Pat
     manager.save(123)
     assert load_bag_timers(timer_root) == {BagTimerKey.PLAYER_BAG: minutes}
     assert ET.parse(_patch_path(timer_root)).getroot()[0].text == str(minutes * 60)
+
+
+@pytest.mark.parametrize("minutes", [1, MAX_ITEM_DROP_TIMER_MINUTES])
+@pytest.mark.usefixtures("harmony")
+def test_item_drop_duration_boundaries_and_runtime_deployment(timer_root: Path, minutes: int) -> None:
+    settings = SevenDays_Settings(timer_root / "serverconfig.xml")
+    manager = _manager(settings)
+    timer = _timer(settings, BagTimerKey.ITEM_DROP)
+    manager.update_setting(123, timer, str(minutes))
+    manager.save(123)
+    assert load_bag_timers(timer_root) == {BagTimerKey.ITEM_DROP: minutes}
+    assert len(ET.parse(_patch_path(timer_root)).getroot()) == 0
+    runtime = _patch_path(timer_root).parent.parent / "Yukibot.BagTimers.dll"
+    assert runtime.read_bytes()[:2] == b"MZ"
+    before = runtime.stat().st_mtime_ns
+    sync_bag_timer_mod(timer_root)
+    assert runtime.stat().st_mtime_ns == before
+    runtime.write_bytes(b"corrupted")
+    sync_bag_timer_mod(timer_root)
+    assert runtime.read_bytes()[:2] == b"MZ"
+    manager.update_setting(123, timer, "Use game/mod default")
+    manager.save(123)
+    assert load_bag_timers(timer_root) == {}
+    assert runtime.is_file()
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "1.5", "true", str(MAX_ITEM_DROP_TIMER_MINUTES + 1)])
+def test_item_drop_native_countdown_limit_is_enforced(timer_root: Path, value: str) -> None:
+    settings = SevenDays_Settings(timer_root / "serverconfig.xml")
+    manager = _manager(settings)
+    with pytest.raises(ValueError):
+        manager.update_setting(123, _timer(settings, BagTimerKey.ITEM_DROP), value)
+    assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
+
+
+def test_xml_timers_do_not_deploy_a_code_mod(timer_root: Path) -> None:
+    files = bag_timer_files(timer_root, {BagTimerKey.PLAYER_BAG: 60})
+    assert not any(path.suffix == ".dll" for path in files)
+
+
+@pytest.mark.usefixtures("harmony")
+def test_item_drops_do_not_require_xml_entity_timer_targets(timer_root: Path) -> None:
+    (timer_root / "Data/Config/entityclasses.xml").unlink()
+    files = bag_timer_files(timer_root, {BagTimerKey.ITEM_DROP: 60})
+    assert len(ET.fromstring(files[_patch_path(timer_root)])) == 0
+
+
+@pytest.mark.usefixtures("harmony")
+def test_failed_runtime_write_rolls_back_the_whole_settings_transaction(timer_root: Path) -> None:
+    settings = SevenDays_Settings(timer_root / "serverconfig.xml")
+    manager = _manager(settings)
+    manager.update_setting(123, _timer(settings, BagTimerKey.ITEM_DROP), "30")
+    before = settings.pointer.read_bytes()
+    original_replace = Path.replace
+
+    def fail_runtime(source: Path, target: Path) -> Path:
+        if target.name == "Yukibot.BagTimers.dll":
+            raise OSError("runtime write failure")
+        return original_replace(source, target)
+
+    with patch.object(Path, "replace", new=fail_runtime), pytest.raises(OSError, match="runtime write failure"):
+        manager.save(123)
+    assert settings.pointer.read_bytes() == before
+    assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
+    assert not _patch_path(timer_root).exists()
+    assert manager.has_pending_changes(123)
+    manager.save(123)
+    assert load_bag_timers(timer_root) == {BagTimerKey.ITEM_DROP: 30}
+
+
+@pytest.mark.parametrize("filename", ["ModInfo.xml", "0Harmony.dll", "TfpHarmony.dll"])
+@pytest.mark.usefixtures("harmony")
+def test_missing_item_drop_dependencies_fail_before_saving(timer_root: Path, filename: str) -> None:
+    settings = SevenDays_Settings(timer_root / "serverconfig.xml")
+    manager = _manager(settings)
+    manager.update_setting(123, _timer(settings, BagTimerKey.ITEM_DROP), "30")
+    before = settings.pointer.read_bytes()
+    (timer_root / "Mods/0_TFP_Harmony" / filename).unlink()
+    with pytest.raises(ValueError, match="enabled 0_TFP_Harmony"):
+        manager.save(123)
+    assert settings.pointer.read_bytes() == before
+    assert not (timer_root / BAG_TIMER_CONFIG_PATH).exists()
+    assert not _patch_path(timer_root).exists()
+    assert manager.has_pending_changes(123)
+
+
+@pytest.mark.parametrize("placement", ["disabled", "client"])
+@pytest.mark.usefixtures("harmony")
+def test_disabled_harmony_prevents_start_with_saved_item_override(timer_root: Path, placement: str) -> None:
+    source = timer_root / BAG_TIMER_CONFIG_PATH
+    source.parent.mkdir()
+    source.write_text('{"ItemDropTimer": 30}')
+    info = timer_root / "Mods/0_TFP_Harmony/ModInfo.xml"
+    info.rename(info.with_suffix(f".xml.{placement}"))
+    with pytest.raises(ValueError, match="enabled 0_TFP_Harmony"):
+        sync_bag_timer_mod(timer_root)
+    assert source.read_text() == '{"ItemDropTimer": 30}'
+    assert not _patch_path(timer_root).exists()
+
+
+@pytest.mark.parametrize("metadata", ["<invalid", "<wrong/>", '<xml><Name value="AnotherMod"/></xml>'])
+@pytest.mark.usefixtures("harmony")
+def test_invalid_harmony_metadata_is_rejected(timer_root: Path, metadata: str) -> None:
+    (timer_root / "Mods/0_TFP_Harmony/ModInfo.xml").write_text(metadata)
+    with pytest.raises(ValueError, match="enabled 0_TFP_Harmony"):
+        bag_timer_files(timer_root, {BagTimerKey.ITEM_DROP: 30})
+
+
+@pytest.mark.usefixtures("harmony")
+def test_returning_to_default_allows_missing_harmony(timer_root: Path) -> None:
+    settings = SevenDays_Settings(timer_root / "serverconfig.xml")
+    manager = _manager(settings)
+    timer = _timer(settings, BagTimerKey.ITEM_DROP)
+    manager.update_setting(123, timer, "30")
+    manager.save(123)
+    (timer_root / "Mods/0_TFP_Harmony/0Harmony.dll").unlink()
+    manager.update_setting(123, timer, "Use game/mod default")
+    manager.save(123)
+    sync_bag_timer_mod(timer_root)
+    assert load_bag_timers(timer_root) == {}
 
 
 def test_configuration_directories_are_rejected_explicitly(timer_root: Path) -> None:
