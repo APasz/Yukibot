@@ -10,7 +10,7 @@ from apps._blueprint_files import BlueprintUploadPair, classify_blueprint_upload
 from apps._console import ConsoleResponseSource
 from apps._mod_catalog import ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
-from apps._settings import SettingStateValue
+from apps._settings import SettingStateValue, is_signed_int_text
 from apps.sevendays import SevenDaysSaveArchiveInspection, inspect_sevendays_save_archive
 from node_api.console import NodeConsoleActionExecuteRequest
 from node_api.realtime_service import NodeRealtimeService
@@ -4993,6 +4993,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         if not trimmed_value:
             return "Value required."
         if setting.type_name.casefold() == "int":
+            if not is_signed_int_text(trimmed_value):
+                return "Enter a whole number."
             try:
                 int(trimmed_value)
             except ValueError:

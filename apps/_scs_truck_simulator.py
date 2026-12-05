@@ -1329,7 +1329,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 desc="Optional session password, limited to 63 characters.",
             ),
             Setting[int](
-                IntSettingSpec(min_value=1, max_value=8),
+                IntSettingSpec.with_slider(range(1, 9), min_value=1, max_value=8),
                 Setting_Label.max_player,
                 "max_players",
                 [],

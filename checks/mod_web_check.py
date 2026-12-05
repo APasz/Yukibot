@@ -18370,6 +18370,35 @@ class ModWebTests(unittest.TestCase):
                 slider.set_value(1)
                 validity.assert_called_with(setting, True)
 
+    def test_integer_slider_rejects_malformed_numeric_presets_without_changing_the_input(self) -> None:
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.elements.input import Input
+        from nicegui.elements.slider import Slider
+
+        service = ModWebService()
+        client = Client(ui.page("/_test/integer-slider-validation"))
+        self.addCleanup(client.delete)
+        setting = replace(self._setting_entry(
+            key="percentage", label="Percentage", type_name="int", current_input_value="10%",
+            choices=(NodeSettingChoice("10%", "10"), NodeSettingChoice("20%", "20")),
+        ), uses_slider=True, input_unit="%")
+        set_draft, validity = Mock(), Mock()
+        with client, ui.column() as container:
+            service._render_setting_card(
+                ui=cast(ModWebUi, ui), setting=setting, draft_value="10", draft_values={},
+                set_draft_value=set_draft, set_setting_validity=validity,
+            )
+        number = next(element for element in container.descendants() if isinstance(element, Input))
+        slider = next(element for element in container.descendants() if isinstance(element, Slider))
+        for invalid in ("+10", "1_0", "²"):
+            with self.subTest(value=invalid):
+                number.set_value(invalid)
+                self.assertEqual(number.value, invalid)
+                self.assertIsNone(slider.value)
+                set_draft.assert_called_with(setting, invalid, False)
+                validity.assert_called_with(setting, False)
+
     def test_restricted_slider_controls_are_disabled_and_cannot_create_drafts(self) -> None:
         from nicegui import ui
         from nicegui.client import Client

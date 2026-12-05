@@ -18,6 +18,8 @@ log: Logger = logging.getLogger(__name__)
 HideRevealLevel: TypeAlias = Power_Level | None
 DraftSettingValue: TypeAlias = object | hikari.UndefinedType
 SettingStateValue: TypeAlias = str | bool | int | float
+PERCENTAGE_SLIDER_STOPS = (0, 10, 20, 25, 40, 50, 75, 100)
+MULTIPLIER_SLIDER_STOPS = (*PERCENTAGE_SLIDER_STOPS, 125, 150, 200, 300)
 
 
 class Setting_Label(StrEnum):
@@ -44,13 +46,12 @@ T = TypeVar("T", default=object)
 
 
 def _is_non_negative_int_text(raw_value: str) -> bool:
-    return raw_value.isdigit()
+    return raw_value.isdecimal()
 
 
-def _is_signed_int_text(raw_value: str) -> bool:
-    if raw_value.startswith("-"):
-        return raw_value[1:].isdigit()
-    return raw_value.isdigit()
+def is_signed_int_text(raw_value: str) -> bool:
+    """Recognise integer setting text with an optional leading minus."""
+    return _is_non_negative_int_text(raw_value.removeprefix("-"))
 
 
 def _compose_raw_validator(
@@ -219,7 +220,9 @@ class SettingSpec(Generic[T]):
         if self.choice_spec is None:
             return value
         normalised = self.choice_spec.normalise_input(value)
-        if self.slider:
+        if self.slider and self.choice_spec.strict and (
+            self.raw_validator is None or self.raw_validator(normalised)
+        ):
             try:
                 parsed = self.parse(normalised)
             except ValueError:
@@ -361,6 +364,27 @@ class BoolSettingSpec(SettingSpec[bool]):
 
 
 class IntSettingSpec(SettingSpec[int]):
+    @classmethod
+    def with_slider(
+        cls,
+        stops: Sequence[int],
+        *,
+        min_value: int | None = None,
+        max_value: int | None = None,
+        input_unit: str | None = None,
+    ) -> "IntSettingSpec":
+        """Build integer slider presets while preserving custom numeric input."""
+        suffix = ""
+        if input_unit is not None:
+            suffix = "%" if input_unit == "%" else f" {input_unit}"
+        return cls(
+            ChoiceSpec(*(ChoiceOption(str(value), f"{value}{suffix}") for value in stops), strict=False),
+            min_value=min_value,
+            max_value=max_value,
+            slider=True,
+            input_unit=input_unit,
+        )
+
     def __init__(
         self,
         choice_spec: ChoiceSpec | None = None,
@@ -375,7 +399,7 @@ class IntSettingSpec(SettingSpec[int]):
         input_unit: str | None = None,
     ) -> None:
         self.allow_negative = allow_negative
-        builtin_validator = _is_signed_int_text if allow_negative else _is_non_negative_int_text
+        builtin_validator = is_signed_int_text if allow_negative else _is_non_negative_int_text
         super().__init__(
             int,
             choice_spec,

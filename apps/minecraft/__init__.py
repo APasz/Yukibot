@@ -3253,7 +3253,7 @@ class Minecraft_Settings(App_Settings):
                 power_level=Power_Level.sudo,
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec.with_slider((2, 4, 6, 8, 10, 12, 16, 24, 32), input_unit="chunks"),
                 "View Distance",
                 "view-distance",
                 [],

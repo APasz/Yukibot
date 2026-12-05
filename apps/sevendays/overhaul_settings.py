@@ -5,6 +5,8 @@ from apps._settings import (
     ChoiceOption,
     ChoiceSpec,
     IntSettingSpec,
+    MULTIPLIER_SLIDER_STOPS,
+    PERCENTAGE_SLIDER_STOPS,
     Setting,
     Setting_Group,
 )
@@ -21,6 +23,11 @@ class SevenDaysSettingGroup(Setting_Group):
 def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
     """Return preferences using the pinned UL release's native defaults."""
 
+    percentage = IntSettingSpec.with_slider(
+        PERCENTAGE_SLIDER_STOPS, min_value=0, max_value=100, input_unit="%",
+    )
+    multiplier = IntSettingSpec.with_slider(MULTIPLIER_SLIDER_STOPS, min_value=0, input_unit="%")
+    max_enemy_range = MAX_WANDERING_HORDE_ENEMIES - MIN_WANDERING_HORDE_ENEMIES
     settings: tuple[Setting[int] | Setting[bool], ...] = (
         Setting[int](
             IntSettingSpec(
@@ -37,7 +44,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Which recipes players can see.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=1),
+            IntSettingSpec.with_slider((1, 4, 8, 12, 16, 24, 48, 72), min_value=1, input_unit="h"),
             "Wandering Horde Frequency",
             "WanderingHordeFrequency",
             [],
@@ -45,7 +52,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="In-game hours between wandering hordes, before random delay and spawn conditions.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0),
+            IntSettingSpec.with_slider((0, 2, 4, 8, 12, 16, 24, 48), min_value=0, input_unit="h"),
             "Wandering Horde Time Range",
             "WanderingHordeRange",
             [],
@@ -53,7 +60,11 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Additional random in-game hours added to the wandering horde interval.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=MIN_WANDERING_HORDE_ENEMIES, max_value=MAX_WANDERING_HORDE_ENEMIES),
+            IntSettingSpec.with_slider(
+                (MIN_WANDERING_HORDE_ENEMIES, 5, 10, 16, 24, 32, 48, MAX_WANDERING_HORDE_ENEMIES),
+                min_value=MIN_WANDERING_HORDE_ENEMIES,
+                max_value=MAX_WANDERING_HORDE_ENEMIES,
+            ),
             "Wandering Horde Enemies",
             "WanderingHordeEnemyCount",
             [],
@@ -61,7 +72,11 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Base wandering horde size. Base plus random range must not exceed 64 zombies.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0, max_value=MAX_WANDERING_HORDE_ENEMIES - MIN_WANDERING_HORDE_ENEMIES),
+            IntSettingSpec.with_slider(
+                (0, 5, 10, 16, 24, 32, 48, max_enemy_range),
+                min_value=0,
+                max_value=max_enemy_range,
+            ),
             "Wandering Horde Enemy Range",
             "WanderingHordeEnemyRange",
             [],
@@ -84,7 +99,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Undead Legacy's additional death consequences, separate from the base game's Death Penalty.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0, max_value=100),
+            percentage,
             "POI Tier Loot Scaling",
             "POITierLootScale",
             [],
@@ -100,7 +115,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Give new players the tutorial challenges on their first spawn.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0, max_value=23),
+            IntSettingSpec.with_slider(range(24), min_value=0, max_value=23, input_unit="h"),
             "Dawn Hour",
             "DawnTime",
             [],
@@ -108,7 +123,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="In-game hour when daylight begins (0–23).",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0, max_value=24),
+            IntSettingSpec.with_slider(range(25), min_value=0, max_value=24, input_unit="h"),
             "Dusk Hour",
             "DuskTime",
             [],
@@ -116,7 +131,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="In-game hour when night begins (0–24); 24 is midnight.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0, max_value=100),
+            percentage,
             "Ambient Light Level",
             "AmbientLightLevel",
             [],
@@ -132,7 +147,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Server brightness override. -1 leaves the client brightness setting in control.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0),
+            multiplier,
             "Action Skill XP Multiplier",
             "ActionSkillXPMultiplier",
             [],
@@ -148,7 +163,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="In-game days before a completed mission's POI can be offered again by traders.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0, max_value=100),
+            percentage,
             "Zombie Rage Chance",
             "AIZombieRageChance",
             [],
@@ -178,7 +193,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="When zombies can dig through terrain.",
         ),
         Setting[int](
-            IntSettingSpec(min_value=0),
+            multiplier,
             "Zombie Group Damage Boost",
             "AIGroupDamageBoost",
             [],

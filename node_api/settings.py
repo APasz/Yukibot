@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from pydantic.config import ConfigDict
 
 from _security import Access_Control, Power_Level
-from apps._settings import validate_slider_choices
+from apps._settings import is_signed_int_text, validate_slider_choices
 from apps._node_api import (
     optional_string as _optional_string,
     required_bool as _required_bool,
@@ -129,17 +129,15 @@ class NodeSettingEntry:
         if not self.uses_slider:
             raise ValueError("Slider positions require a slider setting.")
         raw = value.strip()
-        try:
-            parsed = int(raw) if self.type_name == "int" else float(raw)
-        except ValueError:
-            return next(
-                (index for index, choice in enumerate(self.choices) if choice.label.casefold() == raw.casefold()),
-                None,
-            )
-        try:
-            return self._slider_values.index(parsed)
-        except ValueError:
-            return None
+        if self.type_name != "int" or is_signed_int_text(raw):
+            try:
+                return self._slider_values.index(int(raw) if self.type_name == "int" else float(raw))
+            except ValueError:
+                pass
+        return next(
+            (index for index, choice in enumerate(self.choices) if choice.label.casefold() == raw.casefold()),
+            None,
+        )
 
     def slider_input_value(self, value: str) -> str:
         index = self.slider_index_for(value)

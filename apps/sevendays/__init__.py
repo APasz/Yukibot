@@ -75,6 +75,7 @@ from apps._settings import (
     DraftSettingValue,
     ForcedSettingState,
     IntSettingSpec,
+    MULTIPLIER_SLIDER_STOPS,
     Setting,
     Setting_Label,
     SettingStateForceRule,
@@ -1802,6 +1803,7 @@ class SevenDays_Settings(App_Settings):
         self._undead_legacy = load_undead_legacy_installation(pointer.parent) is not None
         self._maintenance_lock = maintenance_lock
         self.rwgmixer_pointer = rwgmixer_pointer or pointer.parent / "Data" / "Config" / "rwgmixer.xml"
+        multiplier = IntSettingSpec.with_slider(MULTIPLIER_SLIDER_STOPS, input_unit="%")
         options = [
             Setting[str](
                 StringSettingSpec(),
@@ -1980,7 +1982,7 @@ class SevenDays_Settings(App_Settings):
                 desc="World-wide wildlife population cap.",
             ),
             Setting[int](
-                IntSettingSpec(min_value=6, max_value=12),
+                IntSettingSpec.with_slider(range(6, 13), min_value=6, max_value=12),
                 "Server Max Allowed View Distance",
                 "ServerMaxAllowedViewDistance",
                 [],
@@ -2122,7 +2124,7 @@ class SevenDays_Settings(App_Settings):
                 min_app_version=AppVersion(main="3.0"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                multiplier,
                 "Block Damage Player",
                 "BlockDamagePlayer",
                 [],
@@ -2130,7 +2132,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                multiplier,
                 "Block Damage Ai",
                 "BlockDamageAI",
                 [],
@@ -2138,7 +2140,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                multiplier,
                 "Block Damage Ai Blood Moon",
                 "BlockDamageAIBM",
                 [],
@@ -2146,7 +2148,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                multiplier,
                 "Xp Multiplier",
                 "XPMultiplier",
                 [],
@@ -2348,7 +2350,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                multiplier,
                 "Loot Abundance",
                 "LootAbundance",
                 [],

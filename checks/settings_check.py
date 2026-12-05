@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import cast
 from unittest.mock import patch
 
-from _security import Power_Level
+from _security import Access_Control, Power_Level
 from apps._config import App_Config, AppVersion
 from apps._settings import (
     App_Settings,
@@ -28,12 +28,16 @@ from apps._settings import (
     Settings_Manager,
     StringSettingSpec,
 )
+from apps.ats import ATS_Settings
+from apps.ets import ETS_Settings
 from apps.factorio import Factorio_Settings
 from apps.minecraft import Minecraft_Settings
 from apps.sevendays import SevenDays_Settings
 from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UNDEAD_LEGACY_RELEASE, UndeadLegacyInstallation
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
 from cmd_app_manage import AppManageMode, AppManageState, _state_from_value, _state_value
+from node_api.app_operations import NodeAppOperationsService
+from node_api.settings import NodeSettingEntry
 
 
 class _TestSettingGroup(Setting_Group):
@@ -143,6 +147,20 @@ def _factorio_settings_with_instance_config(root: Path) -> tuple[Factorio_Settin
 
 
 class SettingTests(unittest.TestCase):
+    def test_slider_presets_do_not_bypass_integer_input_validation(self) -> None:
+        for strict in (False, True):
+            spec = IntSettingSpec(
+                ChoiceSpec(ChoiceOption("1", "One"), ChoiceOption("10", "Ten"), strict=strict), slider=True,
+            )
+            for invalid in ("+1", "1_0", " 10", "10\n"):
+                with self.subTest(strict=strict, invalid=invalid):
+                    with self.assertRaises(ValueError):
+                        spec.parse_input(invalid)
+                    with self.assertRaises(ValueError):
+                        spec.parse_loaded_input(invalid)
+            self.assertEqual(spec.parse_input("One"), 1)
+            self.assertEqual(spec.parse_input("01"), 1)
+
     def test_slider_presets_preserve_numeric_parsing_and_allow_custom_values(self) -> None:
         choices = ChoiceSpec(ChoiceOption("-1", "Default"), ChoiceOption("60", "1h"), strict=False)
         setting = Setting(
@@ -891,6 +909,77 @@ class SettingTests(unittest.TestCase):
 
             self.assertIs(settings.get_setting("password"), exact_key_setting)
             self.assertIs(settings.get_setting("game_password"), label_alias_setting)
+
+    def test_truck_player_sliders_preserve_loaded_clamping_and_reject_invalid_edits(self) -> None:
+        for settings_type in (ETS_Settings, ATS_Settings):
+            with self.subTest(game=settings_type.__name__), TemporaryDirectory() as temp:
+                pointer = Path(temp) / "server_config.sii"
+                pointer.write_text("max_players: 20\n", encoding="utf-8")
+                settings = settings_type(pointer)
+                players = settings.get_setting("max_players")
+                assert players is not None
+                self.assertTrue(players.spec.slider)
+                self.assertEqual(players.value, 8)
+                self.assertEqual(tuple(int(value) for _, value in players.choice_items()), tuple(range(1, 9)))
+                for invalid in ("0", "9", "1.5"):
+                    with self.assertRaises(ValueError):
+                        players.update(invalid)
+                players.update("3")
+                settings.save()
+                settings.load()
+                self.assertEqual(players.value, 3)
+                self.assertIn("max_players: 3", pointer.read_text(encoding="utf-8"))
+
+    def test_minecraft_view_slider_saves_presets_and_custom_values_without_units(self) -> None:
+        with TemporaryDirectory() as temp:
+            pointer = Path(temp) / "server.properties"
+            pointer.write_text("view-distance=19\n", encoding="utf-8")
+            settings = Minecraft_Settings(pointer)
+            distance = settings.get_setting("view-distance")
+            assert distance is not None
+            self.assertTrue(distance.spec.slider)
+            self.assertEqual(distance.value, 19)
+            for text, expected in (("24 chunks", 24), ("19", 19), ("64", 64)):
+                with self.subTest(value=text):
+                    distance.update(text)
+                    settings.save()
+                    settings.load()
+                    self.assertEqual(distance.value, expected)
+                    self.assertIn(f"view-distance={expected}\n", pointer.read_text(encoding="utf-8"))
+
+    def test_sevendays_sliders_preserve_custom_percentages_limits_and_version_gates(self) -> None:
+        keys = ("BlockDamagePlayer", "BlockDamageAI", "BlockDamageAIBM", "XPMultiplier", "LootAbundance")
+        with TemporaryDirectory() as temp:
+            pointer, _ = _write_sevendays_xml_files(
+                Path(temp), server_properties={"ServerMaxAllowedViewDistance": "99", **dict.fromkeys(keys, "137")},
+            )
+            version = AppVersion(main="2.6")
+            settings = SevenDays_Settings(pointer, version_getter=lambda: version)
+            distance = settings.get_setting("ServerMaxAllowedViewDistance")
+            assert distance is not None
+            self.assertTrue(distance.spec.slider)
+            self.assertEqual(distance.value, 12)
+            for invalid in ("5", "13"):
+                with self.assertRaises(ValueError):
+                    distance.update(invalid)
+            for key in keys:
+                setting = settings.get_setting(key)
+                assert setting is not None
+                self.assertTrue(setting.spec.slider)
+                self.assertEqual(setting.value, 137)
+                for text, expected in (("150%", 150), ("0%", 0), ("1000", 1000), ("137", 137)):
+                    setting.update(text)
+                    self.assertEqual(setting.value, expected)
+                with self.assertRaises(ValueError):
+                    setting.update("-1")
+            settings.save()
+            settings.load()
+            persisted = _read_sevendays_properties(pointer)
+            for key in keys:
+                self.assertEqual(persisted[key], "137")
+            version = AppVersion(main="3.0")
+            for key in keys:
+                self.assertIsNone(settings.get_setting(key))
 
     def test_minecraft_settings_round_trip_extended_server_properties(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -2201,6 +2290,49 @@ class UndeadLegacySettingTests(unittest.TestCase):
             ).model_dump_json()
         )
         return SevenDays_Settings(pointer, version_getter=lambda: AppVersion(main="2.6"))
+
+    def test_ul_slider_contract_defaults_and_custom_values_round_trip_without_units(self) -> None:
+        overrides = (
+            ("WanderingHordeFrequency", "17", 17),
+            ("WanderingHordeRange", "9", 9),
+            ("WanderingHordeEnemyCount", "13", 13),
+            ("WanderingHordeEnemyRange", "11", 11),
+            ("POITierLootScale", "63", 63),
+            ("DawnTime", "6 h", 6),
+            ("DuskTime", "24 h", 24),
+            ("AmbientLightLevel", "37", 37),
+            ("ActionSkillXPMultiplier", "137", 137),
+            ("AIZombieRageChance", "75%", 75),
+            ("AIGroupDamageBoost", "137", 137),
+        )
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            settings = self._settings(root)
+            manager = _sevendays_settings_manager(settings)
+            users = root / "users.json"
+            users.write_text('{"admin": [42]}', encoding="utf-8")
+            acl = Access_Control(users)
+            snapshot = manager.snapshot(42)
+            for key, text, _ in overrides:
+                with self.subTest(key=key):
+                    setting = settings.get_setting(key)
+                    assert setting is not None
+                    entry = NodeAppOperationsService._setting_entry(
+                        setting, acl=acl, actor_user_id=42, settings_manager=manager, snapshot=snapshot,
+                    )
+                    self.assertTrue(entry.uses_slider)
+                    self.assertTrue(entry.allows_text_input)
+                    self.assertIsNotNone(entry.slider_index_for(entry.current_input_value))
+                    self.assertEqual(NodeSettingEntry.from_mapping(entry.to_mapping()), entry)
+                    manager.update_setting(42, setting, text)
+            manager.save(42)
+            manager.load()
+            persisted = _read_sevendays_properties(settings.pointer)
+            for key, _, expected in overrides:
+                self.assertEqual(persisted[key], str(expected))
+                setting = settings.get_setting(key)
+                assert setting is not None
+                self.assertEqual(setting.serialise_value(), str(expected))
 
     def test_ul_gameplay_settings_survive_build_and_main_only_version_reports(self) -> None:
         properties = {
