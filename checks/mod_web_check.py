@@ -247,6 +247,9 @@ from web_dash.app_page_factorio import (
     _ENEMY_EXPANSION_SETTINGS,
     ModWebAppPageFactorioMixin,
 )
+from web_dash.app_properties import AppPropertiesSection
+from web_dash.app_runtime import AppRuntimeToolbar
+from web_dash.app_update_options import update_branch_options
 from web_dash.assets import (
     AssetContentEncoding,
     CacheableTextAsset,
@@ -5143,7 +5146,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(resolved_branch_id, "v3.1.0")
         self.assertEqual(
-            ModWebService._update_branch_options(update_info),
+            update_branch_options(update_info),
             {
                 "public": "Stable (public)",
                 "v3.1.0": "Version 3.1.0 Stable (v3.1.0)",
@@ -5318,7 +5321,7 @@ class ModWebTests(unittest.TestCase):
                 self.assertTrue(view_state.show_log)
 
     def test_details_steam_update_preset_resolves_scope_default(self) -> None:
-        preset = ModWebService._details_steam_update_preset("sevendays_alpha")
+        preset = AppPropertiesSection._details_steam_update_preset("sevendays_alpha")
 
         self.assertIsNotNone(preset)
         assert preset is not None
@@ -5328,7 +5331,7 @@ class ModWebTests(unittest.TestCase):
     def test_details_steam_update_branch_options_fall_back_to_scope_preset(
         self,
     ) -> None:
-        options = ModWebService._details_steam_update_branch_options(
+        options = AppPropertiesSection._details_steam_update_branch_options(
             app_name="satisfactory_alpha",
             update_info=None,
         )
@@ -5342,13 +5345,13 @@ class ModWebTests(unittest.TestCase):
 
     def test_details_steam_update_branch_options_include_cached_metadata(self) -> None:
         with patch(
-            "web_dash.app_page_updates.cached_steam_update_branches",
+            "web_dash.app_properties.cached_steam_update_branches",
             return_value=(
                 SteamUpdateBranch(branch_id="public", label="Stable"),
                 SteamUpdateBranch(branch_id="experimental", label="Experimental"),
             ),
         ):
-            options = ModWebService._details_steam_update_branch_options(
+            options = AppPropertiesSection._details_steam_update_branch_options(
                 app_name="satisfactory_alpha",
                 update_info=None,
             )
@@ -17509,7 +17512,7 @@ class ModWebTests(unittest.TestCase):
                     woff2_path=Path("resources/fonts/factorio/header.woff2"),
                 ),
             )
-            options = ModWebService._app_title_font_options(app_name="minecraft_alpha")
+            options = AppPropertiesSection._app_title_font_options(app_name="minecraft_alpha")
         finally:
             font_assets._entries = original_entries
 
@@ -21951,8 +21954,8 @@ class ModWebTests(unittest.TestCase):
             settings=None,
         )
 
-        self.assertEqual(ModWebService._app_start_stop_label(model), "Blocked")
-        self.assertIsNone(ModWebService._app_start_stop_action(model))
+        self.assertEqual(AppRuntimeToolbar._app_start_stop_label(model), "Blocked")
+        self.assertIsNone(AppRuntimeToolbar._app_start_stop_action(model))
 
     def test_app_start_stop_label_shows_starting_during_start_transition(self) -> None:
         model = ModWebBasePageModel(
@@ -21984,9 +21987,9 @@ class ModWebTests(unittest.TestCase):
             settings=None,
         )
 
-        self.assertEqual(ModWebService._app_start_stop_label(model), "Starting")
-        self.assertIsNone(ModWebService._app_start_stop_action(model))
-        self.assertTrue(ModWebService._app_start_stop_disabled(model))
+        self.assertEqual(AppRuntimeToolbar._app_start_stop_label(model), "Starting")
+        self.assertIsNone(AppRuntimeToolbar._app_start_stop_action(model))
+        self.assertTrue(AppRuntimeToolbar._app_start_stop_disabled(model))
 
     def test_app_start_stop_label_shows_stopping_during_stop_transition(self) -> None:
         model = ModWebBasePageModel(
@@ -22018,9 +22021,9 @@ class ModWebTests(unittest.TestCase):
             settings=None,
         )
 
-        self.assertEqual(ModWebService._app_start_stop_label(model), "Stopping")
-        self.assertIsNone(ModWebService._app_start_stop_action(model))
-        self.assertTrue(ModWebService._app_start_stop_disabled(model))
+        self.assertEqual(AppRuntimeToolbar._app_start_stop_label(model), "Stopping")
+        self.assertIsNone(AppRuntimeToolbar._app_start_stop_action(model))
+        self.assertTrue(AppRuntimeToolbar._app_start_stop_disabled(model))
 
     def test_app_kill_disabled_only_when_app_is_not_active(self) -> None:
         stopped_model = ModWebBasePageModel(
@@ -22082,9 +22085,9 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        self.assertTrue(ModWebService._app_kill_disabled(stopped_model))
-        self.assertFalse(ModWebService._app_kill_disabled(starting_model))
-        self.assertFalse(ModWebService._app_kill_disabled(running_model))
+        self.assertTrue(AppRuntimeToolbar._app_kill_disabled(stopped_model))
+        self.assertFalse(AppRuntimeToolbar._app_kill_disabled(starting_model))
+        self.assertFalse(AppRuntimeToolbar._app_kill_disabled(running_model))
 
     def test_model_with_runtime_state_updates_app_stats_and_blocked_flag(self) -> None:
         service = ModWebService()
@@ -22186,43 +22189,43 @@ class ModWebTests(unittest.TestCase):
         self,
     ) -> None:
         self.assertEqual(
-            ModWebService._app_action_pending_label(NodeAppMutationAction.START),
+            AppRuntimeToolbar._app_action_pending_label(NodeAppMutationAction.START),
             "Starting...",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_label(NodeAppMutationAction.STOP),
+            AppRuntimeToolbar._app_action_pending_label(NodeAppMutationAction.STOP),
             "Stopping...",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_label(NodeAppMutationAction.KILL),
+            AppRuntimeToolbar._app_action_pending_label(NodeAppMutationAction.KILL),
             "Killing...",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_label(NodeAppMutationAction.UPDATE),
+            AppRuntimeToolbar._app_action_pending_label(NodeAppMutationAction.UPDATE),
             "Updating...",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_label(NodeAppMutationAction.VERIFY),
+            AppRuntimeToolbar._app_action_pending_label(NodeAppMutationAction.VERIFY),
             "Verify / repair in progress...",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_message(NodeAppMutationAction.START, "Minecraft Alpha"),
+            AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.START, "Minecraft Alpha"),
             "Start requested for Minecraft Alpha.",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_message(NodeAppMutationAction.STOP, "Minecraft Alpha"),
+            AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.STOP, "Minecraft Alpha"),
             "Stop requested for Minecraft Alpha.",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_message(NodeAppMutationAction.KILL, "Minecraft Alpha"),
+            AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.KILL, "Minecraft Alpha"),
             "Kill requested for Minecraft Alpha.",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_message(NodeAppMutationAction.UPDATE, "Minecraft Alpha"),
+            AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.UPDATE, "Minecraft Alpha"),
             "Update requested for Minecraft Alpha.",
         )
         self.assertEqual(
-            ModWebService._app_action_pending_message(NodeAppMutationAction.VERIFY, "Minecraft Alpha"),
+            AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.VERIFY, "Minecraft Alpha"),
             "Verify / repair requested for Minecraft Alpha.",
         )
 
@@ -22232,13 +22235,13 @@ class ModWebTests(unittest.TestCase):
         pending_message = "Start requested for Minecraft Alpha."
 
         self.assertIsNone(
-            ModWebService._app_action_completion_message(
+            AppRuntimeToolbar._app_action_completion_message(
                 pending_message=pending_message,
                 result_message=pending_message,
             )
         )
         self.assertEqual(
-            ModWebService._app_action_completion_message(
+            AppRuntimeToolbar._app_action_completion_message(
                 pending_message=pending_message,
                 result_message="Minecraft Alpha started.",
             ),
@@ -22537,7 +22540,11 @@ class ModWebTests(unittest.TestCase):
         self.assertNotIn("Remove Token", [button.text for button in ui.buttons])
 
         root_ui = FakeUi()
-        with patch.object(service, "_user_has_level", return_value=True):
+        mutate_app = AsyncMock(return_value=SimpleNamespace(message="Updated token."))
+        with (
+            patch.object(service, "_user_has_level", return_value=True),
+            patch.object(service, "_mutate_app", new=mutate_app),
+        ):
             service._render_app_properties_section(
                 ui=cast(ModWebUi, cast(object, root_ui)),
                 model=token_model,
@@ -22561,12 +22568,7 @@ class ModWebTests(unittest.TestCase):
         async def _save_token() -> None:
             await cast(Awaitable[None], save_token_button.on_click())
 
-        with patch.object(
-            service,
-            "_mutate_app",
-            new=AsyncMock(return_value=SimpleNamespace(message="Updated token.")),
-        ) as mutate_app:
-            asyncio.run(_save_token())
+        asyncio.run(_save_token())
 
         self.assertEqual(token_input.value, "")
         mutate_app.assert_awaited_once_with(
@@ -24312,7 +24314,7 @@ class ModWebTests(unittest.TestCase):
             settings=None,
         )
 
-        self.assertEqual(ModWebService._app_enable_disable_label(enabled_model), "Disable")
+        self.assertEqual(AppPropertiesSection._app_enable_disable_label(enabled_model), "Disable")
 
     def test_read_config_content_uses_entry_read_level(self) -> None:
         service = ModWebService()

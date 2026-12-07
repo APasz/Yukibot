@@ -10,6 +10,7 @@ from node_api.app_state import (
     NodeAppBranchRequest,
 )
 
+from .app_update_options import update_branch_options
 from .constants import log
 from .nicegui_protocols import ModWebNotificationType, ModWebUi, ModWebValueContainer, _value_as_text
 from .runtime_imports import (
@@ -27,15 +28,10 @@ from .runtime_imports import (
     NodeOperationKind,
     NodeOperationState,
     NodeOperationView,
-    SteamUpdatePreset,
-    app_scope_from_name,
-    cached_steam_update_branches,
     config,
     escape,
-    merge_steam_update_branches,
     replace,
     required_app_mutation_level,
-    steam_update_preset_for_scope,
     asyncio,
     time,
 )
@@ -205,84 +201,11 @@ class ModWebAppPageUpdateMixin(ModWebServiceSupport):
         return tuple(badges)
 
     @staticmethod
-    def _details_steam_update_preset(app_name: str) -> SteamUpdatePreset | None:
-        return steam_update_preset_for_scope(app_scope_from_name(app_name))
-
-    @staticmethod
-    def _update_branch_option_label(*, branch_id: str, label: str) -> str:
-        if label.casefold() == branch_id.casefold():
-            return label
-        return f"{label} ({branch_id})"
-
-    @classmethod
-    def _update_branch_options(cls, update_info: AppUpdateInfo) -> dict[str, str]:
-        return {
-            branch.branch_id: cls._update_branch_option_label(branch_id=branch.branch_id, label=branch.label)
-            for branch in update_info.branches
-        }
-
-    @staticmethod
     def _update_target_select_props() -> str:
         return (
             "filled square dense hide-bottom-space color=accent options-dark options-dense "
             "popup-content-class=mod-setting-menu"
         )
-
-    @classmethod
-    def _details_steam_update_branch_options(
-        cls,
-        *,
-        app_name: str,
-        update_info: AppUpdateInfo | None,
-    ) -> dict[str, str]:
-        if update_info is not None:
-            return cls._update_branch_options(update_info)
-        preset = cls._details_steam_update_preset(app_name)
-        if preset is None:
-            return {}
-        fallback_config = preset.build_config()
-        branches = merge_steam_update_branches(
-            cached_steam_update_branches(preset.app_id, allow_stale=True) or (),
-            fallback_config.branches,
-        )
-        branches = preset.normalise_config(
-            fallback_config.model_copy(update={"branches": branches})
-        ).branches
-        return {
-            branch.branch_id: cls._update_branch_option_label(
-                branch_id=branch.branch_id,
-                label=branch.display_label,
-            )
-            for branch in branches
-        }
-
-    @classmethod
-    def _details_steam_update_selected_branch(
-        cls,
-        *,
-        app_name: str,
-        update_info: AppUpdateInfo | None,
-    ) -> str | None:
-        if update_info is not None:
-            return update_info.selected_branch_id
-        preset = cls._details_steam_update_preset(app_name)
-        if preset is None:
-            return None
-        return preset.default_selected_branch
-
-    @classmethod
-    def _details_steam_update_app_id(
-        cls,
-        *,
-        app_name: str,
-        update_info: AppUpdateInfo | None,
-    ) -> int | None:
-        if update_info is not None and update_info.app_id is not None:
-            return update_info.app_id
-        preset = cls._details_steam_update_preset(app_name)
-        if preset is None:
-            return None
-        return preset.app_id
 
     @staticmethod
     def _update_status_badge_text(
@@ -1133,7 +1056,7 @@ class ModWebAppPageUpdateMixin(ModWebServiceSupport):
                     section_operation
                 )
                 displayed_operation = section_operation
-            branch_options = self._update_branch_options(section_update_info)
+            branch_options = update_branch_options(section_update_info)
             resolved_selected_branch_id = self._resolve_update_target_branch_id(section_update_info, selected_branch_id)
             view_state = self._update_section_view_state(
                 model=section_model,

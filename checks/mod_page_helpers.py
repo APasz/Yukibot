@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from unittest.mock import patch
 
 from nicegui import Client, core, ui
 from nicegui.api_router import APIRouter
+from nicegui.elements.button import Button
 
 from _security import Power_Level
+from apps._app import ChatRelaySupport
 from apps._config import (
     ClientPackConfig,
     ModPageLink,
@@ -18,11 +20,52 @@ from apps._config import (
 )
 from apps._mod_catalog import ModAction, ModSourceKind
 from mod_web_auth import ModWebUser
+from node_api.app_state import NodeAppMutationAction, NodeAppMutationResult, NodeAppRuntimeSummary, NodeAppTransitionState
 from node_api.files import NodeConfigList
 from node_api.mod import NodeModEntry, NodeModList, NodeModSourceStatus, NodeModSummary
 from web_dash.mod_page_context import ModPageContext
 from web_dash.nicegui_protocols import ModWebUi
-from web_dash.types import ModWebPageModel
+from web_dash.types import ModWebBasePageModel, ModWebPageModel
+
+
+def button_by_text(client: Client, text: str) -> Button:
+    return next(element for element in client.elements.values() if isinstance(element, Button) and element.text == text)
+
+
+async def run_with_client[T](client: Client, action: Callable[[], Awaitable[T]]) -> T:
+    """Run a simulated event handler in the target client's UI context."""
+    with client:
+        return await action()
+
+
+def app_mutation_result(
+    model: ModWebBasePageModel, *, action: NodeAppMutationAction = NodeAppMutationAction.UPDATE_DETAILS
+) -> NodeAppMutationResult:
+    return NodeAppMutationResult(
+        app_name=model.app_name,
+        app_friendly=model.app_friendly,
+        node=model.node_name,
+        action=action,
+        message="Saved.",
+        app_stats=model.app_stats,
+    )
+
+
+def app_runtime_summary(
+    *, running: bool = False, enabled: bool = True, transition: NodeAppTransitionState = NodeAppTransitionState.NONE
+) -> NodeAppRuntimeSummary:
+    return NodeAppRuntimeSummary(
+        running=running,
+        enabled=enabled,
+        version=None,
+        player_count=None,
+        player_capacity=None,
+        relay_support=ChatRelaySupport.NONE,
+        storage_percent=None,
+        storage_free_bytes=None,
+        storage_total_bytes=None,
+        transition_state=transition,
+    )
 
 
 def mod_entry(

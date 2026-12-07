@@ -19,6 +19,7 @@ from checks import mod_web_check
 from mod_web_auth import ModWebUser
 from mod_web_toasts import MOD_WEB_TOAST_JAVASCRIPT, ModWebNotificationType, notification_policy
 from node_api.app_state import NodeAppMutationAction, NodeAppMutationResult
+from web_dash.app_runtime import AppRuntimeToolbar
 from web_dash.nicegui_protocols import ModWebUi
 from web_dash.notifications import finish_operation_notification, start_operation_notification
 from web_dash.service import ModWebService
@@ -153,7 +154,7 @@ def test_runtime_toolbar_replaces_its_pending_feedback(
             if outcome == "failed":
                 raise RuntimeError("Connection lost.")
             message = (
-                service._app_action_pending_message(NodeAppMutationAction.START, model.app_friendly)
+                AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.START, model.app_friendly)
                 if outcome == "accepted"
                 else "App started."
             )
@@ -167,7 +168,7 @@ def test_runtime_toolbar_replaces_its_pending_feedback(
             patch.object(service, "_user_has_level", return_value=True),
             patch.object(service, "_mutate_app", side_effect=mutate),
             patch.object(service, "_guarded_reload"),
-            patch("web_dash.app_page._DOWNLOAD_FEEDBACK_DELAY_SECONDS", 0),
+            patch("web_dash.app_runtime._DOWNLOAD_FEEDBACK_DELAY_SECONDS", 0),
         ):
             service._render_global_app_toolbar(ui=cast(ModWebUi, ui), model=model, user=user, poll_runtime_model=False)
             handler = cast(Callable[[], Awaitable[None]], ui.button.call_args_list[0].kwargs["on_click"])

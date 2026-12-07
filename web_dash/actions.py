@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 
 from modmux.models import Provider
 
@@ -29,7 +29,6 @@ from .constants import (
 from .download_progress import download_transfer_url
 from .nicegui_protocols import ModWebUi
 from .runtime_imports import (
-    AppUpdateOperationKind,
     Awaitable,
     BadgeTone,
     BulkLauncherMetadataDiscovery,
@@ -50,10 +49,7 @@ from .runtime_imports import (
     NodeApiScope,
     NodeAppInstallerSettingsMutationResult,
     NodeAppInstallerSettingsState,
-    NodeAppMutationAction,
     NodeAppMutationResult,
-    NodeAppRuntimeSummary,
-    NodeAppTransitionState,
     NodeBulkLauncherMetadataApplyResult,
     NodeCapacityMutationResult,
     NodeDiscordSettingsMutationResult,
@@ -95,11 +91,9 @@ from .types import (
     ModWebBasePageModel,
     ModWebNodeLink,
     ModWebPageModel,
-    _ModWebKillControlState,
     _ModWebModUpdateBatchResult,
     _ModWebModUpdateCacheEntry,
     _ModWebModUpdateCacheKey,
-    _ModWebStartStopControlState,
 )
 
 if TYPE_CHECKING:
@@ -1631,149 +1625,6 @@ class ModWebActionsMixin(ModWebServiceSupport):
         self._require_user_level(user=user, required_level=Power_Level.sudo)
         node = self._remote_node_link(node_name)
         return await self._remote_update_discord_settings_async(node, settings, user)
-
-    @staticmethod
-    def _app_start_stop_action(
-        model: ModWebBasePageModel,
-    ) -> Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP] | None:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.transition_state is not NodeAppTransitionState.NONE:
-            return None
-        if app_stats is not None and app_stats.running:
-            return NodeAppMutationAction.STOP
-        if model.app_start_blocked:
-            return None
-        return NodeAppMutationAction.START
-
-    @staticmethod
-    def _app_start_stop_label(model: ModWebBasePageModel) -> str:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None:
-            if app_stats.transition_state is NodeAppTransitionState.STARTING:
-                return "Starting"
-            if app_stats.transition_state is NodeAppTransitionState.STOPPING:
-                return "Stopping"
-        if app_stats is not None and app_stats.running:
-            return "Stop"
-        if model.app_start_blocked:
-            return "Blocked"
-        return "Start"
-
-    @staticmethod
-    def _app_start_stop_button_classes(model: ModWebBasePageModel) -> str:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None:
-            if app_stats.transition_state is NodeAppTransitionState.STARTING:
-                return "mod-list-button state-open"
-            if app_stats.transition_state is NodeAppTransitionState.STOPPING:
-                return "mod-list-button danger"
-        if app_stats is not None and app_stats.running:
-            return "mod-list-button danger"
-        if model.app_start_blocked:
-            return "mod-list-button state-blocked"
-        return "mod-list-button state-enabled"
-
-    @staticmethod
-    def _app_start_stop_disabled(model: ModWebBasePageModel) -> bool:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.transition_state is not NodeAppTransitionState.NONE:
-            return True
-        if app_stats is not None and app_stats.running:
-            return False
-        if model.app_start_blocked:
-            return True
-        return app_stats is not None and not app_stats.enabled
-
-    @staticmethod
-    def _app_kill_disabled(model: ModWebBasePageModel) -> bool:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.running:
-            return False
-        if app_stats is not None and app_stats.transition_state is NodeAppTransitionState.STARTING:
-            return False
-        return True
-
-    @staticmethod
-    def _app_action_transition_state(action: NodeAppMutationAction) -> NodeAppTransitionState:
-        if action is NodeAppMutationAction.START:
-            return NodeAppTransitionState.STARTING
-        if action in {NodeAppMutationAction.STOP, NodeAppMutationAction.KILL}:
-            return NodeAppTransitionState.STOPPING
-        return NodeAppTransitionState.NONE
-
-    @classmethod
-    def _start_stop_control_state(cls, model: ModWebBasePageModel) -> _ModWebStartStopControlState:
-        return _ModWebStartStopControlState(
-            label=cls._app_start_stop_label(model),
-            button_classes=f"{cls._app_start_stop_button_classes(model)} mod-toolbar-button",
-            disabled=cls._app_start_stop_disabled(model),
-            action=cls._app_start_stop_action(model),
-        )
-
-    @staticmethod
-    def _kill_control_state(model: ModWebBasePageModel) -> _ModWebKillControlState:
-        return _ModWebKillControlState(
-            label="Kill",
-            disabled=ModWebActionsMixin._app_kill_disabled(model),
-        )
-
-    @classmethod
-    def _app_action_pending_label(cls, action: NodeAppMutationAction) -> str | None:
-        if action is NodeAppMutationAction.START:
-            return "Starting..."
-        if action is NodeAppMutationAction.STOP:
-            return "Stopping..."
-        if action is NodeAppMutationAction.KILL:
-            return "Killing..."
-        if action is NodeAppMutationAction.UPDATE:
-            return "Updating..."
-        if action is NodeAppMutationAction.VERIFY:
-            return f"{AppUpdateOperationKind.VERIFY.display_label} in progress..."
-        return None
-
-    @classmethod
-    def _app_action_pending_message(cls, action: NodeAppMutationAction, app_friendly: str) -> str | None:
-        if action is NodeAppMutationAction.START:
-            return f"Start requested for {app_friendly}."
-        if action is NodeAppMutationAction.STOP:
-            return f"Stop requested for {app_friendly}."
-        if action is NodeAppMutationAction.KILL:
-            return f"Kill requested for {app_friendly}."
-        if action is NodeAppMutationAction.UPDATE:
-            return f"Update requested for {app_friendly}."
-        if action is NodeAppMutationAction.VERIFY:
-            return f"{AppUpdateOperationKind.VERIFY.display_label} requested for {app_friendly}."
-        return None
-
-    @staticmethod
-    def _app_action_completion_message(*, pending_message: str | None, result_message: str) -> str | None:
-        if result_message == pending_message:
-            return None
-        return result_message
-
-    @staticmethod
-    def _app_enable_disable_action(
-        model: ModWebBasePageModel,
-    ) -> Literal[NodeAppMutationAction.ENABLE, NodeAppMutationAction.DISABLE]:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.enabled:
-            return NodeAppMutationAction.DISABLE
-        return NodeAppMutationAction.ENABLE
-
-    @staticmethod
-    def _app_enable_disable_label(model: ModWebBasePageModel) -> str:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.enabled:
-            return "Disable"
-        return "Enable"
-
-    @staticmethod
-    def _app_enable_disable_button_classes(model: ModWebBasePageModel) -> str:
-        app_stats: NodeAppRuntimeSummary | None = model.app_stats
-        if app_stats is not None and app_stats.enabled:
-            return "mod-list-button state-enabled"
-        return "mod-list-button state-disabled"
-
 
     @staticmethod
     def _render_mod_detail_item(*, ui: ModWebUi, label: str, value: str) -> None:

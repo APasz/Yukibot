@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, overload
+from typing import TYPE_CHECKING, overload
 
 from mirror_service import MirrorService
 from node_api.app_installer import NodeAppInstallStatus
-from node_api.app_state import NodeAppMutationAction, NodeAppMutationRequest
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
 from apps._mod_catalog import ModSourceKind
 from apps._names import NameGroup
 
+from .app_control_contracts import AppMutationHandler, LoadingButtonHandler
 from .backend import ModWebDashboardBackend
 from .constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
 from .nicegui_protocols import AsyncRefresh, ModWebFastApiApp, ModWebRouteUi, WebChatRelayPublisher
@@ -36,7 +36,6 @@ from .runtime_imports import (
     NodeAppEntry,
     NodeAppInstallerSettingsMutationResult,
     NodeAppInstallerSettingsState,
-    NodeAppMutationResult,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
     NodeBlueprintList,
@@ -125,11 +124,9 @@ from .types import (
     RemoteChatBrokerEvent,
     _ModWebBadgeSpec,
     _ModWebChatSurfaceConfig,
-    _ModWebKillControlState,
     _ModWebModUpdateBatchResult,
     _ModWebModUpdateCacheEntry,
     _ModWebModUpdateCacheKey,
-    _ModWebStartStopControlState,
     _ModWebStatusPageConfig,
 )
 from .utils import _http_exception
@@ -137,17 +134,6 @@ from .utils import _http_exception
 if TYPE_CHECKING:
     from nicegui.element import Element
     from nicegui.elements.dialog import Dialog
-
-
-class _AppMutationHandler(Protocol):
-    async def __call__(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        mutation: NodeAppMutationRequest,
-        user: ModWebUser,
-        timeout_seconds: float = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-    ) -> NodeAppMutationResult: ...
 
 
 class ModWebServiceSupport:
@@ -372,26 +358,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_action_link"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_action_pending_label"]) -> Callable[..., str | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_action_pending_message"]) -> Callable[..., str | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_action_completion_message"]) -> Callable[..., str | None]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_app_enable_disable_action"]
-    ) -> Callable[..., Literal[NodeAppMutationAction.ENABLE, NodeAppMutationAction.DISABLE]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_enable_disable_button_classes"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_enable_disable_label"]) -> Callable[..., str]: ...
 
     @overload
     def __getattr__(self, name: Literal["_app_footprint_value"]) -> Callable[..., str]: ...
@@ -644,9 +610,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_is_builtin_mod"]) -> Callable[..., bool]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_kill_control_state"]) -> Callable[..., _ModWebKillControlState]: ...
-
-    @overload
     def __getattr__(
         self, name: Literal["_known_bot_snapshots"]
     ) -> Callable[..., tuple[config.BotMetadataSnapshot, ...]]: ...
@@ -676,7 +639,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_model_with_runtime_state"]) -> Callable[..., ModWebBasePageModel]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_mutate_app"]) -> _AppMutationHandler: ...
+    def __getattr__(self, name: Literal["_mutate_app"]) -> AppMutationHandler: ...
 
     @overload
     def __getattr__(self, name: Literal["_mutate_mod"]) -> Callable[..., Awaitable[NodeModMutationResult]]: ...
@@ -726,7 +689,7 @@ class ModWebServiceSupport:
     @overload
     def __getattr__(
         self, name: Literal["_run_with_loading_button"]
-    ) -> Callable[..., Awaitable[None]]: ...
+    ) -> LoadingButtonHandler: ...
 
     @overload
     def __getattr__(self, name: Literal["_node_capacity"]) -> Callable[..., Awaitable[config.NodeCapacityProfile]]: ...
@@ -1407,9 +1370,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_start_download"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_start_stop_control_state"]) -> Callable[..., _ModWebStartStopControlState]: ...
 
     @overload
     def __getattr__(self, name: Literal["_subscribe_local_app_state"]) -> Callable[..., Callable[[], None]]: ...

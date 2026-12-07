@@ -6,29 +6,17 @@ from abc import ABC, abstractmethod
 from functools import lru_cache
 from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from apps._config import (
-    APP_FRIENDLY_NAME_MAX_LENGTH,
-    app_title_font_default_label,
-    app_title_font_options,
     mod_capabilities_for_scope,
-    normalise_app_title_font,
     resolve_app_title_font,
-    validate_required_friendly_name,
 )
 from apps._mod_catalog import (
     ModSourceKind,
 )
-from apps._steam import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
-from font_assets import font_assets
 from mod_web_theme import mod_web_tooltip_css
 
-from node_api.app_state import (
-    NodeAppActionRequest,
-    NodeAppDetailsRequest,
-    NodeAppTokenRequest,
-)
 
 from .app_page_factorio import ModWebAppPageFactorioMixin
 from .app_page_minecraft import (
@@ -43,6 +31,8 @@ from .app_page_minecraft import (
     _MinecraftRecipeEditorState,
 )
 from .app_page_names import ModWebAppPageNamesMixin
+from .app_properties import AppPropertiesSection
+from .app_runtime import AppRuntimeToolbar
 from .app_page_sevendays import ModWebAppPageSevenDaysMixin
 from .app_page_updates import ModWebAppPageUpdateMixin
 from .constants import (
@@ -50,10 +40,8 @@ from .constants import (
     _APP_RUNTIME_REFRESH_INTERVAL_SECONDS,
     _APP_SEARCH_QUERY_PARAM,
     _APP_SECTION_QUERY_PARAM,
-    _DOWNLOAD_FEEDBACK_DELAY_SECONDS,
     log,
 )
-from .links import mod_web_node_path
 from .mod_page_context import (
     ModDependencySelectionSummary as _ModWebDependencySelectionSummary,
 )
@@ -63,11 +51,6 @@ from .nicegui_protocols import (
     ModWebValueContainer,
     _value_as_object,
     _value_as_text,
-)
-from .notifications import (
-    dismiss_operation_notification,
-    finish_operation_notification,
-    start_operation_notification,
 )
 from .runtime_imports import (
     AbstractEventLoop,
@@ -105,7 +88,6 @@ from .runtime_imports import (
     NodeSystemSummary,
     PackFormat,
     Power_Level,
-    Select,
     Timer,
     assert_never,
     asyncio,
@@ -135,11 +117,9 @@ from .types import (
     _ModWebBadgeSpec,
     _ModWebChatSurfaceConfig,
     _ModWebEnableableControl,
-    _ModWebKillControlState,
     _ModWebModToolbarBindings,
     _ModWebNodePresenceBadgeSpec,
     _ModWebRuntimeToolbarBindings,
-    _ModWebStartStopControlState,
     _ModWebTabActionSpec,
 )
 from .ui_helpers import ModWebUiHelpersMixin
@@ -147,8 +127,6 @@ from .utils import _format_player_capacity
 
 if TYPE_CHECKING:
     from nicegui.element import Element
-    from nicegui.elements.dialog import Dialog
-    from nicegui.elements.notification import Notification
     from nicegui.elements.tabs import Tab
     from nicegui.elements.tooltip import Tooltip
 
@@ -1055,17 +1033,6 @@ class ModWebAppPageMixin(
             "font-weight: 400 !important;"
             "font-style: normal !important;"
         )
-
-    @classmethod
-    def _app_title_font_options(cls, *, app_name: str, selected_value: str | None = None) -> dict[str, str]:
-        return app_title_font_options(
-            custom_font_families=font_assets.available_font_families(scope=cls._app_scope_from_name(app_name)),
-            selected_value=selected_value,
-        )
-
-    @classmethod
-    def _app_title_font_default_label(cls, *, app_name: str) -> str:
-        return app_title_font_default_label(scope=cls._app_scope_from_name(app_name))
 
     def _render_live_app_hero_runtime(
         self,
@@ -2730,592 +2697,21 @@ class ModWebAppPageMixin(
             )
             return None
 
-        friendly_name_input: Input | None = None
-        title_font_select: Select | None = None
-        notes_input: Input | None = None
-        running_cpu_points_input: Input | None = None
-        running_ram_points_input: Input | None = None
-        startup_cpu_points_input: Input | None = None
-        startup_ram_points_input: Input | None = None
-        steam_update_enabled_checkbox: Checkbox | None = None
-        steam_update_branch_select: Select | None = None
-        steam_game_server_login_token_input: Input | None = None
-        steam_game_server_login_token_save_button: Button | None = None
-        steam_game_server_login_token_clear_dialog: Dialog | None = None
-        steam_game_server_login_token_clear_submit_button: Button | None = None
-        lifecycle_started_checkbox: Checkbox | None = None
-        lifecycle_stopped_checkbox: Checkbox | None = None
-        lifecycle_crashed_checkbox: Checkbox | None = None
-        relay_notice_player_session_checkbox: Checkbox | None = None
-        relay_notice_player_death_checkbox: Checkbox | None = None
-        relay_notice_progress_checkbox: Checkbox | None = None
-        relay_advancements_checkbox: Checkbox | None = None
-        factorio_chat_relay_use_shout_checkbox: Checkbox | None = None
-        rcon_requires_online_players_checkbox: Checkbox | None = None
-        save_properties_button: Button | None = None
-        instance_state_button: Button | None = None
-        delete_instance_dialog: Dialog | None = None
-        delete_instance_submit_button: Button | None = None
-        activity_provider_checkboxes: list[tuple[str, Checkbox]] = []
-        current_runtime_model: ModWebBasePageModel = model
-        steam_update_preset = self._details_steam_update_preset(model.app_name) if model.steam_update_supported else None
-        steam_update_branch_options = self._details_steam_update_branch_options(
-            app_name=model.app_name,
-            update_info=model.update_info,
+        section = AppPropertiesSection(
+            ui=ui,
+            model=model,
+            user=user,
+            mutate=self._mutate_app,
+            with_loading_button=self._run_with_loading_button,
+            reload=lambda: self._guarded_reload(ui=ui),
+            can_edit_app_details=can_edit_app_details,
+            can_manage_app_state=can_manage_app_state,
+            can_delete_instance=can_delete_instance,
+            can_manage_steam_game_server_login_token=can_manage_steam_game_server_login_token,
+            card_classes=self._flat_tab_card_classes(),
         )
-        steam_update_selected_branch = self._details_steam_update_selected_branch(
-            app_name=model.app_name,
-            update_info=model.update_info,
-        )
-        steam_update_app_id = self._details_steam_update_app_id(
-            app_name=model.app_name,
-            update_info=model.update_info,
-        )
-
-        def _parse_required_non_negative_int(*, raw_value: str, field_label: str) -> int:
-            value = raw_value.strip()
-            if not value:
-                raise ValueError(f"{field_label} must not be empty.")
-            try:
-                parsed = int(value)
-            except ValueError as xcp:
-                raise ValueError(f"{field_label} must be a whole number.") from xcp
-            if parsed < 0:
-                raise ValueError(f"{field_label} must not be negative.")
-            return parsed
-
-        def _parse_optional_positive_int(*, raw_value: str, field_label: str) -> int | None:
-            if not raw_value.strip():
-                return None
-            return _parse_required_non_negative_int(raw_value=raw_value, field_label=field_label) or None
-
-        def _sync_steam_update_controls() -> None:
-            if steam_update_enabled_checkbox is None or steam_update_branch_select is None:
-                return
-            if bool(_value_as_object(steam_update_enabled_checkbox)):
-                steam_update_branch_select.enable()
-                return
-            steam_update_branch_select.disable()
-
-        def _properties_toggle(
-            *,
-            label: str,
-            value: bool,
-            on_change: Callable[[object], object] | None = None,
-        ) -> Checkbox:
-            return ui.checkbox(label, value=value, on_change=on_change).props("dense").classes("mod-app-details-toggle")
-
-        async def _submit_steam_game_server_login_token() -> None:
-            token_input = steam_game_server_login_token_input
-            if token_input is None:
-                raise RuntimeError("Steam game server login token input was not rendered.")
-            token = _value_as_text(token_input).strip()
-            if not token:
-                ui.notify("Steam game server login token must not be empty.", type="negative")
-                return
-            try:
-                result = await self._mutate_app(
-                    model=current_runtime_model,
-                    mutation=NodeAppTokenRequest(steam_game_server_login_token=token),
-                    user=user,
-                )
-            except Exception as xcp:
-                log.warning(
-                    "Steam game server login token update failed: node=%s app=%s error_type=%s",
-                    current_runtime_model.node_name,
-                    current_runtime_model.app_name,
-                    type(xcp).__name__,
-                )
-                ui.notify("Unable to update the Steam game server login token.", type="negative")
-                return
-            token_input.set_value("")
-            ui.notify(result.message, type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def _handle_steam_game_server_login_token_save(_: object | None = None) -> None:
-            if steam_game_server_login_token_save_button is None:
-                raise RuntimeError("Steam game server login token Save button was not rendered.")
-            await self._run_with_loading_button(
-                button=steam_game_server_login_token_save_button,
-                action=_submit_steam_game_server_login_token,
-            )
-
-        async def _clear_steam_game_server_login_token() -> None:
-            try:
-                result = await self._mutate_app(
-                    model=current_runtime_model,
-                    mutation=NodeAppActionRequest(
-                        action=NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN
-                    ),
-                    user=user,
-                )
-            except Exception as xcp:
-                log.warning(
-                    "Steam game server login token removal failed: node=%s app=%s error_type=%s",
-                    current_runtime_model.node_name,
-                    current_runtime_model.app_name,
-                    type(xcp).__name__,
-                )
-                ui.notify("Unable to remove the Steam game server login token.", type="negative")
-                return
-            if steam_game_server_login_token_clear_dialog is not None:
-                steam_game_server_login_token_clear_dialog.close()
-            ui.notify(result.message, type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def _handle_steam_game_server_login_token_clear(_: object | None = None) -> None:
-            if steam_game_server_login_token_clear_submit_button is None:
-                raise RuntimeError("Steam game server login token removal button was not rendered.")
-            await self._run_with_loading_button(
-                button=steam_game_server_login_token_clear_submit_button,
-                action=_clear_steam_game_server_login_token,
-            )
-
-        def _open_steam_game_server_login_token_clear_dialog() -> None:
-            nonlocal steam_game_server_login_token_clear_dialog
-            nonlocal steam_game_server_login_token_clear_submit_button
-            if steam_game_server_login_token_clear_dialog is None:
-                with ui.dialog() as created_dialog:
-                    steam_game_server_login_token_clear_dialog = created_dialog
-                    with ui.card().classes("mod-card mod-dialog-card"):
-                        with ui.column().classes("w-full gap-4 p-5"):
-                            with ui.column().classes("gap-1"):
-                                ui.label("Remove Steam game server login token?").classes(
-                                    "text-xl font-black mod-title-small"
-                                )
-                                ui.label(
-                                    "The app will use anonymous Steam server login after its next restart."
-                                ).classes("mod-subtitle text-sm")
-                            with ui.row().classes("w-full justify-end gap-2"):
-                                ui.button("Cancel", on_click=created_dialog.close).classes("mod-list-button secondary")
-                                steam_game_server_login_token_clear_submit_button = ui.button(
-                                    "Remove Token",
-                                    on_click=_handle_steam_game_server_login_token_clear,
-                                ).classes("mod-list-button danger")
-            steam_game_server_login_token_clear_dialog.open()
-
-        async def _submit_properties() -> None:
-            if (
-                friendly_name_input is None
-                or title_font_select is None
-                or notes_input is None
-                or running_cpu_points_input is None
-                or running_ram_points_input is None
-                or startup_cpu_points_input is None
-                or startup_ram_points_input is None
-                or lifecycle_started_checkbox is None
-                or lifecycle_stopped_checkbox is None
-                or lifecycle_crashed_checkbox is None
-            ):
-                raise RuntimeError("App property controls were not rendered.")
-            try:
-                next_friendly_name = validate_required_friendly_name(_value_as_text(friendly_name_input))
-                next_title_font_preset = normalise_app_title_font(_value_as_text(title_font_select))
-                next_running_cpu_points = _parse_required_non_negative_int(
-                    raw_value=_value_as_text(running_cpu_points_input),
-                    field_label="Running CPU points",
-                )
-                next_running_ram_points = _parse_required_non_negative_int(
-                    raw_value=_value_as_text(running_ram_points_input),
-                    field_label="Running RAM points",
-                )
-                next_startup_cpu_points = _parse_optional_positive_int(
-                    raw_value=_value_as_text(startup_cpu_points_input),
-                    field_label="Startup CPU points",
-                )
-                next_startup_ram_points = _parse_optional_positive_int(
-                    raw_value=_value_as_text(startup_ram_points_input),
-                    field_label="Startup RAM points",
-                )
-            except (TypeError, ValueError) as xcp:
-                ui.notify(str(xcp) if str(xcp) else "Title font is invalid.", type="negative")
-                return
-            next_steam_update_enabled: bool | None = None
-            next_steam_update_selected_branch: str | None = None
-            if steam_update_preset is not None:
-                if steam_update_enabled_checkbox is None or steam_update_branch_select is None:
-                    raise RuntimeError("Steam update controls were not rendered.")
-                next_steam_update_enabled = bool(_value_as_object(steam_update_enabled_checkbox))
-                if next_steam_update_enabled:
-                    next_steam_update_selected_branch = _value_as_text(steam_update_branch_select).strip()
-                    if next_steam_update_selected_branch not in steam_update_branch_options:
-                        ui.notify("Steam update version or beta is invalid.", type="negative")
-                        return
-            disabled_activity_provider_ids = tuple(
-                provider_id
-                for provider_id, checkbox in activity_provider_checkboxes
-                if not bool(_value_as_object(checkbox))
-            )
-            try:
-                result = await self._mutate_app(
-                    model=current_runtime_model,
-                    mutation=NodeAppDetailsRequest(
-                        friendly_name=next_friendly_name,
-                        title_font_preset=next_title_font_preset,
-                        notes=_value_as_text(notes_input),
-                        lifecycle_notice_started=bool(_value_as_object(lifecycle_started_checkbox)),
-                        lifecycle_notice_stopped=bool(_value_as_object(lifecycle_stopped_checkbox)),
-                        lifecycle_notice_crashed=bool(_value_as_object(lifecycle_crashed_checkbox)),
-                        relay_notice_player_session=None
-                        if relay_notice_player_session_checkbox is None
-                        else bool(_value_as_object(relay_notice_player_session_checkbox)),
-                        relay_notice_player_death=None
-                        if relay_notice_player_death_checkbox is None
-                        else bool(_value_as_object(relay_notice_player_death_checkbox)),
-                        relay_notice_progress=None
-                        if relay_notice_progress_checkbox is None
-                        else bool(_value_as_object(relay_notice_progress_checkbox)),
-                        relay_advancements_enabled=None
-                        if relay_advancements_checkbox is None
-                        else bool(_value_as_object(relay_advancements_checkbox)),
-                        factorio_chat_relay_use_shout=None
-                        if factorio_chat_relay_use_shout_checkbox is None
-                        else bool(_value_as_object(factorio_chat_relay_use_shout_checkbox)),
-                        rcon_requires_online_players=None
-                        if rcon_requires_online_players_checkbox is None
-                        else bool(_value_as_object(rcon_requires_online_players_checkbox)),
-                        disabled_activity_provider_ids=disabled_activity_provider_ids,
-                        running_cpu_points=next_running_cpu_points,
-                        running_ram_points=next_running_ram_points,
-                        startup_cpu_points=next_startup_cpu_points,
-                        startup_ram_points=next_startup_ram_points,
-                        steam_update_enabled=next_steam_update_enabled,
-                        steam_update_selected_branch=next_steam_update_selected_branch,
-                    ),
-                    user=user,
-                )
-            except Exception as xcp:
-                log.warning(
-                    "App properties update failed: node=%s app=%s error=%s",
-                    current_runtime_model.node_name,
-                    current_runtime_model.app_name,
-                    xcp,
-                )
-                ui.notify(f"App properties update failed: {xcp}", type="negative")
-                return
-            ui.notify(result.message, type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def _handle_property_save(_: object | None = None) -> None:
-            if save_properties_button is None:
-                raise RuntimeError("App properties Save button was not rendered.")
-            await self._run_with_loading_button(button=save_properties_button, action=_submit_properties)
-
-        async def _change_instance_state(_: object | None = None) -> None:
-            if instance_state_button is None:
-                raise RuntimeError("App properties state button was not rendered.")
-            action = self._app_enable_disable_action(current_runtime_model)
-
-            async def _mutate_state() -> None:
-                try:
-                    result = await self._mutate_app(
-                        model=current_runtime_model,
-                        mutation=NodeAppActionRequest(action=action),
-                        user=user,
-                    )
-                except Exception as xcp:
-                    log.warning(
-                        "App properties state update failed: node=%s app=%s action=%s error=%s",
-                        current_runtime_model.node_name,
-                        current_runtime_model.app_name,
-                        action.value,
-                        xcp,
-                    )
-                    ui.notify(f"App state update failed: {xcp}", type="negative")
-                    return
-                ui.notify(result.message, type="positive")
-                self._guarded_reload(ui=ui)
-
-            await self._run_with_loading_button(button=instance_state_button, action=_mutate_state)
-
-        async def _delete_instance() -> None:
-            try:
-                result = await self._mutate_app(
-                    model=current_runtime_model,
-                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.DELETE),
-                    user=user,
-                )
-            except Exception as xcp:
-                log.warning(
-                    "App instance deletion failed: node=%s app=%s error=%s",
-                    current_runtime_model.node_name,
-                    current_runtime_model.app_name,
-                    xcp,
-                )
-                ui.notify(f"App instance deletion failed: {xcp}", type="negative")
-                return
-            if delete_instance_dialog is not None:
-                delete_instance_dialog.close()
-            ui.notify(result.message, type="positive")
-            ui.navigate.to(mod_web_node_path(current_runtime_model.node_name))
-
-        async def _handle_instance_delete(_: object | None = None) -> None:
-            if delete_instance_submit_button is None:
-                raise RuntimeError("App instance Delete button was not rendered.")
-            await self._run_with_loading_button(button=delete_instance_submit_button, action=_delete_instance)
-
-        def _open_instance_delete_dialog() -> None:
-            nonlocal delete_instance_dialog, delete_instance_submit_button
-            if delete_instance_dialog is None:
-                with ui.dialog() as created_dialog:
-                    delete_instance_dialog = created_dialog
-                    with ui.card().classes("mod-card mod-dialog-card"):
-                        with ui.column().classes("w-full gap-4 p-5"):
-                            with ui.column().classes("gap-1"):
-                                ui.label(f"Delete {current_runtime_model.app_friendly}?").classes(
-                                    "text-xl font-black mod-title-small"
-                                )
-                                ui.label(
-                                    "Back up saves and mods first. This permanently removes the managed install "
-                                    "directory and instance configuration; save data outside the install directory "
-                                    "may need separate cleanup."
-                                ).classes("mod-subtitle text-sm")
-                            with ui.row().classes("w-full justify-end gap-2"):
-                                ui.button("Cancel", on_click=created_dialog.close).classes("mod-list-button secondary")
-                                delete_instance_submit_button = ui.button(
-                                    "Delete Instance",
-                                    on_click=_handle_instance_delete,
-                                ).classes("mod-list-button danger")
-            delete_instance_dialog.open()
-
-        with ui.card().classes(f"{self._flat_tab_card_classes()} mod-app-properties-card"):
-            with ui.column().classes("w-full gap-4 mod-app-details-layout"):
-                with ui.column().classes("gap-1"):
-                    ui.label("Properties").classes("text-xl font-black mod-title-small")
-                    ui.label("Update instance-level details shown across web and relay surfaces.").classes(
-                        "mod-subtitle text-sm"
-                    )
-                if can_edit_app_details:
-                    resource_points = model.resource_points
-                    running_cpu_points_value = "0" if resource_points is None else str(resource_points.cpu_points_running)
-                    running_ram_points_value = "0" if resource_points is None else str(resource_points.ram_points_running)
-                    startup_cpu_points_value = (
-                        ""
-                        if (
-                            resource_points is None
-                            or not resource_points.startup_defined
-                            or resource_points.cpu_points_startup == resource_points.cpu_points_running
-                        )
-                        else str(resource_points.cpu_points_startup)
-                    )
-                    startup_ram_points_value = (
-                        ""
-                        if (
-                            resource_points is None
-                            or not resource_points.startup_defined
-                            or resource_points.ram_points_startup == resource_points.ram_points_running
-                        )
-                        else str(resource_points.ram_points_startup)
-                    )
-                    with ui.column().classes("mod-app-details-section"):
-                        friendly_name_input = (
-                            ui.input("Friendly name", value=model.app_friendly)
-                            .props(
-                                "filled square dense clearable hide-bottom-space "
-                                f"color=accent autofocus maxlength={APP_FRIENDLY_NAME_MAX_LENGTH}"
-                            )
-                            .classes("mod-app-details-field")
-                        )
-                        title_font_select = (
-                            ui.select(
-                                self._app_title_font_options(
-                                    app_name=model.app_name,
-                                    selected_value=model.app_title_font_preset,
-                                ),
-                                value=model.app_title_font_preset,
-                                label=f"Title font [{self._app_title_font_default_label(app_name=model.app_name)}]",
-                            )
-                            .props("filled square dense hide-bottom-space color=accent options-dark")
-                            .classes("mod-app-details-field")
-                        )
-                        notes_input = (
-                            ui.input("Shared instance notes", value=model.app_notes or "")
-                            .props("filled square type=textarea autogrow hide-bottom-space color=accent")
-                            .classes("mod-app-details-field mod-app-details-notes")
-                        )
-                        if steam_update_preset is not None:
-                            with ui.column().classes("mod-app-details-subsection"):
-                                ui.label("Update Configuration").classes("mod-stat-label")
-                                ui.label(
-                                    "Enable Steam updates, then choose a listed release version or beta branch."
-                                ).classes("mod-subtitle text-xs")
-                                steam_update_enabled_checkbox = _properties_toggle(
-                                    label="Enable Steam updates",
-                                    value=model.update_info is not None,
-                                    on_change=lambda _: _sync_steam_update_controls(),
-                                )
-                                steam_update_branch_select = (
-                                    ui.select(
-                                        steam_update_branch_options,
-                                        value=steam_update_selected_branch,
-                                        label="Configured target version / beta",
-                                    )
-                                    .props("filled square dense hide-bottom-space color=accent options-dark")
-                                    .classes("mod-app-details-field")
-                                )
-                                _sync_steam_update_controls()
-                        if steam_game_server_login_token_status is not None:
-                            with ui.column().classes("mod-app-details-subsection"):
-                                ui.label("Steam Game Server Login Token").classes("mod-stat-label")
-                                ui.label(
-                                    "Status: "
-                                    + (
-                                        "Configured"
-                                        if steam_game_server_login_token_status.configured
-                                        else "Not configured"
-                                    )
-                                ).classes("mod-subtitle text-xs")
-                                ui.label(
-                                    f"Game App ID: {steam_game_server_login_token_status.game_app_id}"
-                                ).classes("mod-subtitle text-xs")
-                                ui.link(
-                                    "Manage tokens on Steam",
-                                    STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL,
-                                ).props('target="_blank" rel="noopener noreferrer"').classes(
-                                    "mod-list-button secondary"
-                                )
-                                if can_manage_steam_game_server_login_token:
-                                    steam_game_server_login_token_input = (
-                                        ui.input(
-                                            "Replace token"
-                                            if steam_game_server_login_token_status.configured
-                                            else "Login token",
-                                            value="",
-                                        )
-                                        .props(
-                                            "filled square dense hide-bottom-space color=accent "
-                                            "type=password autocomplete=off spellcheck=false autocorrect=off "
-                                            "autocapitalize=off"
-                                        )
-                                        .classes("mod-app-details-field")
-                                    )
-                                    with ui.row().classes("w-full gap-2 flex-wrap"):
-                                        steam_game_server_login_token_save_button = ui.button(
-                                            "Save Token",
-                                            on_click=_handle_steam_game_server_login_token_save,
-                                        ).classes("mod-list-button")
-                                        if steam_game_server_login_token_status.configured:
-                                            ui.button(
-                                                "Remove Token",
-                                                on_click=_open_steam_game_server_login_token_clear_dialog,
-                                            ).classes("mod-list-button danger")
-                                else:
-                                    ui.label("Root access is required to change this token.").classes(
-                                        "mod-subtitle text-xs"
-                                    )
-                        with ui.column().classes("mod-app-details-subsection"):
-                            ui.label("Resource Points").classes("mod-stat-label")
-                            ui.label(
-                                "Leave a startup field blank, or set it to 0, to use that resource's running points."
-                            ).classes("mod-subtitle text-xs")
-                            with ui.row().classes("w-full gap-2 flex-wrap"):
-                                running_cpu_points_input = (
-                                    ui.input("Running CPU", value=running_cpu_points_value)
-                                    .props(
-                                        "filled square dense hide-bottom-space color=accent "
-                                        "type=number inputmode=numeric step=1 min=0"
-                                    )
-                                    .classes("mod-app-details-field mod-app-details-point-field")
-                                )
-                                running_ram_points_input = (
-                                    ui.input("Running RAM", value=running_ram_points_value)
-                                    .props(
-                                        "filled square dense hide-bottom-space color=accent "
-                                        "type=number inputmode=numeric step=1 min=0"
-                                    )
-                                    .classes("mod-app-details-field mod-app-details-point-field")
-                                )
-                            with ui.row().classes("w-full gap-2 flex-wrap"):
-                                startup_cpu_points_input = (
-                                    ui.input("Startup CPU", value=startup_cpu_points_value)
-                                    .props(
-                                        "filled square dense hide-bottom-space color=accent "
-                                        "type=number inputmode=numeric step=1 min=0"
-                                    )
-                                    .classes("mod-app-details-field mod-app-details-point-field")
-                                )
-                                startup_ram_points_input = (
-                                    ui.input("Startup RAM", value=startup_ram_points_value)
-                                    .props(
-                                        "filled square dense hide-bottom-space color=accent "
-                                        "type=number inputmode=numeric step=1 min=0"
-                                    )
-                                    .classes("mod-app-details-field mod-app-details-point-field")
-                                )
-                        with ui.column().classes("mod-app-details-subsection"):
-                            ui.label("Relay Notices").classes("mod-stat-label")
-                            lifecycle_started_checkbox = _properties_toggle(
-                                label="Started", value=model.lifecycle_notice_started
-                            )
-                            lifecycle_stopped_checkbox = _properties_toggle(
-                                label="Stopped", value=model.lifecycle_notice_stopped
-                            )
-                            lifecycle_crashed_checkbox = _properties_toggle(
-                                label="Crash / Unexpected Stop", value=model.lifecycle_notice_crashed
-                            )
-                            if model.relay_notice_player_session is not None:
-                                relay_notice_player_session_checkbox = _properties_toggle(
-                                    label="Player Join/Leave", value=model.relay_notice_player_session
-                                )
-                            if model.relay_notice_player_death is not None:
-                                relay_notice_player_death_checkbox = _properties_toggle(
-                                    label="Death", value=model.relay_notice_player_death
-                                )
-                            if model.relay_notice_progress is not None:
-                                relay_notice_progress_checkbox = _properties_toggle(
-                                    label=model.relay_notice_progress_label or "Progress",
-                                    value=model.relay_notice_progress,
-                                )
-                            if model.relay_advancements_enabled is not None:
-                                relay_advancements_checkbox = _properties_toggle(
-                                    label=model.relay_advancement_term or "Advancement",
-                                    value=model.relay_advancements_enabled,
-                                )
-                            if model.factorio_chat_relay_use_shout is not None:
-                                factorio_chat_relay_use_shout_checkbox = _properties_toggle(
-                                    label="Chat via /say or /shout",
-                                    value=model.factorio_chat_relay_use_shout,
-                                )
-                            if model.rcon_requires_online_players is not None:
-                                rcon_requires_online_players_checkbox = _properties_toggle(
-                                    label="Gate RCON commands behind online players",
-                                    value=model.rcon_requires_online_players,
-                                )
-                        if model.activity_providers:
-                            with ui.column().classes("mod-app-details-subsection"):
-                                ui.label("Activity Providers").classes("mod-stat-label")
-                                for provider in model.activity_providers:
-                                    checkbox = _properties_toggle(label=provider.label, value=provider.enabled)
-                                    activity_provider_checkboxes.append((provider.provider_id, checkbox))
-                if can_manage_app_state:
-                    with ui.column().classes("mod-app-details-section"):
-                        ui.label("Instance State").classes("mod-stat-label")
-                        instance_state_button = ui.button(
-                            self._app_enable_disable_label(model),
-                            on_click=_change_instance_state,
-                        ).classes(f"{self._app_enable_disable_button_classes(model)} mod-app-details-state-button")
-                        if can_delete_instance:
-                            ui.button("Delete Instance", on_click=_open_instance_delete_dialog).classes(
-                                "mod-list-button danger mod-app-details-state-button"
-                            )
-                if can_edit_app_details:
-                    with ui.row().classes("w-full justify-end gap-2 mod-app-details-actions"):
-                        save_properties_button = ui.button("Save", on_click=_handle_property_save).classes(
-                            "mod-list-button"
-                        )
-
-        if instance_state_button is None:
-            return None
-
-        def apply_runtime_model(runtime_model: ModWebBasePageModel) -> None:
-            nonlocal current_runtime_model
-            current_runtime_model = runtime_model
-            instance_state_button.set_text(self._app_enable_disable_label(runtime_model))
-            instance_state_button.classes(
-                replace=f"{self._app_enable_disable_button_classes(runtime_model)} mod-app-details-state-button"
-            )
-
-        return apply_runtime_model
+        section.render()
+        return section.apply_runtime_model if can_manage_app_state else None
 
     def _render_global_app_toolbar(
         self,
@@ -3333,154 +2729,29 @@ class ModWebAppPageMixin(
         if not can_control_app_runtime and not can_kill_app_runtime:
             return _ModWebRuntimeToolbarBindings()
 
-        start_stop_button: Button | None = None
-        kill_button: Button | None = None
-        current_runtime_model: ModWebBasePageModel = model
-        start_stop_control_state: _ModWebStartStopControlState | None = None
-        kill_control_state: _ModWebKillControlState | None = None
-
-        def _set_button_disabled(*, button: Button, disabled: bool) -> None:
-            if disabled:
-                button.disable()
-                return
-            button.enable()
-
-        def _apply_runtime_control_model(runtime_model: ModWebBasePageModel, *, force: bool = False) -> None:
-            nonlocal current_runtime_model, start_stop_control_state, kill_control_state
-            current_runtime_model = runtime_model
-            if can_control_app_runtime and start_stop_button is not None:
-                next_start_stop_state = self._start_stop_control_state(runtime_model)
-                if force or next_start_stop_state != start_stop_control_state:
-                    start_stop_button.set_text(next_start_stop_state.label)
-                    start_stop_button.classes(replace=next_start_stop_state.button_classes)
-                    _set_button_disabled(button=start_stop_button, disabled=next_start_stop_state.disabled)
-                    start_stop_control_state = next_start_stop_state
-            if can_kill_app_runtime and kill_button is not None:
-                next_kill_state = self._kill_control_state(runtime_model)
-                if force or next_kill_state != kill_control_state:
-                    kill_button.set_text(next_kill_state.label)
-                    kill_button.classes(replace="mod-list-button danger mod-toolbar-button")
-                    _set_button_disabled(button=kill_button, disabled=next_kill_state.disabled)
-                    kill_control_state = next_kill_state
-
-        async def run_app_action(
-            action: Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP, NodeAppMutationAction.KILL],
-        ) -> None:
-            pending_label = self._app_action_pending_label(action)
-            pending_message = self._app_action_pending_message(action, model.app_friendly)
-            if (
-                start_stop_button is not None
-                and action in {NodeAppMutationAction.START, NodeAppMutationAction.STOP}
-                and pending_label is not None
-            ):
-                start_stop_button.set_text(pending_label)
-                start_stop_button.disable()
-            if kill_button is not None:
-                if action is NodeAppMutationAction.START:
-                    kill_button.enable()
-                elif action is NodeAppMutationAction.KILL and pending_label is not None:
-                    kill_button.set_text(pending_label)
-                    kill_button.disable()
-            notification: Notification | None = None
-            try:
-                if pending_message is not None:
-                    notification = start_operation_notification(ui=ui, message=pending_message)
-                result = await self._mutate_app(
-                    model=current_runtime_model,
-                    mutation=NodeAppActionRequest(action=action),
-                    user=user,
-                )
-            except asyncio.CancelledError:
-                dismiss_operation_notification(notification)
-                _apply_runtime_control_model(current_runtime_model, force=True)
-                raise
-            except Exception as xcp:
-                log.warning(
-                    "App mutation failed: node=%s app=%s action=%s error=%s",
-                    current_runtime_model.node_name,
-                    current_runtime_model.app_name,
-                    action.value,
-                    xcp,
-                )
-                _apply_runtime_control_model(current_runtime_model, force=True)
-                finish_operation_notification(
-                    ui=ui,
-                    notification=notification,
-                    message=f"App action failed: {xcp}",
-                    tone="negative",
-                )
-                return
-            completion_message = self._app_action_completion_message(
-                pending_message=pending_message,
-                result_message=result.message,
-            )
-            finish_operation_notification(
-                ui=ui,
-                notification=notification,
-                message=result.message,
-                tone="info" if completion_message is None else "positive",
-            )
-            await asyncio.sleep(_DOWNLOAD_FEEDBACK_DELAY_SECONDS)
-            if refresh_async_runtime_model is not None:
-                try:
-                    _apply_runtime_control_model(await refresh_async_runtime_model(), force=True)
-                except Exception as xcp:
-                    log.warning(
-                        "App runtime refresh failed after action: node=%s app=%s action=%s error=%s",
-                        current_runtime_model.node_name,
-                        current_runtime_model.app_name,
-                        action.value,
-                        xcp,
-                    )
-                return
-            self._guarded_reload(ui=ui)
-
-        def _create_app_action_handler(
-            action: Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP, NodeAppMutationAction.KILL],
-        ) -> Callable[[object | None], Awaitable[None]]:
-            async def _handle_app_action(_: object | None = None) -> None:
-                await run_app_action(action)
-
-            return _handle_app_action
-
-        with ui.column().classes("mod-hero-toolbar w-full mod-select-form"):
-            with ui.row().classes("mod-list-toolbar mod-hero-toolbar-surface w-full"):
-                with ui.row().classes("mod-list-actions"):
-                    if can_control_app_runtime:
-
-                        async def _handle_start_stop_click(_: object | None = None) -> None:
-                            current_action = (
-                                None if start_stop_control_state is None else start_stop_control_state.action
-                            )
-                            if current_action is None:
-                                return
-                            await run_app_action(current_action)
-
-                        start_stop_button = ui.button(
-                            "",
-                            on_click=_handle_start_stop_click,
-                        ).classes("mod-list-button mod-toolbar-button")
-                        _apply_runtime_control_model(model, force=True)
-                    if can_kill_app_runtime:
-                        kill_button = ui.button(
-                            "",
-                            on_click=_create_app_action_handler(NodeAppMutationAction.KILL),
-                        ).classes("mod-list-button danger mod-toolbar-button")
-                        _apply_runtime_control_model(model, force=True)
+        toolbar = AppRuntimeToolbar(
+            ui=ui,
+            model=model,
+            user=user,
+            mutate=self._mutate_app,
+            reload=lambda: self._guarded_reload(ui=ui),
+            can_control=can_control_app_runtime,
+            can_kill=can_kill_app_runtime,
+            refresh=refresh_async_runtime_model,
+        )
+        toolbar.render()
         if poll_runtime_model and refresh_async_runtime_model is not None:
-            refresh_runtime_control: AsyncRefresh = self._build_async_refreshable_updater(
+            refresh_runtime_control = self._build_async_refreshable_updater(
                 refresh_async_value=refresh_async_runtime_model,
-                apply_value=lambda runtime_model: _apply_runtime_control_model(runtime_model, force=False),
+                apply_value=toolbar.apply_runtime_model,
                 error_context="Mod web app runtime control",
             )
-            refresh_runtime_control_timer: Timer = ui.timer(
+            timer = ui.timer(
                 _APP_RUNTIME_REFRESH_INTERVAL_SECONDS,
                 lambda: asyncio.create_task(refresh_runtime_control()),
             )
-            self._register_timer_cleanup(ui=ui, timer=refresh_runtime_control_timer)
-        return _ModWebRuntimeToolbarBindings(
-            apply_runtime_model=lambda runtime_model: _apply_runtime_control_model(runtime_model, force=False),
-        )
+            self._register_timer_cleanup(ui=ui, timer=timer)
+        return _ModWebRuntimeToolbarBindings(apply_runtime_model=toolbar.apply_runtime_model)
 
     def _render_mod_toolbar(
         self,
