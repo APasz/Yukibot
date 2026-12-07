@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Protocol, overload
 
 from mirror_service import MirrorService
 from node_api.app_installer import NodeAppInstallStatus
+from node_api.app_state import NodeAppMutationAction, NodeAppMutationRequest
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
 from apps._mod_catalog import ModSourceKind
@@ -35,7 +36,6 @@ from .runtime_imports import (
     NodeAppEntry,
     NodeAppInstallerSettingsMutationResult,
     NodeAppInstallerSettingsState,
-    NodeAppMutationAction,
     NodeAppMutationResult,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
@@ -137,6 +137,17 @@ from .utils import _http_exception
 if TYPE_CHECKING:
     from nicegui.element import Element
     from nicegui.elements.dialog import Dialog
+
+
+class _AppMutationHandler(Protocol):
+    async def __call__(
+        self,
+        *,
+        model: ModWebBasePageModel,
+        mutation: NodeAppMutationRequest,
+        user: ModWebUser,
+        timeout_seconds: float = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
+    ) -> NodeAppMutationResult: ...
 
 
 class ModWebServiceSupport:
@@ -372,7 +383,9 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_app_action_completion_message"]) -> Callable[..., str | None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_app_enable_disable_action"]) -> Callable[..., NodeAppMutationAction]: ...
+    def __getattr__(
+        self, name: Literal["_app_enable_disable_action"]
+    ) -> Callable[..., Literal[NodeAppMutationAction.ENABLE, NodeAppMutationAction.DISABLE]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_app_enable_disable_button_classes"]) -> Callable[..., str]: ...
@@ -663,7 +676,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_model_with_runtime_state"]) -> Callable[..., ModWebBasePageModel]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_mutate_app"]) -> Callable[..., Awaitable[NodeAppMutationResult]]: ...
+    def __getattr__(self, name: Literal["_mutate_app"]) -> _AppMutationHandler: ...
 
     @overload
     def __getattr__(self, name: Literal["_mutate_mod"]) -> Callable[..., Awaitable[NodeModMutationResult]]: ...

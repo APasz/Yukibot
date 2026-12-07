@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from apps._updater import format_steamcmd_output
+
+from node_api.app_state import (
+    NodeAppActionRequest,
+    NodeAppBranchRequest,
+)
 
 from .constants import log
 from .nicegui_protocols import ModWebNotificationType, ModWebUi, ModWebValueContainer, _value_as_text
@@ -1009,9 +1015,8 @@ class ModWebAppPageUpdateMixin(ModWebServiceSupport):
             )
             result = await self._mutate_app(
                 model=current_model,
-                action=NodeAppMutationAction.SELECT_UPDATE_BRANCH,
+                mutation=NodeAppBranchRequest(update_branch_id=target_branch_id),
                 user=user,
-                update_branch_id=target_branch_id,
                 timeout_seconds=120.0,
             )
             selected_branch_id = target_branch_id
@@ -1020,7 +1025,7 @@ class ModWebAppPageUpdateMixin(ModWebServiceSupport):
             await _refresh_update_model()
             return True
 
-        async def _run_update_action(action: NodeAppMutationAction) -> None:
+        async def _run_update_action(action: Literal[NodeAppMutationAction.UPDATE, NodeAppMutationAction.VERIFY]) -> None:
             nonlocal authoritative_operation_id, dry_preview_status
             dry_preview_status = None
             try:
@@ -1045,7 +1050,7 @@ class ModWebAppPageUpdateMixin(ModWebServiceSupport):
             try:
                 result = await self._mutate_app(
                     model=current_model,
-                    action=action,
+                    mutation=NodeAppActionRequest(action=action),
                     user=user,
                     timeout_seconds=30.0,
                 )
@@ -1084,7 +1089,9 @@ class ModWebAppPageUpdateMixin(ModWebServiceSupport):
                 tone="info",
             )
 
-        def _create_update_action_handler(action: NodeAppMutationAction) -> Callable[[], Awaitable[None]]:
+        def _create_update_action_handler(
+            action: Literal[NodeAppMutationAction.UPDATE, NodeAppMutationAction.VERIFY],
+        ) -> Callable[[], Awaitable[None]]:
             async def _handle_action() -> None:
                 await _run_update_action(action)
 

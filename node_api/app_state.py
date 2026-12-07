@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Protocol, cast
+from typing import Annotated, Literal, Protocol, cast
 
 from pydantic import (
     AfterValidator,
@@ -33,15 +33,15 @@ from pydantic import (
 from pydantic.config import ConfigDict
 
 from _audit import audit_log
-from _manager import App_Manager, AppDetailsUpdate
+from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import App, AppRuntimeFault, AppVersionSource, ChatRelaySupport
+from apps._app_details import AppDetailsUpdate, AppFriendlyName
 from apps._config import (
     AppTitleFont,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackRelease,
-    normalise_activity_provider_ids,
     normalise_app_title_font,
 )
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
@@ -65,19 +65,26 @@ _DEFAULT_REMOTE_CONFIG_READ_LEVEL = Power_Level.sudo
 _DEFAULT_REMOTE_CONFIG_WRITE_LEVEL = Power_Level.root
 
 __all__: tuple[str, ...] = (
+    "NODE_APP_MUTATION_ADAPTER",
     "ClientPackFilePreview",
+    "NodeAppActionRequest",
     "NodeAppActivityProviderEntry",
+    "NodeAppBranchRequest",
+    "NodeAppDetailsRequest",
     "NodeAppEntry",
     "NodeAppFootprintSnapshot",
     "NodeAppMutationAction",
     "NodeAppMutationRequest",
     "NodeAppMutationResult",
     "NodeAppMutationService",
+    "NodeAppRenameRequest",
     "NodeAppResourcePointSummary",
     "NodeAppRuntimeSummary",
+    "NodeAppSimpleAction",
     "NodeAppStateCache",
     "NodeAppStateSubscriptionService",
     "NodeAppStateStreamEvent",
+    "NodeAppTokenRequest",
     "NodeAppTransitionSnapshot",
     "NodeAppTransitionState",
     "NodeStateStreamEvent",
@@ -162,77 +169,85 @@ def required_app_mutation_scope(action: NodeAppMutationAction) -> NodeApiScope:
     raise ValueError(f"Unsupported app mutation action: {action}")
 
 
-class NodeAppMutationRequest(BaseModel):
-    action: NodeAppMutationAction
-    friendly_name: str | None = None
-    title_font_preset: str | None = None
-    notes: str | None = None
-    lifecycle_notice_started: bool | None = None
-    lifecycle_notice_stopped: bool | None = None
-    lifecycle_notice_crashed: bool | None = None
-    relay_notice_player_session: bool | None = None
-    relay_notice_player_death: bool | None = None
-    relay_notice_progress: bool | None = None
-    relay_advancements_enabled: bool | None = None
-    factorio_chat_relay_use_shout: bool | None = None
-    rcon_requires_online_players: bool | None = None
-    disabled_activity_provider_ids: tuple[str, ...] | None = None
-    running_cpu_points: int | None = None
-    running_ram_points: int | None = None
-    startup_cpu_points: int | None = None
-    startup_ram_points: int | None = None
-    steam_update_enabled: bool | None = None
-    steam_update_selected_branch: str | None = None
-    update_branch_id: str | None = None
-    steam_game_server_login_token: str | None = Field(default=None, exclude=True, repr=False)
+class _NodeAppMutationModel(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True, str_strip_whitespace=True, hide_input_in_errors=True)
 
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    @field_validator("disabled_activity_provider_ids", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _validate_disabled_activity_provider_ids(cls, raw: object) -> tuple[str, ...] | None:
-        if raw is None:
-            return None
-        return normalise_activity_provider_ids(raw)
-
-    @model_validator(mode="after")
-    def _validate_payload(self) -> "NodeAppMutationRequest":
-        if self.action is NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN:
-            if self.steam_game_server_login_token is None:
+    def _validate_token_action(cls, payload: object) -> object:
+        if not isinstance(payload, Mapping):
+            return payload
+        values = cast(Mapping[str, object], payload)
+        action = values.get("action", cast(object, cls.model_fields["action"].default))
+        token = values.get("steam_game_server_login_token")
+        if action == NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN:
+            if token is None:
                 raise ValueError("Steam game server login token is required for token-set requests.")
-            self.steam_game_server_login_token = normalise_steam_game_server_login_token(
-                self.steam_game_server_login_token
-            )
-            return self
-        if self.action is NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN:
-            if self.steam_game_server_login_token is not None:
+        elif token is not None:
+            if action == NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN:
                 raise ValueError("Token-clear requests must not include a Steam game server login token.")
-            return self
-        if self.steam_game_server_login_token is not None:
             raise ValueError("Steam game server login token is only allowed for token-set requests.")
-        if self.action is NodeAppMutationAction.SELECT_UPDATE_BRANCH:
-            if self.update_branch_id is None or not self.update_branch_id.strip():
-                raise ValueError("Update branch id is required for branch-selection requests.")
-            return self
-        if self.action is not NodeAppMutationAction.RENAME:
-            if self.action is not NodeAppMutationAction.UPDATE_DETAILS:
-                return self
-            if self.friendly_name is None or not self.friendly_name:
-                raise ValueError("Friendly name is required for update-details requests.")
-            if self.lifecycle_notice_started is None:
-                raise ValueError("Started lifecycle notice flag is required for update-details requests.")
-            if self.lifecycle_notice_stopped is None:
-                raise ValueError("Stopped lifecycle notice flag is required for update-details requests.")
-            if self.lifecycle_notice_crashed is None:
-                raise ValueError("Crash lifecycle notice flag is required for update-details requests.")
-            if self.running_cpu_points is None:
-                raise ValueError("Running CPU points are required for update-details requests.")
-            if self.running_ram_points is None:
-                raise ValueError("Running RAM points are required for update-details requests.")
-            return self
-        if self.friendly_name is None or not self.friendly_name:
-            raise ValueError("Friendly name is required for rename requests.")
-        return self
+        return values
+
+    def to_request_payload(self) -> dict[str, object]:
+        """Encode a request for transport; token requests deliberately include their secret."""
+        return self.model_dump(mode="json", exclude_none=True)
+
+
+type NodeAppSimpleAction = Literal[
+    NodeAppMutationAction.START,
+    NodeAppMutationAction.STOP,
+    NodeAppMutationAction.KILL,
+    NodeAppMutationAction.DELETE,
+    NodeAppMutationAction.ENABLE,
+    NodeAppMutationAction.DISABLE,
+    NodeAppMutationAction.UPDATE,
+    NodeAppMutationAction.VERIFY,
+    NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN,
+]
+
+
+class NodeAppActionRequest(_NodeAppMutationModel):
+    action: NodeAppSimpleAction
+
+
+class NodeAppRenameRequest(_NodeAppMutationModel):
+    action: Literal[NodeAppMutationAction.RENAME] = NodeAppMutationAction.RENAME
+    friendly_name: AppFriendlyName
+
+
+class NodeAppDetailsRequest(AppDetailsUpdate, _NodeAppMutationModel):
+    action: Literal[NodeAppMutationAction.UPDATE_DETAILS] = NodeAppMutationAction.UPDATE_DETAILS
+
+
+class NodeAppBranchRequest(_NodeAppMutationModel):
+    action: Literal[NodeAppMutationAction.SELECT_UPDATE_BRANCH] = NodeAppMutationAction.SELECT_UPDATE_BRANCH
+    update_branch_id: str = Field(min_length=1)
+
+
+class NodeAppTokenRequest(_NodeAppMutationModel):
+    action: Literal[NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN] = (
+        NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN
+    )
+    steam_game_server_login_token: str = Field(exclude=True, repr=False)
+
+    @field_validator("steam_game_server_login_token")
+    @classmethod
+    def _normalise_token(cls, value: str) -> str:
+        return normalise_steam_game_server_login_token(value)
+
+    def to_request_payload(self) -> dict[str, object]:
+        payload = super().to_request_payload()
+        payload["steam_game_server_login_token"] = self.steam_game_server_login_token
+        return payload
+
+
+type NodeAppMutationRequest = Annotated[
+    NodeAppActionRequest | NodeAppRenameRequest | NodeAppDetailsRequest | NodeAppBranchRequest | NodeAppTokenRequest,
+    Field(discriminator="action"),
+]
+
+NODE_APP_MUTATION_ADAPTER = TypeAdapter(NodeAppMutationRequest, config=ConfigDict(hide_input_in_errors=True))
 
 
 @dataclass(frozen=True, slots=True)
@@ -716,30 +731,10 @@ class NodeAppMutationService:
         self,
         *,
         app: App,
-        action: NodeAppMutationAction,
+        mutation: NodeAppMutationRequest,
         actor_user_id: int,
-        friendly_name: str | None = None,
-        title_font_preset: str | None = None,
-        notes: str | None = None,
-        lifecycle_notice_started: bool | None = None,
-        lifecycle_notice_stopped: bool | None = None,
-        lifecycle_notice_crashed: bool | None = None,
-        relay_notice_player_session: bool | None = None,
-        relay_notice_player_death: bool | None = None,
-        relay_notice_progress: bool | None = None,
-        relay_advancements_enabled: bool | None = None,
-        factorio_chat_relay_use_shout: bool | None = None,
-        rcon_requires_online_players: bool | None = None,
-        disabled_activity_provider_ids: tuple[str, ...] | None = None,
-        running_cpu_points: int | None = None,
-        running_ram_points: int | None = None,
-        startup_cpu_points: int | None = None,
-        startup_ram_points: int | None = None,
-        steam_update_enabled: bool | None = None,
-        steam_update_selected_branch: str | None = None,
-        update_branch_id: str | None = None,
-        steam_game_server_login_token: str | None = None,
     ) -> NodeAppMutationResult:
+        action = mutation.action
         manager = self._require_manager()
         acl = self._require_acl()
         http_exception = self._http_exception
@@ -807,52 +802,18 @@ class NodeAppMutationService:
         elif action is NodeAppMutationAction.DISABLE:
             manager.toggle(app.name, False)
             message = f"Disabled {app.friendly}."
-        elif action is NodeAppMutationAction.RENAME:
-            if friendly_name is None or not friendly_name.strip():
-                raise ValueError("Friendly name must not be empty.")
+        elif isinstance(mutation, NodeAppRenameRequest):
             previous_friendly_name = app.friendly
-            next_friendly_name = manager.set_app_friendly_name(app, friendly_name)
+            next_friendly_name = manager.set_app_friendly_name(app, mutation.friendly_name)
             message = (
                 f"Friendly name already set to {next_friendly_name}."
                 if previous_friendly_name == next_friendly_name
                 else f"Renamed {previous_friendly_name} to {next_friendly_name}."
             )
-        elif action is NodeAppMutationAction.UPDATE_DETAILS:
-            if friendly_name is None or not friendly_name.strip():
-                raise ValueError("Friendly name must not be empty.")
-            if lifecycle_notice_started is None:
-                raise ValueError("Started lifecycle notice flag must not be empty.")
-            if lifecycle_notice_stopped is None:
-                raise ValueError("Stopped lifecycle notice flag must not be empty.")
-            if lifecycle_notice_crashed is None:
-                raise ValueError("Crash lifecycle notice flag must not be empty.")
-            if running_cpu_points is None:
-                raise ValueError("Running CPU points must not be empty.")
-            if running_ram_points is None:
-                raise ValueError("Running RAM points must not be empty.")
-            details = AppDetailsUpdate(
-                friendly_name=friendly_name,
-                title_font_preset=title_font_preset,
-                notes=notes,
-                lifecycle_notice_started=lifecycle_notice_started,
-                lifecycle_notice_stopped=lifecycle_notice_stopped,
-                lifecycle_notice_crashed=lifecycle_notice_crashed,
-                relay_notice_player_session=relay_notice_player_session,
-                relay_notice_player_death=relay_notice_player_death,
-                relay_notice_progress=relay_notice_progress,
-                relay_advancements_enabled=relay_advancements_enabled,
-                factorio_chat_relay_use_shout=factorio_chat_relay_use_shout,
-                rcon_requires_online_players=rcon_requires_online_players,
-                disabled_activity_provider_ids=disabled_activity_provider_ids,
-                running_cpu_points=running_cpu_points,
-                running_ram_points=running_ram_points,
-                startup_cpu_points=startup_cpu_points,
-                startup_ram_points=startup_ram_points,
-                steam_update_enabled=steam_update_enabled,
-                steam_update_selected_branch=steam_update_selected_branch,
-            )
+        elif isinstance(mutation, NodeAppDetailsRequest):
+            details = mutation
             if (
-                steam_update_enabled is not None
+                details.steam_update_enabled is not None
                 and self._app_update_operations.has_active_update_operation(app)
                 and App_Manager.steam_update_configuration_would_change(
                     app=app,
@@ -862,12 +823,10 @@ class NodeAppMutationService:
                 self._app_update_operations.ensure_update_configuration_available(app)
             manager.update_app_details(app, details)
             message = f"Updated details for {app.friendly}."
-        elif action is NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN:
-            if steam_game_server_login_token is None:
-                raise ValueError("Steam game server login token must not be empty.")
+        elif isinstance(mutation, NodeAppTokenRequest):
             self._write_steam_game_server_login_token(
                 app=app,
-                token=steam_game_server_login_token,
+                token=mutation.steam_game_server_login_token,
             )
             audit_log(
                 "node.app.steam_game_server_login_token.updated",
@@ -889,20 +848,18 @@ class NodeAppMutationService:
                 configured=False,
             )
             message = f"Removed Steam game server login token from {app.friendly}."
-        elif action is NodeAppMutationAction.SELECT_UPDATE_BRANCH:
+        elif isinstance(mutation, NodeAppBranchRequest):
             if app.updater is None:
                 raise ValueError(f"{app.friendly} does not support updates.")
-            if update_branch_id is None or not update_branch_id.strip():
-                raise ValueError("Update branch id must not be empty.")
             self._log.info(
                 "Node API selecting update branch: node=%s app=%s branch=%s actor=%s",
                 self._node_name(),
                 app.name,
-                update_branch_id,
+                mutation.update_branch_id,
                 actor_user_id,
             )
             self._app_update_operations.ensure_branch_selection_available(app)
-            update_info = app.updater.select_branch(update_branch_id)
+            update_info = app.updater.select_branch(mutation.update_branch_id)
             message = f"Selected update branch {update_info.selected_branch_label} for {app.friendly}."
         elif action is NodeAppMutationAction.UPDATE:
             operation = await self._queue_app_update_operation(

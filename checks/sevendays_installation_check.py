@@ -487,7 +487,7 @@ def test_loaded_overhaul_uses_its_launcher_and_disables_steam_updater(
     )
     assert manager._resolve_next_steam_update_config(app=app, details=details) == app_config.steam_update
     with pytest.raises(ValueError, match="unavailable for this installation profile"):
-        manager._resolve_next_steam_update_config(app=app, details=replace(details, steam_update_enabled=True))
+        manager._resolve_next_steam_update_config(app=app, details=details.model_copy(update={"steam_update_enabled": True}))
     updater.assert_not_called()
     assert app._userdata_root_path() == app_directory / "userdata/UndeadLegacy"
 

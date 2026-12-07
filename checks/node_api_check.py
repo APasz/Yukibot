@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from httpx import ASGITransport, AsyncClient, Response
 from modmux.models import Provider
+from pydantic import ValidationError
 
 import authority_service
 import identity
@@ -194,10 +195,15 @@ from node_api.app_installer import (
     NodeAppInstallScopeOption,
 )
 from node_api.app_state import (
+    NodeAppActionRequest,
+    NodeAppBranchRequest,
+    NodeAppDetailsRequest,
+    NodeAppRenameRequest,
+    NodeAppTokenRequest,
     NodeAppActivityProviderEntry,
     NodeAppEntry,
     NodeAppMutationAction,
-    NodeAppMutationRequest,
+    NODE_APP_MUTATION_ADAPTER,
     NodeAppMutationResult,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
@@ -788,7 +794,7 @@ class NodeApiTests(unittest.TestCase):
             self.assertEqual(required_app_mutation_level(action), Power_Level.root)
 
     def test_app_mutation_request_keeps_steam_game_server_login_token_write_only(self) -> None:
-        request = NodeAppMutationRequest.model_validate(
+        request = NODE_APP_MUTATION_ADAPTER.validate_python(
             {
                 "action": NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN.value,
                 "steam_game_server_login_token": "  token-value  ",
@@ -800,18 +806,18 @@ class NodeApiTests(unittest.TestCase):
         self.assertNotIn("steam_game_server_login_token", request.model_dump())
         self.assertNotIn("token-value", request.model_dump_json())
         with self.assertRaisesRegex(ValueError, "token-set"):
-            NodeAppMutationRequest.model_validate(
+            NODE_APP_MUTATION_ADAPTER.validate_python(
                 {"action": NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN.value}
             )
         with self.assertRaisesRegex(ValueError, "must not include"):
-            NodeAppMutationRequest.model_validate(
+            NODE_APP_MUTATION_ADAPTER.validate_python(
                 {
                     "action": NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN.value,
                     "steam_game_server_login_token": "token-value",
                 }
             )
         with self.assertRaisesRegex(ValueError, "only allowed"):
-            NodeAppMutationRequest.model_validate(
+            NODE_APP_MUTATION_ADAPTER.validate_python(
                 {
                     "action": NodeAppMutationAction.START.value,
                     "steam_game_server_login_token": "token-value",
@@ -865,6 +871,90 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
         self.assertNotIn(token, response.text)
+
+    def test_app_mutation_route_rejects_malformed_activity_providers(self) -> None:
+        app = FastAPI()
+        service = NodeApiService()
+        service.register_routes(app)
+        with patch.object(service._app_mutations, "mutate", new_callable=AsyncMock) as mutate:
+            for providers in ("day", 42, {"day": True}, [42]):
+                response = asyncio.run(
+                    _asgi_request(
+                        app,
+                        method="POST",
+                        path="/api/node/apps/minecraft_alpha/mutate",
+                        headers={},
+                        json_payload={
+                            "action": "update_details",
+                            "friendly_name": "Alpha",
+                            "lifecycle_notice_started": True,
+                            "lifecycle_notice_stopped": True,
+                            "lifecycle_notice_crashed": True,
+                            "running_cpu_points": 1,
+                            "running_ram_points": 1,
+                            "disabled_activity_provider_ids": providers,
+                        },
+                    )
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {"detail": "App mutation request is invalid."})
+            mutate.assert_not_awaited()
+
+    def test_app_mutation_route_returns_action_rejections_as_client_errors(self) -> None:
+        app = FastAPI()
+        service = NodeApiService()
+        current_app = _build_app(Mock())
+        context = NodeRequestContext(grant=None, actor_user_id=42)
+        rename_payload = {"action": "rename", "friendly_name": "Alpha"}
+        token = "sensitive-token"
+        cases = (
+            (
+                rename_payload,
+                ValueError("Friendly name conflicts with an existing app alias."),
+                400,
+                "Friendly name conflicts with an existing app alias.",
+            ),
+            (
+                {"action": "set_steam_game_server_login_token", "steam_game_server_login_token": token},
+                ValueError(f"Cannot store {token}."),
+                400,
+                "App mutation request is invalid.",
+            ),
+            (
+                rename_payload,
+                ValidationError.from_exception_data(
+                    "Resource points", [{"type": "int_type", "loc": ("cpu_points",), "input": token}]
+                ),
+                400,
+                "App mutation request is invalid.",
+            ),
+            (rename_payload, HTTPException(409, "Update work is active."), 409, "Update work is active."),
+            (rename_payload, HTTPException(403, "Insufficient access."), 403, "Insufficient access."),
+        )
+        with (
+            patch.object(service, "_resolve_app", return_value=current_app),
+            patch.object(service.request_auth, "require_access", return_value=context) as authenticate,
+            patch.object(service._app_mutations, "mutate", new_callable=AsyncMock) as mutate,
+        ):
+            service.register_routes(app)
+            for payload, error, status, detail in cases:
+                mutate.side_effect = error
+                response = asyncio.run(
+                    _asgi_request(
+                        app,
+                        method="POST",
+                        path=f"/api/node/apps/{current_app.name}/mutate",
+                        headers={},
+                        json_payload=payload,
+                    )
+                )
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), {"detail": detail})
+                self.assertNotIn(token, response.text)
+            self.assertEqual(authenticate.call_count, len(cases))
+            self.assertEqual(mutate.call_count, len(cases))
+            self.assertEqual(mutate.call_args.kwargs["actor_user_id"], 42)
+            self.assertIsInstance(mutate.call_args.kwargs["mutation"], NodeAppRenameRequest)
 
     def test_mod_download_requires_user_but_config_read_allows_visitors(self) -> None:
         service = NodeApiService()
@@ -7700,7 +7790,7 @@ class NodeApiTests(unittest.TestCase):
             asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.START,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.START),
                     actor_user_id=42,
                 )
             )
@@ -7736,9 +7826,8 @@ class NodeApiTests(unittest.TestCase):
             result = asyncio.run(
                 service.mutate_app(
                     app=steam_app,
-                    action=NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN,
+                    mutation=NodeAppTokenRequest(steam_game_server_login_token="  token-value  "),
                     actor_user_id=42,
-                    steam_game_server_login_token="  token-value  ",
                 )
             )
 
@@ -7784,7 +7873,9 @@ class NodeApiTests(unittest.TestCase):
             result = asyncio.run(
                 service.mutate_app(
                     app=steam_app,
-                    action=NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN,
+                    mutation=NodeAppActionRequest(
+                        action=NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN
+                    ),
                     actor_user_id=42,
                 )
             )
@@ -7817,9 +7908,8 @@ class NodeApiTests(unittest.TestCase):
             asyncio.run(
                 service.mutate_app(
                     app=steam_app,
-                    action=NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN,
+                    mutation=NodeAppTokenRequest(steam_game_server_login_token=token),
                     actor_user_id=42,
-                    steam_game_server_login_token=token,
                 )
             )
 
@@ -7860,7 +7950,7 @@ class NodeApiTests(unittest.TestCase):
             result = asyncio.run(
                 service._app_mutations.mutate(
                     app=app,
-                    action=NodeAppMutationAction.DISABLE,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.DISABLE),
                     actor_user_id=42,
                 )
             )
@@ -7902,10 +7992,7 @@ class NodeApiTests(unittest.TestCase):
         ):
             result = asyncio.run(
                 service.mutate_app(
-                    app=app,
-                    action=NodeAppMutationAction.RENAME,
-                    actor_user_id=42,
-                    friendly_name="Demo Alpha",
+                    app=app, mutation=NodeAppRenameRequest(friendly_name="Demo Alpha"), actor_user_id=42
                 )
             )
 
@@ -7954,22 +8041,23 @@ class NodeApiTests(unittest.TestCase):
             result = asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.UPDATE_DETAILS,
+                    mutation=NodeAppDetailsRequest(
+                        friendly_name="Demo Alpha",
+                        title_font_preset=AppTitleFont.MINECRAFT_TEN.value,
+                        notes="Main shard",
+                        lifecycle_notice_started=False,
+                        lifecycle_notice_stopped=True,
+                        lifecycle_notice_crashed=False,
+                        rcon_requires_online_players=False,
+                        disabled_activity_provider_ids=("day",),
+                        running_cpu_points=3,
+                        running_ram_points=7,
+                        startup_cpu_points=None,
+                        startup_ram_points=None,
+                        steam_update_enabled=True,
+                        steam_update_selected_branch="latest_experimental",
+                    ),
                     actor_user_id=42,
-                    friendly_name="Demo Alpha",
-                    title_font_preset=AppTitleFont.MINECRAFT_TEN.value,
-                    notes="Main shard",
-                    lifecycle_notice_started=False,
-                    lifecycle_notice_stopped=True,
-                    lifecycle_notice_crashed=False,
-                    rcon_requires_online_players=False,
-                    disabled_activity_provider_ids=("day",),
-                    running_cpu_points=3,
-                    running_ram_points=7,
-                    startup_cpu_points=None,
-                    startup_ram_points=None,
-                    steam_update_enabled=True,
-                    steam_update_selected_branch="latest_experimental",
                 )
             )
 
@@ -8016,19 +8104,20 @@ class NodeApiTests(unittest.TestCase):
         async def _update_details(selected_branch: str) -> None:
             await service.mutate_app(
                 app=app,
-                action=NodeAppMutationAction.UPDATE_DETAILS,
+                mutation=NodeAppDetailsRequest(
+                    friendly_name="Demo Alpha",
+                    notes="Main shard",
+                    lifecycle_notice_started=False,
+                    lifecycle_notice_stopped=True,
+                    lifecycle_notice_crashed=False,
+                    running_cpu_points=3,
+                    running_ram_points=7,
+                    startup_cpu_points=None,
+                    startup_ram_points=None,
+                    steam_update_enabled=True,
+                    steam_update_selected_branch=selected_branch,
+                ),
                 actor_user_id=42,
-                friendly_name="Demo Alpha",
-                notes="Main shard",
-                lifecycle_notice_started=False,
-                lifecycle_notice_stopped=True,
-                lifecycle_notice_crashed=False,
-                running_cpu_points=3,
-                running_ram_points=7,
-                startup_cpu_points=None,
-                startup_ram_points=None,
-                steam_update_enabled=True,
-                steam_update_selected_branch=selected_branch,
             )
 
         with patch.object(
@@ -8060,7 +8149,7 @@ class NodeApiTests(unittest.TestCase):
             asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.START,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.START),
                     actor_user_id=42,
                 )
             )
@@ -8071,7 +8160,7 @@ class NodeApiTests(unittest.TestCase):
             asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.DELETE,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.DELETE),
                     actor_user_id=42,
                 )
             )
@@ -8098,7 +8187,7 @@ class NodeApiTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as raised:
                     await service.mutate_app(
                         app=app,
-                        action=NodeAppMutationAction.UPDATE,
+                        mutation=NodeAppActionRequest(action=NodeAppMutationAction.UPDATE),
                         actor_user_id=42,
                     )
                 self.assertEqual(raised.exception.status_code, 409)
@@ -8133,7 +8222,7 @@ class NodeApiTests(unittest.TestCase):
             update_task = asyncio.create_task(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.UPDATE,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.UPDATE),
                     actor_user_id=42,
                 )
             )
@@ -8197,18 +8286,19 @@ class NodeApiTests(unittest.TestCase):
             asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.UPDATE_DETAILS,
+                    mutation=NodeAppDetailsRequest(
+                        friendly_name="Demo Alpha",
+                        notes="Main shard",
+                        lifecycle_notice_started=False,
+                        lifecycle_notice_stopped=True,
+                        lifecycle_notice_crashed=False,
+                        relay_advancements_enabled=False,
+                        running_cpu_points=3,
+                        running_ram_points=7,
+                        startup_cpu_points=None,
+                        startup_ram_points=None,
+                    ),
                     actor_user_id=42,
-                    friendly_name="Demo Alpha",
-                    notes="Main shard",
-                    lifecycle_notice_started=False,
-                    lifecycle_notice_stopped=True,
-                    lifecycle_notice_crashed=False,
-                    relay_advancements_enabled=False,
-                    running_cpu_points=3,
-                    running_ram_points=7,
-                    startup_cpu_points=None,
-                    startup_ram_points=None,
                 )
             )
 
@@ -8259,20 +8349,21 @@ class NodeApiTests(unittest.TestCase):
             asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.UPDATE_DETAILS,
+                    mutation=NodeAppDetailsRequest(
+                        friendly_name="Demo Alpha",
+                        notes="Main shard",
+                        lifecycle_notice_started=False,
+                        lifecycle_notice_stopped=True,
+                        lifecycle_notice_crashed=False,
+                        relay_notice_player_session=False,
+                        relay_notice_player_death=False,
+                        relay_notice_progress=False,
+                        running_cpu_points=3,
+                        running_ram_points=7,
+                        startup_cpu_points=None,
+                        startup_ram_points=None,
+                    ),
                     actor_user_id=42,
-                    friendly_name="Demo Alpha",
-                    notes="Main shard",
-                    lifecycle_notice_started=False,
-                    lifecycle_notice_stopped=True,
-                    lifecycle_notice_crashed=False,
-                    relay_notice_player_session=False,
-                    relay_notice_player_death=False,
-                    relay_notice_progress=False,
-                    running_cpu_points=3,
-                    running_ram_points=7,
-                    startup_cpu_points=None,
-                    startup_ram_points=None,
                 )
             )
 
@@ -8315,17 +8406,18 @@ class NodeApiTests(unittest.TestCase):
             asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.UPDATE_DETAILS,
+                    mutation=NodeAppDetailsRequest(
+                        friendly_name="Demo Alpha",
+                        notes="Main shard",
+                        lifecycle_notice_started=False,
+                        lifecycle_notice_stopped=True,
+                        lifecycle_notice_crashed=False,
+                        running_cpu_points=3,
+                        running_ram_points=7,
+                        startup_cpu_points=None,
+                        startup_ram_points=9,
+                    ),
                     actor_user_id=42,
-                    friendly_name="Demo Alpha",
-                    notes="Main shard",
-                    lifecycle_notice_started=False,
-                    lifecycle_notice_stopped=True,
-                    lifecycle_notice_crashed=False,
-                    running_cpu_points=3,
-                    running_ram_points=7,
-                    startup_cpu_points=None,
-                    startup_ram_points=9,
                 )
             )
 
@@ -8377,9 +8469,8 @@ class NodeApiTests(unittest.TestCase):
             result = asyncio.run(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.SELECT_UPDATE_BRANCH,
+                    mutation=NodeAppBranchRequest(update_branch_id="latest_experimental"),
                     actor_user_id=42,
-                    update_branch_id="latest_experimental",
                 )
             )
 
@@ -8433,7 +8524,7 @@ class NodeApiTests(unittest.TestCase):
             async def _run() -> tuple[NodeAppMutationResult, NodeOperationRecord]:
                 result = await service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.UPDATE,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.UPDATE),
                     actor_user_id=42,
                 )
                 if result.operation_id is None:
@@ -8819,7 +8910,7 @@ class NodeApiTests(unittest.TestCase):
             ):
                 result = await service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.START,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.START),
                     actor_user_id=42,
                 )
             await asyncio.sleep(0)
@@ -8876,7 +8967,7 @@ class NodeApiTests(unittest.TestCase):
             async def _run_test() -> NodeAppMutationResult:
                 result = await service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.STOP,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.STOP),
                     actor_user_id=42,
                 )
                 pending_task = service._app_mutations._tasks.get(app.name.casefold())
@@ -8926,7 +9017,7 @@ class NodeApiTests(unittest.TestCase):
             async def _run_test() -> NodeAppMutationResult:
                 result = await service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.KILL,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.KILL),
                     actor_user_id=42,
                 )
                 pending_task = service._app_mutations._tasks.get(app.name.casefold())
@@ -8955,7 +9046,7 @@ class NodeApiTests(unittest.TestCase):
             result = asyncio.run(
                 service._app_mutations.mutate(
                     app=app,
-                    action=NodeAppMutationAction.DELETE,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.DELETE),
                     actor_user_id=42,
                 )
             )
@@ -8990,7 +9081,7 @@ class NodeApiTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as raised:
                     await service.mutate_app(
                         app=app,
-                        action=NodeAppMutationAction.DELETE,
+                        mutation=NodeAppActionRequest(action=NodeAppMutationAction.DELETE),
                         actor_user_id=42,
                     )
                 return raised.exception
@@ -9027,7 +9118,7 @@ class NodeApiTests(unittest.TestCase):
             first_delete = asyncio.create_task(
                 service.mutate_app(
                     app=app,
-                    action=NodeAppMutationAction.DELETE,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.DELETE),
                     actor_user_id=42,
                 )
             )
@@ -9036,7 +9127,7 @@ class NodeApiTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as raised:
                     await service.mutate_app(
                         app=app,
-                        action=NodeAppMutationAction.DELETE,
+                        mutation=NodeAppActionRequest(action=NodeAppMutationAction.DELETE),
                         actor_user_id=42,
                     )
                 return raised.exception

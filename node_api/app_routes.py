@@ -16,7 +16,8 @@ from apps.minecraft.node_api import NodeMinecraftRecipeMutationRequest
 from .app_game_service import NodeAppGameService
 from .app_state import (
     NodeAppMutationService,
-    NodeAppMutationRequest,
+    NODE_APP_MUTATION_ADAPTER,
+    NodeAppTokenRequest,
     NodeAppRuntimeSummary,
     required_app_mutation_scope,
 )
@@ -30,6 +31,8 @@ from .route_contracts import (
     NodeAuthenticatedRouteService,
 )
 from node_auth import NodeApiScope
+
+_INVALID_APP_MUTATION_REQUEST = "App mutation request is invalid."
 
 
 def register_app_routes(
@@ -234,12 +237,12 @@ def register_app_routes(
     ) -> dict[str, object]:
         traffic_log.info("Node API app mutation request: node=%s app=%s", auth.node_name, app_name)
         if not isinstance(payload, dict):
-            raise http_exception(400, "App mutation request is invalid.")
+            raise http_exception(400, _INVALID_APP_MUTATION_REQUEST)
         try:
-            mutation_request = NodeAppMutationRequest.model_validate(payload)
+            mutation_request = NODE_APP_MUTATION_ADAPTER.validate_python(payload)
         except ValidationError:
             # Pydantic error details retain submitted input, which may be a secret token.
-            raise http_exception(400, "App mutation request is invalid.") from None
+            raise http_exception(400, _INVALID_APP_MUTATION_REQUEST) from None
         required_scope = required_app_mutation_scope(mutation_request.action)
         context = auth.require_access(
             request,
@@ -249,30 +252,17 @@ def register_app_routes(
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
-        result = await mutations.mutate(
-            app=app,
-            action=mutation_request.action,
-            actor_user_id=actor_user_id,
-            friendly_name=mutation_request.friendly_name,
-            title_font_preset=mutation_request.title_font_preset,
-            notes=mutation_request.notes,
-            lifecycle_notice_started=mutation_request.lifecycle_notice_started,
-            lifecycle_notice_stopped=mutation_request.lifecycle_notice_stopped,
-            lifecycle_notice_crashed=mutation_request.lifecycle_notice_crashed,
-            relay_notice_player_session=mutation_request.relay_notice_player_session,
-            relay_notice_player_death=mutation_request.relay_notice_player_death,
-            relay_notice_progress=mutation_request.relay_notice_progress,
-            relay_advancements_enabled=mutation_request.relay_advancements_enabled,
-            factorio_chat_relay_use_shout=mutation_request.factorio_chat_relay_use_shout,
-            rcon_requires_online_players=mutation_request.rcon_requires_online_players,
-            disabled_activity_provider_ids=mutation_request.disabled_activity_provider_ids,
-            running_cpu_points=mutation_request.running_cpu_points,
-            running_ram_points=mutation_request.running_ram_points,
-            startup_cpu_points=mutation_request.startup_cpu_points,
-            startup_ram_points=mutation_request.startup_ram_points,
-            steam_update_enabled=mutation_request.steam_update_enabled,
-            steam_update_selected_branch=mutation_request.steam_update_selected_branch,
-            update_branch_id=mutation_request.update_branch_id,
-            steam_game_server_login_token=mutation_request.steam_game_server_login_token,
-        )
+        try:
+            result = await mutations.mutate(
+                app=app,
+                mutation=mutation_request,
+                actor_user_id=actor_user_id,
+            )
+        except ValueError as error:
+            detail = (
+                _INVALID_APP_MUTATION_REQUEST
+                if isinstance(error, ValidationError) or isinstance(mutation_request, NodeAppTokenRequest)
+                else str(error)
+            )
+            raise http_exception(400, detail) from None
         return result.to_mapping()

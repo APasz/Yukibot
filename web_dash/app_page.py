@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from functools import lru_cache
 from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from apps._config import (
     APP_FRIENDLY_NAME_MAX_LENGTH,
@@ -15,6 +15,7 @@ from apps._config import (
     mod_capabilities_for_scope,
     normalise_app_title_font,
     resolve_app_title_font,
+    validate_required_friendly_name,
 )
 from apps._mod_catalog import (
     ModSourceKind,
@@ -22,6 +23,12 @@ from apps._mod_catalog import (
 from apps._steam import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
 from font_assets import font_assets
 from mod_web_theme import mod_web_tooltip_css
+
+from node_api.app_state import (
+    NodeAppActionRequest,
+    NodeAppDetailsRequest,
+    NodeAppTokenRequest,
+)
 
 from .app_page_factorio import ModWebAppPageFactorioMixin
 from .app_page_minecraft import (
@@ -2778,16 +2785,9 @@ class ModWebAppPageMixin(
             return parsed
 
         def _parse_optional_positive_int(*, raw_value: str, field_label: str) -> int | None:
-            value = raw_value.strip()
-            if not value:
+            if not raw_value.strip():
                 return None
-            try:
-                parsed = int(value)
-            except ValueError as xcp:
-                raise ValueError(f"{field_label} must be a whole number.") from xcp
-            if parsed < 0:
-                raise ValueError(f"{field_label} must not be negative.")
-            return None if parsed == 0 else parsed
+            return _parse_required_non_negative_int(raw_value=raw_value, field_label=field_label) or None
 
         def _sync_steam_update_controls() -> None:
             if steam_update_enabled_checkbox is None or steam_update_branch_select is None:
@@ -2816,9 +2816,8 @@ class ModWebAppPageMixin(
             try:
                 result = await self._mutate_app(
                     model=current_runtime_model,
-                    action=NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN,
+                    mutation=NodeAppTokenRequest(steam_game_server_login_token=token),
                     user=user,
-                    steam_game_server_login_token=token,
                 )
             except Exception as xcp:
                 log.warning(
@@ -2845,7 +2844,9 @@ class ModWebAppPageMixin(
             try:
                 result = await self._mutate_app(
                     model=current_runtime_model,
-                    action=NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN,
+                    mutation=NodeAppActionRequest(
+                        action=NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN
+                    ),
                     user=user,
                 )
             except Exception as xcp:
@@ -2907,17 +2908,8 @@ class ModWebAppPageMixin(
                 or lifecycle_crashed_checkbox is None
             ):
                 raise RuntimeError("App property controls were not rendered.")
-            next_friendly_name: str = _value_as_text(friendly_name_input).strip()
-            if not next_friendly_name:
-                ui.notify("Friendly name must not be empty.", type="negative")
-                return
-            if len(next_friendly_name) > APP_FRIENDLY_NAME_MAX_LENGTH:
-                ui.notify(
-                    f"Friendly name must be {APP_FRIENDLY_NAME_MAX_LENGTH} characters or fewer.",
-                    type="negative",
-                )
-                return
             try:
+                next_friendly_name = validate_required_friendly_name(_value_as_text(friendly_name_input))
                 next_title_font_preset = normalise_app_title_font(_value_as_text(title_font_select))
                 next_running_cpu_points = _parse_required_non_negative_int(
                     raw_value=_value_as_text(running_cpu_points_input),
@@ -2957,51 +2949,40 @@ class ModWebAppPageMixin(
             try:
                 result = await self._mutate_app(
                     model=current_runtime_model,
-                    action=NodeAppMutationAction.UPDATE_DETAILS,
-                    user=user,
-                    friendly_name=next_friendly_name,
-                    title_font_preset=next_title_font_preset,
-                    notes=_value_as_text(notes_input),
-                    lifecycle_notice_started=bool(_value_as_object(lifecycle_started_checkbox)),
-                    lifecycle_notice_stopped=bool(_value_as_object(lifecycle_stopped_checkbox)),
-                    lifecycle_notice_crashed=bool(_value_as_object(lifecycle_crashed_checkbox)),
-                    relay_notice_player_session=(
-                        None
+                    mutation=NodeAppDetailsRequest(
+                        friendly_name=next_friendly_name,
+                        title_font_preset=next_title_font_preset,
+                        notes=_value_as_text(notes_input),
+                        lifecycle_notice_started=bool(_value_as_object(lifecycle_started_checkbox)),
+                        lifecycle_notice_stopped=bool(_value_as_object(lifecycle_stopped_checkbox)),
+                        lifecycle_notice_crashed=bool(_value_as_object(lifecycle_crashed_checkbox)),
+                        relay_notice_player_session=None
                         if relay_notice_player_session_checkbox is None
-                        else bool(_value_as_object(relay_notice_player_session_checkbox))
-                    ),
-                    relay_notice_player_death=(
-                        None
+                        else bool(_value_as_object(relay_notice_player_session_checkbox)),
+                        relay_notice_player_death=None
                         if relay_notice_player_death_checkbox is None
-                        else bool(_value_as_object(relay_notice_player_death_checkbox))
-                    ),
-                    relay_notice_progress=(
-                        None
+                        else bool(_value_as_object(relay_notice_player_death_checkbox)),
+                        relay_notice_progress=None
                         if relay_notice_progress_checkbox is None
-                        else bool(_value_as_object(relay_notice_progress_checkbox))
-                    ),
-                    relay_advancements_enabled=(
-                        None
+                        else bool(_value_as_object(relay_notice_progress_checkbox)),
+                        relay_advancements_enabled=None
                         if relay_advancements_checkbox is None
-                        else bool(_value_as_object(relay_advancements_checkbox))
-                    ),
-                    factorio_chat_relay_use_shout=(
-                        None
+                        else bool(_value_as_object(relay_advancements_checkbox)),
+                        factorio_chat_relay_use_shout=None
                         if factorio_chat_relay_use_shout_checkbox is None
-                        else bool(_value_as_object(factorio_chat_relay_use_shout_checkbox))
-                    ),
-                    rcon_requires_online_players=(
-                        None
+                        else bool(_value_as_object(factorio_chat_relay_use_shout_checkbox)),
+                        rcon_requires_online_players=None
                         if rcon_requires_online_players_checkbox is None
-                        else bool(_value_as_object(rcon_requires_online_players_checkbox))
+                        else bool(_value_as_object(rcon_requires_online_players_checkbox)),
+                        disabled_activity_provider_ids=disabled_activity_provider_ids,
+                        running_cpu_points=next_running_cpu_points,
+                        running_ram_points=next_running_ram_points,
+                        startup_cpu_points=next_startup_cpu_points,
+                        startup_ram_points=next_startup_ram_points,
+                        steam_update_enabled=next_steam_update_enabled,
+                        steam_update_selected_branch=next_steam_update_selected_branch,
                     ),
-                    disabled_activity_provider_ids=disabled_activity_provider_ids,
-                    running_cpu_points=next_running_cpu_points,
-                    running_ram_points=next_running_ram_points,
-                    startup_cpu_points=next_startup_cpu_points,
-                    startup_ram_points=next_startup_ram_points,
-                    steam_update_enabled=next_steam_update_enabled,
-                    steam_update_selected_branch=next_steam_update_selected_branch,
+                    user=user,
                 )
             except Exception as xcp:
                 log.warning(
@@ -3027,7 +3008,11 @@ class ModWebAppPageMixin(
 
             async def _mutate_state() -> None:
                 try:
-                    result = await self._mutate_app(model=current_runtime_model, action=action, user=user)
+                    result = await self._mutate_app(
+                        model=current_runtime_model,
+                        mutation=NodeAppActionRequest(action=action),
+                        user=user,
+                    )
                 except Exception as xcp:
                     log.warning(
                         "App properties state update failed: node=%s app=%s action=%s error=%s",
@@ -3047,7 +3032,7 @@ class ModWebAppPageMixin(
             try:
                 result = await self._mutate_app(
                     model=current_runtime_model,
-                    action=NodeAppMutationAction.DELETE,
+                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.DELETE),
                     user=user,
                 )
             except Exception as xcp:
@@ -3378,7 +3363,9 @@ class ModWebAppPageMixin(
                     _set_button_disabled(button=kill_button, disabled=next_kill_state.disabled)
                     kill_control_state = next_kill_state
 
-        async def run_app_action(action: NodeAppMutationAction) -> None:
+        async def run_app_action(
+            action: Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP, NodeAppMutationAction.KILL],
+        ) -> None:
             pending_label = self._app_action_pending_label(action)
             pending_message = self._app_action_pending_message(action, model.app_friendly)
             if (
@@ -3398,7 +3385,11 @@ class ModWebAppPageMixin(
             try:
                 if pending_message is not None:
                     notification = start_operation_notification(ui=ui, message=pending_message)
-                result = await self._mutate_app(model=current_runtime_model, action=action, user=user)
+                result = await self._mutate_app(
+                    model=current_runtime_model,
+                    mutation=NodeAppActionRequest(action=action),
+                    user=user,
+                )
             except asyncio.CancelledError:
                 dismiss_operation_notification(notification)
                 _apply_runtime_control_model(current_runtime_model, force=True)
@@ -3445,7 +3436,7 @@ class ModWebAppPageMixin(
             self._guarded_reload(ui=ui)
 
         def _create_app_action_handler(
-            action: NodeAppMutationAction,
+            action: Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP, NodeAppMutationAction.KILL],
         ) -> Callable[[object | None], Awaitable[None]]:
             async def _handle_app_action(_: object | None = None) -> None:
                 await run_app_action(action)

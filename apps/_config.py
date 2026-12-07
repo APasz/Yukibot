@@ -419,13 +419,15 @@ def normalise_activity_provider_ids(raw: object) -> tuple[str, ...]:
     if raw is None:
         return ()
     if not isinstance(raw, list | tuple | set | frozenset):
-        raise TypeError("activity provider ids must be a sequence of strings")
+        raise ValueError("activity provider ids must be a sequence of strings")
 
     provider_ids: list[str] = []
     seen: set[str] = set()
     for item in raw:
-        provider_id = normalise_optional_text(item)
-        if provider_id is None:
+        if not isinstance(item, str):
+            raise ValueError("activity provider ids must be strings")
+        provider_id = item.strip()
+        if not provider_id:
             continue
         provider_key = provider_id.casefold()
         if provider_key in seen:
@@ -464,6 +466,13 @@ def normalise_optional_friendly_name(raw: object) -> str | None:
     if len(text) > APP_FRIENDLY_NAME_MAX_LENGTH:
         raise ValueError(f"Friendly name must be {APP_FRIENDLY_NAME_MAX_LENGTH} characters or fewer.")
     return text
+
+
+def validate_required_friendly_name(raw: object) -> str:
+    friendly_name = normalise_optional_friendly_name(raw)
+    if friendly_name is None:
+        raise ValueError("Friendly name must not be empty.")
+    return friendly_name
 
 
 def normalise_optional_power_level(raw: object) -> Power_Level | None:

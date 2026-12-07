@@ -23,22 +23,19 @@ from apps._admission import (
     AppStartBlockerKind as AppStartBlockerKind,
 )
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultKind
+from apps._app_details import AppDetailsUpdate as AppDetailsUpdate
 from apps._config import (
     App_Config,
     RelayChannelSource,
     SteamUpdateConfig,
-    normalise_activity_provider_ids,
-    normalise_app_title_font,
     normalise_optional_channel_id,
     normalise_optional_channel_ids,
-    normalise_optional_text,
 )
 from apps._installation import (
     DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY,
     AppInstanceInstaller,
     next_available_instance_key as next_available_instance_key,
     validate_instance_key,
-    validate_required_friendly_name,
 )
 from apps._installation_models import (
     AppInstallInput as AppInstallInput,
@@ -76,29 +73,6 @@ log = logging.getLogger(__name__)
 
 type ManagedApp = App[App_Config]
 type ManagedAppType = type[ManagedApp]
-
-
-@dataclass(frozen=True, slots=True)
-class AppDetailsUpdate:
-    friendly_name: str
-    notes: str | None
-    lifecycle_notice_started: bool
-    lifecycle_notice_stopped: bool
-    lifecycle_notice_crashed: bool
-    running_cpu_points: int
-    running_ram_points: int
-    startup_cpu_points: int | None
-    startup_ram_points: int | None
-    relay_notice_player_session: bool | None = None
-    relay_notice_player_death: bool | None = None
-    relay_notice_progress: bool | None = None
-    relay_advancements_enabled: bool | None = None
-    factorio_chat_relay_use_shout: bool | None = None
-    rcon_requires_online_players: bool | None = None
-    disabled_activity_provider_ids: tuple[str, ...] | None = None
-    title_font_preset: str | None = None
-    steam_update_enabled: bool | None = None
-    steam_update_selected_branch: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -778,13 +752,13 @@ class App_Manager(metaclass=config.Singleton):
         previous_factorio_chat_relay_use_shout = getattr(app.cfg, "factorio_chat_relay_use_shout", True)
         previous_rcon_requires_online_players = app.rcon_requires_online_players_enabled
         previous_disabled_activity_provider_ids = app.disabled_activity_provider_ids
-        next_friendly_name = validate_required_friendly_name(details.friendly_name)
+        next_friendly_name = details.friendly_name
         next_title_font_preset = (
             app.cfg.title_font_preset
             if details.title_font_preset is None
-            else normalise_app_title_font(details.title_font_preset)
+            else details.title_font_preset
         )
-        next_notes: str | None = normalise_optional_text(details.notes)
+        next_notes = details.notes
         next_steam_update = self._resolve_next_steam_update_config(app=app, details=details)
         next_relay_advancements = self._resolve_next_relay_advancements_enabled(app=app, details=details)
         next_player_session_notice = self._resolve_next_relay_notice_player_session(app=app, details=details)
@@ -798,30 +772,9 @@ class App_Manager(metaclass=config.Singleton):
             previous_steam_update=previous_steam_update,
             next_steam_update=next_steam_update,
         )
-        running_points = config.ResourcePointSet(
-            cpu_points=details.running_cpu_points,
-            ram_points=details.running_ram_points,
-        )
-        startup_points: config.ResourcePointSet | None
-        startup_cpu_points = (
-            running_points.cpu_points if details.startup_cpu_points is None else details.startup_cpu_points
-        )
-        startup_ram_points = (
-            running_points.ram_points if details.startup_ram_points is None else details.startup_ram_points
-        )
-        if (
-            details.startup_cpu_points is None
-            and details.startup_ram_points is None
-        ) or (
-            startup_cpu_points == running_points.cpu_points
-            and startup_ram_points == running_points.ram_points
-        ):
-            startup_points = None
-        else:
-            startup_points = config.ResourcePointSet(
-                cpu_points=startup_cpu_points,
-                ram_points=startup_ram_points,
-            )
+        resource_points = details.resource_points()
+        running_points = resource_points.running
+        startup_points = resource_points.startup
         if (
             previous_friendly_name == next_friendly_name
             and app.cfg.title_font_preset == next_title_font_preset
@@ -878,10 +831,7 @@ class App_Manager(metaclass=config.Singleton):
             next_payload["disabled_activity_provider_ids"] = list(next_disabled_activity_provider_ids)
         else:
             next_payload.pop("disabled_activity_provider_ids", None)
-        next_resource_points_payload: dict[str, object] = {"running": running_points.model_dump(mode="json")}
-        if startup_points is not None:
-            next_resource_points_payload["startup"] = startup_points.model_dump(mode="json")
-        next_payload["resource_points"] = next_resource_points_payload
+        next_payload["resource_points"] = resource_points.model_dump(mode="json", exclude_none=True)
         if next_steam_update is None:
             next_payload.pop("steam_update", None)
         else:
@@ -894,8 +844,7 @@ class App_Manager(metaclass=config.Singleton):
         app.cfg.lifecycle_notice_stopped = details.lifecycle_notice_stopped
         app.cfg.lifecycle_notice_crashed = details.lifecycle_notice_crashed
         app.cfg.factorio_chat_relay_use_shout = next_factorio_chat_relay_use_shout
-        app.cfg.resource_points.running = running_points
-        app.cfg.resource_points.startup = startup_points
+        app.cfg.resource_points = resource_points
         app.cfg.steam_update = next_steam_update
         if next_rcon_requires_online_players is not None:
             app.apply_rcon_requires_online_players_enabled(next_rcon_requires_online_players)
@@ -928,7 +877,7 @@ class App_Manager(metaclass=config.Singleton):
     def _resolve_next_disabled_activity_provider_ids(*, app: ManagedApp, details: AppDetailsUpdate) -> tuple[str, ...]:
         if details.disabled_activity_provider_ids is None:
             return app.disabled_activity_provider_ids
-        requested_provider_ids = normalise_activity_provider_ids(details.disabled_activity_provider_ids)
+        requested_provider_ids = details.disabled_activity_provider_ids
         known_provider_ids = {entry.provider_id.casefold(): entry.provider_id for entry in app.activity_provider_entries}
         unknown_provider_ids = [
             provider_id for provider_id in requested_provider_ids if provider_id.casefold() not in known_provider_ids

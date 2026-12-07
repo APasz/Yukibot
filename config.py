@@ -13,7 +13,7 @@ from logging import Logger
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Callable, Literal, Protocol, cast
+from typing import Annotated, Callable, Literal, Protocol, cast
 from urllib.parse import SplitResult, parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import hikari
@@ -1743,39 +1743,23 @@ class ModWebAuthConfig:
 
 _RAM_POINT_BYTES: int = 500 * 1024 * 1024
 
+type ResourcePointValue = Annotated[int, Field(strict=True, ge=0)]
+
 
 class ResourcePointSet(BaseModel):
-    cpu_points: int = 0
-    ram_points: int = 0
+    cpu_points: ResourcePointValue = 0
+    ram_points: ResourcePointValue = 0
 
     model_config = ConfigDict(extra="forbid")
-
-    @field_validator("cpu_points", "ram_points")
-    @classmethod
-    def _validate_point_value(cls, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError("resource points must be integers.")
-        if value < 0:
-            raise ValueError("resource points must not be negative.")
-        return value
 
 
 class NodeCapacityProfile(BaseModel):
-    cpu_points_total: int
-    ram_points_total: int
-    cpu_points_reserved: int = 0
-    ram_points_reserved: int = 0
+    cpu_points_total: ResourcePointValue
+    ram_points_total: ResourcePointValue
+    cpu_points_reserved: ResourcePointValue = 0
+    ram_points_reserved: ResourcePointValue = 0
 
     model_config = ConfigDict(extra="forbid")
-
-    @field_validator("cpu_points_total", "ram_points_total", "cpu_points_reserved", "ram_points_reserved")
-    @classmethod
-    def _validate_capacity_value(cls, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError("node capacity values must be integers.")
-        if value < 0:
-            raise ValueError("node capacity values must not be negative.")
-        return value
 
     @model_validator(mode="after")
     def _validate_reserved_capacity(self) -> "NodeCapacityProfile":

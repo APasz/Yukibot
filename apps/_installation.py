@@ -11,8 +11,8 @@ from apps._config import (
     App_Config,
     SteamUpdateBranch,
     SteamUpdateConfig,
-    normalise_optional_friendly_name,
     normalise_optional_text,
+    validate_required_friendly_name as validate_required_friendly_name,
 )
 from apps._installation_models import (
     AppInstallInput,
@@ -79,13 +79,6 @@ def next_available_instance_key(existing_instance_keys: Iterable[str]) -> str:
         if candidate not in occupied_keys:
             return candidate
         sequence_index += 1
-
-
-def validate_required_friendly_name(raw: object) -> str:
-    friendly_name = normalise_optional_friendly_name(raw)
-    if friendly_name is None:
-        raise ValueError("Friendly name must not be empty.")
-    return friendly_name
 
 
 def validate_instance_key(raw: str) -> str:

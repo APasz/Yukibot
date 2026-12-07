@@ -141,6 +141,8 @@ from node_api.app_installer import (
     NodeAppInstallStatus,
 )
 from node_api.app_state import (
+    NodeAppDetailsRequest,
+    NodeAppTokenRequest,
     ClientPackFilePreview,
     NodeAppActivityProviderEntry,
     NodeAppEntry,
@@ -3338,9 +3340,16 @@ class ModWebTests(unittest.TestCase):
                 ModWebService()._remote_app_mutation_async(
                     node,
                     "factorio_alpha",
-                    NodeAppMutationAction.UPDATE_DETAILS,
+                    NodeAppDetailsRequest(
+                        rcon_requires_online_players=False,
+                        friendly_name="Factorio Alpha",
+                        lifecycle_notice_started=True,
+                        lifecycle_notice_stopped=True,
+                        lifecycle_notice_crashed=True,
+                        running_cpu_points=0,
+                        running_ram_points=0,
+                    ),
                     user,
-                    rcon_requires_online_players=False,
                 )
             )
 
@@ -3354,13 +3363,13 @@ class ModWebTests(unittest.TestCase):
             method="POST",
             json_payload={
                 "action": "update_details",
+                "friendly_name": "Factorio Alpha",
+                "lifecycle_notice_started": True,
+                "lifecycle_notice_stopped": True,
+                "lifecycle_notice_crashed": True,
                 "rcon_requires_online_players": False,
-                "running_cpu_points": None,
-                "running_ram_points": None,
-                "startup_cpu_points": None,
-                "startup_ram_points": None,
-                "steam_update_enabled": None,
-                "steam_update_selected_branch": None,
+                "running_cpu_points": 0,
+                "running_ram_points": 0,
             },
             timeout=15.0,
         )
@@ -3393,9 +3402,8 @@ class ModWebTests(unittest.TestCase):
                 ModWebService()._remote_app_mutation_async(
                     node,
                     "factorio_alpha",
-                    NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN,
+                    NodeAppTokenRequest(steam_game_server_login_token="token-value"),
                     user,
-                    steam_game_server_login_token="token-value",
                 )
             )
 
@@ -3449,9 +3457,16 @@ class ModWebTests(unittest.TestCase):
             result = asyncio.run(
                 service._mutate_app(
                     model=model,
-                    action=NodeAppMutationAction.UPDATE_DETAILS,
+                    mutation=NodeAppDetailsRequest(
+                        rcon_requires_online_players=False,
+                        friendly_name="Factorio Alpha",
+                        lifecycle_notice_started=True,
+                        lifecycle_notice_stopped=True,
+                        lifecycle_notice_crashed=True,
+                        running_cpu_points=0,
+                        running_ram_points=0,
+                    ),
                     user=user,
-                    rcon_requires_online_players=False,
                 )
             )
 
@@ -3460,10 +3475,10 @@ class ModWebTests(unittest.TestCase):
         self.assertIs(remote_mutation.call_args.kwargs["node"], node)
         self.assertEqual(remote_mutation.call_args.kwargs["app_name"], "factorio_alpha")
         self.assertIs(
-            remote_mutation.call_args.kwargs["action"],
+            remote_mutation.call_args.kwargs["mutation"].action,
             NodeAppMutationAction.UPDATE_DETAILS,
         )
-        self.assertFalse(remote_mutation.call_args.kwargs["rcon_requires_online_players"])
+        self.assertFalse(remote_mutation.call_args.kwargs["mutation"].rcon_requires_online_players)
 
     def test_login_node_status_badge_marks_current_node_alive(self) -> None:
         status = ModWebNodeStatus(
@@ -22556,9 +22571,8 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(token_input.value, "")
         mutate_app.assert_awaited_once_with(
             model=token_model,
-            action=NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN,
+            mutation=NodeAppTokenRequest(steam_game_server_login_token="token-value"),
             user=user,
-            steam_game_server_login_token="token-value",
         )
         delete_instance_button = next(button for button in root_ui.buttons if button.text == "Delete Instance")
         self.assertIsNotNone(delete_instance_button.on_click)

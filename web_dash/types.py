@@ -371,7 +371,7 @@ class _ModWebStartStopControlState:
     label: str
     button_classes: str
     disabled: bool
-    action: NodeAppMutationAction | None
+    action: Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP] | None
 
 
 @dataclass(frozen=True, slots=True)

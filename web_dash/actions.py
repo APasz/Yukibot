@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from modmux.models import Provider
 
@@ -16,6 +16,8 @@ from apps._config import (
 from apps._mod_catalog import ModAction, ModReference, ModSourceKind
 from apps.minecraft import MinecraftRecipeMutation
 from apps._names import NameGroup
+
+from node_api.app_state import NodeAppMutationRequest
 
 from .constants import (
     _DOWNLOAD_FEEDBACK_DELAY_SECONDS,
@@ -510,77 +512,18 @@ class ModWebActionsMixin(ModWebServiceSupport):
         self,
         node: ModWebNodeLink,
         app_name: str,
-        action: NodeAppMutationAction,
+        mutation: NodeAppMutationRequest,
         user: ModWebUser,
-        friendly_name: str | None = None,
-        title_font_preset: str | None = None,
-        notes: str | None = None,
-        lifecycle_notice_started: bool | None = None,
-        lifecycle_notice_stopped: bool | None = None,
-        lifecycle_notice_crashed: bool | None = None,
-        relay_notice_player_session: bool | None = None,
-        relay_notice_player_death: bool | None = None,
-        relay_notice_progress: bool | None = None,
-        relay_advancements_enabled: bool | None = None,
-        factorio_chat_relay_use_shout: bool | None = None,
-        rcon_requires_online_players: bool | None = None,
-        disabled_activity_provider_ids: tuple[str, ...] | None = None,
-        running_cpu_points: int | None = None,
-        running_ram_points: int | None = None,
-        startup_cpu_points: int | None = None,
-        startup_ram_points: int | None = None,
-        steam_update_enabled: bool | None = None,
-        steam_update_selected_branch: str | None = None,
-        update_branch_id: str | None = None,
-        steam_game_server_login_token: str | None = None,
         timeout_seconds: float = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
     ) -> NodeAppMutationResult:
-        json_payload: dict[str, object] = {"action": action.value}
-        if friendly_name is not None:
-            json_payload["friendly_name"] = friendly_name
-        if title_font_preset is not None:
-            json_payload["title_font_preset"] = title_font_preset
-        if notes is not None:
-            json_payload["notes"] = notes
-        if lifecycle_notice_started is not None:
-            json_payload["lifecycle_notice_started"] = lifecycle_notice_started
-        if lifecycle_notice_stopped is not None:
-            json_payload["lifecycle_notice_stopped"] = lifecycle_notice_stopped
-        if lifecycle_notice_crashed is not None:
-            json_payload["lifecycle_notice_crashed"] = lifecycle_notice_crashed
-        if relay_notice_player_session is not None:
-            json_payload["relay_notice_player_session"] = relay_notice_player_session
-        if relay_notice_player_death is not None:
-            json_payload["relay_notice_player_death"] = relay_notice_player_death
-        if relay_notice_progress is not None:
-            json_payload["relay_notice_progress"] = relay_notice_progress
-        if relay_advancements_enabled is not None:
-            json_payload["relay_advancements_enabled"] = relay_advancements_enabled
-        if factorio_chat_relay_use_shout is not None:
-            json_payload["factorio_chat_relay_use_shout"] = factorio_chat_relay_use_shout
-        if rcon_requires_online_players is not None:
-            json_payload["rcon_requires_online_players"] = rcon_requires_online_players
-        if disabled_activity_provider_ids is not None:
-            json_payload["disabled_activity_provider_ids"] = list(disabled_activity_provider_ids)
-        if action is NodeAppMutationAction.UPDATE_DETAILS:
-            json_payload["running_cpu_points"] = running_cpu_points
-            json_payload["running_ram_points"] = running_ram_points
-            json_payload["startup_cpu_points"] = startup_cpu_points
-            json_payload["startup_ram_points"] = startup_ram_points
-            json_payload["steam_update_enabled"] = steam_update_enabled
-            json_payload["steam_update_selected_branch"] = steam_update_selected_branch
-        if update_branch_id is not None:
-            json_payload["update_branch_id"] = update_branch_id
-        if steam_game_server_login_token is not None:
-            json_payload["steam_game_server_login_token"] = steam_game_server_login_token
         payload = await self._remote_json_async(
             node=node,
             app_name=app_name,
             path=f"/apps/{quote(app_name, safe='')}/mutate",
-            scopes=(required_app_mutation_scope(action),),
+            scopes=(required_app_mutation_scope(mutation.action),),
             user=user,
             method="POST",
-            json_payload=json_payload,
+            json_payload=mutation.to_request_payload(),
             timeout=timeout_seconds,
         )
         return NodeAppMutationResult.from_mapping(payload)
@@ -1528,61 +1471,18 @@ class ModWebActionsMixin(ModWebServiceSupport):
         self,
         *,
         model: ModWebBasePageModel,
-        action: NodeAppMutationAction,
+        mutation: NodeAppMutationRequest,
         user: ModWebUser,
-        friendly_name: str | None = None,
-        title_font_preset: str | None = None,
-        notes: str | None = None,
-        lifecycle_notice_started: bool | None = None,
-        lifecycle_notice_stopped: bool | None = None,
-        lifecycle_notice_crashed: bool | None = None,
-        relay_notice_player_session: bool | None = None,
-        relay_notice_player_death: bool | None = None,
-        relay_notice_progress: bool | None = None,
-        relay_advancements_enabled: bool | None = None,
-        factorio_chat_relay_use_shout: bool | None = None,
-        rcon_requires_online_players: bool | None = None,
-        disabled_activity_provider_ids: tuple[str, ...] | None = None,
-        running_cpu_points: int | None = None,
-        running_ram_points: int | None = None,
-        startup_cpu_points: int | None = None,
-        startup_ram_points: int | None = None,
-        steam_update_enabled: bool | None = None,
-        steam_update_selected_branch: str | None = None,
-        update_branch_id: str | None = None,
-        steam_game_server_login_token: str | None = None,
         timeout_seconds: float = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
     ) -> NodeAppMutationResult:
-        required_level: Power_Level = required_app_mutation_level(action)
+        required_level = required_app_mutation_level(mutation.action)
         if not self._user_has_level(user, required_level):
             raise PermissionError(f"{required_level.name.title()} access is required for this app action.")
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
         return await self._remote_app_mutation_async(
-            node=node,
+            node=self._remote_node_link(model.node_name),
             app_name=model.app_name,
-            action=action,
+            mutation=mutation,
             user=user,
-            friendly_name=friendly_name,
-            title_font_preset=title_font_preset,
-            notes=notes,
-            lifecycle_notice_started=lifecycle_notice_started,
-            lifecycle_notice_stopped=lifecycle_notice_stopped,
-            lifecycle_notice_crashed=lifecycle_notice_crashed,
-            relay_notice_player_session=relay_notice_player_session,
-            relay_notice_player_death=relay_notice_player_death,
-            relay_notice_progress=relay_notice_progress,
-            relay_advancements_enabled=relay_advancements_enabled,
-            factorio_chat_relay_use_shout=factorio_chat_relay_use_shout,
-            rcon_requires_online_players=rcon_requires_online_players,
-            disabled_activity_provider_ids=disabled_activity_provider_ids,
-            running_cpu_points=running_cpu_points,
-            running_ram_points=running_ram_points,
-            startup_cpu_points=startup_cpu_points,
-            startup_ram_points=startup_ram_points,
-            steam_update_enabled=steam_update_enabled,
-            steam_update_selected_branch=steam_update_selected_branch,
-            update_branch_id=update_branch_id,
-            steam_game_server_login_token=steam_game_server_login_token,
             timeout_seconds=timeout_seconds,
         )
 
@@ -1733,7 +1633,9 @@ class ModWebActionsMixin(ModWebServiceSupport):
         return await self._remote_update_discord_settings_async(node, settings, user)
 
     @staticmethod
-    def _app_start_stop_action(model: ModWebBasePageModel) -> NodeAppMutationAction | None:
+    def _app_start_stop_action(
+        model: ModWebBasePageModel,
+    ) -> Literal[NodeAppMutationAction.START, NodeAppMutationAction.STOP] | None:
         app_stats: NodeAppRuntimeSummary | None = model.app_stats
         if app_stats is not None and app_stats.transition_state is not NodeAppTransitionState.NONE:
             return None
@@ -1850,7 +1752,9 @@ class ModWebActionsMixin(ModWebServiceSupport):
         return result_message
 
     @staticmethod
-    def _app_enable_disable_action(model: ModWebBasePageModel) -> NodeAppMutationAction:
+    def _app_enable_disable_action(
+        model: ModWebBasePageModel,
+    ) -> Literal[NodeAppMutationAction.ENABLE, NodeAppMutationAction.DISABLE]:
         app_stats: NodeAppRuntimeSummary | None = model.app_stats
         if app_stats is not None and app_stats.enabled:
             return NodeAppMutationAction.DISABLE
