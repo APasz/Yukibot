@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Literal, cast
 from urllib.parse import quote
@@ -21,12 +22,13 @@ from .service_base import ModWebServiceSupport
 from .types import ModWebAppTabDefinition, ModWebBasePageModel, ModWebPageModel
 from .utils import _resolve_app_scope
 
-type NameSortOrder = Literal["original", "ascending", "descending"]
+type NameSortOrder = Literal["original", "ascending", "descending", "duplicates"]
 
 _NAME_SORT_OPTIONS: dict[NameSortOrder, str] = {
     "original": "Original order",
     "ascending": "A–Z",
     "descending": "Z–A",
+    "duplicates": "Duplicates",
 }
 
 type NameGroupSave = Callable[[NameGroup, tuple[str, ...]], Awaitable[NameGroup]]
@@ -106,17 +108,25 @@ def _render_name_group(
     visible_count = 0
     rendered_sort: NameSortOrder = "original"
     counted_names: tuple[str, ...] | None = None
+    name_counts: Counter[str] = Counter()
     is_saving = False
 
     def can_save() -> bool:
         return can_write and not is_saving and state.dirty and state.save_error is None
+
+    def included_in_sort(name: str, sort_order: NameSortOrder) -> bool:
+        return sort_order != "duplicates" or name_counts[name] > 1
 
     def update_selection_controls() -> None:
         count = len(state.selected_indices)
         delete_button.set_text(f"Delete selected ({count})" if count else "Delete selected")
         delete_button.set_enabled(can_write and not is_saving and bool(count))
         query = (filter_input.value or "").strip().casefold()
-        hidden = sum(query not in state.names[index].casefold() for index in state.selected_indices) if query else 0
+        sort_order = cast(NameSortOrder, sort_input.value)
+        hidden = sum(
+            not included_in_sort(state.names[index], sort_order) or query not in state.names[index].casefold()
+            for index in state.selected_indices
+        )
         hidden_selection_label.set_text(f"{hidden} selected hidden by filter" if hidden else "")
         hidden_selection_label.set_visibility(hidden > 0)
 
@@ -130,7 +140,9 @@ def _render_name_group(
             count_label.set_text("Invalid names")
             counted_names = None
         elif names is not counted_names:
-            count_label.set_text(f"{len(names)} name{'s' if len(names) != 1 else ''} · {len(set(names))} unique")
+            name_counts.clear()
+            name_counts.update(names)
+            count_label.set_text(f"{len(names)} name{'s' if len(names) != 1 else ''} · {len(name_counts)} unique")
             counted_names = names
         status_label.set_text("Saving…" if is_saving else "Unsaved changes" if dirty else "")
         error_label.set_text(save_validation_message or "")
@@ -144,8 +156,8 @@ def _render_name_group(
                 list_revision += 1
                 chips.clear()
                 rendered_chips.clear()
-                ordered_names = list(enumerate(names))
-                if sort_order != "original":
+                ordered_names = [(index, name) for index, name in enumerate(names) if included_in_sort(name, sort_order)]
+                if sort_order in {"ascending", "descending"}:
                     ordered_names.sort(key=lambda item: item[1].casefold(), reverse=sort_order == "descending")
                 with chips:
                     for index, name in ordered_names:
@@ -164,7 +176,13 @@ def _render_name_group(
                     visible = query in name
                     chip.set_visibility(visible)
                     visible_count += int(visible)
-                empty_label.set_text("No matching names." if names else "No names yet.")
+                empty_label.set_text(
+                    "No names yet."
+                    if not names
+                    else "No duplicate names."
+                    if sort_order == "duplicates" and not query
+                    else "No matching names."
+                )
                 rendered_filter = query
         chips.set_visibility(validation_message is None)
         empty_label.set_visibility(validation_message is None and visible_count == 0)

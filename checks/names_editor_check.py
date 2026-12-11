@@ -626,6 +626,91 @@ def test_sort_changes_only_display_order_and_keeps_selection() -> None:
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("can_write", [True, False])
+def test_duplicates_sort_preserves_occurrences_and_combines_with_search(can_write: bool) -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            group = NameGroup(
+                "general", "General", ("Charlie", "Alice", "Bob", "Charlie", "Alice", "alice", "雪", "雪")
+            )
+            render_names_editor(ui=_cast_mod_web_route_ui(ui), groups=(group,), can_write=can_write)
+            sort = next(
+                e for e in client.elements.values() if isinstance(e, Select) and e._props.get("label") == "Sort"
+            )
+            filter_input = next(
+                e for e in client.elements.values() if isinstance(e, Input) and e._props.get("label") == "Filter names"
+            )
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            original_text = raw.value
+
+            def visible_names() -> list[str]:
+                return [
+                    e.text
+                    for e in client.elements.values()
+                    if isinstance(e, (Button, Label)) and e.text in group.names and e.visible
+                ]
+
+            assert sort.options["duplicates"] == "Duplicates"
+            sort.set_value("duplicates")
+            assert visible_names() == ["Charlie", "Alice", "Charlie", "Alice", "雪", "雪"]
+            filter_input.set_value("aLiCe")
+            assert visible_names() == ["Alice", "Alice"]
+            filter_input.set_value("missing")
+            assert visible_names() == []
+            assert any(
+                isinstance(e, Label) and e.text == "No matching names." and e.visible for e in client.elements.values()
+            )
+            filter_input.set_value("")
+            sort.set_value("original")
+            assert visible_names() == list(group.names)
+            assert raw.value == original_text
+            assert not next(
+                e for e in client.elements.values() if isinstance(e, Button) and e.text == "Save group"
+            ).enabled
+
+    asyncio.run(check())
+
+
+def test_duplicates_sort_tracks_edits_and_hidden_selection() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            render_names_editor(
+                ui=_cast_mod_web_route_ui(ui),
+                groups=(NameGroup("general", "General", ("Bob", "Alice", "Charlie", "Alice")),),
+                can_write=True,
+            )
+            sort = next(
+                e for e in client.elements.values() if isinstance(e, Select) and e._props.get("label") == "Sort"
+            )
+            _click(next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Bob"))
+            _click([e for e in client.elements.values() if isinstance(e, Button) and e.text == "Alice"][1])
+            sort.set_value("duplicates")
+            alice = [e for e in client.elements.values() if isinstance(e, Button) and e.text == "Alice"]
+            assert [e._props.get("aria-pressed") for e in alice] == ["false", "true"]
+            assert any(
+                isinstance(e, Label) and e.text == "1 selected hidden by filter" and e.visible
+                for e in client.elements.values()
+            )
+            _click(
+                next(e for e in client.elements.values() if isinstance(e, Button) and e.text == "Delete selected (2)")
+            )
+            raw = next(e for e in client.elements.values() if isinstance(e, Textarea))
+            assert raw.value == "Alice\nCharlie"
+            assert not any(isinstance(e, Button) and e.text in {"Alice", "Charlie"} for e in client.elements.values())
+            assert any(
+                isinstance(e, Label) and e.text == "No duplicate names." and e.visible for e in client.elements.values()
+            )
+            tabs = next(e for e in client.elements.values() if isinstance(e, Tabs))
+            tabs.set_value("raw")
+            raw.set_value("Charlie,Alice,Charlie")
+            tabs.set_value("list")
+            assert [
+                e.text for e in client.elements.values() if isinstance(e, Button) and e.text in {"Alice", "Charlie"}
+            ] == ["Charlie", "Charlie"]
+
+    asyncio.run(check())
+
+
 def test_read_only_editor_controls_and_missing_group_validation() -> None:
     async def check() -> None:
         with native_ui_client() as client:
