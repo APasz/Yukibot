@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Protocol, cast
 
+from _async_utils import run_on_loop
 from _security import Access_Control, Power_Level
 from apps._app import App, AppStdoutTail
 from apps._console import (
@@ -49,12 +52,14 @@ class NodeAppOperationsService:
         require_acl: Callable[[], Access_Control],
         http_exception: HttpExceptionFactory,
         runtime_http_exception: RuntimeHttpExceptionFactory,
+        runtime_loop: Callable[[], asyncio.AbstractEventLoop | None],
         traffic_log: logging.Logger,
     ) -> None:
         self._node_name = node_name
         self._require_acl = require_acl
         self._http_exception = http_exception
         self._runtime_http_exception = runtime_http_exception
+        self._runtime_loop = runtime_loop
         self._traffic_log = traffic_log
 
     def build_setting_list(self, *, app: App, actor_user_id: int) -> NodeSettingList:
@@ -249,11 +254,16 @@ class NodeAppOperationsService:
         action = self.resolve_console_action(app, action_key)
         await self._require_acl().perm_check(actor_user_id, action.power_level)
         try:
-            result: ConsoleActionResult = await execute_console_action(
-                app=app,
-                is_running=app.check_running,
-                action=action,
-                raw_value=raw_value,
+            loop = self._runtime_loop()
+            result: ConsoleActionResult = await run_on_loop(
+                loop,
+                partial(
+                    execute_console_action,
+                    app=app,
+                    is_running=app.check_running,
+                    action=action,
+                    raw_value=raw_value,
+                ),
             )
         except ValueError as xcp:
             raise self._http_exception(400, str(xcp)) from xcp

@@ -6,13 +6,14 @@ from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 import hikari
 import lightbulb
 
 import config
-from _async_utils import run_blocking, wait_with_deferred_cancellation
+from _async_utils import run_blocking, run_on_loop, wait_with_deferred_cancellation
 from _discord import App_Bound, DC_Bound, DC_Relay, RelayEmbedPayload
 from _file import atomic_write_bytes
 from _utils import format_player_capacity
@@ -107,6 +108,7 @@ class App_Manager(metaclass=config.Singleton):
     _changing_instance_names: set[str] | None = None
     activity_manager: "Activity_Manager | None" = None
     bot: hikari.GatewayBot | None = None
+    _runtime_loop: asyncio.AbstractEventLoop | None = None
 
     def __init__(self) -> None:
         self.apps: dict[str, ManagedApp] = {}
@@ -208,6 +210,7 @@ class App_Manager(metaclass=config.Singleton):
             return self._notified_runtime_fault_names
 
     async def post_init(self, bot: hikari.GatewayBot, activity_manager: "Activity_Manager"):
+        self._runtime_loop = asyncio.get_running_loop()
         self.bot = bot
         self.activity_manager = activity_manager
         self.activity_manager.set_activity_settings(self.discord_settings().activity)
@@ -485,7 +488,15 @@ class App_Manager(metaclass=config.Singleton):
     def startup_disabled_notice_lines(self) -> tuple[str, ...]:
         return tuple(notice.format_line() for notice in self.startup_disabled_instances)
 
-    async def launch(self, name: str | ManagedApp):
+    @property
+    def runtime_loop(self) -> asyncio.AbstractEventLoop | None:
+        """The loop that owns managed app tasks and live connections."""
+        return self._runtime_loop
+
+    async def launch(self, name: str | ManagedApp) -> None:
+        await run_on_loop(self._runtime_loop, partial(self._launch, name))
+
+    async def _launch(self, name: str | ManagedApp) -> None:
         if isinstance(name, App):
             app = name
         else:
@@ -594,23 +605,31 @@ class App_Manager(metaclass=config.Singleton):
         async def _stop(app: App) -> bool | None:
             return await app.stop()
 
-        return await self._shutdown_apps(
-            name=name,
-            action_label="stop",
-            action_present_participle="Stopping",
-            shutdown=_stop,
+        return await run_on_loop(
+            self._runtime_loop,
+            partial(
+                self._shutdown_apps,
+                name=name,
+                action_label="stop",
+                action_present_participle="Stopping",
+                shutdown=_stop,
+            ),
         )
 
     async def kill(self, name: str | None = None) -> set[str]:
         async def _kill(app: App) -> bool | None:
             return await app.kill()
 
-        return await self._shutdown_apps(
-            name=name,
-            action_label="kill",
-            action_present_participle="Killing",
-            shutdown=_kill,
-            allow_named_target_when_inactive=True,
+        return await run_on_loop(
+            self._runtime_loop,
+            partial(
+                self._shutdown_apps,
+                name=name,
+                action_label="kill",
+                action_present_participle="Killing",
+                shutdown=_kill,
+                allow_named_target_when_inactive=True,
+            ),
         )
 
     def _notify_app_lifecycle(

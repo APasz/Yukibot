@@ -31,7 +31,7 @@ import identity
 import config
 import node_api.service as node_api
 from _async_utils import run_blocking
-from _manager import AppStartBlocker, AppStartBlockerKind
+from _manager import App_Manager, AppStartBlocker, AppStartBlockerKind
 from _mod_ops import ArchiveDataEntry, ArchiveEntry, ClientPackSelection, WritableArchiveEntry, client_pack_content_hash
 from _security import Access_Control, Power_Level
 from apps._app import (
@@ -1136,6 +1136,58 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(action.supports_app_version(AppVersion(main="2.6", build=9)))
         self.assertTrue(action.supports_app_version(AppVersion(main="2.6", build=14)))
         self.assertFalse(action.supports_app_version(AppVersion(main="3.0")))
+
+    def test_dashboard_console_action_uses_the_app_runtime_connection_loop(self) -> None:
+        async def exercise() -> None:
+            owner_loop = asyncio.get_running_loop()
+            reply: asyncio.Future[ConsoleActionResult] = owner_loop.create_future()
+            entered = Event()
+            execution_loops: list[asyncio.AbstractEventLoop] = []
+
+            async def execute(app_obj: object, value: object | None) -> ConsoleActionResult:
+                del app_obj, value
+                execution_loops.append(asyncio.get_running_loop())
+                entered.set()
+                return await reply
+
+            action = ConsoleAction(
+                key="gettime", label="Game time", description="Read the running game clock.",
+                power_level=Power_Level.user, execute=execute,
+            )
+            app = _build_console_action_app(actions=(action,), running=True)
+            manager = object.__new__(App_Manager)
+            App_Manager.__init__(manager)
+            manager._runtime_loop = owner_loop
+            service = NodeApiService()
+            service.set_manager(manager)
+            acl = Mock(perm_check=AsyncMock())
+            service.set_acl(cast(Access_Control, acl))
+
+            async def from_dashboard() -> NodeConsoleActionExecutionResult:
+                self.assertIsNot(asyncio.get_running_loop(), owner_loop)
+                return await service.execute_console_action(
+                    app=app, action_key=action.key, raw_value=None, actor_user_id=42,
+                )
+
+            request = asyncio.create_task(asyncio.to_thread(asyncio.run, from_dashboard()))
+            try:
+                async with asyncio.timeout(2):
+                    while not entered.is_set():
+                        await asyncio.sleep(0)
+                    reply.set_result(ConsoleActionResult(
+                        summary="Game time received.", text="Day 101, 00:34",
+                        source=ConsoleResponseSource.TELNET,
+                    ))
+                    result = await request
+                self.assertEqual(execution_loops, [owner_loop])
+                self.assertEqual(result.text, "Day 101, 00:34")
+                self.assertIs(result.source, ConsoleResponseSource.TELNET)
+            finally:
+                reply.cancel()
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+
+        asyncio.run(exercise())
 
     def test_execute_console_action_returns_structured_result_and_tracks_recent_inputs(
         self,

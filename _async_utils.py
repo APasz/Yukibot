@@ -4,7 +4,7 @@ import asyncio
 import contextvars
 import functools
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Event
 from typing import ParamSpec, TypeVar
@@ -43,6 +43,57 @@ async def wait_with_deferred_cancellation(future: asyncio.Future[_T]) -> bool:
             cancellation_requested = True
     future.result()
     return cancellation_requested
+
+
+async def run_on_loop(
+    loop: asyncio.AbstractEventLoop | None, operation: Callable[[], Coroutine[object, object, _T]],
+) -> _T:
+    """Run on the owning loop and retain cancelled work until cleanup finishes."""
+    if loop is None or loop is asyncio.get_running_loop():
+        return await operation()
+    if not loop.is_running():
+        raise RuntimeError("App runtime loop is not running.")
+
+    completion: Future[_T] = Future()
+    task: asyncio.Task[_T] | None = None
+
+    def complete(completed: asyncio.Task[_T]) -> None:
+        try:
+            result = completed.result()
+        except BaseException as error:
+            completion.set_exception(error)
+        else:
+            completion.set_result(result)
+
+    def start() -> None:
+        nonlocal task
+        work: Coroutine[object, object, _T] | None = None
+        try:
+            work = operation()
+            task = loop.create_task(work)
+        except BaseException as error:
+            if work is not None:
+                work.close()
+            completion.set_exception(error)
+        else:
+            task.add_done_callback(complete)
+
+    def cancel() -> None:
+        if task is not None:
+            task.cancel()
+
+    loop.call_soon_threadsafe(start)
+    result = asyncio.wrap_future(completion)
+    try:
+        return await asyncio.shield(result)
+    except asyncio.CancelledError:
+        # Cancelling a proxy future does not wait for the remote task's cleanup.
+        loop.call_soon_threadsafe(cancel)
+        try:
+            await wait_with_deferred_cancellation(result)
+        except asyncio.CancelledError:
+            pass
+        raise
 
 
 async def run_blocking(func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:

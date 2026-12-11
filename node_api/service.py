@@ -320,6 +320,7 @@ class NodeApiService:
             require_acl=self._require_acl,
             http_exception=_http_exception,
             runtime_http_exception=self._runtime_http_exception,
+            runtime_loop=lambda: self._manager.runtime_loop if self._manager is not None else None,
             traffic_log=traffic_log,
         )
         self.realtime = NodeRealtimeService(

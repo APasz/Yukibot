@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -54,6 +55,142 @@ def instance(
     monkeypatch.setattr(config, "APP_PATH", directory.parent)
     monkeypatch.chdir(tmp_path)
     return manager, app
+
+
+@pytest.mark.parametrize("force", (False, True))
+def test_dashboard_restart_keeps_pollers_on_the_bot_runtime_loop(
+    instance: tuple[App_Manager, _DummyApp],
+    monkeypatch: pytest.MonkeyPatch,
+    force: bool,
+) -> None:
+    manager, app = instance
+    manager.apps[app.name] = app
+    manager._register_lookup_aliases(app.name, app)
+    monkeypatch.setattr(manager, "load_apps", AsyncMock())
+    monkeypatch.setattr(manager, "monitor_apps", AsyncMock())
+    monkeypatch.setattr(
+        manager, "discord_settings", Mock(return_value=Mock(activity=object()))
+    )
+    monkeypatch.setattr(manager, "_notify_app_lifecycle", Mock())
+    lifecycle_loops: list[asyncio.AbstractEventLoop] = []
+
+    async def exercise() -> None:
+        owner_loop = asyncio.get_running_loop()
+        await manager.post_init(Mock(), Mock())
+        assert manager._update_task is not None
+        await manager._update_task
+        running = False
+        refresh = asyncio.Event()
+        poller: asyncio.Task[None] | None = None
+
+        async def poll() -> None:
+            await refresh.wait()
+
+        async def start() -> bool:
+            nonlocal running, poller
+            lifecycle_loops.append(asyncio.get_running_loop())
+            running = True
+            poller = asyncio.create_task(poll())
+            await asyncio.sleep(0)
+            return True
+
+        async def stop() -> bool:
+            nonlocal running
+            lifecycle_loops.append(asyncio.get_running_loop())
+            running = False
+            assert poller is not None
+            poller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await poller
+            return True
+
+        monkeypatch.setattr(app, "check_running", lambda: running)
+        monkeypatch.setattr(app, "start", start)
+        monkeypatch.setattr(app, "stop", stop)
+        monkeypatch.setattr(app, "kill", stop)
+        shutdown = manager.kill if force else manager.end
+
+        async def restart_from_dashboard() -> None:
+            assert asyncio.get_running_loop() is not owner_loop
+            assert await shutdown(app.name) == {app.name.title()}
+            await manager.launch(app)
+
+        await manager.launch(app)
+        try:
+            async with asyncio.timeout(2):
+                await asyncio.to_thread(asyncio.run, restart_from_dashboard())
+            assert poller is not None
+            assert not poller.done()
+            assert poller.get_loop() is owner_loop
+            assert lifecycle_loops == [owner_loop] * 3
+        finally:
+            await shutdown(app.name)
+
+    asyncio.run(exercise())
+
+
+def test_dashboard_launch_propagates_runtime_errors_and_cancellation(
+    instance: tuple[App_Manager, _DummyApp],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, app = instance
+
+    async def exercise() -> None:
+        owner_loop = asyncio.get_running_loop()
+        manager._runtime_loop = owner_loop
+        started = asyncio.Event()
+        cleanup_started = asyncio.Event()
+        finish_cleanup = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def fail_start() -> bool:
+            raise ValueError("invalid launch configuration")
+
+        async def block_start() -> bool:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleanup_started.set()
+                await finish_cleanup.wait()
+                cancelled.set()
+            return True
+
+        async def from_dashboard(operation: Callable[[], Awaitable[None]]) -> None:
+            await asyncio.to_thread(lambda: asyncio.run(operation()))
+
+        monkeypatch.setattr(app, "start", fail_start)
+        with pytest.raises(ValueError, match="invalid launch configuration"):
+            await from_dashboard(lambda: manager.launch(app))
+
+        monkeypatch.setattr(app, "start", block_start)
+
+        async def cancel_launch() -> None:
+            task = asyncio.create_task(manager.launch(app))
+            while not started.is_set():
+                await asyncio.sleep(0)
+            task.cancel()
+            try:
+                while not cleanup_started.is_set():
+                    await asyncio.sleep(0)
+                assert not task.done()
+                assert app.name.casefold() in manager._pending_start_names
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done()
+            finally:
+                owner_loop.call_soon_threadsafe(finish_cleanup.set)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert cancelled.is_set()
+            assert manager._pending_start_names == set()
+
+        async with asyncio.timeout(2):
+            await from_dashboard(cancel_launch)
+            await cancelled.wait()
+        assert manager._pending_start_names == set()
+
+    asyncio.run(exercise())
 
 
 def test_concurrent_load_cannot_replace_an_initialising_instance(
