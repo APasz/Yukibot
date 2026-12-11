@@ -1205,8 +1205,8 @@ def _page_for_item_index(index: int) -> int:
 
 def _mod_option_description(mod: Mod) -> str:
     labels = ["Enabled" if mod.cfg.enabled else "Disabled"]
-    if mod.is_builtin:
-        labels.append("Built-in")
+    if mod.mod_type.classification_locked:
+        labels.append(mod.mod_type.label)
     elif mod.is_coremod_type:
         labels.append("Coremod")
     if not mod.downloadable:
@@ -1241,8 +1241,10 @@ def _mod_status_lines(
     ]
     if not mod.downloadable:
         lines.append(f"download block: {mod.download_block_label or 'Not downloadable'}")
-    if mod.is_protected:
-        protected_label = "built-in mod" if mod.is_builtin else "coremod"
+    if (file_mutation_error := mod.file_mutation_error) is not None:
+        lines.append(f"restriction: {file_mutation_error}")
+    elif mod.is_protected:
+        protected_label = "coremod" if mod.is_coremod_type else f"{mod.mod_type.label.lower()} mod"
         if acl.can(actor_user_id, acl.LvL.sudo):
             lines.append(f"restriction: Protected {protected_label}; sudo override is active")
         else:

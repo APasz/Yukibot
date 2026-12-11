@@ -235,11 +235,20 @@ class Mod(ABC):
 
     @property
     def is_protected(self) -> bool:
-        return self.mod_type in (ModType.COREMOD, ModType.BUILTIN)
+        return self.mod_type.is_protected
 
     @property
     def counts_as_coremod(self) -> bool:
-        return self.mod_type in (ModType.COREMOD, ModType.BUILTIN)
+        return self.is_protected
+
+    @property
+    def file_mutation_error(self) -> str | None:
+        """Explain why mod files are app-managed, or allow ordinary file management."""
+        return None
+
+    def require_file_mutation(self) -> None:
+        if (error := self.file_mutation_error) is not None:
+            raise ValueError(error)
 
     @property
     def download_block_label(self) -> str | None:
@@ -317,6 +326,7 @@ class Mod(ABC):
         self.move_to_placement(desired_placement)
 
     def move_to_placement(self, placement: ModPlacement) -> None:
+        self.require_file_mutation()
         if placement is self.cfg.placement:
             return
         source_path = self.placement_path
@@ -453,6 +463,7 @@ class Mod(ABC):
 
     async def install_client(self, src: Path, atomic: bool = True) -> None:
         """Store a client upload without invoking server installation hooks."""
+        self.require_file_mutation()
         await run_blocking(File_Utils.move, src, self.storage_path, atomic)
 
     @abstractmethod
@@ -460,11 +471,13 @@ class Mod(ABC):
         raise NotImplementedError
 
     async def uninstall(self, override_coremod: bool = False) -> bool:
+        self.require_file_mutation()
         if not override_coremod:
             self.is_coremod()
         return await run_blocking(File_Utils.remove, self.path)
 
     async def _enable_file(self, override_coremod: bool = False) -> Path:
+        self.require_file_mutation()
         if self.cfg.placement is ModPlacement.CLIENT_ONLY:
             raise ValueError(f"Client-only mod cannot be enabled on the server: {self.name}")
         if not override_coremod:
@@ -483,6 +496,7 @@ class Mod(ABC):
         return bool(await self._enable_file(override_coremod))
 
     async def _disable_file(self, override_coremod: bool = False) -> Path:
+        self.require_file_mutation()
         if self.cfg.placement is ModPlacement.CLIENT_ONLY:
             raise ValueError(f"Client-only mod cannot be disabled on the server: {self.name}")
         if not override_coremod:
@@ -709,6 +723,13 @@ class Mod_Manager:
         mod.cfg.classification_override = None if shared is None else shared.classification_override
         mod.cfg.mod_pages = () if shared is None else shared.mod_pages
         mod.sync_metadata()
+        if shared is not None and mod.cfg.classification_override != shared.classification_override:
+            self.shared_metadata.set(
+                identities=shared.identities,
+                friendly_name=shared.friendly_name,
+                classification_override=mod.cfg.classification_override,
+                mod_pages=shared.mod_pages,
+            )
         mod.cfg.client_pack.apply_default_inclusion(mod.mod_type)
 
     def _migrate_shared_metadata(self, mods: Iterable[Mod]) -> None:
@@ -929,8 +950,8 @@ class Mod_Manager:
         mods = tuple(self.new_upload_mod(name, placement=placement) for name, _path in sources)
         for mod in mods:
             self.require_available_upload_path(mod)
-            if mod.mod_type is ModType.BUILTIN or mod.default_mod_type() is ModType.BUILTIN:
-                raise ValueError(f"Built-in mod components cannot be uploaded: {mod.name}")
+            if mod.mod_type.classification_locked or mod.default_mod_type().classification_locked:
+                raise ValueError(f"{mod.mod_type.label} mod components cannot be uploaded: {mod.name}")
         old_index = self.index.copy()
         metadata_snapshot = self.shared_metadata.snapshot()
         metadata_identities: tuple[ModIdentity, ...] = ()
@@ -991,6 +1012,8 @@ class Mod_Manager:
 
     async def set_coremod(self, mod_name: str | Mod, state: bool) -> Mod:
         mod = self.get(mod_name)
+        if mod.mod_type.classification_locked:
+            raise ValueError(f"{mod.mod_type.label} mods cannot be converted to or from coremods.")
         if not state and not mod.is_coremod_type:
             return mod
         next_mod_type = ModType.COREMOD if state else ModType.REGULAR
@@ -1033,6 +1056,8 @@ class Mod_Manager:
         mod = self.get(mod_name)
         if mod_type is ModType.BUILTIN:
             raise ValueError("Mods cannot be converted to built-in mods")
+        if mod_type is not mod.mod_type and (mod_type.classification_locked or mod.mod_type.classification_locked):
+            raise ValueError("Detected mod types cannot be changed")
         if download_block_reason is ModDownloadBlockReason.BUILTIN:
             raise ValueError("The built-in download block reason is reserved for detected built-in mods")
         previous_classification_override = mod.cfg.classification_override
@@ -1101,13 +1126,15 @@ class Mod_Manager:
             raise ValueError("Bulk launcher metadata entry does not match the target mod")
         if discovery.status is not BulkLauncherMetadataStatus.EXACT:
             raise ValueError("Only exact launcher metadata matches can be applied")
-        if mod.is_builtin:
-            raise ValueError("Built-in mod metadata cannot be changed")
+        if mod.mod_type.classification_locked:
+            raise ValueError(f"{mod.mod_type.label} mod metadata cannot be discovered")
         suggested_mod_type = discovery.suggested_mod_type
         if apply_suggested_mod_type and (
-            suggested_mod_type is None or suggested_mod_type is ModType.REGULAR
+            suggested_mod_type is None
+            or suggested_mod_type is ModType.REGULAR
+            or suggested_mod_type.classification_locked
         ):
-            raise ValueError("Only non-Regular launcher metadata type suggestions can be applied")
+            raise ValueError("Only non-Regular, operator-assignable launcher metadata type suggestions can be applied")
 
         previous_classification_override = mod.cfg.classification_override
         previous_mod_pages = mod.cfg.mod_pages

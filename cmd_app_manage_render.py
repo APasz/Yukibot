@@ -580,17 +580,19 @@ def render_mods(
 
     can_manage_selected_mod = (
         selected_mod is not None
+        and selected_mod.file_mutation_error is None
         and acl.can(actor_user_id, APP_MANAGE_ACTION_LEVELS[AppManageActionKind.TOGGLE_MOD])
         and (not selected_mod.is_protected or acl.can(actor_user_id, acl.LvL.sudo))
     )
     can_remove_selected_mod = (
         selected_mod is not None
+        and selected_mod.file_mutation_error is None
         and acl.can(actor_user_id, APP_MANAGE_ACTION_LEVELS[AppManageActionKind.REMOVE_MOD])
         and (not selected_mod.is_protected or acl.can(actor_user_id, acl.LvL.sudo))
     )
     can_toggle_coremod = (
         selected_mod is not None
-        and not selected_mod.is_builtin
+        and not selected_mod.mod_type.classification_locked
         and acl.can(actor_user_id, APP_MANAGE_ACTION_LEVELS[AppManageActionKind.TOGGLE_COREMOD])
     )
     can_toggle_downloadable = (

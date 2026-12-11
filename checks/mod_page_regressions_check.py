@@ -9,7 +9,8 @@ import pytest
 from nicegui import ui
 from nicegui.events import GenericEventArguments
 
-from apps._config import ClientPackConfig, ClientPackPolicy
+from _security import Power_Level
+from apps._config import ClientPackConfig, ClientPackPolicy, ModType
 from apps.factorio.node_api import (
     NodeModDependencyEntry,
     NodeModDependencyResolutionResult,
@@ -25,6 +26,58 @@ from web_dash.mod_info import ModInfoDialog
 from web_dash.mod_upload_controls import ModUploadControls
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.service import ModWebService
+
+
+@pytest.mark.parametrize("level", [Power_Level.admin, Power_Level.sudo])
+def test_yukibot_mod_details_restrict_inclusion_to_sudo(level: Power_Level) -> None:
+    async def check() -> None:
+        with native_ui_client():
+            entry = mod_entry(name="zzzz_Yukibot_BagTimers", mod_type=ModType.YUKIBOT)
+            service = ModWebService()
+            page = page_context(_cast_mod_web_route_ui(ui), (entry,), app_scope="sevendays")
+            with patch.object(service, "_user_has_level", side_effect=lambda _user, required: level >= required):
+                dialog = ModInfoDialog(page=page, entry=entry, services=service)
+            if level is Power_Level.sudo:
+                assert dialog.mod_type_select.value == ModType.YUKIBOT.value
+                assert not dialog.mod_type_select.enabled
+                assert not dialog.client_pack_included_checkbox.value
+                dialog.client_pack_included_checkbox.set_value(True)
+                with (
+                    patch.object(service, "_update_mod_properties", new_callable=AsyncMock) as save,
+                    patch.object(service, "_guarded_reload"),
+                ):
+                    await dialog._save_properties()
+                assert save.call_args.kwargs["client_pack"].included_in_client
+                assert save.call_args.kwargs["mod_type"] is ModType.YUKIBOT
+            else:
+                assert not hasattr(dialog, "client_pack_included_checkbox")
+
+    asyncio.run(check())
+
+
+def test_client_pack_policy_editor_preserves_yukibot_inclusion_and_choice_groups() -> None:
+    async def check() -> None:
+        with native_ui_client():
+            entries = tuple(
+                mod_entry(
+                    name=mod_type.value, mod_type=mod_type,
+                    client_pack=ClientPackConfig(
+                        included_in_client=True, policy=ClientPackPolicy.ALTERNATIVE,
+                        choice_group="group", default_choice=mod_type is ModType.YUKIBOT,
+                    ),
+                )
+                for mod_type in (ModType.YUKIBOT, ModType.REGULAR)
+            )
+            service = ModWebService()
+            with patch.object(service, "_user_has_level", side_effect=lambda _user, required: Power_Level.admin >= required):
+                panel = ClientPackPanel(
+                    page=page_context(_cast_mod_web_route_ui(ui), entries), services=service,
+                )
+                panel.ensure_client_pack_config_dialog()
+            assert len(panel.client_pack_configuration_updates()) == 2
+            assert all(config.included_in_client for _entry, config in panel.client_pack_configuration_updates())
+
+    asyncio.run(check())
 
 
 def test_client_pack_default_survives_another_configuration_edit() -> None:

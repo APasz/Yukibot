@@ -26,8 +26,8 @@ type NameSortOrder = Literal["original", "ascending", "descending", "duplicates"
 
 _NAME_SORT_OPTIONS: dict[NameSortOrder, str] = {
     "original": "Original order",
-    "ascending": "A–Z",
-    "descending": "Z–A",
+    "ascending": "A-Z",
+    "descending": "Z-A",
     "duplicates": "Duplicates",
 }
 

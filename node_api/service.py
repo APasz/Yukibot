@@ -1684,12 +1684,13 @@ class NodeApiService:
         update: mod_contracts.NodeModPropertiesUpdateRequest,
         actor_user_id: int,
     ) -> mod_contracts.NodeModMutationResult:
-        return await self._mod_service.update_mod_properties(
-            app=app,
-            mod_name=mod_name,
-            update=update,
-            actor_user_id=actor_user_id,
-        )
+        async with self._client_packs._client_pack_lock(app.name):
+            return await self._mod_service.update_mod_properties(
+                app=app,
+                mod_name=mod_name,
+                update=update,
+                actor_user_id=actor_user_id,
+            )
 
     async def update_mod_notes(
         self,

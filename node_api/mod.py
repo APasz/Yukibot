@@ -359,7 +359,7 @@ class NodeModEntry:
         if action is ModAction.UPDATE_CLIENT_REQUIRED:
             return False
         if action is ModAction.TOGGLE_COREMOD:
-            return self.mod_type is not ModType.BUILTIN
+            return not self.mod_type.classification_locked
         if action is ModAction.TOGGLE_DOWNLOAD_BLOCK:
             return self.mod_type is not ModType.BUILTIN
         if action is ModAction.ENABLE:

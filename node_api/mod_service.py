@@ -603,7 +603,7 @@ class NodeModService:
                     1 for entry in entries if entry.placement is ModPlacement.SERVER_DISABLED
                 ),
                 coremod_count=sum(
-                    1 for entry in entries if entry.mod_type in {ModType.COREMOD, ModType.BUILTIN}
+                    1 for entry in entries if entry.mod_type.is_protected
                 ),
                 downloadable_count=sum(1 for entry in entries if entry.downloadable),
                 non_downloadable_count=sum(1 for entry in entries if not entry.downloadable),
@@ -731,7 +731,7 @@ class NodeModService:
     ) -> Literal["new", "existing", "protected"]:
         candidate = manager.new_upload_mod(component.name, placement=placement)
         existing = installed.get(component.name.casefold()) or installed.get((component.native_id or "").casefold())
-        if candidate.default_mod_type() is ModType.BUILTIN or existing is not None and existing.mod_type is ModType.BUILTIN:
+        if candidate.default_mod_type().classification_locked or existing is not None and existing.mod_type.classification_locked:
             return "protected"
         if existing is not None:
             return "existing"
@@ -1188,6 +1188,12 @@ class NodeModService:
                 actor_user_id,
                 mod_contracts.required_mod_mutation_level(action, is_protected=override_protected_mod),
             )
+            if action in {
+                mod_contracts.NodeModMutationAction.ENABLE,
+                mod_contracts.NodeModMutationAction.DISABLE,
+                mod_contracts.NodeModMutationAction.DELETE,
+            }:
+                mod.require_file_mutation()
             result_message: str
             result_mod_entry: mod_contracts.NodeModEntry | None
 
@@ -1220,8 +1226,8 @@ class NodeModService:
                 result_message = f"Disabled {updated_mod.friendly}."
                 result_mod_entry = self._mod_entry(updated_mod)
             elif action is mod_contracts.NodeModMutationAction.TOGGLE_COREMOD:
-                if mod.is_builtin:
-                    raise _http_exception(409, "Built-in mods cannot be converted to or from coremods.")
+                if mod.mod_type.classification_locked:
+                    raise _http_exception(409, f"{mod.mod_type.label} mods cannot be converted to or from coremods.")
                 updated_mod = await manager.set_coremod(mod, not mod.is_coremod_type)
                 coremod_text: Literal["enabled", "disabled"] = "enabled" if updated_mod.is_coremod_type else "disabled"
                 result_message = f"Coremod {coremod_text} for {updated_mod.friendly}."
@@ -1246,7 +1252,7 @@ class NodeModService:
                 result_mod_entry = None
             else:
                 raise ValueError(f"Unsupported mod mutation action: {action}")
-        except RunningAppModMutationError as xcp:
+        except (RunningAppModMutationError, ValueError) as xcp:
             raise _http_exception(409, str(xcp)) from xcp
 
         traffic_log.info(
@@ -1320,7 +1326,7 @@ class NodeModService:
                 existing_platforms=mod.cfg.platforms,
             )
             for mod in mods
-            if not mod.is_builtin
+            if not mod.mod_type.classification_locked
             and (
                 mod.cfg.platforms.modrinth is None
                 or mod.cfg.platforms.curseforge is None
@@ -1815,6 +1821,7 @@ class NodeModService:
                 local_filename=mod.name,
                 local_path=mod.storage_path,
             )
+            mod = _get_mod_or_404(manager, mod_name)
             updated_mod = await manager.update_properties(
                 mod,
                 mod_type=update.mod_type,

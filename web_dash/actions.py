@@ -363,6 +363,8 @@ class ModWebActionsMixin(ModWebServiceSupport):
                 return "red"
             case ModType.BUILTIN:
                 return "black"
+            case ModType.YUKIBOT:
+                return "purple"
 
     @staticmethod
     def _mod_download_summary(entry: NodeModEntry) -> str:
@@ -403,7 +405,7 @@ class ModWebActionsMixin(ModWebServiceSupport):
 
     @staticmethod
     def _is_protected_mod(entry: NodeModEntry) -> bool:
-        return entry.mod_type in {ModType.COREMOD, ModType.BUILTIN}
+        return entry.mod_type.is_protected
 
     def _resolve_mod_entry(self, *, model: ModWebPageModel, mod_name: str) -> NodeModEntry:
         """Resolve a source-qualified UI identity, with a local legacy fallback."""

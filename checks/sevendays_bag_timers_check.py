@@ -8,12 +8,25 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from typing import Literal, cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from _security import Access_Control
-from apps._config import AppVersion, Mod_Config, ModDownloadBlockReason, ModType
+from _mod_ops import ClientPackSelection, ModArchiveEntry, build_client_pack_entries
+from apps._config import (
+    App_Config,
+    AppVersion,
+    ClientPackConfig,
+    Mod_Config,
+    ModClassificationOverride,
+    ModDownloadBlockReason,
+    ModMetadataOverrides,
+    ModType,
+)
+from apps._mod import Mod_Manager
+from apps._mod_catalog import ModAction
 from apps._settings import IntSettingSpec, Setting, Settings_Manager
 from apps.sevendays import Mod_7D2D, SevenDays, SevenDays_Settings
 from apps.sevendays.bag_timers import (
@@ -35,6 +48,9 @@ from checks.settings_check import (
     _write_sevendays_xml_files,
 )
 from node_api.app_operations import NodeAppOperationsService
+from node_api.mod import NodeModEntry, NodeModMutationAction
+from node_api.mod_service import NodeModService
+from node_api.service import NodeApiService
 from node_api.settings import NodeSettingEntry
 
 _EXPECTED_GROUPS = {
@@ -573,15 +589,155 @@ def test_cancelled_start_finishes_cleanup_before_releasing_settings(
     asyncio.run(exercise())
 
 
-def test_managed_mod_is_protected_and_not_in_client_downloads(timer_root: Path) -> None:
+@pytest.fixture
+def managed_timer_mod(timer_root: Path) -> Mod_7D2D:
     for pointer, contents in bag_timer_files(timer_root, {BagTimerKey.PLAYER_BAG: 60}).items():
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_bytes(contents)
-    mod = Mod_7D2D(Mod_Config(name=BAG_TIMER_MOD_NAME, directory=timer_root / "Mods"))
-    assert mod.mod_type is ModType.BUILTIN
-    assert mod.download_block_reason is ModDownloadBlockReason.BUILTIN
+    return Mod_7D2D(Mod_Config(name=BAG_TIMER_MOD_NAME, directory=timer_root / "Mods"))
+
+
+@pytest.fixture
+def timer_mod_manager(timer_root: Path, managed_timer_mod: Mod_7D2D) -> Mod_Manager:
+    return Mod_Manager(
+        App_Config(
+            name="bag-timers", instance_key="bag-timers", scope="sevendays", directory=timer_root,
+            apps_dir=timer_root / "metadata", mods_dir=managed_timer_mod.directory,
+        ),
+        mod_cls=Mod_7D2D, db_path=timer_root / "moddb.jsonl",
+    )
+
+
+def test_managed_mod_is_yukibot_and_excluded_from_client_packs(managed_timer_mod: Mod_7D2D) -> None:
+    mod = managed_timer_mod
+    assert mod.mod_type is ModType.YUKIBOT
+    assert mod.download_block_reason is None
+    assert mod.downloadable and mod.is_protected
+    assert not mod.cfg.client_pack.included_in_client
+    assert not mod.client_pack_eligible
+    entry = NodeModService._mod_entry(mod)
+    for payload in (entry, NodeModEntry.from_mapping(entry.to_mapping())):
+        assert payload.mod_type is ModType.YUKIBOT
+        assert payload.supports_action(ModAction.DOWNLOAD)
+        assert payload.supports_action(ModAction.UPDATE_PROPERTIES)
+        assert not payload.supports_action(ModAction.TOGGLE_COREMOD)
+        assert not payload.supports_action(ModAction.ENABLE)
+        assert not payload.supports_action(ModAction.DISABLE)
+        assert not payload.supports_action(ModAction.DELETE)
     with pytest.raises(ValueError, match="managed in Settings"):
-        mod._require_mutable_component()
+        mod.require_file_mutation()
+
+
+@pytest.mark.parametrize("action", [NodeModMutationAction.ENABLE, NodeModMutationAction.DISABLE, NodeModMutationAction.DELETE])
+def test_managed_mod_file_actions_return_a_conflict_without_changing_files(
+    managed_timer_mod: Mod_7D2D, action: NodeModMutationAction, timer_root: Path,
+) -> None:
+    from checks.node_api_check import _build_app
+
+    users = timer_root / "users.json"
+    users.write_text('{"sudo": [42]}')
+    service = NodeApiService()
+    service.set_acl(Access_Control(users))
+    manager = Mock(reload_mods=AsyncMock(), get=Mock(return_value=managed_timer_mod))
+    original = managed_timer_mod.mod_info_enabled_path.read_bytes()
+    with pytest.raises(HTTPException, match="managed in Settings") as raised:
+        asyncio.run(service.mutate_mod(app=_build_app(manager), mod_name=managed_timer_mod.name, action=action, actor_user_id=42))
+    assert raised.value.status_code == 409
+    assert managed_timer_mod.mod_info_enabled_path.read_bytes() == original
+    manager.remove.assert_not_called()
+    manager.set_enabled.assert_not_called()
+
+
+def test_legacy_shared_classification_is_migrated_once(
+    timer_mod_manager: Mod_Manager, managed_timer_mod: Mod_7D2D,
+) -> None:
+    async def check() -> None:
+        manager = timer_mod_manager
+        identities = managed_timer_mod.metadata_identities(scope=manager.scope)
+        manager.shared_metadata.set(
+            identities=identities, friendly_name="Custom Bag Timers", mod_pages=(),
+            classification_override=ModClassificationOverride(
+                mod_type=ModType.BUILTIN, download_block_reason=ModDownloadBlockReason.BUILTIN,
+            ),
+        )
+        manager.shared_metadata.save_if_dirty()
+        await manager.load_mods()
+        shared = manager.shared_metadata.resolve(identities)
+        assert shared is not None and shared.classification_override is not None
+        assert shared.classification_override.mod_type is ModType.YUKIBOT
+        assert shared.classification_override.download_block_reason is None
+        persisted = manager.shared_metadata.path.read_bytes()
+        await manager.reload_mods()
+        assert manager.shared_metadata.path.read_bytes() == persisted
+        assert manager.get(BAG_TIMER_MOD_NAME).friendly == "Custom Bag Timers"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("legacy_override", [False, True])
+@pytest.mark.parametrize("included", [None, False, True])
+def test_legacy_builtin_bag_timers_migrate_without_losing_inclusion(
+    timer_root: Path, legacy_override: bool, included: bool | None,
+) -> None:
+    cfg = Mod_Config(
+        name=BAG_TIMER_MOD_NAME,
+        directory=timer_root / "Mods",
+        mod_type=ModType.BUILTIN,
+        download_block_reason=ModDownloadBlockReason.BUILTIN,
+        classification_override=(
+            ModClassificationOverride(mod_type=ModType.BUILTIN, download_block_reason=ModDownloadBlockReason.BUILTIN)
+            if legacy_override else None
+        ),
+        client_pack=ClientPackConfig() if included is None else ClientPackConfig(included_in_client=included),
+    )
+    mod = Mod_7D2D(cfg)
+    reloaded = Mod_7D2D(Mod_Config(**json.loads(mod.cfg.model_dump_json())))
+    assert reloaded.mod_type is ModType.YUKIBOT
+    assert reloaded.downloadable
+    assert reloaded.cfg.client_pack.included_in_client is (included is True)
+
+
+def test_managed_client_pack_inclusion_persists_and_controls_pack_contents(
+    timer_mod_manager: Mod_Manager,
+) -> None:
+    async def check() -> None:
+        manager = timer_mod_manager
+        await manager.load_mods()
+        selection = ClientPackSelection()
+
+        def client_pack_names() -> list[str]:
+            return [
+                entry.mod_name
+                for entry in build_client_pack_entries(manager, selection, client_overrides_dir=None)
+                if isinstance(entry, ModArchiveEntry)
+            ]
+
+        assert not client_pack_names()
+        await manager.update_properties(
+            BAG_TIMER_MOD_NAME,
+            mod_type=ModType.YUKIBOT,
+            download_block_reason=None,
+            metadata_overrides=ModMetadataOverrides(),
+            client_pack=ClientPackConfig(included_in_client=True),
+        )
+        await manager.reload_mods()
+        mod = manager.get(BAG_TIMER_MOD_NAME)
+        assert mod.mod_type is ModType.YUKIBOT
+        assert mod.client_pack_eligible
+        assert client_pack_names() == [mod.name]
+        with pytest.raises(ValueError, match="cannot be converted"):
+            await manager.set_coremod(mod, True)
+        for mod_type in (ModType.REGULAR, ModType.CLIENT):
+            with pytest.raises(ValueError, match="Detected mod types"):
+                await manager.update_properties(
+                    mod, mod_type=mod_type, download_block_reason=None,
+                    metadata_overrides=ModMetadataOverrides(),
+                )
+        await manager.update_client_pack_configs({mod.name: ClientPackConfig(included_in_client=False)})
+        await manager.reload_mods()
+        assert not client_pack_names()
+
+    asyncio.run(check())
 
 
 def test_managed_paths_reject_symlinks_outside_the_installation(timer_root: Path) -> None:

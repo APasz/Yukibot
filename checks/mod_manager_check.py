@@ -295,6 +295,7 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         regular = Mod_Config(name="regular.zip", directory=self.mods_dir)
         server = Mod_Config(name="server.zip", directory=self.mods_dir, mod_type=ModType.SERVER)
         builtin = Mod_Config(name="builtin.zip", directory=self.mods_dir, mod_type=ModType.BUILTIN)
+        yukibot = Mod_Config(name="yukibot.zip", directory=self.mods_dir, mod_type=ModType.YUKIBOT)
         explicitly_excluded_server = Mod_Config(
             name="excluded-server.zip",
             directory=self.mods_dir,
@@ -305,6 +306,7 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(regular.client_pack.included_in_client)
         self.assertTrue(server.client_pack.included_in_client)
         self.assertFalse(builtin.client_pack.included_in_client)
+        self.assertFalse(yukibot.client_pack.included_in_client)
         self.assertFalse(explicitly_excluded_server.client_pack.included_in_client)
 
     def test_alternative_client_pack_group_id_rejects_whitespace(self) -> None:
@@ -788,7 +790,7 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated.storage_path, self.mods_dir / "example.zip.client")
         self.assertTrue(updated.storage_path.exists())
 
-    async def test_apply_discovered_metadata_rejects_regular_type_suggestion(self) -> None:
+    async def test_apply_discovered_metadata_rejects_unassignable_type_suggestions(self) -> None:
         manager = self._build_manager()
         mod = await manager.add(self._write_source_file())
         metadata = ModrinthModMetadata(
@@ -797,21 +799,22 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             version_id="version-id",
             download_url="https://cdn.modrinth.com/example.zip",
         )
-        discovery = BulkLauncherMetadataEntry(
-            mod_name=mod.name,
-            friendly_name=mod.friendly,
-            status=BulkLauncherMetadataStatus.EXACT,
-            platforms=ModPlatformMetadata(modrinth=metadata),
-            suggested_mod_type=ModType.REGULAR,
-            matched_providers=(Provider.MODRINTH,),
-        )
-
-        with self.assertRaisesRegex(ValueError, "Only non-Regular"):
-            await manager.apply_discovered_launcher_metadata(
-                mod,
-                discovery,
-                apply_suggested_mod_type=True,
-            )
+        for suggested_type in (None, ModType.REGULAR, ModType.BUILTIN, ModType.YUKIBOT):
+            with self.subTest(suggested_type=suggested_type):
+                discovery = BulkLauncherMetadataEntry(
+                    mod_name=mod.name,
+                    friendly_name=mod.friendly,
+                    status=BulkLauncherMetadataStatus.EXACT,
+                    platforms=ModPlatformMetadata(modrinth=metadata),
+                    suggested_mod_type=suggested_type,
+                    matched_providers=(Provider.MODRINTH,),
+                )
+                with self.assertRaisesRegex(ValueError, "Only non-Regular"):
+                    await manager.apply_discovered_launcher_metadata(
+                        mod, discovery, apply_suggested_mod_type=True,
+                    )
+                self.assertIs(mod.mod_type, ModType.REGULAR)
+                self.assertIsNone(mod.cfg.platforms.modrinth)
 
     async def test_project_metadata_is_shared_across_scope_instances(self) -> None:
         first_app_dir = self.apps_dir / "first"

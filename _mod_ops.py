@@ -682,8 +682,8 @@ async def toggle_coremod(
 ) -> Mod:
     await acl.perm_check(actor_user_id, acl.LvL.sudo)
     mod = manager.get(mod_name)
-    if mod.is_builtin:
-        raise RuntimeError("Built-in mods cannot be converted to or from coremods.")
+    if mod.mod_type.classification_locked:
+        raise RuntimeError(f"{mod.mod_type.label} mods cannot be converted to or from coremods.")
     return await manager.set_coremod(mod, not mod.is_coremod_type)
 
 

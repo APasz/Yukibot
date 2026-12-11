@@ -123,6 +123,14 @@ from .types import (
 from .upload_progress import bind_direct_upload_progress
 
 _SERVER_RENDERED_LIST_PAGE_SIZE = 40
+_MOD_TYPE_SORT_ORDER: Mapping[ModType, int] = {
+    ModType.REGULAR: 0,
+    ModType.CLIENT: 1,
+    ModType.SERVER: 2,
+    ModType.COREMOD: 3,
+    ModType.BUILTIN: 4,
+    ModType.YUKIBOT: 5,
+}
 
 _SortableFileEntry = TypeVar("_SortableFileEntry", NodeSaveEntry, NodeBlueprintEntry)
 
@@ -4538,14 +4546,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         if order is ModWebModSortOrder.SIZE_ASCENDING:
             return tuple(sorted(alphabetic, key=lambda entry: entry.size_bytes))
         if order is ModWebModSortOrder.TYPE:
-            type_order: dict[ModType, int] = {
-                ModType.REGULAR: 0,
-                ModType.CLIENT: 1,
-                ModType.SERVER: 2,
-                ModType.COREMOD: 3,
-                ModType.BUILTIN: 4,
-            }
-            return tuple(sorted(alphabetic, key=lambda entry: type_order[entry.mod_type]))
+            return tuple(sorted(alphabetic, key=lambda entry: _MOD_TYPE_SORT_ORDER[entry.mod_type]))
         raise ValueError(f"Unsupported mod sort order: {order!r}")
 
     @staticmethod

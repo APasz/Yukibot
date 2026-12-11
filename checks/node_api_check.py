@@ -6443,6 +6443,55 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.mod.metadata_overrides, overrides)
         self.assertEqual(result.mod.mod_pages, mod_pages)
 
+    def test_mod_properties_save_uses_current_inventory_and_serializes_client_pack_updates(self) -> None:
+        async def exercise(directory: Path) -> None:
+            mod = _TestMod(Mod_Config(name="managed.zip", directory=directory, mod_type=ModType.YUKIBOT))
+            current_mod = _TestMod(Mod_Config(
+                name=mod.name, directory=directory, mod_type=ModType.YUKIBOT,
+                client_pack=ClientPackConfig(included_in_client=True),
+            ))
+            manager = Mock(
+                reload_mods=AsyncMock(), get=Mock(return_value=mod),
+                update_properties=AsyncMock(return_value=current_mod),
+                update_client_pack_configs=AsyncMock(return_value=()),
+            )
+            app = _build_app(manager)
+            service = NodeApiService()
+            service.set_acl(cast(Any, Mock(perm_check=AsyncMock())))
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            async def resolve(**_kwargs: object) -> ModPlatformMetadata:
+                started.set()
+                await release.wait()
+                return ModPlatformMetadata()
+
+            async with asyncio.timeout(2):
+                with patch("node_api.mod_service.resolve_launcher_metadata", side_effect=resolve):
+                    properties = asyncio.create_task(service.update_mod_properties(
+                        app=app, mod_name=mod.name, actor_user_id=42,
+                        update=NodeModPropertiesUpdateRequest(
+                            mod_type=ModType.YUKIBOT, download_block_reason=None,
+                            metadata_overrides=ModMetadataOverrides(),
+                        ),
+                    ))
+                    await started.wait()
+                    manager.get.return_value = current_mod
+                    pack = asyncio.create_task(service.update_client_pack_config(
+                        app=app, actor_user_id=42, update=NodeClientPackConfigUpdateRequest(mods=()),
+                    ))
+                    await asyncio.sleep(0)
+                    self.assertFalse(pack.done())
+                    manager.reload_mods.assert_awaited_once()
+                    release.set()
+                    await asyncio.gather(properties, pack)
+            self.assertIs(manager.update_properties.call_args.args[0], current_mod)
+            self.assertIs(manager.update_properties.call_args.kwargs["client_pack"], current_mod.cfg.client_pack)
+            self.assertEqual(manager.reload_mods.await_count, 2)
+
+        with TemporaryDirectory() as temp_dir:
+            asyncio.run(exercise(Path(temp_dir)))
+
     def test_fetch_mod_launcher_metadata_resolves_without_updating_mod(self) -> None:
         with TemporaryDirectory() as temp_dir:
             mod = _TestMod(Mod_Config(name="client.jar", directory=Path(temp_dir)))
@@ -6878,6 +6927,48 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(app.cfg.client_pack_published_version, "2026-07-03")
         self.assertTrue(persisted_overrides[-1]["client_pack_content_dirty"])
         self.assertIsNone(service._app_state_cache._app_entries)
+
+    def test_yukibot_client_pack_configuration_requires_sudo_before_any_updates(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            mod = _TestMod(Mod_Config(name="managed.zip", directory=directory, mod_type=ModType.YUKIBOT))
+            regular = _TestMod(Mod_Config(name="regular.zip", directory=directory))
+            users = directory / "users.json"
+            users.write_text('{"admin": [41], "sudo": [42]}')
+            manager = Mock(
+                reload_mods=AsyncMock(), update_client_pack_configs=AsyncMock(return_value=(regular, mod)),
+            )
+            manager.get.side_effect = {regular.name: regular, mod.name: mod}.__getitem__
+            app = _build_app(manager)
+            service = NodeApiService()
+            service.set_acl(Access_Control(users))
+            for included in (True, False):
+                with self.subTest(included=included):
+                    mod.cfg.client_pack = ClientPackConfig(included_in_client=not included)
+                    manager.update_client_pack_configs.reset_mock()
+                    update = NodeClientPackConfigUpdateRequest(mods=tuple(
+                        NodeClientPackModConfigUpdate(
+                            mod_name=item.name, client_pack=ClientPackConfig(included_in_client=included),
+                        )
+                        for item in (regular, mod)
+                    ))
+                    with self.assertRaises(PermissionError):
+                        asyncio.run(service.update_client_pack_config(app=app, update=update, actor_user_id=41))
+                    manager.update_client_pack_configs.assert_not_awaited()
+                    result = asyncio.run(service.update_client_pack_config(app=app, update=update, actor_user_id=42))
+                    self.assertEqual(result["updated_count"], 2)
+                    manager.update_client_pack_configs.assert_awaited_once()
+
+            unchanged_inclusion = NodeClientPackConfigUpdateRequest(mods=(
+                NodeClientPackModConfigUpdate(
+                    mod_name=mod.name,
+                    client_pack=ClientPackConfig(
+                        included_in_client=mod.cfg.client_pack.included_in_client,
+                        policy=ClientPackPolicy.OPTIONAL,
+                    ),
+                ),
+            ))
+            asyncio.run(service.update_client_pack_config(app=app, update=unchanged_inclusion, actor_user_id=41))
 
     def test_client_pack_service_resolves_acl_before_reloading_mods(self) -> None:
         manager = Mock()

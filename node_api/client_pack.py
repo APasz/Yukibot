@@ -44,6 +44,7 @@ from apps._config import (
     ClientPackMetadataConfig,
     ClientPackModSnapshot,
     ClientPackNameChange,
+    ModType,
     append_client_pack_name_changes,
 )
 from apps._mod import Mod
@@ -385,6 +386,14 @@ class NodeClientPackService:
                     )
                 )
             try:
+                for item in update.mods:
+                    mod = manager.get(item.mod_name)
+                    if (
+                        mod.mod_type is ModType.YUKIBOT
+                        and item.client_pack.included_in_client != mod.cfg.client_pack.included_in_client
+                    ):
+                        await acl.perm_check(actor_user_id, Power_Level.sudo)
+                        break
                 updated_mods = await manager.update_client_pack_configs(
                     {item.mod_name: item.client_pack for item in update.mods}
                 )

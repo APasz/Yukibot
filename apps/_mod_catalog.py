@@ -298,21 +298,17 @@ class ModInventoryEntry:
 
 
 def _local_available_actions(mod: Mod) -> frozenset[ModAction]:
-    actions = {
-        ModAction.UPDATE_NOTES,
-        ModAction.DELETE,
-    }
+    actions = {ModAction.UPDATE_NOTES}
+    if mod.file_mutation_error is None:
+        actions.add(ModAction.DELETE)
+        if mod.server_loadable:
+            actions.add(ModAction.DISABLE if mod.cfg.enabled else ModAction.ENABLE)
     if not mod.is_builtin:
-        actions.update(
-            {
-                ModAction.TOGGLE_COREMOD,
-                ModAction.UPDATE_PROPERTIES,
-            }
-        )
+        actions.add(ModAction.UPDATE_PROPERTIES)
+        if not mod.mod_type.classification_locked:
+            actions.add(ModAction.TOGGLE_COREMOD)
         if not mod.downloadable or mod.cfg.client_pack.policy is ClientPackPolicy.REQUIRED:
             actions.add(ModAction.TOGGLE_DOWNLOAD_BLOCK)
-    if mod.server_loadable:
-        actions.add(ModAction.DISABLE if mod.cfg.enabled else ModAction.ENABLE)
     if mod.downloadable:
         actions.add(ModAction.DOWNLOAD)
     return frozenset(actions)

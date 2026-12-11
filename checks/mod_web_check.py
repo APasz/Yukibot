@@ -13858,6 +13858,22 @@ class ModWebTests(unittest.TestCase):
             (beta, alpha, gamma),
         )
 
+    def test_sort_mod_entries_by_type_includes_every_type_and_keeps_name_order(self) -> None:
+        entries = tuple(
+            self._mod_entry(name=f"{name}-{mod_type.value}", friendly=name, mod_type=mod_type)
+            for name in ("Zulu", "Alpha")
+            for mod_type in reversed(ModType)
+        )
+        sorted_entries = ModWebService._sort_mod_entries(entries, ModWebModSortOrder.TYPE)
+        expected_types = (
+            ModType.REGULAR, ModType.CLIENT, ModType.SERVER, ModType.COREMOD, ModType.BUILTIN, ModType.YUKIBOT,
+        )
+        self.assertEqual(set(expected_types), set(ModType))
+        self.assertEqual(
+            [(entry.mod_type, entry.friendly) for entry in sorted_entries],
+            [(mod_type, name) for mod_type in expected_types for name in ("Alpha", "Zulu")],
+        )
+
     def test_sort_file_entries_supports_modified_name_and_size_orders(self) -> None:
         service = ModWebService()
         alpha = NodeSaveEntry(

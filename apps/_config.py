@@ -1091,6 +1091,7 @@ class ModType(enum.StrEnum):
     BUILTIN = "builtin"
     SERVER = "server"
     CLIENT = "client"
+    YUKIBOT = "yukibot"
 
     @property
     def label(self) -> str:
@@ -1105,11 +1106,13 @@ class ModType(enum.StrEnum):
                 return "Server"
             case ModType.CLIENT:
                 return "Client"
+            case ModType.YUKIBOT:
+                return "Yukibot"
 
     @property
     def side(self) -> ModSide:
         match self:
-            case ModType.REGULAR | ModType.COREMOD:
+            case ModType.REGULAR | ModType.COREMOD | ModType.YUKIBOT:
                 return ModSide.BOTH
             case ModType.SERVER | ModType.BUILTIN:
                 return ModSide.SERVER
@@ -1118,7 +1121,16 @@ class ModType(enum.StrEnum):
 
     @property
     def included_in_client_by_default(self) -> bool:
-        return self is not ModType.BUILTIN
+        return not self.classification_locked
+
+    @property
+    def classification_locked(self) -> bool:
+        """Detected types cannot be assigned or removed by operators."""
+        return self in (ModType.BUILTIN, ModType.YUKIBOT)
+
+    @property
+    def is_protected(self) -> bool:
+        return self is ModType.COREMOD or self.classification_locked
 
 
 class ModMetadataOverrides(BaseModel):

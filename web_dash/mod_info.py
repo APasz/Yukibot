@@ -448,7 +448,8 @@ class ModInfoDialog:
                                         {
                                             mod_type.value: mod_type.label
                                             for mod_type in ModType
-                                            if mod_type is not ModType.BUILTIN
+                                            if not mod_type.classification_locked
+                                            or mod_type is self.entry.mod_type
                                         },
                                         value=self.entry.mod_type.value,
                                         label="Type",
@@ -459,6 +460,9 @@ class ModInfoDialog:
                                     .classes(
                                         "mod-app-details-field mod-mod-details-select"
                                     )
+                                )
+                                self.mod_type_select.set_enabled(
+                                    not self.entry.mod_type.classification_locked
                                 )
                                 self.download_block_reason_select = (
                                     self.page.ui.select(

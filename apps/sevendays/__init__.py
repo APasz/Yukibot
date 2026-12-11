@@ -48,6 +48,7 @@ from apps._config import (
     AppVersion,
     KnownModPageProvider,
     Mod_Config,
+    ModClassificationOverride,
     ModDownloadBlockReason,
     ModPageLink,
     ModPlacement,
@@ -1582,11 +1583,31 @@ _SEVENDAYS_MOD_INFO_FILENAMES: Mapping[ModPlacement, str] = {
 
 class Mod_7D2D(Mod):
     def __init__(self, cfg: Mod_Config):
+        self._migrate_bag_timer_classification(cfg)
         installation = load_undead_legacy_installation(cfg.directory.parent)
         self._overhaul_installation = (
             installation if installation is not None and cfg.name in installation.mod_names else None
         )
         super().__init__(cfg)
+
+    @staticmethod
+    def _migrate_bag_timer_classification(cfg: Mod_Config) -> None:
+        if cfg.name == BAG_TIMER_MOD_NAME:
+            cfg.mod_type = ModType.YUKIBOT
+            if cfg.download_block_reason is ModDownloadBlockReason.BUILTIN:
+                cfg.download_block_reason = None
+            override = cfg.classification_override
+            if override is not None and (
+                override.mod_type is not ModType.YUKIBOT
+                or override.download_block_reason is ModDownloadBlockReason.BUILTIN
+            ):
+                cfg.classification_override = ModClassificationOverride(
+                    mod_type=ModType.YUKIBOT,
+                    download_block_reason=(
+                        None if override.download_block_reason is ModDownloadBlockReason.BUILTIN
+                        else override.download_block_reason
+                    ),
+                )
 
     @staticmethod
     def name_from_upload(src: Path) -> str:
@@ -1671,39 +1692,33 @@ class Mod_7D2D(Mod):
         )
 
     def default_mod_type(self) -> ModType:
-        if self.name in _SEVENDAYS_BUILTIN_MOD_NAMES or self._managed_component:
+        if self.name == BAG_TIMER_MOD_NAME:
+            return ModType.YUKIBOT
+        if self.name in _SEVENDAYS_BUILTIN_MOD_NAMES or self._managed_overhaul_component:
             return ModType.BUILTIN
         return ModType.REGULAR
 
     @property
     def mod_type(self) -> ModType:
-        return ModType.BUILTIN if self._managed_component else super().mod_type
+        if self.name == BAG_TIMER_MOD_NAME:
+            return ModType.YUKIBOT
+        return ModType.BUILTIN if self._managed_overhaul_component else super().mod_type
 
     @property
     def download_block_reason(self) -> ModDownloadBlockReason | None:
-        return ModDownloadBlockReason.BUILTIN if self._managed_component else super().download_block_reason
+        return ModDownloadBlockReason.BUILTIN if self._managed_overhaul_component else super().download_block_reason
 
     @property
     def _managed_overhaul_component(self) -> bool:
         return self._overhaul_installation is not None
 
     @property
-    def _managed_component(self) -> bool:
-        return self._managed_overhaul_component or self.name == BAG_TIMER_MOD_NAME
-
-    def _require_mutable_component(self) -> None:
+    def file_mutation_error(self) -> str | None:
         if self.name == BAG_TIMER_MOD_NAME:
-            raise ValueError("Bag timers are managed in Settings. Use default to remove an override.")
+            return "Bag timers are managed in Settings. Use default to remove an override."
         if self._managed_overhaul_component:
-            raise ValueError("Undead Legacy components are managed by the instance and cannot be replaced, removed, or disabled as add-on mods.")
-
-    def move_to_placement(self, placement: ModPlacement) -> None:
-        self._require_mutable_component()
-        super().move_to_placement(placement)
-
-    async def uninstall(self, override_coremod: bool = False) -> bool:
-        self._require_mutable_component()
-        return await super().uninstall(override_coremod)
+            return "Undead Legacy components are managed by the instance and cannot be replaced, removed, or disabled as add-on mods."
+        return None
 
     def exists(self) -> bool:
         return self.enabled_path.is_dir() and bool(
@@ -1754,6 +1769,7 @@ class Mod_7D2D(Mod):
         return _mod_page_from_sevendays_website(self._mod_info_value("Website"))
 
     def sync_metadata(self) -> None:
+        self._migrate_bag_timer_classification(self.cfg)
         super().sync_metadata()
         detected_page = self.detect_mod_page()
         if detected_page is None:
@@ -1767,14 +1783,14 @@ class Mod_7D2D(Mod):
         self.cfg.mod_pages = (*self.cfg.mod_pages, detected_page)
 
     async def install(self, src: Path, atomic: bool = True) -> None:
-        self._require_mutable_component()
+        self.require_file_mutation()
         await self._handle_extr(src, atomic, validate_root=self._validate_archive_root)
 
     async def install_client(self, src: Path, atomic: bool = True) -> None:
         await self.install(src, atomic)
 
     async def _enable_file(self, override_coremod: bool = False) -> Path:
-        self._require_mutable_component()
+        self.require_file_mutation()
         if not override_coremod:
             self.is_coremod()
         await run_blocking(File_Utils.move, self.mod_info_disabled_path, self.mod_info_enabled_path)
@@ -1782,7 +1798,7 @@ class Mod_7D2D(Mod):
         return self.enabled_path
 
     async def _disable_file(self, override_coremod: bool = False) -> Path:
-        self._require_mutable_component()
+        self.require_file_mutation()
         if not override_coremod:
             self.is_coremod()
         await run_blocking(File_Utils.move, self.mod_info_enabled_path, self.mod_info_disabled_path)
