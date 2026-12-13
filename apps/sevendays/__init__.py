@@ -4099,7 +4099,8 @@ class Provider_Time(AppActivityProvider[SevenDays]):
         if game_time is None:
             return None
         day, hour, _ = game_time
-        prefix = "!" if self._horde_status(day, hour).alert else ""
+        status = self._horde_status(day, hour, scheduled_day=self._integer_stat("BloodMoonDay"))
+        prefix = "!" if status.alert else ""
         return f"{prefix}D{day}/H{hour:02d}"
 
     async def detail(self) -> str | None:
@@ -4107,14 +4108,12 @@ class Provider_Time(AppActivityProvider[SevenDays]):
         if game_time is None:
             return None
         day, hour, _ = game_time
-        status = self._horde_status(day, hour)
+        scheduled_day = self._integer_stat("BloodMoonDay")
+        status = self._horde_status(day, hour, scheduled_day=scheduled_day)
         if status is HordeStatus.CLEAR:
-            scheduled_day = self._integer_stat("BloodMoonDay")
-            if (
-                scheduled_day is None or scheduled_day < 1 or scheduled_day < day
-                or (self._vagrant_enabled and self._vagrant_disable_vanilla is not False)
-            ):
-                return None
+            return None
+        if status is HordeStatus.BLOOD_MOON_SCHEDULED:
+            assert scheduled_day is not None
             horde_detail = f"BMD: {scheduled_day}"
         else:
             horde_detail = status.value
@@ -4132,12 +4131,12 @@ class Provider_Time(AppActivityProvider[SevenDays]):
             return None
         return value if type(value) is int else None
 
-    def _horde_status(self, day: int, hour: int) -> HordeStatus:
+    def _horde_status(self, day: int, hour: int, *, scheduled_day: int | None) -> HordeStatus:
         warning_hour = self._integer_stat("BloodMoonWarning")
         if _sevendays_version_supports_sandbox_options(self.app.cfg.version):
             warning_hour = self._sandbox_warning_hour
         scheduled = blood_moon_status(
-            day=day, hour=hour, scheduled_day=self._integer_stat("BloodMoonDay"),
+            day=day, hour=hour, scheduled_day=scheduled_day,
             warning_hour=warning_hour, daylight_length=self._integer_stat("DayLightLength"),
             app_version=self.app.cfg.version,
         )
@@ -4158,7 +4157,9 @@ class Provider_Time(AppActivityProvider[SevenDays]):
             return HordeStatus.VAGRANT_WARNING
         if self._vagrant_disable_vanilla is None:
             return HordeStatus.UNAVAILABLE
-        if not self._vagrant_disable_vanilla and scheduled in (HordeStatus.BLOOD_MOON_WARNING, HordeStatus.UNAVAILABLE):
+        if not self._vagrant_disable_vanilla and scheduled in (
+            HordeStatus.BLOOD_MOON_SCHEDULED, HordeStatus.BLOOD_MOON_WARNING, HordeStatus.UNAVAILABLE,
+        ):
             return scheduled
         return HordeStatus.CLEAR
 

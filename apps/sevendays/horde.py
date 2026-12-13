@@ -24,15 +24,16 @@ _VAGRANT_STORMS_STATUS_RE = re.compile(
 
 class HordeStatus(StrEnum):
     CLEAR = "clear"
+    BLOOD_MOON_SCHEDULED = "BM Scheduled"
     BLOOD_MOON_WARNING = "BM Warning"
     BLOOD_MOON_ACTIVE = "BM Active"
-    VAGRANT_WARNING = "VagrantStorms warning"
-    VAGRANT_ACTIVE = "VagrantStorms active"
-    UNAVAILABLE = "Horde status unknown"
+    VAGRANT_WARNING = "VagrantStorms Warning"
+    VAGRANT_ACTIVE = "VagrantStorms Active"
+    UNAVAILABLE = "Horde Status Unknown"
 
     @property
     def alert(self) -> bool:
-        return self not in (HordeStatus.CLEAR, HordeStatus.UNAVAILABLE)
+        return self not in (HordeStatus.CLEAR, HordeStatus.BLOOD_MOON_SCHEDULED, HordeStatus.UNAVAILABLE)
 
 
 class SandboxBloodMoonWarning(IntEnum):
@@ -136,4 +137,6 @@ def blood_moon_status(
             return HordeStatus.BLOOD_MOON_WARNING
     if day in (scheduled_day, scheduled_day + 1) and not valid_daylight:
         return HordeStatus.UNAVAILABLE
+    if day <= scheduled_day:
+        return HordeStatus.BLOOD_MOON_SCHEDULED
     return HordeStatus.CLEAR

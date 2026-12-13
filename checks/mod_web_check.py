@@ -17431,22 +17431,24 @@ class ModWebTests(unittest.TestCase):
                 "D114/H05", "Day: 114\nHour: 5\nBMD: 120",
                 "Game Time<br>Day: 114<br>Hour: 5<br>BMD: 120",
             ),
-            ("!D14/H21", None, "Game Time<br>Day: 14<br>Hour: 21<br>BM Active"),
+            ("!D14/H21", None, "Game Time<br>Day: 14<br>Hour: 21<br>Horde Status Unknown"),
+            ("!D120/H08", None, "Game Time<br>Day: 120<br>Hour: 8<br>Horde Status Unknown"),
+            ("D114/H05", None, "Game Time<br>Day: 114<br>Hour: 5"),
             (
                 "!D120/H22", "Day: 120\nHour: 22\nBM Active",
                 "Game Time<br>Day: 120<br>Hour: 22<br>BM Active",
             ),
             (
-                "!D42/H12", "Day: 42\nHour: 12\nVagrantStorms horde active",
-                "Game Time<br>Day: 42<br>Hour: 12<br>VagrantStorms horde active",
+                "!D42/H12", "Day: 42\nHour: 12\nVagrantStorms Active",
+                "Game Time<br>Day: 42<br>Hour: 12<br>VagrantStorms Active",
             ),
             (
                 "!D42/H18", "Day: 42\nHour: 18\nBM Warning",
                 "Game Time<br>Day: 42<br>Hour: 18<br>BM Warning",
             ),
             (
-                "D43/H02", "Day: 43\nHour: 2\nHorde status unavailable",
-                "Game Time<br>Day: 43<br>Hour: 2<br>Horde status unavailable",
+                "D43/H02", "Day: 43\nHour: 2\nHorde Status Unknown",
+                "Game Time<br>Day: 43<br>Hour: 2<br>Horde Status Unknown",
             ),
         ):
             with self.subTest(current_value=current_value, detail_value=detail_value):

@@ -704,14 +704,14 @@ class ModWebAppPageMixin(
             else:
                 lines.append(f"Current value: {current_value}")
         elif provider_id == "time":
-            is_blood_moon: bool = current_value.startswith("!")
-            raw_value: str = current_value[1:] if is_blood_moon else current_value
+            is_horde_alert: bool = current_value.startswith("!")
+            raw_value: str = current_value[1:] if is_horde_alert else current_value
             if raw_value.startswith("D") and "/H" in raw_value:
                 day_text, hour_text = raw_value[1:].split("/H", 1)
                 if day_text.isdigit() and hour_text.isdigit():
                     lines.extend((f"Day: {int(day_text)}", f"Hour: {int(hour_text)}"))
-                    if is_blood_moon:
-                        lines.append(HordeStatus.BLOOD_MOON_ACTIVE.value)
+                    if is_horde_alert:
+                        lines.append(HordeStatus.UNAVAILABLE.value)
                 else:
                     lines.append(f"Current value: {current_value}")
             else:

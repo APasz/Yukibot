@@ -1873,7 +1873,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             await self._reply(clock, "GameStat.ZombieHordeMeter = True")
             await self._reply(clock, "Day 43, 02:30")
             self.assertEqual(await clock.get(), "D43/H02")
-            self.assertEqual(await clock.detail(), "Day: 43\nHour: 2\nHorde status unavailable")
+            self.assertEqual(await clock.detail(), "Day: 43\nHour: 2\nHorde Status Unknown")
             for stat in stats:
                 await self._reply(clock, f"GameStat.{stat}")
             self.assertEqual(await clock.get(), "!D43/H02")
@@ -1949,6 +1949,27 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(scheduled_day=scheduled_day):
                 await self._reply(clock, f"GameStat.BloodMoonDay = {scheduled_day}")
                 self.assertIsNone(await clock.detail())
+
+    async def test_next_blood_moon_tooltip_rejects_invalid_and_stale_days(self) -> None:
+        clock = self._clock()
+        with patch("apps.sevendays.time.monotonic", return_value=100.0) as monotonic:
+            await self._reply(clock, "Day 114, 05:00")
+            for value in ("True", "120.0", "'120'", "None"):
+                with self.subTest(value=value):
+                    await self._reply(clock, f"GameStat.BloodMoonDay = {value}")
+                    self.assertEqual(await clock.detail(), "Day: 114\nHour: 5\nHorde Status Unknown")
+            await self._reply(clock, "GameStat.BloodMoonDay = 120")
+            self.assertEqual(await clock.detail(), "Day: 114\nHour: 5\nBMD: 120")
+            monotonic.return_value = 281.0
+            await self._reply(clock, "Day 114, 05:30")
+            await self._reply(clock, "GameStat.ZombieHordeMeter = True")
+            self.assertEqual(await clock.detail(), "Day: 114\nHour: 5\nHorde Status Unknown")
+            await self._reply(clock, "GameStat.BloodMoonDay = 121")
+            self.assertEqual(await clock.detail(), "Day: 114\nHour: 5\nBMD: 121")
+            clock.reset_console_state()
+            self.assertIsNone(await clock.detail())
+            await self._reply(clock, "Day 114, 05:30")
+            self.assertEqual(await clock.detail(), "Day: 114\nHour: 5\nHorde Status Unknown")
 
     async def test_blood_moon_continues_after_midnight_until_dawn(self) -> None:
         clock = self._clock()
@@ -2035,7 +2056,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(value=value):
                 await self._reply(clock, f"GameStat.DayLightLength = {value}")
                 self.assertEqual(await clock.get(), "D43/H02")
-                self.assertEqual(await clock.detail(), "Day: 43\nHour: 2\nHorde status unavailable")
+                self.assertEqual(await clock.detail(), "Day: 43\nHour: 2\nHorde Status Unknown")
 
     async def test_sandbox_warning_uses_current_option_instead_of_legacy_stat(self) -> None:
         for version in ("3.1.0", "3.4.0"):
@@ -2078,9 +2099,9 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
         await self._reply(clock, "Day 42, 12:00")
         for phase, horde_active, expected_detail in (
             ("Idle", False, None),
-            ("Warning", False, "VagrantStorms horde warning"),
-            ("Active", True, "VagrantStorms horde active"),
-            ("Idle", True, "VagrantStorms horde active"),
+            ("Warning", False, "VagrantStorms Warning"),
+            ("Active", True, "VagrantStorms Active"),
+            ("Idle", True, "VagrantStorms Active"),
             ("Idle", False, None),
         ):
             with self.subTest(phase=phase, horde_active=horde_active):
@@ -2113,12 +2134,12 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
         clock._vagrant_enabled = True
         clock._vagrant_disable_vanilla = True
         await self._reply(clock, "Day 42, 12:00")
-        self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde status unavailable")
+        self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde Status Unknown")
         await self._reply(clock, self._vagrant_status("Active", horde_active=True))
         assert clock._vagrant_snapshot is not None
         clock._vagrant_snapshot = replace(clock._vagrant_snapshot, observed_at=time.monotonic() - 16)
         self.assertEqual(await clock.get(), "D42/H12")
-        self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde status unavailable")
+        self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde Status Unknown")
         await self._reply(clock, self._vagrant_status("Idle", horde_active=None))
         self.assertEqual(await clock.get(), "D42/H12")
         for invalid in (
@@ -2132,6 +2153,33 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertLogs("apps.sevendays", level="ERROR"):
                     await self._reply(clock, invalid)
                 self.assertIsNone(clock._vagrant_snapshot)
+
+    async def test_vagrant_storms_shows_only_upcoming_vanilla_blood_moon_days(self) -> None:
+        clock = self._clock()
+        clock._vagrant_enabled = True
+        clock._vagrant_disable_vanilla = False
+        for line in (
+            "GameStat.BloodMoonDay = 42",
+            "GameStat.BloodMoonWarning = 8",
+            "GameStat.DayLightLength = 18",
+        ):
+            await self._reply(clock, line)
+        for day, hour, horde_active, detail in (
+            (41, 12, False, "BMD: 42"),
+            (42, 7, False, "BMD: 42"),
+            (42, 8, False, "BM Warning"),
+            (42, 22, True, "BM Active"),
+            (42, 23, False, None),
+            (43, 2, False, None),
+        ):
+            with self.subTest(day=day, hour=hour):
+                await self._reply(clock, f"Day {day}, {hour:02d}:00")
+                await self._reply(clock, self._vagrant_status("Idle", horde_active=horde_active))
+                self.assertEqual(
+                    await clock.detail(), f"Day: {day}\nHour: {hour}\n{detail}" if detail else None,
+                )
+        await self._reply(clock, "GameStat.BloodMoonDay = 49")
+        self.assertEqual(await clock.detail(), "Day: 43\nHour: 2\nBMD: 49")
 
     async def test_horde_matcher_ignores_chat_and_unrequested_mod_replies(self) -> None:
         clock = self._clock()
@@ -2187,7 +2235,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(clock._vagrant_disable_vanilla)
             await self._reply(clock, "Day 42, 12:00")
             await self._reply(clock, self._vagrant_status("Idle", horde_active=False))
-            self.assertIn("unavailable", await clock.detail() or "")
+            self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde Status Unknown")
             await self._reply(clock, self._vagrant_status("Active", horde_active=True))
             self.assertEqual(await clock.get(), "!D42/H12")
             raise asyncio.CancelledError
@@ -2214,7 +2262,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(clock._vagrant_enabled)
             await self._reply(clock, "Day 42, 12:00")
             self.assertEqual(await clock.get(), "D42/H12")
-            self.assertIn("unavailable", await clock.detail() or "")
+            self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde Status Unknown")
             raise asyncio.CancelledError
 
         clock.app._relay.send.side_effect = send
@@ -2436,7 +2484,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
                     await self._reply(clock, invalid)
                 await self._reply(clock, "Day 42, 12:00")
                 self.assertEqual(await clock.get(), "D42/H12")
-                self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde status unavailable")
+                self.assertEqual(await clock.detail(), "Day: 42\nHour: 12\nHorde Status Unknown")
 
     def test_vagrant_storms_configuration_uses_mod_defaults_and_validates_booleans(self) -> None:
         with TemporaryDirectory() as temporary:
