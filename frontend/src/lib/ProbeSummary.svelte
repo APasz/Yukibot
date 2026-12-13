@@ -1,11 +1,14 @@
 <script lang="ts">
   import type { Recording } from './types';
-  import { milliseconds, statistics } from './metrics';
+  import { milliseconds, probesByTarget, statistics } from './metrics';
+  import { seriesColour } from './chart';
   let { recording }: { recording: Recording } = $props();
+  const grouped = $derived(probesByTarget(recording.probes));
   const summaries = $derived(
-    recording.targets.map((target) => ({
+    recording.targets.map((target, index) => ({
       target,
-      stats: statistics(recording.probes.filter((probe) => probe.target_id === target.id)),
+      colour: seriesColour(index),
+      stats: statistics(grouped.get(target.id) ?? []),
     })),
   );
 </script>
@@ -21,9 +24,9 @@
       ></thead
     >
     <tbody
-      >{#each summaries as { target, stats }}
+      >{#each summaries as { target, colour, stats }}
         <tr
-          ><th><span class="node-dot"></span>{target.label}</th>
+          ><th><span class="node-dot" style:background={colour}></span>{target.label}</th>
           <td>{milliseconds(stats.median)}</td><td>{milliseconds(stats.p95)}</td><td
             >{milliseconds(stats.maximum)}</td
           ><td>{milliseconds(stats.variation)}</td>

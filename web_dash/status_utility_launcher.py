@@ -9,14 +9,13 @@ from typing import Protocol, cast
 from nicegui.element import Element
 
 import config
-from _security import Power_Level
 from mod_web_auth import ModWebUser
 
 from .nicegui_protocols import ModWebUi
 from .status_support import _USER_HEADER_ICON_BUTTON_CLASSES, ModWebStatusFeatureSupport
 from .types import ModWebNotificationTrayItemKind
 from .ui_helpers import ModWebUiHelpersMixin
-from .user_plate import user_plate_action_spec
+from .user_plate import available_user_plate_actions
 from .user_settings import ModWebUserPlateAction
 
 
@@ -52,6 +51,7 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
         ui: ModWebUi,
         user: ModWebUser,
         include_mirrors: bool = False,
+        requested_utility: str | None = None,
     ) -> None:
         panels: _UtilityPanelBuilder = cast(_UtilityPanelBuilder, cast(object, self))
         open_user_settings: _UtilityAction = panels._build_user_settings_panel(ui=ui, user=user)
@@ -60,11 +60,11 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
         open_time_formatter: _UtilityAction = panels._build_time_formatter_panel(ui=ui, user=user)
         open_unit_converter: _UtilityAction = panels._build_unit_converter_panel(ui=ui)
 
-        def _open_alias_page() -> None:
-            ui.navigate.to("/aliases")
+        def _link_action(href: str) -> _UtilityAction:
+            def _open() -> None:
+                ui.navigate.to(href)
 
-        def _open_about_page() -> None:
-            ui.navigate.to("/auth/about")
+            return _open
 
         def _simulate(kind: ModWebNotificationTrayItemKind) -> None:
             current_count: int = len(self._backend.user_transfer_items(user_id=user.discord_id))
@@ -94,18 +94,6 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
         def _clear_transfers() -> None:
             self._backend.clear_user_transfers(user_id=user.discord_id)
 
-        def _plate_action(
-            plate_action: ModWebUserPlateAction,
-            action: _UtilityAction,
-        ) -> _UtilityActionSpec:
-            presentation = user_plate_action_spec(plate_action)
-            return _UtilityActionSpec(
-                label=presentation.label,
-                icon=presentation.icon,
-                action=action,
-                plate_action=plate_action,
-            )
-
         action_specs: list[_UtilityActionSpec] = []
         if config.INDEV:
             action_specs.extend(
@@ -123,34 +111,37 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
                     _UtilityActionSpec(label="Clear Transfers", icon=None, action=_clear_transfers),
                 )
             )
-        if include_mirrors:
+        panel_actions: dict[ModWebUserPlateAction, _UtilityAction] = {
+            ModWebUserPlateAction.SETTINGS: open_user_settings,
+            ModWebUserPlateAction.STANDARD_DRINKS: open_standard_drinks,
+            ModWebUserPlateAction.CURRENCY: open_currency_converter,
+            ModWebUserPlateAction.DISCORD_TIME: open_time_formatter,
+            ModWebUserPlateAction.UNIT_CONVERTER: open_unit_converter,
+        }
+        for spec in available_user_plate_actions(
+            has_level=lambda level: self._user_has_level(user, level), include_mirrors=include_mirrors
+        ):
+            callback = panel_actions.get(spec.action)
+            if callback is None:
+                if spec.url is None:
+                    raise ValueError(f"Missing utility panel handler: {spec.action.value}")
+                callback = _link_action(spec.href)
             action_specs.append(
-                _plate_action(ModWebUserPlateAction.MIRRORS, lambda: ui.navigate.to("/mod-web/mirrors"))
-            )
-        if self._user_has_level(user, Power_Level.sudo):
-            action_specs.append(
-                _plate_action(
-                    ModWebUserPlateAction.INSTALL_APP,
-                    lambda: ui.navigate.to("/mod-web/app-installer"),
+                _UtilityActionSpec(
+                    label=spec.label, icon=spec.icon, action=callback, plate_action=spec.action
                 )
             )
-        action_specs.append(_plate_action(ModWebUserPlateAction.SETTINGS, open_user_settings))
-        if self._user_has_level(user, Power_Level.visitor):
-            action_specs.append(
-                _plate_action(
-                    ModWebUserPlateAction.NETWORK_DIAGNOSTICS,
-                    lambda: ui.navigate.to("/mod-web/network"),
-                )
-            )
-        action_specs.append(_plate_action(ModWebUserPlateAction.STANDARD_DRINKS, open_standard_drinks))
-        action_specs.append(_plate_action(ModWebUserPlateAction.CURRENCY, open_currency_converter))
-        action_specs.append(_plate_action(ModWebUserPlateAction.DISCORD_TIME, open_time_formatter))
-        action_specs.append(_plate_action(ModWebUserPlateAction.UNIT_CONVERTER, open_unit_converter))
-        action_specs.append(_plate_action(ModWebUserPlateAction.ALIASES, _open_alias_page))
-        action_specs.append(_plate_action(ModWebUserPlateAction.ABOUT, _open_about_page))
-        action_specs.append(
-            _plate_action(ModWebUserPlateAction.LOG_OUT, lambda: ui.navigate.to("/auth/logout"))
-        )
+
+        # Standalone pages link to these panels until each utility is migrated.
+        if requested_utility is not None:
+            for spec in action_specs:
+                if (
+                    spec.plate_action is not None
+                    and spec.plate_action.value == requested_utility
+                    and spec.plate_action in panel_actions
+                ):
+                    ui.timer(0, spec.action, once=True)
+                    break
 
         def _action_handler(action: _UtilityAction) -> Callable[[object], None]:
             def _on_click(_: object) -> None:

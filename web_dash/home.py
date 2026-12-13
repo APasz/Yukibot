@@ -540,7 +540,9 @@ class ModWebHomeMixin(ModWebServiceSupport):
 
         with ui.column().classes("w-full gap-6 px-4 py-8 md:px-8"):
             with ui.column().classes("mod-page w-full gap-6").props("id=mod-main-content role=main tabindex=-1"):
-                self._render_user_header(ui=ui, user=user)
+                self._render_user_header(
+                    ui=ui, user=user, requested_utility=request.query_params.get("utility")
+                )
                 hero_card: Card
                 with (hero_card := ui.card()).classes(f"{self._hero_card_classes()} mod-home-hero"):
                     with ui.element("div").classes("mod-app-node-badge-wrap mod-home-edge-badge-wrap"):

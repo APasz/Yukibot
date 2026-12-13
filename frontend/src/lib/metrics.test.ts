@@ -4,6 +4,7 @@ import {
   bandwidthStatistics,
   dataSize,
   percentile,
+  probesByTarget,
   statistics,
 } from './metrics';
 import type { Probe } from './types';
@@ -79,6 +80,50 @@ describe('diagnostic statistics', () => {
     expect(statistics(observations).median).toBe(250);
     expect(statistics(observations.slice(0, 3)).median).toBe(200);
     expect(statistics(observations.slice(0, 1)).median).toBe(100);
+  });
+
+  it('keeps interleaved destinations separate without changing observation order', () => {
+    const probes: readonly Probe[] = Object.freeze([
+      { ...base, status: 'ok', rtt_ms: 100, offset_ms: 0 },
+      { ...base, target_id: 'yuki', status: 'ok', rtt_ms: 5, offset_ms: 0 },
+      { ...base, status: 'timeout', offset_ms: 2000 },
+      { ...base, target_id: 'yuki', status: 'ok', rtt_ms: 7, offset_ms: 2000 },
+      { ...base, status: 'ok', rtt_ms: 300, offset_ms: 4000 },
+    ]);
+    const grouped = probesByTarget(probes);
+    expect(statistics(grouped.get('erin') ?? [])).toMatchObject({
+      successful: 2,
+      failed: 1,
+      median: 200,
+      variation: null,
+      longestFailureMs: 2000,
+    });
+    expect(statistics(grouped.get('yuki') ?? [])).toMatchObject({
+      successful: 2,
+      failed: 0,
+      median: 6,
+      variation: 2,
+    });
+    expect(grouped.get('erin')).toEqual([probes[0], probes[2], probes[4]]);
+    expect(probesByTarget([]).size).toBe(0);
+  });
+
+  it('handles a full report without sorting the original observations', () => {
+    const probes: Probe[] = Array.from({ length: 15000 }, (_, index) => ({
+      ...base,
+      status: 'ok',
+      rtt_ms: 15000 - index,
+      offset_ms: index,
+    }));
+    expect(statistics(probes)).toMatchObject({
+      successful: 15000,
+      median: 7500.5,
+      p95: 14250,
+      maximum: 15000,
+      variation: 1,
+    });
+    expect(probes[0]?.offset_ms).toBe(0);
+    expect(probes[0]?.status === 'ok' && probes[0].rtt_ms).toBe(15000);
   });
 
   it('excludes latency samples that straddle load phases and leaves missing throughput unavailable', () => {

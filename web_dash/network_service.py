@@ -34,6 +34,7 @@ from web_api.network_models import (
     NetworkMonitoredApp,
     NetworkNodeContext,
     NetworkTarget,
+    NetworkUtilityLink,
 )
 from web_api.network_reports import NetworkReportStore
 
@@ -41,6 +42,7 @@ from .constants import _PORTAL_HEALTH_PATH, log
 from .remote_node_monitor import RemoteNodeAvailability
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
+from .user_plate import available_user_plate_actions
 
 _APP_TELEMETRY_TIMEOUT_SECONDS: Final[float] = 3.0
 
@@ -68,6 +70,16 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             user_id=str(user.discord_id),
             display_name=self._web_display_name(user),
             is_admin=self._user_has_level(user, Power_Level.admin),
+            avatar_uri=self._user_avatar_uri(user),
+            level_label=self._user_level_label(user),
+            level_tone=self._user_level_tone(user),
+            utilities=tuple(
+                NetworkUtilityLink(label=spec.label, href=spec.href, new_tab=spec.url is None)
+                for spec in available_user_plate_actions(
+                    has_level=lambda level: self._user_has_level(user, level),
+                    include_mirrors=config.mirror_hosting_enabled(),
+                )
+            ),
         )
 
     def network_configuration(self, identity: NetworkIdentity) -> NetworkConfiguration:

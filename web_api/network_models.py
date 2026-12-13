@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from mod_web_theme import BadgeTone
 from node_api.process import NodeAppProcessSummary
 
 type Percent = Annotated[int, Field(ge=0, le=100)]
@@ -145,10 +146,20 @@ class NetworkTarget(NetworkModel):
     kind: Literal["portal", "node"]
 
 
+class NetworkUtilityLink(NetworkModel):
+    label: str
+    href: str
+    new_tab: bool = False
+
+
 class NetworkIdentity(NetworkModel):
     user_id: str
     display_name: str
     is_admin: bool
+    avatar_uri: str | None = None
+    level_label: str | None = None
+    level_tone: BadgeTone = "grey"
+    utilities: tuple[NetworkUtilityLink, ...] = ()
 
 
 class NetworkConfiguration(NetworkModel):

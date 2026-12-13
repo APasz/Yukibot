@@ -73,6 +73,16 @@ The build regenerates TypeScript API types and the browser-draft validation sche
 
 For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
 
+The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`; account navigation, tabs and expandable panels are reusable components. The header keeps the user's avatar, display name, access badge and authorized utilities. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
+
+Recording controls and the connection timeline share a workspace, with separate speed-test and saved-session tabs. Switching tabs preserves the current recording and notes. Timeline inspection supports pointers, touch and a keyboard-accessible slider; the expanded view preserves the selected time.
+
+With Vite running, the opt-in browser checks exercise mobile, tablet and desktop layouts using mocked API responses:
+
+```bash
+BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/network_frontend_browser_check.py -q
+```
+
 Sessions record direct browser-to-endpoint HTTP probes, event markers, and host CPU/memory snapshots with separate Portal-to-node observations. Browser scheduling delays and failed requests are separate outcomes. Recordings continue locally through temporary outages; the latest draft is saved in IndexedDB under the signed-in user's ID. Background browser throttling can reduce sampling coverage.
 
 The separate speed test runs directly between the browser and the selected Portal/node. Portal is omitted from the speed-test selector when a game node uses the same configured public hostname; latency probes still measure each service. The time selector allows 5 seconds (default), 10 seconds, or 20 seconds per direction, following a 3-second idle baseline: about 13, 23, or 43 seconds total. The data selector caps each direction at 32 MiB (default), 64 MiB, 128 MiB, 256 MiB, 512 MiB, or 1 GiB. Each direction stops at whichever cap is reached first. Suggested connection speeds recalculate for the selected duration, leaving roughly a quarter of the data cap as headroom. Rates reflect observed HTTP throughput, with uploads counted only after the node acknowledges them. Results preserve both selected limits, include median idle/loaded latency, and can be exported. Short tests and data caps can understate capacity on fast or distant links. Hiding the tab or cancelling stops the test and retains partial results.

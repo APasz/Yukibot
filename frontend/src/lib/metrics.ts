@@ -12,22 +12,37 @@ export interface ProbeStatistics {
 }
 
 export function percentile(values: readonly number[], fraction: number): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)] ?? null;
+  return percentileOfSorted(
+    [...values].sort((a, b) => a - b),
+    fraction,
+  );
 }
 
-function median(values: readonly number[]): number | null {
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  const upper = sorted[middle];
-  const lower = sorted[values.length % 2 === 0 ? middle - 1 : middle];
+function percentileOfSorted(values: readonly number[], fraction: number): number | null {
+  return values[Math.max(0, Math.ceil(values.length * fraction) - 1)] ?? null;
+}
+
+function medianOfSorted(values: readonly number[]): number | null {
+  const middle = Math.floor(values.length / 2);
+  const upper = values[middle];
+  const lower = values[values.length % 2 === 0 ? middle - 1 : middle];
   return upper === undefined || lower === undefined ? null : (lower + upper) / 2;
+}
+
+export function probesByTarget(probes: readonly Probe[]): ReadonlyMap<string, readonly Probe[]> {
+  const grouped = new Map<string, Probe[]>();
+  for (const probe of probes) {
+    const targetProbes = grouped.get(probe.target_id);
+    if (targetProbes) targetProbes.push(probe);
+    else grouped.set(probe.target_id, [probe]);
+  }
+  return grouped;
 }
 
 export function statistics(probes: readonly Probe[]): ProbeStatistics {
   const values: number[] = [];
-  const changes: number[] = [];
+  let changeTotal = 0;
+  let changeCount = 0;
   let previous: number | null = null;
   let failed = 0;
   let delayed = 0;
@@ -40,7 +55,10 @@ export function statistics(probes: readonly Probe[]): ProbeStatistics {
       failureStart = null;
     } else if (probe.status === 'ok') {
       values.push(probe.rtt_ms);
-      if (previous !== null) changes.push(Math.abs(probe.rtt_ms - previous));
+      if (previous !== null) {
+        changeTotal += Math.abs(probe.rtt_ms - previous);
+        changeCount += 1;
+      }
       previous = probe.rtt_ms;
       if (failureStart !== null) {
         longestFailureMs = Math.max(longestFailureMs ?? 0, probe.offset_ms - failureStart);
@@ -53,16 +71,15 @@ export function statistics(probes: readonly Probe[]): ProbeStatistics {
       longestFailureMs = Math.max(longestFailureMs ?? 0, probe.offset_ms - failureStart);
     }
   }
+  values.sort((a, b) => a - b);
   return {
     successful: values.length,
     failed,
     delayed,
-    median: median(values),
-    p95: percentile(values, 0.95),
-    maximum: values.length ? Math.max(...values) : null,
-    variation: changes.length
-      ? changes.reduce((total, value) => total + value, 0) / changes.length
-      : null,
+    median: medianOfSorted(values),
+    p95: percentileOfSorted(values, 0.95),
+    maximum: values.at(-1) ?? null,
+    variation: changeCount ? changeTotal / changeCount : null,
     longestFailureMs,
   };
 }

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+
+from _security import Power_Level
 
 from .user_settings import ModWebUserPlateAction
 
@@ -14,20 +17,53 @@ class UserPlateActionSpec:
     action: ModWebUserPlateAction
     label: str
     icon: str
+    url: str | None = None
+    minimum_level: Power_Level = Power_Level.guest
+
+    @property
+    def href(self) -> str:
+        """Link to a page or open an existing utility on the dashboard."""
+        return self.url or f"/mod-web?utility={self.action.value}"
 
 
 _USER_PLATE_ACTION_SPECS: tuple[UserPlateActionSpec, ...] = (
-    UserPlateActionSpec(ModWebUserPlateAction.MIRRORS, "Mirrors", "cloud_sync"),
-    UserPlateActionSpec(ModWebUserPlateAction.INSTALL_APP, "Install App", "download"),
+    UserPlateActionSpec(
+        ModWebUserPlateAction.MIRRORS,
+        "Mirrors",
+        "cloud_sync",
+        "/mod-web/mirrors",
+        Power_Level.user,
+    ),
+    UserPlateActionSpec(
+        ModWebUserPlateAction.INSTALL_APP,
+        "Install App",
+        "download",
+        "/mod-web/app-installer",
+        Power_Level.sudo,
+    ),
     UserPlateActionSpec(ModWebUserPlateAction.SETTINGS, "Settings", "settings"),
-    UserPlateActionSpec(ModWebUserPlateAction.NETWORK_DIAGNOSTICS, "Network Diagnostics", "network_check"),
-    UserPlateActionSpec(ModWebUserPlateAction.STANDARD_DRINKS, "Standard drinks", "local_bar"),
-    UserPlateActionSpec(ModWebUserPlateAction.CURRENCY, "Currency", "currency_exchange"),
+    UserPlateActionSpec(
+        ModWebUserPlateAction.NETWORK_DIAGNOSTICS,
+        "Network Diagnostics",
+        "network_check",
+        "/mod-web/network",
+        Power_Level.visitor,
+    ),
+    UserPlateActionSpec(
+        ModWebUserPlateAction.STANDARD_DRINKS, "Standard drinks", "local_bar"
+    ),
+    UserPlateActionSpec(
+        ModWebUserPlateAction.CURRENCY, "Currency", "currency_exchange"
+    ),
     UserPlateActionSpec(ModWebUserPlateAction.DISCORD_TIME, "Discord Time", "schedule"),
-    UserPlateActionSpec(ModWebUserPlateAction.UNIT_CONVERTER, "Unit converter", "straighten"),
-    UserPlateActionSpec(ModWebUserPlateAction.ALIASES, "Aliases", "badge"),
-    UserPlateActionSpec(ModWebUserPlateAction.ABOUT, "About", "info"),
-    UserPlateActionSpec(ModWebUserPlateAction.LOG_OUT, "Log out", "logout"),
+    UserPlateActionSpec(
+        ModWebUserPlateAction.UNIT_CONVERTER, "Unit converter", "straighten"
+    ),
+    UserPlateActionSpec(ModWebUserPlateAction.ALIASES, "Aliases", "badge", "/aliases"),
+    UserPlateActionSpec(ModWebUserPlateAction.ABOUT, "About", "info", "/auth/about"),
+    UserPlateActionSpec(
+        ModWebUserPlateAction.LOG_OUT, "Log out", "logout", "/auth/logout"
+    ),
 )
 _USER_PLATE_ACTION_SPEC_BY_ACTION: dict[ModWebUserPlateAction, UserPlateActionSpec] = {
     spec.action: spec for spec in _USER_PLATE_ACTION_SPECS
@@ -47,3 +83,15 @@ def user_plate_action_icons_by_label() -> dict[str, str]:
 def user_plate_action_spec(action: ModWebUserPlateAction) -> UserPlateActionSpec:
     """Return display metadata for a supported pinned action."""
     return _USER_PLATE_ACTION_SPEC_BY_ACTION[action]
+
+
+def available_user_plate_actions(
+    *, has_level: Callable[[Power_Level], bool], include_mirrors: bool
+) -> tuple[UserPlateActionSpec, ...]:
+    """Share utility visibility between the NiceGUI and standalone headers."""
+    return tuple(
+        spec
+        for spec in _USER_PLATE_ACTION_SPECS
+        if (spec.minimum_level is Power_Level.guest or has_level(spec.minimum_level))
+        and (spec.action is not ModWebUserPlateAction.MIRRORS or include_mirrors)
+    )

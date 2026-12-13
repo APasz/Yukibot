@@ -1371,6 +1371,48 @@
           "is_admin": {
             "type": "boolean",
             "title": "Is Admin"
+          },
+          "avatar_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Uri"
+          },
+          "level_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level Label"
+          },
+          "level_tone": {
+            "type": "string",
+            "enum": [
+              "black",
+              "purple",
+              "red",
+              "warn",
+              "grey"
+            ],
+            "title": "Level Tone",
+            "default": "grey"
+          },
+          "utilities": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkUtilityLink"
+            },
+            "type": "array",
+            "title": "Utilities",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -1831,6 +1873,30 @@
           "kind"
         ],
         "title": "NetworkTarget"
+      },
+      "NetworkUtilityLink": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "new_tab": {
+            "type": "boolean",
+            "title": "New Tab",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "href"
+        ],
+        "title": "NetworkUtilityLink"
       },
       "NodeAppProcessSummary": {
         "properties": {

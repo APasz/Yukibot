@@ -1,0 +1,424 @@
+"""Opt-in UI checks against Vite: set YUKIBOT_FRONTEND_URL to its preview URL."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import pytest
+
+from web_api.network_models import (
+    NETWORK_LIMITS,
+    NetworkConfiguration,
+    NetworkAppList,
+    NetworkContext,
+    NetworkIdentity,
+    NetworkMarker,
+    NetworkMonitoredApp,
+    NetworkNodeContext,
+    NetworkReport,
+    NetworkReportInput,
+    NetworkReportList,
+    NetworkReportSummary,
+    NetworkTarget,
+    NetworkUtilityLink,
+    RecordedContext,
+    SuccessfulProbe,
+)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
+)
+@pytest.mark.parametrize("width", [320, 360, 390, 768, 1920])
+def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> None:
+    from playwright.sync_api import Route, expect, sync_playwright
+
+    targets = [
+        NetworkTarget(
+            id=name.lower(), label=name, url=f"/api/probe/{name.lower()}", kind="node"
+        )
+        for name in ("Portal", "Yuki", "Erin")
+    ]
+    identity = NetworkIdentity(
+        user_id="preview-user",
+        display_name="User_" + "x" * 64 if width == 320 else "APasz",
+        is_admin=True,
+        avatar_uri="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36'%3E%3Cpath fill='%23362658' d='M0 0h36v36H0z'/%3E%3C/svg%3E",
+        level_label="Root",
+        level_tone="red",
+        utilities=(
+            NetworkUtilityLink(
+                label="Discord Time", href="/mod-web?utility=discord_time", new_tab=True
+            ),
+        ),
+    )
+    configuration = NetworkConfiguration(
+        identity=identity,
+        targets=targets,
+        bandwidth_target_ids=["yuki", "erin"],
+        limits=NETWORK_LIMITS,
+    )
+    started_at = 1800000000000
+    snapshot = NetworkContext(
+        observed_at_ms=started_at,
+        nodes=[
+            NetworkNodeContext(
+                target_id=target.id,
+                availability="online",
+                captured_at_ms=started_at,
+                cpu_percent=3,
+                ram_percent=23,
+                portal_latency_ms=3,
+                portal_probe_captured_at_ms=started_at,
+            )
+            for target in targets
+        ],
+    )
+    monitored_app = (
+        NetworkMonitoredApp(
+            target_id="erin",
+            node_label="Erin",
+            app_name="long-name-app",
+            label="Long game name " + "x" * 200,
+        )
+        if width <= 360
+        else None
+    )
+    sample_count = 5000 if width == 1920 else 101
+    recording = NetworkReportInput(
+        id=uuid4(),
+        title="Game connection check",
+        started_at_ms=started_at,
+        duration_ms=200000,
+        targets=targets,
+        probes=[
+            SuccessfulProbe(
+                target_id=target.id,
+                offset_ms=index * (200000 // (sample_count - 1)),
+                hidden=False,
+                browser_delay_ms=0,
+                status="ok",
+                rtt_ms=85.0 + target_index * 10 + (index % 7) * 0.5,
+            )
+            for index in range(sample_count)
+            for target_index, target in enumerate(targets)
+        ],
+        contexts=[RecordedContext(offset_ms=0, snapshot=snapshot)],
+        markers=[NetworkMarker(offset_ms=60000, label="Interaction delayed")],
+        monitored_app=monitored_app,
+    )
+
+    def report_for(value: NetworkReportInput) -> NetworkReport:
+        return NetworkReport(
+            summary=NetworkReportSummary(
+                id=value.id,
+                owner_id=identity.user_id,
+                owner_name=identity.display_name,
+                saved_at_ms=started_at,
+                started_at_ms=value.started_at_ms,
+                duration_ms=value.duration_ms,
+                title=value.title,
+                probe_count=len(value.probes),
+            ),
+            recording=value,
+        )
+
+    reports = {str(recording.id): report_for(recording)}
+    other = recording.model_copy(update={"id": uuid4(), "title": "Earlier session"})
+    reports[str(other.id)] = report_for(other)
+    app_list = NetworkAppList(
+        apps=[monitored_app] if monitored_app else [], unavailable_nodes=[]
+    )
+    hold_app_refresh = False
+    pending_app_refreshes: list[Route] = []
+
+    def api_route(route: Route) -> None:
+        path = urlsplit(route.request.url).path
+        if path == "/api/network/config":
+            body = configuration.model_dump_json()
+        elif path == "/api/network/apps":
+            if hold_app_refresh:
+                pending_app_refreshes.append(route)
+                return
+            body = app_list.model_dump_json()
+        elif path == "/api/network/context":
+            body = snapshot.model_dump_json()
+        elif path == "/api/network/reports":
+            if route.request.method == "POST":
+                saved = report_for(
+                    NetworkReportInput.model_validate_json(
+                        route.request.post_data or ""
+                    )
+                )
+                reports[str(saved.summary.id)] = saved
+                body = saved.model_dump_json()
+            else:
+                body = NetworkReportList(
+                    reports=[report.summary for report in reports.values()]
+                ).model_dump_json()
+        elif path.startswith("/api/network/reports/"):
+            body = reports[path.rsplit("/", 1)[1]].model_dump_json()
+        elif path.startswith("/api/probe/"):
+            route.fulfill(status=204)
+            return
+        else:
+            raise AssertionError(
+                f"Unexpected API request: {route.request.method} {path}"
+            )
+        route.fulfill(content_type="application/json", body=body)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(
+                viewport={"width": width, "height": 1080}, has_touch=width < 768
+            )
+
+            def screenshot(state: str) -> None:
+                if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                    Path(directory).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(
+                        path=str(Path(directory) / f"network-{state}-{width}.png"),
+                        full_page=True,
+                    )
+
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("**/api/**", api_route)
+            page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
+            expect(
+                page.get_by_role("heading", name="Ready when you are")
+            ).to_be_visible()
+            page.clock.install()
+            expect(page.get_by_text(identity.display_name, exact=True)).to_be_visible()
+            expect(page.get_by_text("Root", exact=True)).to_be_visible()
+            expect(
+                page.get_by_role("img", name=f"{identity.display_name} avatar")
+            ).to_be_visible()
+            page.get_by_label("Utilities", exact=True).click()
+            expect(page.get_by_role("link", name="Discord Time")).to_have_attribute(
+                "href", "/mod-web?utility=discord_time"
+            )
+            expect(page.get_by_role("link", name="Discord Time")).to_have_attribute(
+                "target", "_blank"
+            )
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("link", name="Discord Time")).not_to_be_visible()
+            screenshot("empty")
+
+            if monitored_app is None:
+                empty_apps = page.get_by_text("No running apps.", exact=True)
+                expect(empty_apps).to_be_visible()
+                controls = page.locator(".session-controls")
+
+                def controls_top() -> float:
+                    bounds = controls.bounding_box()
+                    assert bounds is not None
+                    return bounds["y"]
+
+                initial_top = controls_top()
+                hold_app_refresh = True
+                with page.expect_request("**/api/network/apps"):
+                    page.clock.fast_forward(10000)
+                expect(empty_apps).to_be_visible()
+                assert controls_top() == initial_top
+                assert len(pending_app_refreshes) == 1
+                hold_app_refresh = False
+                pending_app_refreshes.pop().fulfill(
+                    content_type="application/json", body=app_list.model_dump_json()
+                )
+                expect(empty_apps).to_be_visible()
+                assert controls_top() == initial_top
+
+            recording_tab = page.get_by_role("tab", name="Recording", exact=True)
+            speed_tab = page.get_by_role("tab", name="Speed test", exact=True)
+            sessions_tab = page.get_by_role("tab", name="Saved sessions", exact=False)
+            recording_tab.focus()
+            page.keyboard.press("ArrowRight")
+            expect(speed_tab).to_be_focused()
+            expect(page.get_by_role("button", name="Run speed test")).to_be_visible()
+            screenshot("speed")
+            recording_tab.click()
+            page.get_by_role("button", name="Start recording", exact=True).click()
+            expect(
+                page.get_by_role("button", name="Stop recording", exact=True)
+            ).to_be_visible()
+            expand_button = page.get_by_role(
+                "button", name="Expand connection timeline", exact=True
+            )
+            expand_button.scroll_into_view_if_needed()
+            before_expansion = page.evaluate("window.scrollY")
+            expand_button.click()
+            live_dialog = page.get_by_role("dialog", name="Connection timeline")
+            page.wait_for_function(
+                "document.querySelectorAll('dialog .timeline circle').length >= 3"
+            )
+            page.clock.fast_forward(2500)
+            page.wait_for_function(
+                "document.querySelectorAll('dialog .timeline circle').length >= 6"
+            )
+            live_dialog.get_by_role(
+                "button", name="Close expanded connection timeline", exact=True
+            ).click()
+            expect(live_dialog).not_to_be_visible()
+            assert abs(page.evaluate("window.scrollY") - before_expansion) <= 1
+            speed_tab.click()
+            sessions_tab.click()
+            expect(
+                page.get_by_role("button", name="Open", exact=True).first
+            ).to_be_disabled()
+            screenshot("sessions")
+            recording_tab.click()
+            page.get_by_label("Event description").fill("Player action delayed")
+            page.get_by_role("button", name="Mark event", exact=True).click()
+            page.get_by_role("button", name="Stop recording", exact=True).click()
+            expect(
+                page.get_by_role("button", name="Player action delayed", exact=False)
+            ).to_be_visible()
+
+            sessions_tab.click()
+            page.get_by_role("button", name="Open", exact=True).first.click()
+            expect(recording_tab).to_have_attribute("aria-selected", "true")
+            expect(page.get_by_role("tabpanel")).to_be_focused()
+            expect(page.get_by_role("textbox", name="Session name")).to_have_value(
+                "Game connection check"
+            )
+            expect(page.locator(".chart-marker")).to_have_count(1)
+            disclosures = page.locator(".individual-probes")
+            disclosures.locator("summary").click()
+            slider = page.get_by_role("slider", name="Inspect timeline")
+            slider.focus()
+            slider.press("Home")
+            expect(
+                page.get_by_role("button", name="Latest", exact=True)
+            ).to_be_enabled()
+            expand_button.scroll_into_view_if_needed()
+            before_expansion = page.evaluate("window.scrollY")
+            expand_button.click()
+            dialog = page.get_by_role("dialog", name="Connection timeline")
+            expect(dialog).to_be_visible()
+            expect(dialog.get_by_role("slider", name="Inspect timeline")).to_have_value(
+                "0"
+            )
+            scroll_position = page.evaluate("window.scrollY")
+            page.mouse.move(0, 0)
+            page.mouse.wheel(0, 500)
+            assert page.evaluate("window.scrollY") == scroll_position
+            expect(dialog.locator(".individual-probes")).to_have_attribute("open", "")
+            screenshot("expanded")
+            dialog.get_by_role("combobox").select_option("erin")
+            expect(dialog.locator(".chart-legend")).to_contain_text("Erin")
+            expect(dialog.locator(".chart-legend")).not_to_contain_text("Yuki")
+            dialog.get_by_role("button", name="Latest", exact=True).click()
+            dialog.get_by_role("slider", name="Inspect timeline").press("Home")
+            page.keyboard.press("Escape")
+            expect(dialog).not_to_be_visible()
+            expect(
+                page.get_by_role(
+                    "button", name="Expand connection timeline", exact=True
+                )
+            ).to_be_focused()
+            assert abs(page.evaluate("window.scrollY") - before_expansion) <= 1
+            expect(slider).to_have_value("0")
+            expect(disclosures).to_have_attribute("open", "")
+            disclosures.locator("summary").click()
+            page.get_by_role(
+                "combobox", name="Destination", exact=True
+            ).first.select_option("")
+            page.get_by_role("button", name="Latest", exact=True).click()
+            expect(
+                page.get_by_role("button", name="Latest", exact=True)
+            ).to_be_disabled()
+
+            sessions_tab.click()
+            page.get_by_role("button", name="Compare", exact=True).last.click()
+            expect(recording_tab).to_have_attribute("aria-selected", "true")
+            expect(
+                page.get_by_text("aligned by clock time", exact=False)
+            ).to_be_visible()
+            expect(page.locator(".chart-marker")).to_have_count(2)
+            page.get_by_role("button", name="Remove", exact=True).click()
+            page.get_by_role("textbox", name="Session notes").fill(
+                "Session notes survive switching workspaces."
+            )
+            speed_tab.click()
+            recording_tab.click()
+            expect(page.get_by_role("textbox", name="Session notes")).to_have_value(
+                "Session notes survive switching workspaces."
+            )
+            page.get_by_role("button", name="Save report", exact=True).click()
+            expect(
+                page.get_by_role("button", name="Saved", exact=True)
+            ).to_be_disabled()
+
+            slider.focus()
+            slider.press("Home")
+            page.get_by_role("textbox", name="Session notes").fill(
+                "Keep this unsaved draft."
+            )
+            sessions_tab.click()
+            page.get_by_role("button", name="Open", exact=True).last.click()
+            page.clock.fast_forward(600)
+            draft_json = page.evaluate(
+                """async (userId) => {
+                const database = await new Promise((resolve, reject) => {
+                    const request = indexedDB.open('yukibot-network-diagnostics', 1);
+                    request.onsuccess = () => resolve(request.result);
+                    request.onerror = () => reject(request.error);
+                });
+                try {
+                    return await new Promise((resolve, reject) => {
+                        const request = database.transaction('drafts').objectStore('drafts').get(userId);
+                        request.onsuccess = () => resolve(JSON.stringify(request.result));
+                        request.onerror = () => reject(request.error);
+                    });
+                } finally { database.close(); }
+            }""",
+                identity.user_id,
+            )
+            draft = NetworkReportInput.model_validate_json(draft_json)
+            assert draft.id == recording.id
+            assert draft.notes == "Keep this unsaved draft."
+            page.get_by_role("textbox", name="Session notes").fill(
+                "Notes for the earlier session."
+            )
+            page.get_by_role("button", name="New recording", exact=True).click()
+            expect(page.get_by_role("textbox", name="Session notes")).to_have_value("")
+            page.get_by_role("button", name="Stop recording", exact=True).click()
+
+            page.mouse.move(0, 0)
+            sessions_tab.click()
+            page.get_by_role("button", name="Open", exact=True).first.click()
+            plot = page.locator(".timeline")
+            plot.scroll_into_view_if_needed()
+            plot_box = plot.bounding_box()
+            assert plot_box is not None
+            page.mouse.move(plot_box["x"] + plot_box["width"] * 0.5, plot_box["y"] + 80)
+            expect(
+                page.get_by_role("button", name="Latest", exact=True)
+            ).to_be_enabled()
+
+            screenshot("recording")
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth"
+            ), page.evaluate(
+                """() => Array.from(document.querySelectorAll('body *')).map(e => ({tag:e.tagName, cls:e.className, right:e.getBoundingClientRect().right, width:e.getBoundingClientRect().width})).filter(e=>e.right>innerWidth)"""
+            )
+            if width == 1920:
+                assert (
+                    page.locator(".app-shell").evaluate(
+                        "element => element.getBoundingClientRect().width"
+                    )
+                    == 1280
+                )
+            assert page.locator(".timeline").evaluate(
+                "element => element.getBoundingClientRect().width <= element.parentElement.clientWidth"
+            )
+            assert errors == []
+        finally:
+            browser.close()

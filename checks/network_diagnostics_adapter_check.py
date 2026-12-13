@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -15,6 +15,7 @@ from nicegui.app.app import App
 from starlette.types import Receive, Scope, Send
 
 import config
+from _security import Power_Level
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.process import NodeAppProcessSummary
@@ -41,6 +42,58 @@ from web_dash.remote_node_monitor import (
 )
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
+from web_dash.user_settings import ModWebUserSettings
+
+
+@pytest.mark.parametrize("level", [Power_Level.visitor, Power_Level.user, Power_Level.admin, Power_Level.sudo, Power_Level.root])
+def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Level) -> None:
+    service = ModWebService()
+    user = ModWebUser(123, "Player", None, None)
+    with (
+        patch.object(service, "_require_http_user", return_value=user),
+        patch.object(service, "_web_display_name", return_value="Player nickname"),
+        patch.object(service, "_user_avatar_uri", return_value="https://example.invalid/avatar.png"),
+        patch.object(service, "_user_level", return_value=level),
+        patch.object(service, "_user_has_level", side_effect=lambda _user, required: level >= required),
+        patch.object(config, "mirror_hosting_enabled", return_value=True),
+    ):
+        account = service.network_identity(Request({"type": "http"}))
+    assert account.display_name == "Player nickname"
+    assert account.avatar_uri == "https://example.invalid/avatar.png"
+    assert account.level_label == level.name.title()
+    utilities = {link.label: link.href for link in account.utilities}
+    assert utilities["Discord Time"] == "/mod-web?utility=discord_time"
+    assert utilities["Log out"] == "/auth/logout"
+    assert next(link for link in account.utilities if link.label == "Discord Time").new_tab
+    assert not next(link for link in account.utilities if link.label == "Log out").new_tab
+    assert ("Install App" in utilities) == (level >= Power_Level.sudo)
+    assert ("Mirrors" in utilities) == (level >= Power_Level.user)
+
+
+@pytest.mark.parametrize("requested", ["discord_time", "settings", "log_out", "install_app", "unknown"])
+def test_standalone_utility_links_only_open_requested_panels(requested: str) -> None:
+    service = ModWebService()
+    user = ModWebUser(123, "Player", None, None)
+    opener = Mock()
+    browser_ui = MagicMock()
+    with (
+        patch.object(config, "INDEV", False),
+        patch.object(service, "_user_has_level", return_value=False),
+        patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
+        patch.object(service, "_build_user_settings_panel", return_value=opener),
+        patch.object(service, "_build_time_formatter_panel", return_value=opener),
+        patch.object(service, "_build_standard_drinks_panel"),
+        patch.object(service, "_build_currency_converter_panel"),
+        patch.object(service, "_build_unit_converter_panel"),
+    ):
+        service._render_user_utility_launcher(
+            ui=cast(ModWebRouteUi, browser_ui), user=user, requested_utility=requested
+        )
+    if requested in {"discord_time", "settings"}:
+        browser_ui.timer.assert_called_once_with(0, opener, once=True)
+    else:
+        browser_ui.timer.assert_not_called()
+    browser_ui.navigate.to.assert_not_called()
 
 
 def links() -> tuple[ModWebNodeLink, ...]:

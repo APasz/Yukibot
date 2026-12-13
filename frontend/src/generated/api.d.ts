@@ -559,6 +559,21 @@ export interface components {
             display_name: string;
             /** Is Admin */
             is_admin: boolean;
+            /** Avatar Uri */
+            avatar_uri?: string | null;
+            /** Level Label */
+            level_label?: string | null;
+            /**
+             * Level Tone
+             * @default grey
+             * @enum {string}
+             */
+            level_tone: "black" | "purple" | "red" | "warn" | "grey";
+            /**
+             * Utilities
+             * @default []
+             */
+            utilities: components["schemas"]["NetworkUtilityLink"][];
         };
         /** NetworkLimits */
         NetworkLimits: {
@@ -698,6 +713,18 @@ export interface components {
              * @enum {string}
              */
             kind: "portal" | "node";
+        };
+        /** NetworkUtilityLink */
+        NetworkUtilityLink: {
+            /** Label */
+            label: string;
+            /** Href */
+            href: string;
+            /**
+             * New Tab
+             * @default false
+             */
+            new_tab: boolean;
         };
         /** NodeAppProcessSummary */
         NodeAppProcessSummary: {
