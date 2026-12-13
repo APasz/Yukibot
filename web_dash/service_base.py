@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, overload
 
+from web_api.browser import BrowserIdentity
+
 from mirror_service import MirrorService
 from node_api.app_installer import NodeAppInstallStatus
 
@@ -1218,7 +1220,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_render_home_page"]) -> Callable[..., Awaitable[None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_alias_page"]) -> Callable[..., Awaitable[None]]: ...
+    def __getattr__(self, name: Literal["browser_identity"]) -> Callable[[Request], BrowserIdentity]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_app_installer_page"]) -> Callable[..., Awaitable[None]]: ...

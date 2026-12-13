@@ -17,6 +17,7 @@ from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.process import NodeAppProcessSummary
 from node_auth import NodeApiScope
+from web_api.browser import BrowserIdentity, BrowserUtilityLink
 from web_api.network_bandwidth import PORTAL_BANDWIDTH_PREFIX
 from web_api.network_models import (
     NETWORK_LIMITS,
@@ -30,11 +31,9 @@ from web_api.network_models import (
     NetworkBandwidthDuration,
     NetworkConfiguration,
     NetworkContext,
-    NetworkIdentity,
     NetworkMonitoredApp,
     NetworkNodeContext,
     NetworkTarget,
-    NetworkUtilityLink,
 )
 from web_api.network_reports import NetworkReportStore
 
@@ -62,11 +61,14 @@ class ModWebNetworkMixin(ModWebServiceSupport):
         if self._network_report_store is not None:
             self._network_report_store.close()
 
-    def network_identity(self, request: Request) -> NetworkIdentity:
+    def network_identity(self, request: Request) -> BrowserIdentity:
+        return self.browser_identity(request)
+
+    def browser_identity(self, request: Request) -> BrowserIdentity:
         user = self._require_http_user(
             request=request, required_level=Power_Level.visitor
         )
-        return NetworkIdentity(
+        return BrowserIdentity(
             user_id=str(user.discord_id),
             display_name=self._web_display_name(user),
             is_admin=self._user_has_level(user, Power_Level.admin),
@@ -74,7 +76,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             level_label=self._user_level_label(user),
             level_tone=self._user_level_tone(user),
             utilities=tuple(
-                NetworkUtilityLink(label=spec.label, href=spec.href, new_tab=spec.url is None)
+                BrowserUtilityLink(label=spec.label, href=spec.href, new_tab=spec.url is None)
                 for spec in available_user_plate_actions(
                     has_level=lambda level: self._user_has_level(user, level),
                     include_mirrors=config.mirror_hosting_enabled(),
@@ -82,7 +84,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             ),
         )
 
-    def network_configuration(self, identity: NetworkIdentity) -> NetworkConfiguration:
+    def network_configuration(self, identity: BrowserIdentity) -> NetworkConfiguration:
         targets: list[NetworkTarget] = []
         for node in self._node_links():
             is_portal = (

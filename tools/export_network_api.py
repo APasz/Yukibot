@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from mod_web_theme import DEFAULT_MOD_WEB_THEME  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
+from web_api.aliases_routes import create_aliases_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
 from map_annotations import (  # noqa: E402
     MapAnnotationDraft,
@@ -27,6 +28,7 @@ from map_annotations import (  # noqa: E402
 def main() -> None:
     application = FastAPI()
     application.include_router(create_network_router())
+    application.include_router(create_aliases_router())
 
     def contract_only() -> None:
         raise RuntimeError("Schema-only route.")

@@ -44,6 +44,46 @@ def _make_member(
 
 
 class NameCacheTests(unittest.TestCase):
+    def test_invalid_manual_names_do_not_create_or_modify_a_user(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache.by_id[1] = identity.UserNames(account="Finch")
+            before = cache.serializable()
+            for user_id in (1, 2):
+                for invalid_field in ("account", "display_name"):
+                    with self.subTest(user_id=user_id, field=invalid_field):
+                        with self.assertRaisesRegex(ValueError, "single line"):
+                            cache.upsert_manual_user(user_id, **{invalid_field: "Invalid\nname"})
+                        self.assertEqual(cache.serializable(), before)
+                        self.assertFalse(cache.pointer.exists())
+
+    def test_alias_clear_preserves_uuid_when_replayed_by_an_older_authority(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cache = _make_cache(Path(tmp) / "discord_names.json")
+            replica = _make_cache(Path(tmp) / "replica.json")
+            cache.by_id[1] = identity.UserNames(games={"factorio": ("Finch", "account-id")})
+            replica.by_id[1] = cache.by_id[1].model_copy(deep=True)
+
+            def replay(kind: NameMutationKind, **payload: object) -> None:
+                replica.apply_mutation_event({"kind": kind.value, **payload})
+
+            with patch.object(cache, "_queue_remote_mutation", side_effect=replay):
+                cache.remove_game_alias(1, "factorio", preserve_uuid=True)
+
+            self.assertEqual(cache.by_id[1].games, {"factorio": (None, "account-id")})
+            self.assertEqual(replica.by_id, cache.by_id)
+
+    def test_display_override_changes_update_alias_lookup_immediately(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache.by_id[1] = identity.UserNames(account="Finch")
+            cache._rebuild_aliases()
+            cache.set_display_override(1, "New display")
+            self.assertEqual(cache.resolve_to_id("New display"), 1)
+            cache.set_display_override(1, None)
+            self.assertIsNone(cache.resolve_to_id("New display"))
+            self.assertEqual(cache.resolve_to_id("Finch"), 1)
+
     def test_remote_refresh_preserves_names_while_mutations_are_queued(self) -> None:
         with TemporaryDirectory() as tmp:
             cache = _make_cache(Path(tmp) / "discord_names.json")
@@ -559,6 +599,16 @@ class NameCacheTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, r"Steam ID `76561198000000001` is already linked to another user\."):
                 cache.set_platform_id(2, "steam", "76561198000000001")
+
+    def test_rejected_platform_id_does_not_create_a_user(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cache = _make_cache(Path(tmp) / "discord_names.json")
+            cache.by_id[1] = identity.UserNames(platform_ids={"steam": "76561198000000001"})
+            cache._rebuild_aliases()
+            with self.assertRaises(ValueError):
+                cache.set_platform_id(2, "steam", "76561198000000001")
+            self.assertNotIn(2, cache.by_id)
+            self.assertFalse(cache.pointer.exists())
 
     def test_set_platform_id_persists_to_disk_and_round_trips(self) -> None:
         with TemporaryDirectory() as tmp:

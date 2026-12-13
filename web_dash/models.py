@@ -174,6 +174,8 @@ class ModWebModelsMixin(ModWebServiceSupport):
         "/mod-web/dev/",
         "/mod-web/mirrors",
         "/mod-web/network",
+        "/aliases",
+        "/mod-web/aliases",
         "/mod-web/frontend/",
     )
     _NODE_SCOPED_PATH_PREFIX: str = "/mod-web/nodes/"

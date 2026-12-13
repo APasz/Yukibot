@@ -3,7 +3,11 @@
   import type { Identity } from './types';
   import Icon from './Icon.svelte';
   let utilities: HTMLDetailsElement;
-  let { identity, children }: { identity: Identity | null; children: Snippet } = $props();
+  let {
+    identity,
+    children,
+    currentPage = '/mod-web/network',
+  }: { identity: Identity | null; children: Snippet; currentPage?: string } = $props();
 
   function closeMenu(): void {
     if (utilities) utilities.open = false;
@@ -58,8 +62,7 @@
               target={utility.new_tab ? '_blank' : undefined}
               rel={utility.new_tab ? 'noopener' : undefined}
               title={utility.new_tab ? 'Opens in a new tab' : undefined}
-              aria-current={utility.href === '/mod-web/network' ? 'page' : undefined}
-              >{utility.label}</a
+              aria-current={utility.href === currentPage ? 'page' : undefined}>{utility.label}</a
             >{/each}
         </div>
       </details>

@@ -12,11 +12,11 @@ from pydantic import ConfigDict
 
 from cache_safety import prepare_private_cache_directory
 
+from .browser import BrowserIdentity
 from .network_models import (
     MAX_REPORTS_PER_USER,
     MAX_STORED_REPORTS,
     NETWORK_LIMITS,
-    NetworkIdentity,
     NetworkModel,
     NetworkReport,
     NetworkReportInput,
@@ -50,14 +50,14 @@ class NetworkReportStore:
                 summaries.append(_StoredReportSummary.model_validate_json(raw).summary)
         return sorted(summaries, key=lambda summary: summary.saved_at_ms, reverse=True)
 
-    def list(self, identity: NetworkIdentity) -> list[NetworkReportSummary]:
+    def list(self, identity: BrowserIdentity) -> list[NetworkReportSummary]:
         return [
             summary
             for summary in self._summaries()
             if identity.is_admin or summary.owner_id == identity.user_id
         ]
 
-    def get(self, report_id: UUID, identity: NetworkIdentity) -> NetworkReport | None:
+    def get(self, report_id: UUID, identity: BrowserIdentity) -> NetworkReport | None:
         raw = cast(object, self._cache.get(str(report_id)))
         if not isinstance(raw, str):
             return None
@@ -67,7 +67,7 @@ class NetworkReportStore:
         return report
 
     def save(
-        self, recording: NetworkReportInput, identity: NetworkIdentity
+        self, recording: NetworkReportInput, identity: BrowserIdentity
     ) -> NetworkReport:
         with self._cache.transact():
             previous_summaries = self._summaries()

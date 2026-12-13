@@ -18,7 +18,9 @@ from web_api.network_bandwidth import (
     PORTAL_BANDWIDTH_PREFIX,
     create_bandwidth_transfer_router,
 )
-from web_api.network_routes import NetworkBodyLimitMiddleware, create_network_router
+from web_api.aliases_routes import create_aliases_router
+from web_api.browser import BrowserBodyLimitMiddleware
+from web_api.network_routes import create_network_router
 
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .constants import (
@@ -34,6 +36,7 @@ from .constants import (
 )
 from .nicegui_protocols import ModWebFastApiApp, ModWebNotificationType, ModWebRouteCallable, ModWebRouteUi
 from .network_service import ModWebNetworkMixin
+from .status_aliases import ModWebStatusAliasesMixin
 from .runtime_imports import (
     Access_Control,
     Awaitable,
@@ -112,7 +115,7 @@ class _ModWebGZipMiddleware(GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
-class ModWebRoutesMixin(ModWebNetworkMixin):
+class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin):
     @staticmethod
     def _app_page_route(
         *,
@@ -180,8 +183,9 @@ class ModWebRoutesMixin(ModWebNetworkMixin):
 
     def _register_routes(self, *, nicegui_app: ModWebFastApiApp, ui: ModWebRouteUi) -> None:
         nicegui_app.add_middleware(_ModWebGZipMiddleware, minimum_size=500, compresslevel=6)
-        nicegui_app.add_middleware(NetworkBodyLimitMiddleware)
+        nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
+        nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(
             create_bandwidth_transfer_router(
                 self._node_api.bandwidth, prefix=PORTAL_BANDWIDTH_PREFIX
@@ -1206,14 +1210,6 @@ class ModWebRoutesMixin(ModWebNetworkMixin):
                 user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.user)
                 if user is not None:
                     await self._render_mirrors_page(ui=ui, user=user)
-
-        @ui.page("/aliases")
-        @ui.page("/mod-web/aliases")
-        async def _aliases_page(request: Request) -> None:
-            traffic_log.info("Rendering alias page")
-            user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
-            if user is not None:
-                await self._render_alias_page(ui=ui, user=user, request=request)
 
         @ui.page("/app-installer")
         @ui.page("/mod-web/app-installer")

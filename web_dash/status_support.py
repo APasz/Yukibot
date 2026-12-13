@@ -8,7 +8,6 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi.exceptions import RequestValidationError
-from hikari import Snowflake
 
 from _async_utils import run_blocking
 from _utils import Utilities
@@ -145,17 +144,6 @@ _LOGIN_ADMINISTRATOR_LEVELS: tuple[Power_Level, ...] = (
 )
 # Historical ACL members who cannot serve as active support contacts.
 _LOGIN_CONTACT_EXCLUDED_USER_IDS: frozenset[int] = frozenset({792_857_784_508_219_404})
-_DISCORD_SNOWFLAKE_MAX = int(Snowflake.max())
-
-
-@dataclass(slots=True)
-class _AliasDraft:
-    display_name: str = ""
-    add_alias: str = ""
-    app_aliases: dict[str, str] = field(default_factory=dict)
-    steam_id: str = ""
-    minecraft_uuid: str = ""
-
 
 
 @lru_cache(maxsize=None)
@@ -236,7 +224,6 @@ __all__ = (
     "Request",
     "RequestValidationError",
     "RestartTarget",
-    "Snowflake",
     "StarletteResponse",
     "TYPE_CHECKING",
     "Utilities",
@@ -244,8 +231,6 @@ __all__ = (
     "UnitConversion",
     "UnitDefinition",
     "WebChatRelayPublisher",
-    "_AliasDraft",
-    "_DISCORD_SNOWFLAKE_MAX",
     "_LOGIN_ADMINISTRATOR_LEVELS",
     "_LOGIN_CONTACT_EXCLUDED_USER_IDS",
     "_MOD_WEB_REPOSITORY_URL",

@@ -58,9 +58,9 @@ Before removing the startup blocker, the remaining work includes:
 uv run python main.py
 ```
 
-### Network diagnostics frontend
+### Svelte frontend
 
-`/mod-web/network` is the first standalone Svelte + TypeScript page. Open it from the user utilities menu. It uses the existing Discord session and ACL, alongside the NiceGUI pages, and does not create a NiceGUI client or Socket.IO connection. Python still hosts the application through the current server during this first migration step.
+Network Diagnostics (`/mod-web/network`) and Aliases (`/aliases`, also `/mod-web/aliases`) use standalone Svelte + TypeScript pages. Open them from the user utilities menu. They use the existing Discord session and ACL, alongside the NiceGUI pages, without creating a NiceGUI client or Socket.IO connection. Python hosts both through the current server.
 
 Build the browser assets with Node.js 22 and pnpm:
 
@@ -71,9 +71,25 @@ pnpm --dir frontend build
 
 The build regenerates TypeScript API types and the browser-draft validation schema from `web_api`'s Python contracts. `rupdater.py` checks for pnpm, Node.js, and uv, then installs locked frontend dependencies and builds locally before any deployment. Releases build before committing so their revision includes the generated assets; regular and `--all-tracked` updates also transfer the complete compiled frontend. Build failures stop before committing or contacting a remote. `--check` and `--dry` use existing assets without building. Production serves the static assets and does not need Node.js or pnpm. Missing builds produce a clear 503 page without preventing the rest of the dashboard from starting.
 
-For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
+For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases` to develop the Aliases page. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
 
 The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`; account navigation, tabs and expandable panels are reusable components. The header keeps the user's avatar, display name, access badge and authorized utilities. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
+
+#### Aliases
+
+Display name, general aliases, app aliases, Steam ID and Minecraft UUID share one **Save changes** action. Adding, removing or clearing values only changes the current draft; **Discard changes** restores the last saved profile. Clearing an app alias preserves its account ID unless that ID is also cleared. Validation checks the whole form before applying changes, and saved revisions prevent a stale draft from overwriting newer edits. A conflict keeps the draft visible and offers **Load saved profile** to discard it and load the current version. Drafts survive switching users within the page but do not survive a reload; leaving with unsaved edits prompts for confirmation. Unedited profiles are fetched again when selected.
+
+Visitors can edit their own profile. Sudo users can select other cached users, follow `?user=<Discord ID>` links, and open manual user drafts. A manual user is created only when saved. Saves use the existing name-cache mutation and authority-sync protocol, with a 2 MiB request limit. If remote sync fails, the page reports that changes were saved locally and offers a Save retry.
+
+The Aliases browser checks start a temporary local server and exercise the compiled page against the real service with a temporary name cache:
+
+```bash
+BOT_PROFILE=yuki YUKIBOT_ALIASES_BROWSER=1 uv run pytest checks/aliases_check.py -q
+```
+
+Both browser suites use Playwright Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chrome/Chromium binary.
+
+#### Network diagnostics
 
 Recording controls and the connection timeline share a workspace, with separate speed-test and saved-session tabs. Switching tabs preserves the current recording and notes. Timeline inspection supports pointers, touch and a keyboard-accessible slider; the expanded view preserves the selected time.
 

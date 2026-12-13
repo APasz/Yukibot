@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mod_web_theme import BadgeTone
+from .browser import BrowserIdentity
 from node_api.process import NodeAppProcessSummary
 
 type Percent = Annotated[int, Field(ge=0, le=100)]
@@ -39,7 +39,6 @@ NETWORK_LIMITS = NetworkLimits(
     max_targets=16,
     retention_days=7,
 )
-MAX_REPORT_BYTES = 2 * 1024 * 1024
 MAX_REPORTS_PER_USER = 20
 MAX_STORED_REPORTS = 200
 
@@ -146,24 +145,8 @@ class NetworkTarget(NetworkModel):
     kind: Literal["portal", "node"]
 
 
-class NetworkUtilityLink(NetworkModel):
-    label: str
-    href: str
-    new_tab: bool = False
-
-
-class NetworkIdentity(NetworkModel):
-    user_id: str
-    display_name: str
-    is_admin: bool
-    avatar_uri: str | None = None
-    level_label: str | None = None
-    level_tone: BadgeTone = "grey"
-    utilities: tuple[NetworkUtilityLink, ...] = ()
-
-
 class NetworkConfiguration(NetworkModel):
-    identity: NetworkIdentity
+    identity: BrowserIdentity
     targets: list[NetworkTarget] = Field(max_length=NETWORK_LIMITS.max_targets)
     bandwidth_target_ids: list[NetworkNodeId] = Field(
         max_length=NETWORK_LIMITS.max_targets

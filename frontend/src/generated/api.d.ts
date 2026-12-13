@@ -107,6 +107,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/aliases/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["alias_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/aliases/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Profile */
+        get: operations["alias_profile"];
+        /** Save */
+        put: operations["save_alias_profile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/contracts/map/manifest": {
         parameters: {
             query?: never;
@@ -196,6 +231,121 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AliasConfiguration */
+        AliasConfiguration: {
+            identity: components["schemas"]["BrowserIdentity"];
+            /** Can Manage Users */
+            can_manage_users: boolean;
+            /** Scopes */
+            scopes: components["schemas"]["AliasScope"][];
+            /** Users */
+            users: components["schemas"]["AliasUserOption"][];
+        };
+        /** AliasProfile */
+        AliasProfile: {
+            /** User Id */
+            user_id: string;
+            /** Label */
+            label: string;
+            /** Is Manual */
+            is_manual: boolean;
+            values: components["schemas"]["AliasValues"];
+            revision: components["schemas"]["AliasRevision"] | null;
+        };
+        AliasRevision: string;
+        /** AliasSaveRequest */
+        AliasSaveRequest: {
+            values: components["schemas"]["AliasValues"];
+            expected_revision: components["schemas"]["AliasRevision"] | null;
+            /**
+             * Create Manual
+             * @default false
+             */
+            create_manual: boolean;
+            /**
+             * Manual Display Name
+             * @default
+             */
+            manual_display_name: string;
+        };
+        /** AliasSaveResult */
+        AliasSaveResult: {
+            profile: components["schemas"]["AliasProfile"];
+            /** Changed */
+            changed: boolean;
+            /**
+             * Sync State
+             * @enum {string}
+             */
+            sync_state: "synced" | "pending";
+            /** Message */
+            message: string;
+        };
+        /** AliasScope */
+        AliasScope: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
+        /** AliasUserOption */
+        AliasUserOption: {
+            /** User Id */
+            user_id: string;
+            /** Label */
+            label: string;
+        };
+        /** AliasValues */
+        AliasValues: {
+            /** Display Name */
+            display_name: string;
+            /** General Aliases */
+            general_aliases: string[];
+            /** App Aliases */
+            app_aliases: {
+                [key: string]: string;
+            };
+            /** Steam Id */
+            steam_id: string;
+            /** Minecraft Uuid */
+            minecraft_uuid: string;
+        };
+        /** BrowserIdentity */
+        BrowserIdentity: {
+            /** User Id */
+            user_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Is Admin */
+            is_admin: boolean;
+            /** Avatar Uri */
+            avatar_uri?: string | null;
+            /** Level Label */
+            level_label?: string | null;
+            /**
+             * Level Tone
+             * @default grey
+             * @enum {string}
+             */
+            level_tone: "black" | "purple" | "red" | "warn" | "grey";
+            /**
+             * Utilities
+             * @default []
+             */
+            utilities: components["schemas"]["BrowserUtilityLink"][];
+        };
+        /** BrowserUtilityLink */
+        BrowserUtilityLink: {
+            /** Label */
+            label: string;
+            /** Href */
+            href: string;
+            /**
+             * New Tab
+             * @default false
+             */
+            new_tab: boolean;
+        };
         /** DelayedProbe */
         DelayedProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -503,7 +653,7 @@ export interface components {
         };
         /** NetworkConfiguration */
         NetworkConfiguration: {
-            identity: components["schemas"]["NetworkIdentity"];
+            identity: components["schemas"]["BrowserIdentity"];
             /** Targets */
             targets: components["schemas"]["NetworkTarget"][];
             /** Bandwidth Target Ids */
@@ -550,30 +700,6 @@ export interface components {
             /** Nodes */
             nodes: components["schemas"]["NetworkNodeContext"][];
             app?: components["schemas"]["NetworkAppContext"] | null;
-        };
-        /** NetworkIdentity */
-        NetworkIdentity: {
-            /** User Id */
-            user_id: string;
-            /** Display Name */
-            display_name: string;
-            /** Is Admin */
-            is_admin: boolean;
-            /** Avatar Uri */
-            avatar_uri?: string | null;
-            /** Level Label */
-            level_label?: string | null;
-            /**
-             * Level Tone
-             * @default grey
-             * @enum {string}
-             */
-            level_tone: "black" | "purple" | "red" | "warn" | "grey";
-            /**
-             * Utilities
-             * @default []
-             */
-            utilities: components["schemas"]["NetworkUtilityLink"][];
         };
         /** NetworkLimits */
         NetworkLimits: {
@@ -713,18 +839,6 @@ export interface components {
              * @enum {string}
              */
             kind: "portal" | "node";
-        };
-        /** NetworkUtilityLink */
-        NetworkUtilityLink: {
-            /** Label */
-            label: string;
-            /** Href */
-            href: string;
-            /**
-             * New Tab
-             * @default false
-             */
-            new_tab: boolean;
         };
         /** NodeAppProcessSummary */
         NodeAppProcessSummary: {
@@ -978,6 +1092,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NetworkReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    alias_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasConfiguration"];
+                };
+            };
+        };
+    };
+    alias_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasProfile"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_alias_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AliasSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasSaveResult"];
                 };
             };
             /** @description Validation Error */

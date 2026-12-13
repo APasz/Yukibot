@@ -276,6 +276,121 @@
         }
       }
     },
+    "/api/aliases/config": {
+      "get": {
+        "tags": [
+          "aliases"
+        ],
+        "summary": "Configuration",
+        "operationId": "alias_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/aliases/users/{user_id}": {
+      "get": {
+        "tags": [
+          "aliases"
+        ],
+        "summary": "Profile",
+        "operationId": "alias_profile",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasProfile"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "aliases"
+        ],
+        "summary": "Save",
+        "operationId": "save_alias_profile",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AliasSaveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasSaveResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts/map/manifest": {
       "get": {
         "summary": "Contract Only",
@@ -369,6 +484,317 @@
   },
   "components": {
     "schemas": {
+      "AliasConfiguration": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "can_manage_users": {
+            "type": "boolean",
+            "title": "Can Manage Users"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/AliasScope"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/AliasUserOption"
+            },
+            "type": "array",
+            "title": "Users"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "can_manage_users",
+          "scopes",
+          "users"
+        ],
+        "title": "AliasConfiguration"
+      },
+      "AliasProfile": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "is_manual": {
+            "type": "boolean",
+            "title": "Is Manual"
+          },
+          "values": {
+            "$ref": "#/components/schemas/AliasValues"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AliasRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "label",
+          "is_manual",
+          "values",
+          "revision"
+        ],
+        "title": "AliasProfile"
+      },
+      "AliasRevision": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "AliasSaveRequest": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/AliasValues"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AliasRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "create_manual": {
+            "type": "boolean",
+            "title": "Create Manual",
+            "default": false
+          },
+          "manual_display_name": {
+            "type": "string",
+            "title": "Manual Display Name",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "expected_revision"
+        ],
+        "title": "AliasSaveRequest"
+      },
+      "AliasSaveResult": {
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/AliasProfile"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed"
+          },
+          "sync_state": {
+            "type": "string",
+            "enum": [
+              "synced",
+              "pending"
+            ],
+            "title": "Sync State"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "profile",
+          "changed",
+          "sync_state",
+          "message"
+        ],
+        "title": "AliasSaveResult"
+      },
+      "AliasScope": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "AliasScope"
+      },
+      "AliasUserOption": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "label"
+        ],
+        "title": "AliasUserOption"
+      },
+      "AliasValues": {
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "general_aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "General Aliases"
+          },
+          "app_aliases": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "App Aliases"
+          },
+          "steam_id": {
+            "type": "string",
+            "title": "Steam Id"
+          },
+          "minecraft_uuid": {
+            "type": "string",
+            "title": "Minecraft Uuid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_name",
+          "general_aliases",
+          "app_aliases",
+          "steam_id",
+          "minecraft_uuid"
+        ],
+        "title": "AliasValues"
+      },
+      "BrowserIdentity": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "is_admin": {
+            "type": "boolean",
+            "title": "Is Admin"
+          },
+          "avatar_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Uri"
+          },
+          "level_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level Label"
+          },
+          "level_tone": {
+            "type": "string",
+            "enum": [
+              "black",
+              "purple",
+              "red",
+              "warn",
+              "grey"
+            ],
+            "title": "Level Tone",
+            "default": "grey"
+          },
+          "utilities": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserUtilityLink"
+            },
+            "type": "array",
+            "title": "Utilities",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "display_name",
+          "is_admin"
+        ],
+        "title": "BrowserIdentity"
+      },
+      "BrowserUtilityLink": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "new_tab": {
+            "type": "boolean",
+            "title": "New Tab",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "href"
+        ],
+        "title": "BrowserUtilityLink"
+      },
       "DelayedProbe": {
         "properties": {
           "target_id": {
@@ -1251,7 +1677,7 @@
       "NetworkConfiguration": {
         "properties": {
           "identity": {
-            "$ref": "#/components/schemas/NetworkIdentity"
+            "$ref": "#/components/schemas/BrowserIdentity"
           },
           "targets": {
             "items": {
@@ -1357,72 +1783,6 @@
           "nodes"
         ],
         "title": "NetworkContext"
-      },
-      "NetworkIdentity": {
-        "properties": {
-          "user_id": {
-            "type": "string",
-            "title": "User Id"
-          },
-          "display_name": {
-            "type": "string",
-            "title": "Display Name"
-          },
-          "is_admin": {
-            "type": "boolean",
-            "title": "Is Admin"
-          },
-          "avatar_uri": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Avatar Uri"
-          },
-          "level_label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Level Label"
-          },
-          "level_tone": {
-            "type": "string",
-            "enum": [
-              "black",
-              "purple",
-              "red",
-              "warn",
-              "grey"
-            ],
-            "title": "Level Tone",
-            "default": "grey"
-          },
-          "utilities": {
-            "items": {
-              "$ref": "#/components/schemas/NetworkUtilityLink"
-            },
-            "type": "array",
-            "title": "Utilities",
-            "default": []
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "user_id",
-          "display_name",
-          "is_admin"
-        ],
-        "title": "NetworkIdentity"
       },
       "NetworkLimits": {
         "properties": {
@@ -1873,30 +2233,6 @@
           "kind"
         ],
         "title": "NetworkTarget"
-      },
-      "NetworkUtilityLink": {
-        "properties": {
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "href": {
-            "type": "string",
-            "title": "Href"
-          },
-          "new_tab": {
-            "type": "boolean",
-            "title": "New Tab",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "label",
-          "href"
-        ],
-        "title": "NetworkUtilityLink"
       },
       "NodeAppProcessSummary": {
         "properties": {

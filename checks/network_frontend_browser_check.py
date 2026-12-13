@@ -9,12 +9,12 @@ from uuid import uuid4
 
 import pytest
 
+from web_api.browser import BrowserIdentity, BrowserUtilityLink
 from web_api.network_models import (
     NETWORK_LIMITS,
     NetworkConfiguration,
     NetworkAppList,
     NetworkContext,
-    NetworkIdentity,
     NetworkMarker,
     NetworkMonitoredApp,
     NetworkNodeContext,
@@ -23,7 +23,6 @@ from web_api.network_models import (
     NetworkReportList,
     NetworkReportSummary,
     NetworkTarget,
-    NetworkUtilityLink,
     RecordedContext,
     SuccessfulProbe,
 )
@@ -42,7 +41,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
         )
         for name in ("Portal", "Yuki", "Erin")
     ]
-    identity = NetworkIdentity(
+    identity = BrowserIdentity(
         user_id="preview-user",
         display_name="User_" + "x" * 64 if width == 320 else "APasz",
         is_admin=True,
@@ -50,7 +49,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
         level_label="Root",
         level_tone="red",
         utilities=(
-            NetworkUtilityLink(
+            BrowserUtilityLink(
                 label="Discord Time", href="/mod-web?utility=discord_time", new_tab=True
             ),
         ),

@@ -77,6 +77,13 @@ class Name_Cache(metaclass=Singleton):
         self.by_platform_id: dict[str, dict[str, int]] = {}
         self._read()
 
+    def _get_or_create_user(self, user_id: int) -> UserNames:
+        user = self.by_id.get(user_id)
+        if user is None:
+            # A concurrent writer may have created the entry since the lookup.
+            user = self.by_id.setdefault(user_id, UserNames())
+        return user
+
     @staticmethod
     def _entries_from_serialized(raw: dict[str, object]) -> dict[int, UserNames]:
         entries: dict[int, UserNames] = {}
@@ -222,6 +229,19 @@ class Name_Cache(metaclass=Singleton):
             aliases[scope_key] = cls._normalised_optional_text(alias, label=f"{scope_key} alias")
         return aliases
 
+    def _normalised_general_aliases(self, user_id: int, values: Iterable[str]) -> set[str]:
+        previous = self.by_id.get(user_id)
+        aliases: set[str] = set()
+        for value in values:
+            alias = self._normalised_optional_text(value, label="general alias")
+            if alias is None:
+                raise ValueError("General aliases must not be empty.")
+            # Discord identity updates can make an existing alias ambiguous.
+            if previous is None or alias not in previous.nicknames:
+                self._assert_unique_general_alias(user_id, alias)
+            aliases.add(alias)
+        return aliases
+
     @staticmethod
     def _alias_conflict_error(alias: str, *, scope: str | None = None) -> ValueError:
         if scope is None:
@@ -327,7 +347,7 @@ class Name_Cache(metaclass=Singleton):
         changed_members: list[hikari.Member] = []
         for member in members:
             user_id = int(member.id)
-            user = self.by_id.setdefault(user_id, UserNames())
+            user = self._get_or_create_user(user_id)
             if self._apply_discord_identity(user, member):
                 changed_members.append(member)
 
@@ -387,12 +407,12 @@ class Name_Cache(metaclass=Singleton):
             if alias is not None:
                 self._assert_unique_game_alias(user_id, scope, alias)
 
-        user = self.by_id.setdefault(user_id, UserNames())
+        account_name = self._normalised_optional_text(account, label="account")
+        display = self._normalised_optional_text(display_name, label="display_name")
+        user = self._get_or_create_user(user_id)
         before = user.model_dump(mode="json")
         user.is_manual = True
 
-        account_name = self._normalised_optional_text(account, label="account")
-        display = self._normalised_optional_text(display_name, label="display_name")
         if account_name is not None:
             user.account = account_name
         if display is not None:
@@ -435,18 +455,83 @@ class Name_Cache(metaclass=Singleton):
 
     def set_display_override(self, user_id: int, display_name: object | None) -> bool:
         value = self._normalised_optional_text(display_name, label="display override")
-        user = self.by_id.setdefault(user_id, UserNames())
-        before = user.model_dump(mode="json")
-        user.display_overrides.value = value
-        if user.model_dump(mode="json") == before:
+        if value == self.get_display_override(user_id):
             return False
-
+        user = self._get_or_create_user(user_id)
+        user.display_overrides.value = value
+        self._rebuild_aliases()
         self._dump()
         self._queue_remote_mutation(
             NameMutationKind.SET_DISPLAY_OVERRIDE,
             user_id=user_id,
             display_name=value,
         )
+        return True
+
+    def save_alias_profile(
+        self,
+        user_id: int,
+        *,
+        display_name: str,
+        general_aliases: Iterable[str],
+        app_aliases: Mapping[str, str],
+        steam_id: str,
+        minecraft_uuid: str,
+        create_manual: bool = False,
+        manual_display_name: str = "",
+    ) -> bool:
+        """Validate the complete edit before applying any persistent mutations."""
+        if user_id <= 0:
+            raise ValueError("user_id must be positive")
+        previous = self.by_id.get(user_id)
+        if create_manual and previous is not None:
+            raise ValueError("User is already cached; select them from the user list instead.")
+        display = self._normalised_optional_text(display_name, label="display name")
+        manual_name = self._normalised_optional_text(manual_display_name, label="manual display name")
+        nicknames = self._normalised_general_aliases(user_id, general_aliases)
+        aliases = self._normalised_alias_mapping(app_aliases)
+        for scope, alias in aliases.items():
+            if alias is not None and alias != self.get_game_alias(user_id, scope):
+                self._assert_unique_game_alias(user_id, scope, alias)
+        steam = self._norm_steam_id(steam_id)
+        if steam is not None:
+            self._assert_unique_platform_id(user_id, "steam", steam)
+        uuid = self._normalised_game_uuid("minecraft", minecraft_uuid)
+        if uuid is not None:
+            self._assert_unique_game_uuid(user_id, "minecraft", uuid)
+
+        before = None if previous is None else previous.model_dump(mode="json")
+        if create_manual:
+            self.upsert_manual_user(user_id, display_name=manual_name)
+        self.set_display_override(user_id, display)
+        self.set_general_aliases(user_id, nicknames)
+        for scope, alias in aliases.items():
+            if alias is None:
+                if self.get_game_alias(user_id, scope):
+                    self.remove_game_alias(user_id, scope, preserve_uuid=True)
+            elif alias != self.get_game_alias(user_id, scope):
+                self.set_game_alias(user_id, scope, alias)
+        self.set_platform_id(user_id, "steam", steam)
+        self.set_game_uuid(user_id, "minecraft", uuid)
+        current = self.by_id.get(user_id)
+        return before != (None if current is None else current.model_dump(mode="json"))
+
+    def set_general_aliases(self, user_id: int, values: Iterable[str]) -> bool:
+        """Replace the nickname set with one index rebuild and cache write."""
+        aliases = self._normalised_general_aliases(user_id, values)
+        user = self.by_id.get(user_id)
+        previous = user.nicknames if user is not None else set()
+        if previous == aliases:
+            return False
+        if user is None:
+            user = self._get_or_create_user(user_id)
+        user.nicknames = aliases
+        self._rebuild_aliases()
+        self._dump()
+        for alias in sorted(previous - aliases):
+            self._queue_remote_mutation(NameMutationKind.REMOVE_NAME, user_id=user_id, name=alias)
+        for alias in sorted(aliases - previous):
+            self._queue_remote_mutation(NameMutationKind.ADD_NAME, user_id=user_id, name=alias, is_name=False)
         return True
 
     def apply_mutation_event(self, event: dict[str, object]) -> bool:
@@ -457,7 +542,7 @@ class Name_Cache(metaclass=Singleton):
         raw_user_id = event.get("user_id")
         if not isinstance(raw_user_id, int):
             raise ValueError("Name mutation event must include integer user_id")
-        user = self.by_id.setdefault(raw_user_id, UserNames())
+        user = self._get_or_create_user(raw_user_id)
 
         before = user.model_dump(mode="json")
         if kind is NameMutationKind.ADD_NAME:
@@ -605,7 +690,7 @@ class Name_Cache(metaclass=Singleton):
         if alias is None:
             raise ValueError("general alias must not be empty")
         self._assert_unique_general_alias(user_id, alias)
-        user: UserNames = self.by_id.setdefault(user_id, UserNames())
+        user: UserNames = self._get_or_create_user(user_id)
         if alias not in user.nicknames:
             user.nicknames.add(alias)
             self._rebuild_aliases()
@@ -616,20 +701,28 @@ class Name_Cache(metaclass=Singleton):
         if not user:
             return  # pyright: ignore[reportUnreachable]
         user_id: int = int(user.id)
-        userName: UserNames = self.by_id.setdefault(user_id, UserNames())
+        userName: UserNames = self._get_or_create_user(user_id)
         if not self._apply_discord_identity(userName, user):
             return
 
         guild_id: Snowflake | None = user.guild_id if isinstance(user, hikari.Member) else None
         self._persist_identity_change(user_id, userName, guild_id=guild_id)
 
-    def remove_game_alias(self, user_id: int, scope: str) -> None:
+    def remove_game_alias(self, user_id: int, scope: str, *, preserve_uuid: bool = False) -> None:
         user: UserNames | None = self.by_id.get(user_id)
-        if not user:
+        scope_key = self._normalised_alias_scope(scope)
+        if user is None or scope_key not in user.games:
             return
-        user.games.pop(scope.lower(), None)
+        _, uuid = user.games[scope_key]
+        if preserve_uuid and uuid is not None:
+            user.games[scope_key] = (None, uuid)
+        else:
+            user.games.pop(scope_key)
         self._dump()
-        self._queue_remote_mutation(NameMutationKind.REMOVE_GAME_ALIAS, user_id=user_id, scope=scope)
+        self._queue_remote_mutation(NameMutationKind.REMOVE_GAME_ALIAS, user_id=user_id, scope=scope_key)
+        if preserve_uuid and uuid is not None:
+            # Older authorities remove the entire game profile; restore its account link.
+            self._queue_remote_mutation(NameMutationKind.SET_GAME_UUID, user_id=user_id, scope=scope_key, uuid=uuid)
 
     def remove_name(self, user_id: int, name: str) -> None:
         user: UserNames | None = self.by_id.get(user_id)
@@ -646,7 +739,7 @@ class Name_Cache(metaclass=Singleton):
         if normalised_alias is None:
             raise ValueError("game alias must not be empty")
         self._assert_unique_game_alias(user_id, normalised_scope, normalised_alias)
-        user: UserNames = self.by_id.setdefault(user_id, UserNames())
+        user: UserNames = self._get_or_create_user(user_id)
         user.games[normalised_scope] = (normalised_alias, user.games.get(normalised_scope, (None, None))[1])
         self._dump()
         self._queue_remote_mutation(
@@ -679,26 +772,26 @@ class Name_Cache(metaclass=Singleton):
         value: str = str(steam_id).strip()
         if not value:
             return None
-        if not value.isdigit():
+        if not value.isascii() or not value.isdigit():
             raise ValueError("steam_id must be numeric")
         return value
 
     def set_platform_id(self, user_id: int, platform: object, platform_id: object | None) -> bool:
         platform_key = self._norm_platform_key(platform)
-        if platform_key == "steam":
-            value = self._norm_steam_id(platform_id)
-            current = self._norm_steam_id(self.by_id.setdefault(user_id, UserNames()).platform_ids.get(platform_key))
-        else:
-            value = self._norm_platform_id(platform_id)
-            current = self._norm_platform_id(self.by_id.setdefault(user_id, UserNames()).platform_ids.get(platform_key))
-        user: UserNames = self.by_id.setdefault(user_id, UserNames())
+        user = self.by_id.get(user_id)
+        raw_current = user.platform_ids.get(platform_key) if user is not None else None
+        value = self._norm_steam_id(platform_id) if platform_key == "steam" else self._norm_platform_id(platform_id)
+        current = self._norm_platform_id(raw_current)
         if current == value:
             return False
 
+        if value is not None:
+            self._assert_unique_platform_id(user_id, platform_key, value)
+        if user is None:
+            user = self._get_or_create_user(user_id)
         if value is None:
             user.platform_ids.pop(platform_key, None)
         else:
-            self._assert_unique_platform_id(user_id, platform_key, value)
             user.platform_ids[platform_key] = value
 
         self._rebuild_aliases()
@@ -773,15 +866,15 @@ class Name_Cache(metaclass=Singleton):
     def set_game_uuid(self, user_id: int, scope: str, uuid: object | None) -> bool:
         scope_key = self._normalised_alias_scope(scope)
         value = self._normalised_game_uuid(scope_key, uuid)
-        existing: tuple[str | None, str | None] = self.by_id.get(user_id, UserNames()).games.get(
-            scope_key, (None, None)
-        )
+        user = self.by_id.get(user_id)
+        existing = user.games.get(scope_key, (None, None)) if user is not None else (None, None)
         if existing[1] == value:
             return False
         if value is not None:
             self._assert_unique_game_uuid(user_id, scope_key, value)
-        user: UserNames = self.by_id.setdefault(user_id, UserNames())
-        name, _ = user.games.get(scope_key, (None, None))
+        if user is None:
+            user = self._get_or_create_user(user_id)
+        name, _ = existing
         if name is None and value is None:
             user.games.pop(scope_key, None)
         else:
@@ -799,7 +892,7 @@ class Name_Cache(metaclass=Singleton):
         self._assert_unique_game_alias(user_id, scope_key, alias_value)
         if uuid_value is not None:
             self._assert_unique_game_uuid(user_id, scope_key, uuid_value)
-        user: UserNames = self.by_id.setdefault(user_id, UserNames())
+        user: UserNames = self._get_or_create_user(user_id)
         current_value = user.games.get(scope_key)
         next_value = (alias_value, uuid_value)
         if current_value == next_value:
@@ -1473,5 +1566,3 @@ class Name_Cache(metaclass=Singleton):
 
         updated: str = re.sub(r"@([\w#-]+)", repl, text)
         return updated, mentions
-
-

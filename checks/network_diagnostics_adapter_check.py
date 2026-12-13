@@ -22,7 +22,8 @@ from node_api.process import NodeAppProcessSummary
 from node_api.service import PortalNodeLatencyProbe
 from node_api.system import NodeSystemSummary
 from node_auth import NodeApiScope
-from web_api.network_models import NetworkContext, NetworkIdentity
+from web_api.browser import BrowserIdentity
+from web_api.network_models import NetworkContext
 from web_api.network_bandwidth import (
     NetworkBandwidthService,
     create_bandwidth_transfer_router,
@@ -121,7 +122,7 @@ def links() -> tuple[ModWebNodeLink, ...]:
 
 def test_portal_configuration_never_sends_browser_probes_to_its_loopback_api() -> None:
     service = ModWebService()
-    identity = NetworkIdentity(user_id="one", display_name="One", is_admin=False)
+    identity = BrowserIdentity(user_id="one", display_name="One", is_admin=False)
     with (
         patch.object(
             config,
@@ -159,7 +160,7 @@ def test_speed_targets_hide_portal_when_a_game_node_shares_its_public_host(
             latency_probe_url=f"{node_url}/ping",
         ),
     )
-    identity = NetworkIdentity(user_id="one", display_name="One", is_admin=False)
+    identity = BrowserIdentity(user_id="one", display_name="One", is_admin=False)
     with (
         patch.object(
             config,
@@ -381,7 +382,7 @@ def test_remote_nodes_preserve_the_new_portal_owned_paths() -> None:
     with patch.object(
         config, "ACTIVE_BOT_PROFILE", SimpleNamespace(name=config.BotProfileName.ERIN)
     ):
-        for path in ("/mod-web/network", "/mod-web/frontend/assets/app-hash.js"):
+        for path in ("/mod-web/network", "/aliases", "/mod-web/aliases", "/mod-web/frontend/assets/app-hash.js"):
             assert service._remote_portal_path(path, target_node_name="erin") == path
 
 
@@ -488,7 +489,7 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
         else:
             await application(scope, receive, send)
 
-    identity = NetworkIdentity(user_id="one", display_name="One", is_admin=False)
+    identity = BrowserIdentity(user_id="one", display_name="One", is_admin=False)
     store = NetworkReportStore(tmp_path / "reports")
     with (
         patch.object(ui, "page", return_value=lambda route: route),

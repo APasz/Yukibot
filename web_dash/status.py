@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from .status_aliases import ModWebStatusAliasesMixin
 from .status_appearance import ModWebUserAppearanceMixin
 from .status_chat_preview import ModWebStatusChatPreviewMixin
 from .status_currency_converter import ModWebStatusCurrencyConverterMixin
@@ -17,7 +16,6 @@ from .status_utility_launcher import ModWebStatusUtilityLauncherMixin
 
 class ModWebStatusMixin(
     ModWebStatusPagesMixin,
-    ModWebStatusAliasesMixin,
     ModWebStatusUtilityLauncherMixin,
     ModWebStatusUserSettingsMixin,
     ModWebStatusStandardDrinksMixin,

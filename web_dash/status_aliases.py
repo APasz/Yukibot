@@ -1,554 +1,184 @@
-"""StatusAliases UI helpers."""
+"""Identity and alias services for the standalone browser editor."""
 
 from __future__ import annotations
 
-from typing import Protocol, cast
+import asyncio
+import hashlib
 
+import authority_service
+import config
 import identity
+from fastapi import HTTPException, Request
 
-# ruff: noqa: F403, F405
-from .status_support import *
+from _async_utils import run_blocking, wait_with_deferred_cancellation
+from _security import Power_Level
+from mod_web_auth import ModWebUser
+from web_api.aliases_models import (
+    AliasConfiguration,
+    AliasProfile,
+    AliasSaveRequest,
+    AliasSaveResult,
+    AliasScope,
+    AliasUserOption,
+    AliasValues,
+)
 
-
-class _AliasPersistenceSupport(Protocol):
-    """Alias persistence operations supplied by the composed status service."""
-
-    async def _sync_name_cache_with_authority_if_remote_async(self, *, name_cache: identity.Name_Cache) -> None: ...
-
-    def _persist_alias_draft(
-        self,
-        *,
-        name_cache: identity.Name_Cache,
-        target_user_id: int,
-        draft: _AliasDraft,
-        scopes: tuple[str, ...],
-        sync_authority: bool = True,
-    ) -> tuple[str, ...]: ...
+from .constants import log
+from .service_base import ModWebServiceSupport
 
 
-class ModWebStatusAliasesMixin(ModWebStatusFeatureSupport):
+class ModWebStatusAliasesMixin(ModWebServiceSupport):
+    _alias_save_lock: asyncio.Lock | None = None
+
+    @property
+    def _aliases_lock(self) -> asyncio.Lock:
+        if self._alias_save_lock is None:
+            self._alias_save_lock = asyncio.Lock()
+        return self._alias_save_lock
+
     def _alias_known_scopes(self) -> tuple[str, ...]:
-        scopes: set[str] = {scope.value for scope in config.AppScopes}
-        manager = self._manager
-        if manager is not None:
-            scopes.update(scope.strip().lower() for scope in manager.list_known_scopes() if scope.strip())
+        scopes = {scope.value for scope in config.AppScopes}
+        if self._manager is not None:
+            scopes.update(scope.strip().lower() for scope in self._manager.list_known_scopes() if scope.strip())
         return tuple(sorted(scopes, key=str.casefold))
 
     @staticmethod
     def _alias_target_label(*, name_cache: identity.Name_Cache, user_id: int, viewer: ModWebUser) -> str:
         entry = name_cache.by_id.get(user_id)
         username = entry.account if entry is not None else (viewer.username if user_id == viewer.discord_id else None)
-        global_name = entry.global_name if entry is not None else (viewer.global_name if user_id == viewer.discord_id else None)
+        global_name = (
+            entry.global_name if entry is not None else (viewer.global_name if user_id == viewer.discord_id else None)
+        )
         primary = global_name or username
-        if primary is None:
-            return str(user_id)
-        return f"{primary} ({user_id})"
+        return str(user_id) if primary is None else f"{primary} ({user_id})"
 
-    def _alias_target_options(self, *, name_cache: identity.Name_Cache, viewer: ModWebUser) -> dict[str, str]:
-        user_ids: set[int] = {viewer.discord_id}
-        user_ids.update(name_cache.by_id)
-        ordered_user_ids = sorted(
-            user_ids,
-            key=lambda user_id: self._alias_target_label(name_cache=name_cache, user_id=user_id, viewer=viewer).casefold(),
+    def _alias_viewer(self, request: Request, user_id: int | None = None) -> ModWebUser:
+        viewer = self._require_http_user(request=request, required_level=Power_Level.visitor)
+        if user_id is not None and user_id != viewer.discord_id and not self._user_has_level(viewer, Power_Level.sudo):
+            raise HTTPException(403, "You can only edit your own aliases.")
+        return viewer
+
+    def _alias_profile(self, cache: identity.Name_Cache, user_id: int, viewer: ModWebUser) -> AliasProfile:
+        entry = cache.by_id.get(user_id)
+        if entry is None and user_id != viewer.discord_id:
+            raise HTTPException(404, "User is not cached. Use Add user to create a manual profile.")
+        values = AliasValues(
+            display_name=cache.get_display_override(user_id) or "",
+            general_aliases=sorted(entry.nicknames) if entry is not None else [],
+            app_aliases={scope: cache.get_game_alias(user_id, scope) or "" for scope in self._alias_known_scopes()},
+            steam_id=cache.get_platform_id(user_id, "steam") or "",
+            minecraft_uuid=cache.get_game_uuid(user_id, "minecraft") or "",
         )
-        return {
-            str(user_id): self._alias_target_label(name_cache=name_cache, user_id=user_id, viewer=viewer)
-            for user_id in ordered_user_ids
-        }
+        return AliasProfile(
+            user_id=str(user_id),
+            label=self._alias_target_label(name_cache=cache, user_id=user_id, viewer=viewer),
+            is_manual=entry.is_manual if entry is not None else False,
+            values=values,
+            revision=hashlib.sha256(values.model_dump_json().encode()).hexdigest(),
+        )
 
-    @staticmethod
-    def _parse_manual_alias_target_user_id(value: object) -> int:
-        raw_value = str(value).strip()
-        if not raw_value.isascii() or not raw_value.isdigit():
-            raise ValueError("Manual Discord user ID must contain ASCII digits only.")
-        user_id = int(raw_value)
-        if not 0 < user_id <= _DISCORD_SNOWFLAKE_MAX:
-            raise ValueError("Manual Discord user ID must be a valid positive snowflake.")
-        return user_id
+    async def alias_configuration(self, request: Request) -> AliasConfiguration:
+        viewer = self._alias_viewer(request)
+        async with self._aliases_lock:
+            return self._alias_configuration(request, viewer)
 
-    async def _render_alias_page(self, *, ui: ModWebUi, user: ModWebUser, request: Request) -> None:
-        self._apply_theme_for_user(ui=ui, user=user)
-        ModWebUiHelpersMixin._render_skip_link(ui=ui)
-        selected_user_id: int | None = None
-        raw_selected_user_id = request.query_params.get("user")
-        if raw_selected_user_id and self._user_has_level(user, Power_Level.sudo):
-            try:
-                selected_user_id = self._parse_manual_alias_target_user_id(raw_selected_user_id)
-            except ValueError:
-                ui.notify("The requested alias user is invalid; showing your profile instead.", type="warning")
-
-        with ui.column().classes("w-full gap-6 px-4 py-8 md:px-8"):
-            with ui.column().classes("mod-page w-full gap-6").props("id=mod-main-content role=main tabindex=-1"):
-                self._render_user_header(ui=ui, user=user)
-                self._render_alias_page_editor(ui=ui, user=user, selected_user_id=selected_user_id)
-
-    def _render_alias_page_editor(
-        self,
-        *,
-        ui: ModWebUi,
-        user: ModWebUser,
-        selected_user_id: int | None,
-    ) -> None:
-        can_switch_user = self._user_has_level(user, Power_Level.sudo)
-        alias_persistence = cast(_AliasPersistenceSupport, cast(object, self))
-
-        def _render_alias_page() -> None:
-            name_cache = identity.Name_Cache()
-            initial_target_user_id = (
-                selected_user_id
-                if can_switch_user and selected_user_id is not None and selected_user_id in name_cache.by_id
-                else user.discord_id
+    def _alias_configuration(self, request: Request, viewer: ModWebUser) -> AliasConfiguration:
+        can_manage = self._user_has_level(viewer, Power_Level.sudo)
+        cache = identity.Name_Cache()
+        user_ids = ({viewer.discord_id} | set(cache.by_id)) if can_manage else {viewer.discord_id}
+        users = [
+            AliasUserOption(
+                user_id=str(user_id), label=self._alias_target_label(name_cache=cache, user_id=user_id, viewer=viewer)
             )
-            state: dict[str, int] = {"target_user_id": initial_target_user_id}
-            drafts_by_user: dict[int, _AliasDraft] = {}
-            form_controls: dict[str, ModWebValueContainer] = {}
-            app_alias_controls: dict[str, ModWebValueContainer] = {}
-            def _refresh_alias_body() -> None:
-                return None
+            for user_id in user_ids
+        ]
+        scope_labels = {scope.value: scope.display_name for scope in config.AppScopes}
+        return AliasConfiguration(
+            identity=self.browser_identity(request),
+            can_manage_users=can_manage,
+            scopes=sorted(
+                (AliasScope(key=scope, label=scope_labels.get(scope, scope)) for scope in self._alias_known_scopes()),
+                key=lambda scope: scope.label.casefold(),
+            ),
+            users=sorted(users, key=lambda user: user.label.casefold()),
+        )
 
-            refresh_alias_body: Callable[[], None] = _refresh_alias_body
+    async def alias_profile(self, request: Request, user_id: int) -> AliasProfile:
+        viewer = self._alias_viewer(request, user_id)
+        async with self._aliases_lock:
+            return self._alias_profile(identity.Name_Cache(), user_id, viewer)
 
-            def _target_user_id() -> int:
-                target_user_id = state.get("target_user_id", user.discord_id)
-                if not can_switch_user:
-                    return user.discord_id
-                return target_user_id
+    async def save_alias_profile(self, request: Request, user_id: int, payload: AliasSaveRequest) -> AliasSaveResult:
+        viewer = self._alias_viewer(request, user_id)
+        if payload.create_manual and not self._user_has_level(viewer, Power_Level.sudo):
+            raise HTTPException(403, "Creating manual users requires sudo access.")
+        if payload.manual_display_name and not payload.create_manual:
+            raise HTTPException(422, "Manual display name is only valid for a new manual user.")
+        if payload.create_manual != (payload.expected_revision is None):
+            raise HTTPException(422, "Existing profiles require a saved revision; new profiles must not have one.")
+        scopes = set(self._alias_known_scopes())
+        if set(payload.values.app_aliases) != scopes:
+            raise HTTPException(422, "App scopes have changed. Reload the page before saving.")
+        task = asyncio.create_task(self._save_alias_profile(user_id, payload, viewer))
+        if await wait_with_deferred_cancellation(task):
+            raise asyncio.CancelledError
+        return task.result()
 
-            def _current_app_scopes() -> tuple[str, ...]:
-                return self._alias_known_scopes()
-
-            def _build_alias_draft(target_user_id: int) -> _AliasDraft:
-                return _AliasDraft(
-                    display_name=name_cache.get_display_override(target_user_id) or "",
-                    app_aliases={
-                        scope: name_cache.get_game_alias(target_user_id, scope) or "" for scope in _current_app_scopes()
-                    },
-                    steam_id=name_cache.get_platform_id(target_user_id, "steam") or "",
-                    minecraft_uuid=name_cache.get_game_uuid(target_user_id, "minecraft") or "",
+    async def _save_alias_profile(self, user_id: int, payload: AliasSaveRequest, viewer: ModWebUser) -> AliasSaveResult:
+        """Retain the save lock until cache writes and authority sync finish, even after disconnects."""
+        async with self._aliases_lock:
+            cache = identity.Name_Cache()
+            if payload.create_manual:
+                if user_id in cache.by_id:
+                    raise HTTPException(409, "This user is already cached. Load the saved profile before editing.")
+            elif self._alias_profile(cache, user_id, viewer).revision != payload.expected_revision:
+                raise HTTPException(
+                    409, "This profile changed since you loaded it. Load the saved profile before editing."
                 )
-
-            def _draft_for_user(target_user_id: int) -> _AliasDraft:
-                draft = drafts_by_user.get(target_user_id)
-                if draft is None:
-                    draft = _build_alias_draft(target_user_id)
-                    drafts_by_user[target_user_id] = draft
-                return draft
-
-            def _set_control_value(control: object, value: str) -> None:
-                setattr(control, "value", value)
-
-            def _capture_alias_draft() -> None:
-                if not form_controls:
-                    return
-                draft = _draft_for_user(_target_user_id())
-                draft.display_name = _value_as_text(form_controls["display_name"])
-                draft.add_alias = _value_as_text(form_controls["add_alias"])
-                draft.steam_id = _value_as_text(form_controls["steam_id"])
-                draft.minecraft_uuid = _value_as_text(form_controls["minecraft_uuid"])
-                draft.app_aliases = {
-                    scope: _value_as_text(control)
-                    for scope, control in app_alias_controls.items()
-                }
-
-            async def _save_alias_form() -> None:
-                _capture_alias_draft()
-                target_user_id = _target_user_id()
-                draft = _draft_for_user(target_user_id)
+            try:
+                changed = await run_blocking(
+                    cache.save_alias_profile,
+                    user_id,
+                    display_name=payload.values.display_name,
+                    general_aliases=payload.values.general_aliases,
+                    app_aliases=payload.values.app_aliases,
+                    steam_id=payload.values.steam_id,
+                    minecraft_uuid=payload.values.minecraft_uuid,
+                    create_manual=payload.create_manual,
+                    manual_display_name=payload.manual_display_name,
+                )
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            pending = False
+            if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
                 try:
-                    changed_fields = alias_persistence._persist_alias_draft(
-                        name_cache=name_cache,
-                        target_user_id=target_user_id,
-                        draft=draft,
-                        scopes=_current_app_scopes(),
-                        sync_authority=False,
-                    )
-                    if changed_fields:
-                        await alias_persistence._sync_name_cache_with_authority_if_remote_async(name_cache=name_cache)
-                except ValueError as xcp:
-                    ui.notify(str(xcp), type="negative")
-                    return
-                except Exception as xcp:
-                    ui.notify(f"Alias changes were saved locally, but authority sync failed: {xcp}", type="warning")
-                    drafts_by_user[target_user_id] = _build_alias_draft(target_user_id)
-                    refresh_alias_body()
-                    return
-                drafts_by_user[target_user_id] = _build_alias_draft(target_user_id)
-                ui.notify("Saved alias changes." if changed_fields else "Alias values are unchanged.", type="positive")
-                refresh_alias_body()
-
-            def _handle_target_user_change(event: ModWebValueContainer) -> None:
-                if not can_switch_user:
-                    return
-                raw_value = str(_value_as_object(event) or "").strip()
-                if not raw_value.isdigit():
-                    ui.notify("Selected user is invalid.", type="negative")
-                    return
-                next_user_id = int(raw_value)
-                if next_user_id == state["target_user_id"]:
-                    return
-                _capture_alias_draft()
-                state["target_user_id"] = next_user_id
-                refresh_alias_body()
-
-            with ui.column().classes("w-full"):
-                with ui.card().classes("mod-card w-full max-w-5xl self-center"):
-                    with ui.column().classes("w-full gap-4 mod-app-details-layout"):
-                        with ui.column().classes("gap-1"):
-                            ui.label("Identity & Aliases").classes("text-xl font-black mod-title-small")
-                            ui.label("Manage display names, aliases, game handles, and linked accounts.").classes(
-                                "mod-subtitle text-sm"
-                            )
-                        target_select = (
-                            ui.select(
-                                self._alias_target_options(name_cache=name_cache, viewer=user),
-                                value=str(state["target_user_id"]),
-                                label="Editing User",
-                                on_change=_handle_target_user_change,
-                            )
-                            .props("filled square dense hide-bottom-space color=accent options-dark")
-                            .classes("mod-app-details-field w-full")
-                        )
-                        if not can_switch_user:
-                            target_select.disable()
-                        if can_switch_user:
-                            with ui.column().classes("mod-app-details-section gap-3"):
-                                ui.label("Manual User").classes("mod-stat-label")
-                                manual_user_id_input = (
-                                    ui.input("Discord User ID")
-                                    .props("filled square dense hide-bottom-space color=accent")
-                                    .classes("mod-app-details-field w-full")
-                                )
-                                manual_display_name_input = (
-                                    ui.input("Manual Display Name (optional)")
-                                    .props("filled square dense hide-bottom-space color=accent")
-                                    .classes("mod-app-details-field w-full")
-                                )
-
-                                async def _open_manual_user() -> None:
-                                    target_user_id: int | None = None
-                                    try:
-                                        target_user_id = self._parse_manual_alias_target_user_id(
-                                            _value_as_object(manual_user_id_input)
-                                        )
-                                        if target_user_id in name_cache.by_id:
-                                            raise ValueError("User is already cached; select them from the user list instead.")
-                                        display_name = _value_as_text(manual_display_name_input) or None
-                                        changed = name_cache.upsert_manual_user(
-                                            target_user_id,
-                                            display_name=display_name,
-                                        )
-                                        if changed:
-                                            await alias_persistence._sync_name_cache_with_authority_if_remote_async(
-                                                name_cache=name_cache
-                                            )
-                                    except ValueError as xcp:
-                                        ui.notify(str(xcp), type="negative")
-                                        return
-                                    except Exception as xcp:
-                                        ui.notify(
-                                            f"Manual user was saved locally, but authority sync failed: {xcp}",
-                                            type="warning",
-                                        )
-                                    if target_user_id is None:
-                                        raise RuntimeError("Manual user ID was not resolved.")
-                                    _capture_alias_draft()
-                                    state["target_user_id"] = target_user_id
-                                    target_select.options = self._alias_target_options(name_cache=name_cache, viewer=user)
-                                    _set_control_value(target_select, str(target_user_id))
-                                    drafts_by_user[target_user_id] = _build_alias_draft(target_user_id)
-                                    refresh_alias_body()
-
-                                ui.button("Open Manual User", on_click=_open_manual_user).classes("mod-list-button secondary")
-
-                        def _render_inline_alias_input(
-                            *,
-                            label: str,
-                            value: str,
-                            clear_tooltip: str,
-                            clear_icon: str = "backspace",
-                            control_key: str,
-                        ) -> None:
-                            with ui.element("div").classes(
-                                "grid grid-cols-[minmax(0,1fr)_3rem] items-stretch gap-2 w-full min-w-0"
-                            ):
-                                control = (
-                                    ui.input(label, value=value)
-                                    .props("filled square dense hide-bottom-space color=accent")
-                                    .classes("mod-app-details-field min-w-0")
-                                )
-                                form_controls[control_key] = control
-                                def _clear_alias_input(_: object) -> None:
-                                    _set_control_value(control, "")
-                                    _capture_alias_draft()
-
-                                clear_button = ui.button("", on_click=_clear_alias_input).props(
-                                    f'icon={clear_icon} flat dense round aria-label="{clear_tooltip}"'
-                                ).classes("mod-list-button secondary w-full min-w-0 px-2 py-2")
-                                self._attach_text_tooltip(ui=ui, target=clear_button, text=clear_tooltip)
-
-                        def _render_alias_body() -> None:
-                            target_user_id = _target_user_id()
-                            form_controls.clear()
-                            app_alias_controls.clear()
-                            target_names = name_cache.by_id.get(target_user_id, identity.UserNames())
-                            draft = _draft_for_user(target_user_id)
-                            current_aliases = tuple(sorted(target_names.nicknames, key=str.casefold))
-                            current_app_scopes = _current_app_scopes()
-                            with ui.column().classes("w-full gap-4"):
-                                with ui.column().classes("mod-app-details-section gap-3"):
-                                    ui.label("Display Name").classes("mod-stat-label")
-                                    _render_inline_alias_input(
-                                        label="Display Name",
-                                        value=draft.display_name,
-                                        clear_tooltip="Clear display name",
-                                        control_key="display_name",
-                                    )
-
-                                with ui.column().classes("mod-app-details-section gap-3"):
-                                    ui.label("General Aliases").classes("mod-stat-label")
-                                    def _add_general_alias() -> None:
-                                        _capture_alias_draft()
-                                        draft = _draft_for_user(target_user_id)
-                                        value = draft.add_alias
-                                        draft.add_alias = ""
-                                        self._add_alias_general_name(
-                                            ui=ui,
-                                            name_cache=name_cache,
-                                            user_id=target_user_id,
-                                            value=value,
-                                            refresh=refresh_alias_body,
-                                        )
-
-                                    with ui.element("div").classes(
-                                        "grid grid-cols-[minmax(0,1fr)_3rem_3rem] items-stretch gap-2 w-full min-w-0"
-                                    ):
-                                        add_alias_control = (
-                                            ui.input("Add General Alias", value=draft.add_alias)
-                                            .props("filled square dense hide-bottom-space color=accent")
-                                            .classes("mod-app-details-field min-w-0")
-                                        )
-                                        form_controls["add_alias"] = add_alias_control
-
-                                        def _reset_general_alias_input(_: object) -> None:
-                                            _set_control_value(add_alias_control, "")
-                                            _capture_alias_draft()
-
-                                        reset_alias_button = ui.button(
-                                            "",
-                                            on_click=_reset_general_alias_input,
-                                        ).props('icon=restart_alt flat dense round aria-label="Reset alias input"').classes(
-                                            "mod-list-button secondary w-full min-w-0 px-2 py-2"
-                                        )
-
-                                        def _add_general_alias_click(_: object) -> None:
-                                            _add_general_alias()
-
-                                        add_alias_button = ui.button(
-                                            "",
-                                            on_click=_add_general_alias_click,
-                                        ).props('icon=add flat dense round aria-label="Add general alias"').classes(
-                                            "mod-list-button w-full min-w-0 px-2 py-2"
-                                        )
-                                        self._attach_text_tooltip(
-                                            ui=ui,
-                                            target=reset_alias_button,
-                                            text="Reset alias input",
-                                        )
-                                        self._attach_text_tooltip(
-                                            ui=ui,
-                                            target=add_alias_button,
-                                            text="Add general alias",
-                                        )
-                                    if current_aliases:
-                                        for alias in current_aliases:
-                                            with ui.row().classes("w-full items-center justify-between gap-2"):
-                                                ui.label(alias).classes("mod-subtitle text-sm break-all")
-
-                                                def _remove_general_alias(_: object, alias: str = alias) -> None:
-                                                    _capture_alias_draft()
-                                                    self._remove_alias_general_name(
-                                                        ui=ui,
-                                                        name_cache=name_cache,
-                                                        user_id=target_user_id,
-                                                        alias=alias,
-                                                        refresh=refresh_alias_body,
-                                                    )
-
-                                                remove_button = ui.button(
-                                                    "",
-                                                    on_click=_remove_general_alias,
-                                                ).props('icon=delete flat dense round aria-label="Remove alias"').classes(
-                                                    "mod-list-button secondary shrink-0 px-2 py-2"
-                                                )
-                                                self._attach_text_tooltip(ui=ui, target=remove_button, text="Remove alias")
-                                    else:
-                                        ui.label("No general aliases set.").classes("mod-subtitle text-xs")
-
-                                with ui.column().classes("mod-app-details-section gap-3"):
-                                    ui.label("App Aliases").classes("mod-stat-label")
-                                    if current_app_scopes:
-                                        for scope in current_app_scopes:
-                                            _render_inline_alias_input(
-                                                label=f"{scope.title()} Alias",
-                                                value=draft.app_aliases.get(scope, ""),
-                                                clear_tooltip=f"Clear {scope.title()} alias",
-                                                control_key=f"app_alias:{scope}",
-                                            )
-                                            app_alias_controls[scope] = form_controls[f"app_alias:{scope}"]
-                                    else:
-                                        ui.label("No app scopes are available on this node.").classes(
-                                            "mod-subtitle text-xs"
-                                        )
-
-                                with ui.column().classes("mod-app-details-section gap-3"):
-                                    ui.label("Linked Accounts").classes("mod-stat-label")
-                                    _render_inline_alias_input(
-                                        label="Steam ID",
-                                        value=draft.steam_id,
-                                        clear_tooltip="Clear Steam ID",
-                                        control_key="steam_id",
-                                    )
-                                    _render_inline_alias_input(
-                                        label="Minecraft UUID",
-                                        value=draft.minecraft_uuid,
-                                        clear_tooltip="Clear Minecraft UUID",
-                                        control_key="minecraft_uuid",
-                                    )
-
-                        refreshable = getattr(ui, "refreshable", None)
-                        if callable(refreshable):
-                            render_alias_body = ui.refreshable(_render_alias_body)
-                            refresh_alias_body = render_alias_body.refresh
-                        else:
-                            render_alias_body = _render_alias_body
-                            refresh_alias_body = _render_alias_body
-
-                        render_alias_body()
-                        with ui.row().classes("w-full justify-end gap-2 mod-app-details-actions"):
-                            ui.button("Save", on_click=_save_alias_form).classes("mod-list-button")
-                            ui.button(
-                                "Back to Dashboard",
-                                on_click=lambda: ui.navigate.to(self.index_path()),
-                            ).classes("mod-list-button secondary")
-
-        _render_alias_page()
+                    await self._sync_name_cache_with_authority_if_remote_async(name_cache=cache)
+                except Exception:
+                    log.exception("Alias authority sync failed: user=%s", user_id)
+                    pending = True
+            return AliasSaveResult(
+                profile=self._alias_profile(cache, user_id, viewer),
+                changed=changed,
+                sync_state="pending" if pending else "synced",
+                message=(
+                    "Saved locally. Authority synchronisation is pending; retry Save to synchronise."
+                    if pending
+                    else "Alias changes saved."
+                    if changed
+                    else "Alias values are unchanged."
+                ),
+            )
 
     @staticmethod
-    def _save_alias_display_override(
-        *,
-        ui: ModWebUi,
-        name_cache: identity.Name_Cache,
-        user_id: int,
-        value: str | None,
-        refresh: Callable[[], None],
-    ) -> None:
-        try:
-            changed = name_cache.set_display_override(user_id, value)
-        except ValueError as xcp:
-            ui.notify(str(xcp), type="negative")
+    def _sync_name_cache_with_authority_if_remote(*, name_cache: identity.Name_Cache) -> None:
+        if config.DATA_AUTHORITY_MODE is not config.DataAuthorityMode.REMOTE:
             return
-        ui.notify("Saved display name." if changed else "Display name is unchanged.", type="positive")
-        refresh()
+        name_cache.flush_pending_mutations()
+        if authority_service.authority_pending_names_path().exists():
+            raise RuntimeError("Alias authority sync is incomplete; pending name mutations remain queued.")
+        if not name_cache.refresh_from_authority():
+            raise RuntimeError("Alias authority refresh failed after syncing mutations.")
 
-    @staticmethod
-    def _add_alias_general_name(
-        *,
-        ui: ModWebUi,
-        name_cache: identity.Name_Cache,
-        user_id: int,
-        value: str,
-        refresh: Callable[[], None],
-    ) -> None:
-        try:
-            name_cache.add_name(user_id, value, False)
-        except ValueError as xcp:
-            ui.notify(str(xcp), type="negative")
-            return
-        ui.notify("Added general alias.", type="positive")
-        refresh()
-
-    @staticmethod
-    def _remove_alias_general_name(
-        *,
-        ui: ModWebUi,
-        name_cache: identity.Name_Cache,
-        user_id: int,
-        alias: str,
-        refresh: Callable[[], None],
-    ) -> None:
-        name_cache.remove_name(user_id, alias)
-        ui.notify(f"Removed `{alias}`.", type="positive")
-        refresh()
-
-    @staticmethod
-    def _save_alias_game_name(
-        *,
-        ui: ModWebUi,
-        name_cache: identity.Name_Cache,
-        user_id: int,
-        scope: str,
-        value: str,
-        refresh: Callable[[], None],
-    ) -> None:
-        try:
-            name_cache.set_game_alias(user_id, scope, value)
-        except ValueError as xcp:
-            ui.notify(str(xcp), type="negative")
-            return
-        ui.notify(f"Saved {scope.title()} alias.", type="positive")
-        refresh()
-
-    @staticmethod
-    def _clear_alias_game_name(
-        *,
-        ui: ModWebUi,
-        name_cache: identity.Name_Cache,
-        user_id: int,
-        scope: str,
-        refresh: Callable[[], None],
-    ) -> None:
-        name_cache.remove_game_alias(user_id, scope)
-        ui.notify(f"Cleared {scope.title()} alias.", type="positive")
-        refresh()
-
-    @staticmethod
-    def _save_alias_platform_id(
-        *,
-        ui: ModWebUi,
-        name_cache: identity.Name_Cache,
-        user_id: int,
-        platform: str,
-        value: str | None,
-        refresh: Callable[[], None],
-    ) -> None:
-        try:
-            changed = name_cache.set_platform_id(user_id, platform, value)
-        except ValueError as xcp:
-            ui.notify(str(xcp), type="negative")
-            return
-        ui.notify(
-            f"Saved {platform.title()} identity." if changed else f"{platform.title()} identity is unchanged.",
-            type="positive",
-        )
-        refresh()
-
-    @staticmethod
-    def _save_alias_game_uuid(
-        *,
-        ui: ModWebUi,
-        name_cache: identity.Name_Cache,
-        user_id: int,
-        scope: str,
-        value: str | None,
-        refresh: Callable[[], None],
-    ) -> None:
-        try:
-            changed = name_cache.set_game_uuid(user_id, scope, value)
-        except ValueError as xcp:
-            ui.notify(str(xcp), type="negative")
-            return
-        ui.notify(
-            f"Saved {scope.title()} UUID." if changed else f"{scope.title()} UUID is unchanged.",
-            type="positive",
-        )
-        refresh()
+    @classmethod
+    async def _sync_name_cache_with_authority_if_remote_async(cls, *, name_cache: identity.Name_Cache) -> None:
+        await run_blocking(cls._sync_name_cache_with_authority_if_remote, name_cache=name_cache)

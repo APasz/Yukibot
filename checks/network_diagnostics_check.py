@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from node_api.process import NodeAppProcessSummary
+from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware, BrowserIdentity
 from web_api.network_models import (
-    MAX_REPORT_BYTES,
     DEFAULT_BANDWIDTH_SIZE,
     DEFAULT_BANDWIDTH_DURATION,
     NETWORK_LIMITS,
@@ -27,7 +27,6 @@ from web_api.network_models import (
     NetworkBandwidthDuration,
     NetworkConfiguration,
     NetworkContext,
-    NetworkIdentity,
     NetworkMonitoredApp,
     NetworkNodeContext,
     NetworkReport,
@@ -36,7 +35,7 @@ from web_api.network_models import (
 )
 from web_api.network_bandwidth import NetworkBandwidthService
 from web_api.network_reports import NetworkReportStore
-from web_api.network_routes import NetworkBodyLimitMiddleware, create_network_router
+from web_api.network_routes import create_network_router
 
 
 class DiagnosticBackend:
@@ -66,19 +65,19 @@ class DiagnosticBackend:
             ),
         )
 
-    def network_identity(self, request: Request) -> NetworkIdentity:
+    def network_identity(self, request: Request) -> BrowserIdentity:
         user_id = request.headers.get("x-test-user")
         if user_id is None:
             raise HTTPException(401, "Sign in required.")
         if user_id == "blocked":
             raise HTTPException(403, "Insufficient permissions.")
-        return NetworkIdentity(
+        return BrowserIdentity(
             user_id=user_id,
             display_name=f"Player {user_id}",
             is_admin=user_id == "admin",
         )
 
-    def network_configuration(self, identity: NetworkIdentity) -> NetworkConfiguration:
+    def network_configuration(self, identity: BrowserIdentity) -> NetworkConfiguration:
         return NetworkConfiguration(
             identity=identity,
             bandwidth_target_ids=["erin"],
@@ -143,7 +142,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     (assets / "assets" / "app-hash.js").write_text("export const standalone = true;")
     (assets / "private.txt").write_text("not a public asset")
     application = FastAPI()
-    application.add_middleware(NetworkBodyLimitMiddleware)
+    application.add_middleware(BrowserBodyLimitMiddleware)
     application.include_router(create_network_router(backend, frontend_root=assets))
     with TestClient(application) as browser:
         yield browser
@@ -245,7 +244,7 @@ def test_configuration_rejects_ambiguous_or_unknown_destinations(
 ) -> None:
     with pytest.raises(ValidationError, match="unique|configured destinations"):
         NetworkConfiguration(
-            identity=NetworkIdentity(user_id="one", display_name="One", is_admin=False),
+            identity=BrowserIdentity(user_id="one", display_name="One", is_admin=False),
             limits=NETWORK_LIMITS,
             targets=[
                 NetworkTarget(id=target_id, label=target_id, url="/ping", kind="node")
@@ -326,7 +325,7 @@ def test_report_saves_reject_cross_origin_and_invalid_observations(
 def test_body_limit_applies_without_content_length(client: TestClient) -> None:
     def chunks() -> Iterator[bytes]:
         yield b'{"notes":"'
-        yield b"x" * MAX_REPORT_BYTES
+        yield b"x" * MAX_BROWSER_JSON_BYTES
         yield b'"}'
 
     response = client.post(
@@ -564,7 +563,7 @@ def test_report_validation_rejects_impossible_observations() -> None:
 
 def test_reports_survive_reopening_and_are_capped_per_player(tmp_path: Path) -> None:
     path = tmp_path / "reports"
-    identity = NetworkIdentity(user_id="one", display_name="One", is_admin=False)
+    identity = BrowserIdentity(user_id="one", display_name="One", is_admin=False)
     store = NetworkReportStore(path)
     latest = None
     for _ in range(22):
@@ -612,7 +611,7 @@ def test_report_library_and_saves_do_not_construct_other_recordings(
     tmp_path: Path,
 ) -> None:
     store = NetworkReportStore(tmp_path / "reports")
-    identity = NetworkIdentity(user_id="one", display_name="One", is_admin=False)
+    identity = BrowserIdentity(user_id="one", display_name="One", is_admin=False)
     first = store.save(
         NetworkReportInput.model_validate_json(json.dumps(recording())), identity
     )
@@ -635,7 +634,7 @@ def test_report_library_and_saves_do_not_construct_other_recordings(
 
 def test_report_caps_preserve_newest_summaries_across_users(tmp_path: Path) -> None:
     store = NetworkReportStore(tmp_path / "reports")
-    admin = NetworkIdentity(user_id="admin", display_name="Admin", is_admin=True)
+    admin = BrowserIdentity(user_id="admin", display_name="Admin", is_admin=True)
     try:
         with (
             patch("web_api.network_reports.MAX_REPORTS_PER_USER", 2),
@@ -644,7 +643,7 @@ def test_report_caps_preserve_newest_summaries_across_users(tmp_path: Path) -> N
             saved = [
                 store.save(
                     NetworkReportInput.model_validate_json(json.dumps(recording())),
-                    NetworkIdentity(user_id=owner, display_name=owner, is_admin=False),
+                    BrowserIdentity(user_id=owner, display_name=owner, is_admin=False),
                 )
                 for owner in ("one", "one", "one", "two", "three")
             ]

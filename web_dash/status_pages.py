@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import authority_service
 import identity
 
 from deployment_metadata import DeploymentMetadata
@@ -13,54 +12,6 @@ from .ui_helpers import ModWebUiHelpersMixin
 
 
 class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
-    @staticmethod
-    def _sync_name_cache_with_authority_if_remote(*, name_cache: identity.Name_Cache) -> None:
-        if config.DATA_AUTHORITY_MODE is not config.DataAuthorityMode.REMOTE:
-            return
-        sent = name_cache.flush_pending_mutations()
-        if sent <= 0:
-            raise RuntimeError("No alias authority mutations were delivered.")
-        if authority_service.authority_pending_names_path().exists():
-            raise RuntimeError("Alias authority sync is incomplete; pending name mutations remain queued.")
-        if not name_cache.refresh_from_authority():
-            raise RuntimeError("Alias authority refresh failed after syncing mutations.")
-
-    @classmethod
-    async def _sync_name_cache_with_authority_if_remote_async(cls, *, name_cache: identity.Name_Cache) -> None:
-        await run_blocking(cls._sync_name_cache_with_authority_if_remote, name_cache=name_cache)
-
-    @classmethod
-    def _persist_alias_draft(
-        cls,
-        *,
-        name_cache: identity.Name_Cache,
-        target_user_id: int,
-        draft: _AliasDraft,
-        scopes: tuple[str, ...],
-        sync_authority: bool = True,
-    ) -> tuple[str, ...]:
-        changed_fields: list[str] = []
-        if name_cache.set_display_override(target_user_id, draft.display_name):
-            changed_fields.append("display name")
-        for scope in scopes:
-            next_alias = draft.app_aliases.get(scope, "")
-            current_alias = name_cache.get_game_alias(target_user_id, scope) or ""
-            if next_alias:
-                if next_alias != current_alias:
-                    name_cache.set_game_alias(target_user_id, scope, next_alias)
-                    changed_fields.append(f"{scope.title()} alias")
-                continue
-            if current_alias:
-                name_cache.remove_game_alias(target_user_id, scope)
-                changed_fields.append(f"{scope.title()} alias")
-        if name_cache.set_platform_id(target_user_id, "steam", draft.steam_id):
-            changed_fields.append("Steam ID")
-        if name_cache.set_game_uuid(target_user_id, "minecraft", draft.minecraft_uuid):
-            changed_fields.append("Minecraft UUID")
-        if changed_fields and sync_authority:
-            cls._sync_name_cache_with_authority_if_remote(name_cache=name_cache)
-        return tuple(changed_fields)
-
     @staticmethod
     def _fake_chat_preview_notice_source(source_kind: ChatEndpointKind) -> RelayNoticeSource:
         if source_kind is ChatEndpointKind.APP:
