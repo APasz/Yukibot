@@ -3,18 +3,21 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import sys
 import tarfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from unittest.mock import call, patch
 
 import config
 import requests
 import rupdater
+from deployment_metadata import DeploymentMetadata
 from node_auth import NodeApiScope, verify_node_token
 
 
@@ -137,8 +140,10 @@ class RupdaterRestartTests(unittest.TestCase):
         self.enterContext(patch.object(config, "BOT_CONFIGURATION_PATH", self.config_path))
         self.enterContext(patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.YUKI]))
         self.enterContext(patch.object(config, "NODE_NAME", "test-node"))
-        self.enterContext(patch.object(config, "NODE_API_TOKEN_SECRET", "test-secret"))
-        self.enterContext(patch.object(config, "LOCAL_NODE_API_BASE_URL", "http://127.0.0.1:8082/api/node"))
+        self.enterContext(patch.dict(vars(config), {
+            "NODE_API_TOKEN_SECRET": "test-secret",
+            "LOCAL_NODE_API_BASE_URL": "http://127.0.0.1:8082/api/node",
+        }))
         self.enterContext(patch.object(rupdater.time, "time", return_value=1000))
         session = self.enterContext(patch("requests.Session"))
         self.client = session.return_value.__enter__.return_value
@@ -207,6 +212,284 @@ class RupdaterRestartTests(unittest.TestCase):
                 self.assertEqual(config.load_bot_configuration(self.config_path).restart_state.auto_start_apps, ("stale_app",))
 
 
+class RupdaterLoggingTests(unittest.TestCase):
+    def _run_command_probe(self, script: str) -> None:
+        result = subprocess.run(
+            [sys.executable, "-c", dedent(script)], cwd=rupdater.REPO_ROOT,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_parser_output_and_exit_status_are_logged_and_streams_are_restored(self) -> None:
+        for arguments, return_code, expected in (
+            (["--help"], 0, "Synchronise Yukibot"),
+            (["--invalid-option"], 2, "unrecognized arguments"),
+        ):
+            with self.subTest(arguments=arguments), TemporaryDirectory() as directory:
+                root = Path(directory)
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(rupdater, "REPO_ROOT", root),
+                    patch("sys.argv", ["rupdater.py", *arguments]),
+                    redirect_stdout(stdout), redirect_stderr(stderr),
+                ):
+                    self.assertEqual(rupdater.run_logged(), return_code)
+                    self.assertIs(sys.stdout, stdout)
+                    self.assertIs(sys.stderr, stderr)
+                log_text = (root / rupdater.UPDATER_LOG_RELATIVE_PATH).read_text()
+                self.assertIn(expected, log_text)
+                self.assertIn(f"Updater finished (exit status {return_code})", log_text)
+
+    def test_console_failure_terminates_the_command_and_its_descendants(self) -> None:
+        self._run_command_probe(r'''
+            import io
+            import os
+            import signal
+            import sys
+            import tempfile
+            import time
+            from contextlib import redirect_stdout
+            from pathlib import Path
+            import psutil
+            import rupdater
+
+            class BrokenConsole(io.StringIO):
+                def write(self, text: str) -> int:
+                    if text.startswith("child-output"):
+                        raise OSError("console unavailable")
+                    return super().write(text)
+
+            with tempfile.TemporaryDirectory() as directory:
+                pid_path = Path(directory) / "child.pid"
+                command = [sys.executable, "-c", (
+                    "import os, subprocess, sys; from pathlib import Path; "
+                    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                    "Path(sys.argv[1]).write_text(str(os.getpid()) + ' ' + str(child.pid)); "
+                    "os.write(1, b'child-output'); "
+                    "os.write(1, b'x' * 1048576)"
+                ), str(pid_path)]
+                try:
+                    with redirect_stdout(BrokenConsole()):
+                        try:
+                            rupdater.run_checked(command, password=None)
+                        except OSError as error:
+                            assert str(error) == "console unavailable"
+                        else:
+                            raise AssertionError("console failure was swallowed")
+                    for pid in map(int, pid_path.read_text().split()):
+                        try:
+                            process = psutil.Process(pid)
+                            deadline = time.monotonic() + 3
+                            while process.status() != psutil.STATUS_ZOMBIE:
+                                assert time.monotonic() < deadline, "failed command was left running"
+                                time.sleep(0.01)
+                        except psutil.NoSuchProcess:
+                            pass
+                finally:
+                    if pid_path.exists():
+                        try:
+                            os.killpg(int(pid_path.read_text().split()[0]), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+        ''')
+
+    def test_output_without_a_newline_is_forwarded_before_the_command_exits(self) -> None:
+        self._run_command_probe(r'''
+            import io
+            import sys
+            import tempfile
+            from contextlib import redirect_stdout
+            from pathlib import Path
+            import rupdater
+
+            with tempfile.TemporaryDirectory() as directory:
+                observed = Path(directory) / "observed"
+
+                class PromptConsole(io.StringIO):
+                    def write(self, text: str) -> int:
+                        if text == "child-prompt":
+                            observed.touch()
+                        return super().write(text)
+
+                script = (
+                    "import os, sys, time\nfrom pathlib import Path\n"
+                    "os.write(1, b'child-prompt')\n"
+                    "deadline = time.monotonic() + 3\nobserved = Path(sys.argv[1])\n"
+                    "while not observed.exists() and time.monotonic() < deadline:\n"
+                    "    time.sleep(0.01)\n"
+                    "sys.exit(0 if observed.exists() else 42)"
+                )
+                with redirect_stdout(PromptConsole()):
+                    rupdater.run_checked([sys.executable, "-c", script, str(observed)], password=None)
+                assert observed.exists()
+        ''')
+
+    def test_inherited_output_pipe_does_not_keep_a_finished_command_running(self) -> None:
+        self._run_command_probe(r'''
+            import io
+            import os
+            import signal
+            import sys
+            import tempfile
+            from contextlib import redirect_stdout
+            from pathlib import Path
+            import rupdater
+
+            with tempfile.TemporaryDirectory() as directory:
+                pid_path = Path(directory) / "child.pid"
+                script = (
+                    "import subprocess, sys; from pathlib import Path; "
+                    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                    "Path(sys.argv[1]).write_text(str(child.pid)); print('launcher finished')"
+                )
+                try:
+                    with redirect_stdout(io.StringIO()) as output:
+                        rupdater.run_checked([sys.executable, "-c", script, str(pid_path)], password=None)
+                    assert "launcher finished" in output.getvalue()
+                finally:
+                    if pid_path.exists():
+                        try:
+                            os.kill(int(pid_path.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+        ''')
+
+    def test_streaming_preserves_split_unicode_and_empty_or_text_input(self) -> None:
+        for payload in (b"", "こんにちは"):
+            with self.subTest(payload=payload), TemporaryDirectory() as directory:
+                with (
+                    patch.object(rupdater, "REPO_ROOT", Path(directory)),
+                    patch.object(rupdater, "COMMAND_IO_CHUNK_BYTES", 1),
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    command = [sys.executable, "-c", (
+                        "import os, sys; "
+                        "os.write(1, b'\\xe3'); os.write(1, b'\\x81\\x82'); "
+                        "print(sys.stdin.buffer.read().decode('utf-8'))"
+                    )]
+                    if isinstance(payload, str):
+                        rupdater.run_checked(command, password=None, stdin_text=payload)
+                    else:
+                        rupdater.run_checked(command, password=None, stdin_bytes=payload)
+                self.assertIn("あ" + (payload if isinstance(payload, str) else ""), output.getvalue())
+
+    def test_interrupt_and_surrogate_paths_are_recorded(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def interrupted() -> int:
+                print("path-with-surrogate-\udcff")
+                raise KeyboardInterrupt
+
+            with (
+                patch.object(rupdater, "REPO_ROOT", root),
+                patch.object(rupdater, "main", side_effect=interrupted),
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(rupdater.run_logged(), 130)
+            log_text = (root / rupdater.UPDATER_LOG_RELATIVE_PATH).read_text()
+            self.assertIn("path-with-surrogate-\\udcff", log_text)
+            self.assertIn("Updater interrupted (exit status 130)", log_text)
+
+    def test_failure_log_keeps_the_command_output_traceback_and_previous_run(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            console = io.StringIO()
+            command = [sys.executable, "-c", "import sys; print('missing-command', file=sys.stderr); sys.exit(127)"]
+
+            def fail_update() -> int:
+                rupdater.run_checked(command, password=None)
+                return 0
+
+            with (
+                patch.object(rupdater, "REPO_ROOT", root),
+                patch.object(rupdater, "main", side_effect=fail_update),
+                redirect_stdout(console),
+                redirect_stderr(console),
+            ):
+                self.assertEqual(rupdater.run_logged(), 1)
+                log_path = root / rupdater.UPDATER_LOG_RELATIVE_PATH
+                failed_log = log_path.read_text()
+                self.assertIn("missing-command", failed_log)
+                self.assertIn("CalledProcessError", failed_log)
+                self.assertIn("exit status 127", failed_log)
+                self.assertIn("Updater failed (exit status 1)", failed_log)
+                self.assertIn("missing-command", console.getvalue())
+                with patch.object(rupdater, "main", return_value=0):
+                    self.assertEqual(rupdater.run_logged(), 0)
+                self.assertEqual(log_path.with_name("rupdater.1.log").read_text(), failed_log)
+                self.assertIn("Updater finished (exit status 0)", log_path.read_text())
+
+    def test_missing_local_program_is_recorded_before_connecting(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def missing_program() -> int:
+                rupdater.require_program("missing-command")
+                return 0
+
+            with (
+                patch.object(rupdater, "REPO_ROOT", root),
+                patch.object(rupdater, "main", side_effect=missing_program),
+                patch.object(rupdater.shutil, "which", return_value=None),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(rupdater.run_logged(), 1)
+            self.assertIn("Required program not found on PATH: missing-command", (root / rupdater.UPDATER_LOG_RELATIVE_PATH).read_text())
+
+    def test_captured_failures_keep_remote_error_output(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def fail_capture() -> int:
+                rupdater.run_captured(
+                    [sys.executable, "-c", "import sys; print('remote-command: not found', file=sys.stderr); sys.exit(127)"],
+                    password=None,
+                )
+                return 0
+
+            with (
+                patch.object(rupdater, "REPO_ROOT", root),
+                patch.object(rupdater, "main", side_effect=fail_capture),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(rupdater.run_logged(), 1)
+            self.assertIn("remote-command: not found", (root / rupdater.UPDATER_LOG_RELATIVE_PATH).read_text())
+
+    def test_binary_input_is_sent_without_logging_it_or_blocking_output(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = b"private-archive-content\0\xff" * 32768
+            script = (
+                "import os, sys; "
+                "os.write(1, b'x' * 131072 + b'\\n'); "
+                "data = sys.stdin.buffer.read(); "
+                "print('bytes received:', len(data)); "
+                "print('child stderr', file=sys.stderr); "
+                "print('password configured:', bool(os.environ.get('SSHPASS')))"
+            )
+
+            def send_archive() -> int:
+                rupdater.run_checked([sys.executable, "-c", script], password="private-password", stdin_bytes=payload)
+                return 0
+
+            with (
+                patch.object(rupdater, "REPO_ROOT", root),
+                patch.object(rupdater, "main", side_effect=send_archive),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(rupdater.run_logged(), 0)
+            log_text = (root / rupdater.UPDATER_LOG_RELATIVE_PATH).read_text()
+            self.assertIn(f"bytes received: {len(payload)}", log_text)
+            self.assertIn("child stderr", log_text)
+            self.assertIn("password configured: True", log_text)
+            self.assertNotIn("private-archive-content", log_text)
+            self.assertNotIn("private-password", log_text)
+
+
 def _frontend_fixture(root: Path) -> list[Path]:
     assets = root / "frontend" / "dist" / "assets"
     assets.mkdir(parents=True)
@@ -250,6 +533,48 @@ def _commit_fixture(root: Path, files: dict[Path, bytes]) -> str:
 
 
 class RupdaterFrontendTests(unittest.TestCase):
+    def test_later_preflight_failures_prevent_all_remote_writes_and_restarts(self) -> None:
+        for failure_point in ("require_remote_command_path", "require_remote_program", "read_deployment_metadata"):
+            with self.subTest(failure_point=failure_point), TemporaryDirectory() as directory:
+                root = Path(directory)
+                assets = _frontend_fixture(root)
+                targets = [
+                    rupdater.RemoteTarget(name, "example.invalid", "bot", None, PurePosixPath(f"/srv/{name}"))
+                    for name in ("first", "second")
+                ]
+                sessions = [rupdater.RemoteSession(target, root / f"{target.name}.ssh") for target in targets]
+                metadata = DeploymentMetadata(
+                    revision="abcdef123456", deployed_at=datetime.now(timezone.utc), target_name=targets[0].name,
+                )
+                with ExitStack() as stack:
+                    for context in (
+                        patch.object(rupdater, "REPO_ROOT", root),
+                        patch.object(rupdater, "parse_args", return_value=_arguments(release=True)),
+                        patch.object(rupdater, "require_program"),
+                        patch.object(rupdater, "configured_targets", return_value=targets),
+                        patch.object(rupdater, "build_frontend"),
+                        patch.object(rupdater, "working_tree_status", return_value=""),
+                        patch.object(rupdater, "tracked_project_sync_plan", return_value=rupdater.SyncPlan((Path("main.py"), *assets), ())),
+                        patch.object(rupdater, "build_deployment_metadata", return_value=metadata),
+                        patch.object(rupdater, "build_sync_archive", return_value=b"archive"),
+                        patch.object(rupdater, "open_remote_session", side_effect=sessions),
+                        patch.object(rupdater, "require_remote_command_path"),
+                        patch.object(rupdater, "require_remote_program"),
+                        patch.object(rupdater, "read_deployment_metadata", return_value=None),
+                        patch.object(rupdater, failure_point, side_effect=[None, RuntimeError("second target failed")]),
+                    ):
+                        stack.enter_context(context)
+                    mutations = [stack.enter_context(patch.object(rupdater, name)) for name in (
+                        "sync_files", "delete_remote_files", "sync_remote_dependencies", "write_deployment_metadata", "restart_remote",
+                    )]
+                    close = stack.enter_context(patch.object(rupdater, "close_remote_session"))
+                    stack.enter_context(redirect_stdout(io.StringIO()))
+                    with self.assertRaisesRegex(RuntimeError, "second target failed"):
+                        rupdater.main()
+                for mutation in mutations:
+                    mutation.assert_not_called()
+                self.assertEqual(close.call_args_list, [call(session) for session in reversed(sessions)])
+
     def test_session_cleanup_attempts_every_connection_after_a_close_failure(self) -> None:
         targets = [
             rupdater.RemoteTarget(name, "example.invalid", "bot", None, PurePosixPath(f"/srv/{name}"))
@@ -453,7 +778,7 @@ class RupdaterFrontendTests(unittest.TestCase):
             patch.object(rupdater, "run_checked") as run_checked,
         ):
             rupdater.build_frontend()
-            require_program.assert_called_once_with("pnpm")
+            self.assertEqual(require_program.call_args_list, [call("pnpm"), call("node"), call("uv")])
             self.assertEqual(run_checked.call_args_list, [
                 call(["pnpm", "--dir", "frontend", "install", "--frozen-lockfile"], password=None),
                 call(["pnpm", "--dir", "frontend", "build"], password=None),
@@ -463,6 +788,18 @@ class RupdaterFrontendTests(unittest.TestCase):
             with self.assertRaises(CalledProcessError):
                 rupdater.build_frontend()
             self.assertEqual(run_checked.call_count, 1)
+
+    def test_missing_frontend_tools_fail_before_installing_dependencies(self) -> None:
+        for missing in ("pnpm", "node", "uv"):
+            with self.subTest(missing=missing):
+                with (
+                    patch.object(rupdater, "frontend_exists", return_value=True),
+                    patch.object(rupdater.shutil, "which", side_effect=lambda name: None if name == missing else f"/usr/bin/{name}"),
+                    patch.object(rupdater, "run_checked") as run_checked,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, f"Required program not found on PATH: {missing}"):
+                        rupdater.build_frontend()
+                run_checked.assert_not_called()
 
     def test_build_failure_cannot_commit_or_contact_a_remote(self) -> None:
         with (

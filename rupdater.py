@@ -1,26 +1,31 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import json
+import logging
 import os
+import selectors
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import traceback
 from argparse import ArgumentParser, Namespace
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from enum import StrEnum
-from io import BytesIO
+from io import BytesIO, TextIOBase
 from pathlib import Path, PurePosixPath
 from subprocess import CompletedProcess
-from typing import Final, cast
+from typing import Final, TextIO, cast
 
 from deployment_metadata import (
     DEPLOYMENT_METADATA_RELATIVE_PATH,
@@ -62,6 +67,97 @@ FRONTEND_DIRECTORY: Final[Path] = Path("frontend")
 FRONTEND_BUILD_DIRECTORY: Final[Path] = FRONTEND_DIRECTORY / "dist"
 REMOTE_UV_SYNC_COMMAND = "uv sync --locked"
 NO_CHANGED_PYTHON_FILES_ERROR = "git status returned no changed Python files"
+UPDATER_LOG_RELATIVE_PATH: Final[Path] = Path("logs/rupdater.log")
+COMMAND_IO_CHUNK_BYTES: Final[int] = 64 * 1024
+COMMAND_POLL_INTERVAL_SECONDS: Final[float] = 0.1
+
+log = logging.getLogger("rupdater")
+log.addHandler(logging.NullHandler())
+log.propagate = False
+
+
+class _LoggedOutput(TextIOBase):
+    """Mirror Python console writes, including prompts and parser errors, to the log."""
+
+    def __init__(self, terminal: TextIO, *, error: bool = False) -> None:
+        self._terminal = terminal
+        self._level = logging.ERROR if error else logging.INFO
+
+    @property
+    def encoding(self) -> str | None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        # TextIOBase's read-only property is annotated as a writable attribute.
+        return self._terminal.encoding
+
+    @property
+    def errors(self) -> str | None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return self._terminal.errors
+
+    def fileno(self) -> int:
+        return self._terminal.fileno()
+
+    def isatty(self) -> bool:
+        return self._terminal.isatty()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        message = text.rstrip("\r\n")
+        if message:
+            log.log(self._level, message)
+        written = self._terminal.write(text)
+        self._terminal.flush()
+        return written
+
+    def flush(self) -> None:
+        self._terminal.flush()
+
+
+def _stream_command_output(process: subprocess.Popen[bytes], input_bytes: bytes | None) -> None:
+    """Drain output while feeding input without pipe deadlocks or unbounded lines."""
+    if process.stdout is None:
+        raise RuntimeError("Command output pipe was not created.")
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending_input = memoryview(input_bytes if input_bytes is not None else b"")
+    with selectors.DefaultSelector() as selector:
+        os.set_blocking(process.stdout.fileno(), False)
+        selector.register(process.stdout, selectors.EVENT_READ)
+        if process.stdin is not None:
+            if pending_input:
+                os.set_blocking(process.stdin.fileno(), False)
+                selector.register(process.stdin, selectors.EVENT_WRITE)
+            else:
+                process.stdin.close()
+        while selector.get_map():
+            events = selector.select(COMMAND_POLL_INTERVAL_SECONDS)
+            for key, _ in events:
+                if key.fileobj is process.stdout:
+                    try:
+                        chunk = os.read(key.fd, COMMAND_IO_CHUNK_BYTES)
+                    except BlockingIOError:
+                        continue
+                    if chunk:
+                        sys.stdout.write(decoder.decode(chunk))
+                        sys.stdout.flush()
+                    else:
+                        selector.unregister(key.fileobj)
+                else:
+                    try:
+                        written = os.write(key.fd, pending_input[:COMMAND_IO_CHUNK_BYTES])
+                    except BlockingIOError:
+                        continue
+                    except BrokenPipeError:
+                        written = len(pending_input)
+                    pending_input = pending_input[written:]
+                    if not pending_input:
+                        selector.unregister(key.fileobj)
+                        if process.stdin is not None:
+                            process.stdin.close()
+            if not events and process.poll() is not None:
+                # A daemonised child can retain the pipe after its launcher exits.
+                break
+    sys.stdout.write(decoder.decode(b"", final=True))
+    sys.stdout.flush()
 
 
 class RestartPhase(StrEnum):
@@ -298,7 +394,8 @@ def build_frontend() -> None:
     """Build locally before selecting files or committing a release revision."""
     if not frontend_exists():
         return
-    require_program("pnpm")
+    for program in ("pnpm", "node", "uv"):
+        require_program(program)
     for arguments in (("install", "--frozen-lockfile"), ("build",)):
         run_checked(["pnpm", "--dir", FRONTEND_DIRECTORY.as_posix(), *arguments], password=None)
 
@@ -501,6 +598,12 @@ def write_dry_run_report(targets: list[RemoteTarget], plan: SyncPlan, files: lis
     return report_path
 
 
+def _command_environment(password: str | None) -> dict[str, str] | None:
+    if password is None:
+        return None
+    return {**os.environ, "SSHPASS": password}
+
+
 def run_checked(
     command: list[str],
     *,
@@ -510,24 +613,33 @@ def run_checked(
 ) -> None:
     if stdin_text is not None and stdin_bytes is not None:
         raise ValueError("stdin_text and stdin_bytes are mutually exclusive")
-    env: dict[str, str] = os.environ.copy()
-    if password is not None:
-        env["SSHPASS"] = password
     print(shlex.join(command))
-    subprocess.run(
+    input_bytes = stdin_text.encode("utf-8") if stdin_text is not None else stdin_bytes
+    with subprocess.Popen(
         command,
         cwd=REPO_ROOT,
-        check=True,
-        text=stdin_bytes is None,
-        input=stdin_text if stdin_bytes is None else stdin_bytes,
-        env=env,
-    )
+        stdin=subprocess.PIPE if input_bytes is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=False,
+        env=_command_environment(password),
+        start_new_session=True,
+    ) as process:
+        try:
+            _stream_command_output(process, input_bytes)
+            return_code = process.wait()
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+    if return_code:
+        raise subprocess.CalledProcessError(return_code, command)
 
 
 def run_captured(command: list[str], *, password: str | None) -> str:
-    env: dict[str, str] = os.environ.copy()
-    if password is not None:
-        env["SSHPASS"] = password
     print(shlex.join(command))
     result: CompletedProcess[str] = subprocess.run(
         command,
@@ -535,8 +647,12 @@ def run_captured(command: list[str], *, password: str | None) -> str:
         check=True,
         capture_output=True,
         text=True,
-        env=env,
+        env=_command_environment(password),
     )
+    if result.stdout:
+        log.info("%s", result.stdout.rstrip("\n"))
+    if result.stderr:
+        print(result.stderr.rstrip("\n"), file=sys.stderr)
     return result.stdout
 
 
@@ -1072,12 +1188,13 @@ def main() -> int:
 
     archive_bytes = build_sync_archive(files, revision=archive_revision)
     sessions_by_name: dict[str, RemoteSession] = {}
+    delete_files_by_name: dict[str, list[Path]] = {}
     write_paths = set(files)
 
     with tempfile.TemporaryDirectory(prefix="yukibot-ssh-") as directory, ExitStack() as sessions:
         control_directory = Path(directory)
         for target in targets:
-            print(f"==> {target.name} ({target.host})")
+            print(f"==> Checking {target.name} ({target.host})")
             session = open_remote_session(target, control_directory)
             sessions.callback(close_remote_session, session)
             sessions_by_name[target.name] = session
@@ -1093,7 +1210,12 @@ def main() -> int:
                             current=release_metadata_by_target[target.name],
                         )
                     )
-            delete_files = [path for path in dict.fromkeys(delete_files) if path not in write_paths]
+            delete_files_by_name[target.name] = [path for path in dict.fromkeys(delete_files) if path not in write_paths]
+
+        for target in targets:
+            print(f"==> Updating {target.name} ({target.host})")
+            session = sessions_by_name[target.name]
+            delete_files = delete_files_by_name[target.name]
             sync_files(session, archive_bytes)
             delete_remote_files(session, delete_files)
             sync_remote_dependencies(session)
@@ -1111,5 +1233,51 @@ def main() -> int:
     return 0
 
 
+def run_logged() -> int:
+    """Keep deployment diagnostics locally, including failures before SSH starts."""
+    from logging_support import SessionRotatingFileHandler
+
+    log_path = REPO_ROOT / UPDATER_LOG_RELATIVE_PATH
+    handler = SessionRotatingFileHandler(log_path, encoding="utf-8", errors="backslashreplace")
+    handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
+    previous_level = log.level
+    log.setLevel(logging.INFO)
+    log.addHandler(handler)
+    try:
+        with redirect_stdout(_LoggedOutput(sys.stdout)), redirect_stderr(_LoggedOutput(sys.stderr, error=True)):
+            print(f"Updater log: {log_path}")
+            print(f"Command: {shlex.join(sys.argv)}")
+            try:
+                return_code = main()
+            except SystemExit as xcp:
+                if isinstance(xcp.code, int):
+                    return_code = xcp.code
+                else:
+                    return_code = 0 if xcp.code is None else 1
+                    if xcp.code is not None:
+                        print(xcp.code, file=sys.stderr)
+            except KeyboardInterrupt:
+                print("Updater interrupted (exit status 130).", file=sys.stderr)
+                return 130
+            except Exception as xcp:
+                if isinstance(xcp, subprocess.CalledProcessError):
+                    stdout = cast(str | bytes | None, xcp.stdout)
+                    stderr = cast(str | bytes | None, xcp.stderr)
+                    if isinstance(stdout, str) and stdout:
+                        print(stdout.rstrip("\n"), file=sys.stderr)
+                    if stderr:
+                        text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
+                        print(text.rstrip("\n"), file=sys.stderr)
+                traceback.print_exc()
+                print("Updater failed (exit status 1).", file=sys.stderr)
+                return 1
+            print(f"Updater finished (exit status {return_code}).", file=sys.stderr if return_code else sys.stdout)
+            return return_code
+    finally:
+        log.removeHandler(handler)
+        handler.close()
+        log.setLevel(previous_level)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_logged())
