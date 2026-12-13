@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 from textwrap import dedent
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import config
 import requests
@@ -127,6 +127,10 @@ def _arguments(
 
 
 class RupdaterRestartTests(unittest.TestCase):
+    # unittest creates these fixtures in setUp before each test.
+    config_path: Path  # pyright: ignore[reportUninitializedInstanceVariable]
+    client: MagicMock  # pyright: ignore[reportUninitializedInstanceVariable]
+
     def setUp(self) -> None:
         root = Path(self.enterContext(TemporaryDirectory()))
         self.config_path = root / "configuration.json"
@@ -457,6 +461,57 @@ class RupdaterLoggingTests(unittest.TestCase):
             ):
                 self.assertEqual(rupdater.run_logged(), 1)
             self.assertIn("remote-command: not found", (root / rupdater.UPDATER_LOG_RELATIVE_PATH).read_text())
+
+    def test_captured_interrupt_terminates_the_command_and_its_descendants(self) -> None:
+        self._run_command_probe(r'''
+            import io
+            import os
+            import signal
+            import sys
+            import tempfile
+            import time
+            from contextlib import redirect_stdout
+            from pathlib import Path
+            import psutil
+            import rupdater
+
+            def interrupted(_signal: int, _frame: object) -> None:
+                raise KeyboardInterrupt
+
+            signal.signal(signal.SIGUSR1, interrupted)
+            with tempfile.TemporaryDirectory() as directory:
+                pid_path = Path(directory) / "command.pids"
+                script = (
+                    "import os, signal, subprocess, sys, time; from pathlib import Path; "
+                    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                    "Path(sys.argv[1]).write_text(str(os.getpid()) + ' ' + str(child.pid)); "
+                    "os.kill(os.getppid(), signal.SIGUSR1); time.sleep(60)"
+                )
+                try:
+                    with redirect_stdout(io.StringIO()):
+                        try:
+                            rupdater.run_captured([sys.executable, "-c", script, str(pid_path)], password=None)
+                        except KeyboardInterrupt:
+                            pass
+                        else:
+                            raise AssertionError("interrupt was swallowed")
+                    deadline = time.monotonic() + 3
+                    for pid in map(int, pid_path.read_text().split()):
+                        try:
+                            process = psutil.Process(pid)
+                            while process.status() != psutil.STATUS_ZOMBIE:
+                                assert time.monotonic() < deadline, "interrupted command was left running"
+                                time.sleep(0.01)
+                        except psutil.NoSuchProcess:
+                            pass
+                finally:
+                    if pid_path.exists():
+                        for pid in map(int, pid_path.read_text().split()):
+                            try:
+                                os.kill(pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+        ''')
 
     def test_binary_input_is_sent_without_logging_it_or_blocking_output(self) -> None:
         with TemporaryDirectory() as directory:

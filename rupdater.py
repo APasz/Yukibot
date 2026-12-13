@@ -21,10 +21,12 @@ from argparse import ArgumentParser, Namespace
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
-from enum import StrEnum
+from enum import Enum, StrEnum
 from io import BytesIO, TextIOBase
 from pathlib import Path, PurePosixPath
 from subprocess import CompletedProcess
+from threading import Event, RLock, Thread
+from types import TracebackType
 from typing import Final, TextIO, cast
 
 from deployment_metadata import (
@@ -70,17 +72,201 @@ NO_CHANGED_PYTHON_FILES_ERROR = "git status returned no changed Python files"
 UPDATER_LOG_RELATIVE_PATH: Final[Path] = Path("logs/rupdater.log")
 COMMAND_IO_CHUNK_BYTES: Final[int] = 64 * 1024
 COMMAND_POLL_INTERVAL_SECONDS: Final[float] = 0.1
+STATUS_SPINNER: Final[str] = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 log = logging.getLogger("rupdater")
 log.addHandler(logging.NullHandler())
 log.propagate = False
 
 
+class UpdateStage(Enum):
+    STARTING = ("Starting updater", 15, "local checks")
+    FRONTEND_INSTALL = ("Installing frontend dependencies", 60, "pnpm install")
+    FRONTEND_BUILD = ("Building frontend", 120, "the frontend build")
+    RELEASE_MESSAGE = ("Waiting for release message", None, "")
+    COMMIT = ("Committing release", 30, "Git")
+    PLAN = ("Planning update", 30, "the file plan")
+    ARCHIVE = ("Creating archive", 30, "the source archive")
+    CONNECT = ("Connecting", 15, "SSH")
+    CHECK = ("Checking remote", 15, "remote checks")
+    TRANSFER = ("Transferring files", 60, "the archive transfer")
+    DELETE = ("Removing stale files", 15, "remote file cleanup")
+    DEPENDENCIES = ("Installing Python dependencies", 60, "uv sync")
+    METADATA = ("Recording deployment", 15, "deployment metadata")
+    RESTART_WAIT = ("Waiting before next restart", None, "")
+    RESTART = ("Restarting service", 20, "the restart command (the service may still be stopping apps)")
+    CLEANUP = ("Closing SSH connections", 15, "SSH cleanup")
+
+    def __init__(self, label: str, slow_after: int | None, waiting_for: str) -> None:
+        self.label = label
+        self.slow_after = slow_after
+        self.waiting_for = waiting_for
+
+
+class _UpdaterStatus:
+    """Reserve the bottom terminal row while ordinary output scrolls above it."""
+
+    def __init__(self, terminal: TextIO) -> None:
+        self._terminal = terminal
+        self._lock = RLock()
+        self._stopped = Event()
+        self._thread: Thread | None = None
+        self._stage = UpdateStage.STARTING
+        self._detail = ""
+        self._started_at = time.monotonic()
+        self._warned = False
+        self._line_open = False
+        self._size: os.terminal_size | None = None
+        self._render_error: OSError | None = None
+        self._interactive = terminal.isatty() and sys.stderr.isatty() and os.environ.get("TERM") != "dumb"
+
+    def __enter__(self) -> _UpdaterStatus:
+        try:
+            with self._lock:
+                if self._interactive:
+                    # Make room before reducing the scroll region, preserving prior output.
+                    self._terminal.write("\n")
+                self._render()
+            self._thread = Thread(target=self._refresh, name="rupdater-status", daemon=True)
+            self._thread.start()
+        except BaseException:
+            self._stop_refresh()
+            self._restore_terminal()
+            raise
+        return self
+
+    def __exit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        _exc: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
+        self._stop_refresh()
+        with self._lock:
+            try:
+                self.finish_line()
+            finally:
+                self._restore_terminal()
+
+    def _stop_refresh(self) -> None:
+        self._stopped.set()
+        if self._thread is not None and self._thread.ident is not None:
+            self._thread.join()
+
+    def _restore_terminal(self) -> None:
+        if self._size is not None:
+            self._terminal.write(f"\x1b7\x1b[{self._size.lines};1H\x1b[2K\x1b[r\x1b8")
+            self._terminal.flush()
+            self._size = None
+
+    def set_stage(self, stage: UpdateStage, detail: str = "") -> None:
+        with self._lock:
+            self.finish_line()
+            self._stage = stage
+            self._detail = detail
+            self._started_at = time.monotonic()
+            self._warned = False
+            message = f"{detail}: {stage.label}" if detail else stage.label
+            log.info("Stage: %s", message)
+            if not self._interactive:
+                self.write(self._terminal, message + "\n")
+            if stage is UpdateStage.RELEASE_MESSAGE:
+                self._restore_terminal()
+                return
+            self._render()
+
+    def write(self, terminal: TextIO, text: str) -> int:
+        with self._lock:
+            if terminal is self._terminal and self._render_error is not None:
+                raise self._render_error
+            if (
+                self._interactive
+                and self._stage is not UpdateStage.RELEASE_MESSAGE
+                and text
+                and not text.startswith(("\n", "\r"))
+                and os.get_terminal_size(self._terminal.fileno()) != self._size
+            ):
+                self._render()
+            written = terminal.write(text)
+            terminal.flush()
+            if text:
+                self._line_open = not text.endswith(("\n", "\r"))
+            return written
+
+    def finish_line(self, *, echoed: bool = False) -> None:
+        """Keep cursor save/restore away from pending wraps and partial escapes."""
+        with self._lock:
+            if self._line_open and not echoed:
+                self.write(self._terminal, "\n")
+            self._line_open = False
+
+    def _refresh(self) -> None:
+        while not self._stopped.wait(COMMAND_POLL_INTERVAL_SECONDS):
+            try:
+                with self._lock:
+                    self._render()
+            except OSError as xcp:
+                self._render_error = xcp
+                return
+
+    def _render(self) -> None:
+        elapsed = time.monotonic() - self._started_at
+        slow = self._stage.slow_after is not None and elapsed >= self._stage.slow_after
+        if slow and not self._warned:
+            self.finish_line()
+            message = (
+                f"{self._detail + ': ' if self._detail else ''}{self._stage.label} "
+                f"is taking longer than usual ({elapsed:.0f}s); waiting for {self._stage.waiting_for}."
+            )
+            log.warning("%s", message)
+            if not self._interactive:
+                self.write(self._terminal, message + "\n")
+            self._warned = True
+        if not self._interactive or self._stage is UpdateStage.RELEASE_MESSAGE:
+            return
+        size = os.get_terminal_size(self._terminal.fileno())
+        if size.lines < 3 or size.columns < 2:
+            if self._size is not None:
+                self.finish_line()
+                self._restore_terminal()
+            return
+        if self._line_open:
+            if size == self._size:
+                return
+            self.finish_line()
+        resized = size != self._size
+        if resized:
+            if self._size is not None:
+                self._terminal.write(f"\x1b[{min(self._size.lines, size.lines)};1H\x1b[2K")
+            self._terminal.write(f"\x1b[1;{size.lines - 1}r\x1b[{size.lines - 1};1H")
+            if self._size is not None:
+                # Resizing can clamp the cursor onto occupied output; scroll a fresh line.
+                self._terminal.write("\n")
+            self._size = size
+        spinner = STATUS_SPINNER[int(elapsed / COMMAND_POLL_INTERVAL_SECONDS) % len(STATUS_SPINNER)]
+        text = f"{spinner} {'SLOW · ' if slow else ''}{self._detail + ' · ' if self._detail else ''}{self._stage.label}"
+        text = "".join(character if character.isprintable() else " " for character in text)
+        timer = f" · {elapsed:.0f}s"
+        available = max(0, size.columns - 1 - len(timer))
+        if len(text) > available:
+            text = text[:max(0, available - 1)] + ("…" if available else "")
+        text = (text + timer)[-(size.columns - 1):]
+        color = "33" if slow else "36"
+        self._terminal.write(f"\x1b7\x1b[{size.lines};1H\x1b[2K\x1b[{color}m{text}\x1b[0m\x1b8")
+        self._terminal.flush()
+
+
+def _set_stage(stage: UpdateStage, detail: str = "") -> None:
+    if isinstance(sys.stdout, _LoggedOutput):
+        sys.stdout.status.set_stage(stage, detail)
+
+
 class _LoggedOutput(TextIOBase):
     """Mirror Python console writes, including prompts and parser errors, to the log."""
 
-    def __init__(self, terminal: TextIO, *, error: bool = False) -> None:
+    def __init__(self, terminal: TextIO, *, status: _UpdaterStatus, error: bool = False) -> None:
         self._terminal = terminal
+        self.status = status
         self._level = logging.ERROR if error else logging.INFO
 
     @property
@@ -105,9 +291,7 @@ class _LoggedOutput(TextIOBase):
         message = text.rstrip("\r\n")
         if message:
             log.log(self._level, message)
-        written = self._terminal.write(text)
-        self._terminal.flush()
-        return written
+        return self.status.write(self._terminal, text)
 
     def flush(self) -> None:
         self._terminal.flush()
@@ -158,6 +342,8 @@ def _stream_command_output(process: subprocess.Popen[bytes], input_bytes: bytes 
                 break
     sys.stdout.write(decoder.decode(b"", final=True))
     sys.stdout.flush()
+    if isinstance(sys.stdout, _LoggedOutput):
+        sys.stdout.status.finish_line()
 
 
 class RestartPhase(StrEnum):
@@ -396,7 +582,11 @@ def build_frontend() -> None:
         return
     for program in ("pnpm", "node", "uv"):
         require_program(program)
-    for arguments in (("install", "--frozen-lockfile"), ("build",)):
+    for stage, arguments in (
+        (UpdateStage.FRONTEND_INSTALL, ("install", "--frozen-lockfile")),
+        (UpdateStage.FRONTEND_BUILD, ("build",)),
+    ):
+        _set_stage(stage)
         run_checked(["pnpm", "--dir", FRONTEND_DIRECTORY.as_posix(), *arguments], password=None)
 
 
@@ -604,6 +794,23 @@ def _command_environment(password: str | None) -> dict[str, str] | None:
     return {**os.environ, "SSHPASS": password}
 
 
+def _report_command(command: list[str]) -> None:
+    message = shlex.join(command)
+    if isinstance(sys.stdout, _LoggedOutput):
+        log.info("%s", message)
+    else:
+        print(message)
+
+
+def _kill_command(process: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
+    """Reap the command and kill descendants that can retain its output pipes."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
 def run_checked(
     command: list[str],
     *,
@@ -613,7 +820,7 @@ def run_checked(
 ) -> None:
     if stdin_text is not None and stdin_bytes is not None:
         raise ValueError("stdin_text and stdin_bytes are mutually exclusive")
-    print(shlex.join(command))
+    _report_command(command)
     input_bytes = stdin_text.encode("utf-8") if stdin_text is not None else stdin_bytes
     with subprocess.Popen(
         command,
@@ -629,31 +836,35 @@ def run_checked(
             _stream_command_output(process, input_bytes)
             return_code = process.wait()
         except BaseException:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
+            _kill_command(process)
             raise
     if return_code:
         raise subprocess.CalledProcessError(return_code, command)
 
 
 def run_captured(command: list[str], *, password: str | None) -> str:
-    print(shlex.join(command))
-    result: CompletedProcess[str] = subprocess.run(
+    _report_command(command)
+    with subprocess.Popen(
         command,
         cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=_command_environment(password),
-    )
-    if result.stdout:
-        log.info("%s", result.stdout.rstrip("\n"))
-    if result.stderr:
-        print(result.stderr.rstrip("\n"), file=sys.stderr)
-    return result.stdout
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate()
+        except BaseException:
+            _kill_command(process)
+            raise
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command, output=stdout, stderr=stderr)
+    if stdout:
+        log.info("%s", stdout.rstrip("\n"))
+    if stderr:
+        print(stderr.rstrip("\n"), file=sys.stderr)
+    return stdout
 
 
 def working_tree_status() -> str:
@@ -668,10 +879,14 @@ def working_tree_status() -> str:
 
 
 def prompt_release_message() -> str:
+    _set_stage(UpdateStage.RELEASE_MESSAGE)
+    print("Release commit message: ", end="", flush=True)
     try:
-        message: str = input("Release commit message: ").strip()
+        message: str = input().strip()
     except EOFError as xcp:
         raise RuntimeError("A release commit message is required, but standard input is unavailable.") from xcp
+    if isinstance(sys.stdout, _LoggedOutput):
+        sys.stdout.status.finish_line(echoed=sys.stdin.isatty() and sys.stdout.isatty())
     if not message:
         raise ValueError("A release commit message is required.")
     return message
@@ -811,7 +1026,10 @@ def open_remote_session(target: RemoteTarget, control_directory: Path) -> Remote
 
 
 def close_remote_session(session: RemoteSession) -> None:
-    close_ssh_master(session.target, session.control_path)
+    try:
+        _set_stage(UpdateStage.CLEANUP, session.target.name)
+    finally:
+        close_ssh_master(session.target, session.control_path)
 
 
 def build_sync_archive(files: list[Path], *, revision: str | None = None) -> bytes:
@@ -1080,14 +1298,11 @@ def print_check_plan(target: RemoteTarget, files: list[Path], delete_files: list
 
 
 def print_synced_files(target: RemoteTarget, files: list[Path], delete_files: list[Path]) -> None:
-    print(f"Updated {target.name}:")
-    print("  wrote:")
+    print(f"Updated {target.name}: {len(files)} files written, {len(delete_files)} removed.")
     for path in files:
-        print(f"    {path.as_posix()} -> {remote_file_path(target, path).as_posix()}")
-    if delete_files:
-        print("  deleted:")
-        for path in delete_files:
-            print(f"    {remote_file_path(target, path).as_posix()}")
+        log.info("Wrote %s -> %s", path.as_posix(), remote_file_path(target, path).as_posix())
+    for path in delete_files:
+        log.info("Deleted %s", remote_file_path(target, path).as_posix())
 
 
 def restart_remote(session: RemoteSession, *, auto_restart_apps: bool = True) -> None:
@@ -1123,6 +1338,7 @@ def configured_targets(*, target_names: list[str], target_file: Path) -> list[Re
 
 
 def main() -> int:
+    _set_stage(UpdateStage.STARTING)
     args = parse_args()
     require_program("git")
 
@@ -1145,12 +1361,15 @@ def main() -> int:
             print("Preview uses existing frontend assets; deployment will rebuild them locally.")
     else:
         build_frontend()
+    _set_stage(UpdateStage.PLAN)
     frontend_files: list[Path] = frontend_runtime_files(allow_missing=preview)
 
     if args.release:
         if working_tree_status():
             release_message: str = prompt_release_message()
+            _set_stage(UpdateStage.COMMIT)
             commit_release_changes(message=release_message)
+        _set_stage(UpdateStage.PLAN)
         sync_plan = tracked_project_sync_plan()
         untracked_assets = set(frontend_files) - set(sync_plan.write_files)
         if untracked_assets:
@@ -1180,6 +1399,7 @@ def main() -> int:
             print_check_plan(target, files, list[Path](sync_plan.delete_files))
         return 0
 
+    _set_stage(UpdateStage.ARCHIVE)
     archive_bytes = build_sync_archive(files, revision=archive_revision)
     sessions_by_name: dict[str, RemoteSession] = {}
     delete_files_by_name: dict[str, list[Path]] = {}
@@ -1187,11 +1407,14 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="yukibot-ssh-") as directory, ExitStack() as sessions:
         control_directory = Path(directory)
-        for target in targets:
+        for index, target in enumerate(targets, start=1):
+            detail = f"{target.name} ({index}/{len(targets)})"
+            _set_stage(UpdateStage.CONNECT, detail)
             print(f"==> Checking {target.name} ({target.host})")
             session = open_remote_session(target, control_directory)
             sessions.callback(close_remote_session, session)
             sessions_by_name[target.name] = session
+            _set_stage(UpdateStage.CHECK, detail)
             require_remote_command_path(session, REMOTE_TAR_PATH)
             require_remote_program(session, "uv")
             delete_files: list[Path] = list[Path](sync_plan.delete_files)
@@ -1206,22 +1429,30 @@ def main() -> int:
                     )
             delete_files_by_name[target.name] = [path for path in dict.fromkeys(delete_files) if path not in write_paths]
 
-        for target in targets:
+        for index, target in enumerate(targets, start=1):
+            detail = f"{target.name} ({index}/{len(targets)})"
             print(f"==> Updating {target.name} ({target.host})")
             session = sessions_by_name[target.name]
             delete_files = delete_files_by_name[target.name]
+            _set_stage(UpdateStage.TRANSFER, detail)
             sync_files(session, archive_bytes)
+            _set_stage(UpdateStage.DELETE, detail)
             delete_remote_files(session, delete_files)
+            _set_stage(UpdateStage.DEPENDENCIES, detail)
             sync_remote_dependencies(session)
             if release_metadata_by_target is not None:
+                _set_stage(UpdateStage.METADATA, detail)
                 write_deployment_metadata(session, release_metadata_by_target[target.name])
             print_synced_files(target, files, delete_files)
 
         if args.restart:
             for index, target in enumerate(ordered_restart_targets(targets)):
+                detail = f"{target.name} ({index + 1}/{len(targets)})"
                 if index:
+                    _set_stage(UpdateStage.RESTART_WAIT, detail)
                     print(f"Waiting {RESTART_INTERVAL_SECONDS}s before restarting {target.name}")
                     time.sleep(RESTART_INTERVAL_SECONDS)
+                _set_stage(UpdateStage.RESTART, detail)
                 restart_remote(sessions_by_name[target.name], auto_restart_apps=not args.no_auto_restart)
 
     return 0
@@ -1238,7 +1469,11 @@ def run_logged() -> int:
     log.setLevel(logging.INFO)
     log.addHandler(handler)
     try:
-        with redirect_stdout(_LoggedOutput(sys.stdout)), redirect_stderr(_LoggedOutput(sys.stderr, error=True)):
+        with (
+            _UpdaterStatus(sys.stdout) as status,
+            redirect_stdout(_LoggedOutput(sys.stdout, status=status)),
+            redirect_stderr(_LoggedOutput(sys.stderr, status=status, error=True)),
+        ):
             print(f"Updater log: {log_path}")
             print(f"Command: {shlex.join(sys.argv)}")
             try:

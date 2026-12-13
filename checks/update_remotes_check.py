@@ -199,6 +199,17 @@ class UpdateRemotesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-root absolute path"):
             target.validate()
 
+    def test_status_failure_does_not_skip_ssh_cleanup(self) -> None:
+        target = rupdater.remote_targets_from_json(raw={"targets": _target_settings("node")})["node"]
+        session = rupdater.RemoteSession(target, Path("/tmp/yukibot-status-failure.ssh"))
+        with (
+            patch.object(rupdater, "_set_stage", side_effect=OSError("status display unavailable")),
+            patch.object(rupdater, "close_ssh_master") as close,
+            self.assertRaisesRegex(OSError, "status display unavailable"),
+        ):
+            rupdater.close_remote_session(session)
+        close.assert_called_once_with(target, session.control_path)
+
     def test_remote_targets_from_json_reads_all_target_settings(self) -> None:
         target_settings = _target_settings("wakusei", "kousei", "portal")
         target_settings["portal"]["password"] = " password "
