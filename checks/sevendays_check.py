@@ -1915,6 +1915,41 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             await self._reply(clock, f"Day 14, {hour:02d}:00")
             self.assertEqual(await clock.get(), expected)
 
+    async def test_time_tooltip_shows_next_blood_moon_until_warning_and_active_horde(self) -> None:
+        clock = self._clock()
+        for line in (
+            "GameStat.BloodMoonDay = 120",
+            "GameStat.BloodMoonWarning = 8",
+            "GameStat.DayLightLength = 18",
+        ):
+            await self._reply(clock, line)
+        for day, game_time, alert, detail in (
+            (114, "05:00", False, "BMD: 120"),
+            (120, "07:59", False, "BMD: 120"),
+            (120, "08:00", True, "BM Warning"),
+            (120, "21:59", True, "BM Warning"),
+            (120, "22:00", True, "BM Active"),
+            (121, "02:00", True, "BM Active"),
+        ):
+            with self.subTest(day=day, game_time=game_time):
+                await self._reply(clock, f"Day {day}, {game_time}")
+                hour = int(game_time.split(":", 1)[0])
+                self.assertEqual(await clock.detail(), f"Day: {day}\nHour: {hour}\n{detail}")
+                self.assertEqual(await clock.get(), f"{'!' if alert else ''}D{day}/H{hour:02d}")
+        await self._reply(clock, "Day 121, 04:00")
+        self.assertIsNone(await clock.detail())
+        await self._reply(clock, "GameStat.BloodMoonDay = 126")
+        self.assertEqual(await clock.detail(), "Day: 121\nHour: 4\nBMD: 126")
+
+    async def test_time_tooltip_omits_disabled_or_completed_blood_moon_schedule(self) -> None:
+        clock = self._clock()
+        await self._reply(clock, "Day 114, 05:00")
+        await self._reply(clock, "GameStat.DayLightLength = 18")
+        for scheduled_day in (0, -1, 113):
+            with self.subTest(scheduled_day=scheduled_day):
+                await self._reply(clock, f"GameStat.BloodMoonDay = {scheduled_day}")
+                self.assertIsNone(await clock.detail())
+
     async def test_blood_moon_continues_after_midnight_until_dawn(self) -> None:
         clock = self._clock()
         for line in (
@@ -2010,13 +2045,13 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             await self._reply(clock, "GameStat.DayLightLength = 18")
             await self._reply(clock, "GameStat.BloodMoonWarning = 8")
             for index, label, hour, alert, detail in (
-                (2, "Evening", 8, False, None),
-                (2, "Evening", 17, False, None),
-                (2, "Evening", 18, True, "Blood moon warning"),
-                (0, "None", 18, False, None),
-                (0, "None", 22, True, "Blood moon active"),
-                (1, "Morning", 7, False, None),
-                (1, "Morning", 8, True, "Blood moon warning"),
+                (2, "Evening", 8, False, "BMD: 42"),
+                (2, "Evening", 17, False, "BMD: 42"),
+                (2, "Evening", 18, True, "BM Warning"),
+                (0, "None", 18, False, "BMD: 42"),
+                (0, "None", 22, True, "BM Active"),
+                (1, "Morning", 7, False, "BMD: 42"),
+                (1, "Morning", 8, True, "BM Warning"),
             ):
                 with self.subTest(version=version, index=index, hour=hour):
                     await self._reply(clock, "Sandbox Options:")

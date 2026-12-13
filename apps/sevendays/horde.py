@@ -24,11 +24,11 @@ _VAGRANT_STORMS_STATUS_RE = re.compile(
 
 class HordeStatus(StrEnum):
     CLEAR = "clear"
-    BLOOD_MOON_WARNING = "Blood moon warning"
-    BLOOD_MOON_ACTIVE = "Blood moon active"
-    VAGRANT_WARNING = "VagrantStorms horde warning"
-    VAGRANT_ACTIVE = "VagrantStorms horde active"
-    UNAVAILABLE = "Horde status unavailable"
+    BLOOD_MOON_WARNING = "BM Warning"
+    BLOOD_MOON_ACTIVE = "BM Active"
+    VAGRANT_WARNING = "VagrantStorms warning"
+    VAGRANT_ACTIVE = "VagrantStorms active"
+    UNAVAILABLE = "Horde status unknown"
 
     @property
     def alert(self) -> bool:

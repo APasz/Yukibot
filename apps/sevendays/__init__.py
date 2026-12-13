@@ -4109,8 +4109,16 @@ class Provider_Time(AppActivityProvider[SevenDays]):
         day, hour, _ = game_time
         status = self._horde_status(day, hour)
         if status is HordeStatus.CLEAR:
-            return None
-        return f"Day: {day}\nHour: {hour}\n{status.value}"
+            scheduled_day = self._integer_stat("BloodMoonDay")
+            if (
+                scheduled_day is None or scheduled_day < 1 or scheduled_day < day
+                or (self._vagrant_enabled and self._vagrant_disable_vanilla is not False)
+            ):
+                return None
+            horde_detail = f"BMD: {scheduled_day}"
+        else:
+            horde_detail = status.value
+        return f"Day: {day}\nHour: {hour}\n{horde_detail}"
 
     def _current_time(self) -> tuple[int, int, int] | None:
         if time.monotonic() - self._time_updated_at > _SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS:

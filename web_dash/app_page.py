@@ -15,6 +15,7 @@ from apps._config import (
 from apps._mod_catalog import (
     ModSourceKind,
 )
+from apps.sevendays.horde import HordeStatus
 from mod_web_theme import mod_web_tooltip_css
 
 
@@ -710,7 +711,7 @@ class ModWebAppPageMixin(
                 if day_text.isdigit() and hour_text.isdigit():
                     lines.extend((f"Day: {int(day_text)}", f"Hour: {int(hour_text)}"))
                     if is_blood_moon:
-                        lines.append("Blood moon active")
+                        lines.append(HordeStatus.BLOOD_MOON_ACTIVE.value)
                 else:
                     lines.append(f"Current value: {current_value}")
             else:

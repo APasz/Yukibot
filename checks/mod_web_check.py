@@ -17427,14 +17427,22 @@ class ModWebTests(unittest.TestCase):
         service = ModWebService()
 
         for current_value, detail_value, expected in (
-            ("!D14/H21", None, "Game Time<br>Day: 14<br>Hour: 21<br>Blood moon active"),
+            (
+                "D114/H05", "Day: 114\nHour: 5\nBMD: 120",
+                "Game Time<br>Day: 114<br>Hour: 5<br>BMD: 120",
+            ),
+            ("!D14/H21", None, "Game Time<br>Day: 14<br>Hour: 21<br>BM Active"),
+            (
+                "!D120/H22", "Day: 120\nHour: 22\nBM Active",
+                "Game Time<br>Day: 120<br>Hour: 22<br>BM Active",
+            ),
             (
                 "!D42/H12", "Day: 42\nHour: 12\nVagrantStorms horde active",
                 "Game Time<br>Day: 42<br>Hour: 12<br>VagrantStorms horde active",
             ),
             (
-                "!D42/H18", "Day: 42\nHour: 18\nBlood moon warning",
-                "Game Time<br>Day: 42<br>Hour: 18<br>Blood moon warning",
+                "!D42/H18", "Day: 42\nHour: 18\nBM Warning",
+                "Game Time<br>Day: 42<br>Hour: 18<br>BM Warning",
             ),
             (
                 "D43/H02", "Day: 43\nHour: 2\nHorde status unavailable",
