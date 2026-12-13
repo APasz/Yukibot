@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -19,13 +20,51 @@ from apps.factorio.node_api import (
     NodeModUpdateStatus,
 )
 from checks.mod_page_helpers import mod_entry, native_ui_client, page_context
-from node_api.mod import NodeModMutationAction
+from node_api.mod import NodeModMutationAction, NodeModUploadComponent, NodeModUploadPreview
 from web_dash.mod_browser import ModBrowser
 from web_dash.mod_client_pack import ClientPackPanel
 from web_dash.mod_info import ModInfoDialog
 from web_dash.mod_upload_controls import ModUploadControls
 from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.service import ModWebService
+
+
+def test_upload_selection_explicitly_authorises_only_selected_replacements() -> None:
+    async def check() -> None:
+        with native_ui_client() as client:
+            service = ModWebService()
+            page = page_context(_cast_mod_web_route_ui(ui), app_scope="sevendays")
+            with patch.object(service, "_user_has_level", return_value=True):
+                controls = ModUploadControls(page=page, services=service)
+            preview = NodeModUploadPreview(
+                upload_id="a" * 32, expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
+                components=(
+                    NodeModUploadComponent(name="New", size_bytes=1, status="new"),
+                    NodeModUploadComponent(name="Changed", size_bytes=1, status="update", installed_version="1", version="2"),
+                    NodeModUploadComponent(name="Installed", size_bytes=1, status="existing"),
+                    NodeModUploadComponent(name="Skipped", size_bytes=1, status="existing"),
+                    NodeModUploadComponent(name="Protected", size_bytes=1, status="protected"),
+                ),
+            )
+            with (
+                patch("web_dash.mod_upload_controls.show_mod_upload_preview", new_callable=AsyncMock) as show,
+                patch.object(service, "_remote_node_link"),
+                patch.object(service, "_remote_json_async", new=AsyncMock(return_value={"message": "Installed selected mods."})) as remote,
+                patch.object(service, "_guarded_reload"),
+                patch.object(ui, "notify"),
+            ):
+                await controls.direct_upload_inspected(GenericEventArguments(
+                    sender=ui.element(), client=client, args=preview.model_dump_json(),
+                ))
+                apply = show.call_args.kwargs["apply"]
+                await apply(("New", "Changed", "Installed"))
+                remote.assert_awaited_once()
+                assert remote.call_args.kwargs["json_payload"] == {
+                    "names": ["New", "Changed", "Installed"],
+                    "replace_names": ["Changed", "Installed"],
+                }
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("level", [Power_Level.admin, Power_Level.sudo])

@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Any
+from uuid import uuid4
 
 import aiofiles
 from modmux import parse_url
@@ -15,7 +16,7 @@ from modmux.models import Provider
 
 import config
 from _async_utils import run_blocking, run_blocking_cancellable
-from _file import File_Utils, atomic_write_bytes
+from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, atomic_write_bytes
 from apps._config import (
     App_Config,
     BulkLauncherMetadataEntry,
@@ -63,6 +64,10 @@ def humanise_mod_identifier(raw: str, *, split_single_camel: bool) -> str:
         else:
             rendered.append(piece)
     return " ".join(rendered)
+
+
+class ModUploadRollbackError(RuntimeError):
+    """A failed upload still has files or metadata requiring manual recovery."""
 
 
 class Mod(ABC):
@@ -943,38 +948,78 @@ class Mod_Manager:
 
     async def add_prepared_batch(
         self, sources: tuple[tuple[str, Path], ...], *, placement: ModPlacement,
+        replace_names: tuple[str, ...] = (),
+        override_coremod: bool = False,
     ) -> tuple[Mod, ...]:
-        """Install prepared components together and restore files and metadata on failure."""
-        if not sources or len({name.casefold() for name, _path in sources}) != len(sources):
+        """Install atomically; leave replaced files in staging for the caller's cleanup."""
+        if (
+            not sources
+            or any(not name for name, _path in sources)
+            or len({name.casefold() for name, _path in sources}) != len(sources)
+        ):
             raise ValueError("Prepared mod names must be non-empty and unique.")
-        mods = tuple(self.new_upload_mod(name, placement=placement) for name, _path in sources)
+        replacements = frozenset(replace_names)
+        if len(replacements) != len(replace_names) or not replacements.issubset(name for name, _path in sources):
+            raise ValueError("Replacement mods must also be selected for installation.")
+        if not replacements.issubset(self.index):
+            raise ValueError("Replacement mods must identify installed folders.")
+        mods = tuple(
+            self.mod_cls(self.index[name].cfg.model_copy(deep=True))
+            if name in replacements else self.new_upload_mod(name, placement=placement)
+            for name, _path in sources
+        )
         for mod in mods:
-            self.require_available_upload_path(mod)
+            if mod.name not in replacements:
+                self.require_available_upload_path(mod)
+            mod.require_file_mutation()
             if mod.mod_type.classification_locked or mod.default_mod_type().classification_locked:
                 raise ValueError(f"{mod.mod_type.label} mod components cannot be uploaded: {mod.name}")
+            if mod.is_coremod_type and not override_coremod:
+                raise ValueError(f"Replacing a coremod requires an explicit override: {mod.name}")
         old_index = self.index.copy()
         metadata_snapshot = self.shared_metadata.snapshot()
         metadata_identities: tuple[ModIdentity, ...] = ()
         database = self.db_path.read_bytes() if self.db_path.exists() else None
         moved: list[tuple[Path, Mod]] = []
+        backups: list[tuple[Path, Mod]] = []
         try:
             for mod, (_name, source) in zip(mods, sources, strict=True):
                 mod.storage_path.parent.mkdir(parents=True, exist_ok=True)
+                if mod.name in replacements:
+                    backup = source.parent / f"{MOD_UPLOAD_STAGING_PREFIX}{uuid4().hex}"
+                    mod.storage_path.rename(backup)
+                    backups.append((backup, mod))
                 source.rename(mod.storage_path)
                 moved.append((source, mod))
             metadata_identities = tuple(identity for mod in mods for identity in mod.metadata_identities(scope=self.scope))
             await self._register_uploaded_mods(mods)
         except BaseException:
-            for source, mod in reversed(moved):
-                mod.storage_path.rename(source)
+            rollback_errors: list[Exception] = []
+            restore_paths = [(mod.storage_path, source) for source, mod in reversed(moved)]
+            restore_paths.extend((backup, mod.storage_path) for backup, mod in reversed(backups))
+            for source, target in restore_paths:
+                try:
+                    source.rename(target)
+                except OSError as xcp:
+                    rollback_errors.append(xcp)
             self.index = old_index
             self._rebuild_lookup()
-            if metadata_identities:
-                self.shared_metadata.restore(metadata_snapshot, identities=metadata_identities)
-            if database is None:
-                self.db_path.unlink(missing_ok=True)
-            elif not self.db_path.exists() or self.db_path.read_bytes() != database:
-                atomic_write_bytes(self.db_path, database)
+            try:
+                if metadata_identities:
+                    self.shared_metadata.restore(metadata_snapshot, identities=metadata_identities)
+            except Exception as xcp:
+                rollback_errors.append(xcp)
+            try:
+                if database is None:
+                    self.db_path.unlink(missing_ok=True)
+                elif not self.db_path.exists() or self.db_path.read_bytes() != database:
+                    atomic_write_bytes(self.db_path, database)
+            except OSError as xcp:
+                rollback_errors.append(xcp)
+            if rollback_errors:
+                raise ModUploadRollbackError(
+                    "Mod upload rollback failed; preserve staged files for manual recovery."
+                ) from ExceptionGroup("Mod upload rollback errors", rollback_errors)
             raise
         return mods
 

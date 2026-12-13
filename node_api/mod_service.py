@@ -48,7 +48,7 @@ from apps._launcher_metadata import (
     resolve_launcher_metadata,
     resolve_launcher_metadata_resolution,
 )
-from apps._mod import Mod, Mod_Manager
+from apps._mod import Mod, Mod_Manager, ModUploadRollbackError
 from apps._mod_catalog import ModAction, ModCatalog, ModInventoryEntry, ModSourceKind
 from apps.factorio import FactorioModPortalCandidate, FactorioVanillaMod
 from apps.sevendays import Mod_7D2D
@@ -112,7 +112,14 @@ class _StagedModUpload:
     placement: ModPlacement
     directory: Path
     components: tuple[PreparedModComponent, ...]
+    existing_names: Mapping[str, str]
     expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class _ModUploadInventory:
+    by_name: Mapping[str, Mod]
+    by_native_id: Mapping[str, tuple[Mod, ...]]
 
 
 class NodeModService:
@@ -703,14 +710,18 @@ class NodeModService:
                 temp_path.unlink(missing_ok=True)
 
     @staticmethod
-    def _mod_upload_inventory(manager: Mod_Manager) -> dict[str, Mod]:
-        """Index installed components by both folder and native metadata identity."""
-        installed: dict[str, Mod] = {}
+    def _mod_upload_inventory(manager: Mod_Manager) -> _ModUploadInventory:
+        """Keep folder names and native identities in distinct namespaces."""
+        by_name: dict[str, Mod] = {}
+        by_native_id: dict[str, list[Mod]] = {}
         for mod in manager.index.values():
-            installed[mod.name.casefold()] = mod
+            name = mod.name.casefold()
+            if name in by_name:
+                raise ValueError(f"Installed mods have conflicting folder names: {mod.name}")
+            by_name[name] = mod
             if native_id := mod.native_metadata_id():
-                installed[native_id.casefold()] = mod
-        return installed
+                by_native_id.setdefault(native_id.casefold(), []).append(mod)
+        return _ModUploadInventory(by_name, {key: tuple(mods) for key, mods in by_native_id.items()})
 
     @staticmethod
     def require_mod_upload_allowed(*, app: App, placement: ModPlacement, inspect: bool = False) -> Mod_Manager:
@@ -725,21 +736,46 @@ class NodeModService:
         require_app_stopped_for_mod_mutation(app)
         return manager
 
-    def _mod_upload_component_status(
+    @staticmethod
+    def _installed_upload_component(component: PreparedModComponent, installed: _ModUploadInventory) -> Mod | None:
+        by_name = installed.by_name.get(component.name.casefold())
+        native_matches = installed.by_native_id.get((component.native_id or "").casefold(), ())
+        if len(native_matches) > 1:
+            raise ValueError(f"Multiple installed mods share the uploaded native identity: {component.native_id}")
+        by_identity = native_matches[0] if native_matches else None
+        if by_name is not None and by_identity is not None and by_name is not by_identity:
+            raise ValueError(f"Uploaded mod folder and metadata identify different installed mods: {component.name}")
+        return by_name or by_identity
+
+    def _mod_upload_component_preview(
         self, manager: Mod_Manager, component: PreparedModComponent, placement: ModPlacement,
-        installed: Mapping[str, Mod],
-    ) -> Literal["new", "existing", "protected"]:
-        candidate = manager.new_upload_mod(component.name, placement=placement)
-        existing = installed.get(component.name.casefold()) or installed.get((component.native_id or "").casefold())
+        existing: Mod | None,
+    ) -> mod_contracts.NodeModUploadComponent:
+        candidate = (
+            existing if existing is not None and existing.name == component.name
+            else manager.new_upload_mod(component.name, placement=placement)
+        )
+        installed_version = None if existing is None else existing.detect_version()
+        status: mod_contracts.NodeModUploadComponentStatus
         if candidate.default_mod_type().classification_locked or existing is not None and existing.mod_type.classification_locked:
-            return "protected"
-        if existing is not None:
-            return "existing"
-        try:
-            manager.require_available_upload_path(candidate)
-        except FileExistsError:
-            return "existing"
-        return "new"
+            status = "protected"
+        elif existing is not None:
+            version_changed = (
+                component.version is not None and installed_version is not None
+                and component.version != installed_version
+            )
+            status = "update" if version_changed else "existing"
+        else:
+            try:
+                manager.require_available_upload_path(candidate)
+            except FileExistsError:
+                status = "existing"
+            else:
+                status = "new"
+        return mod_contracts.NodeModUploadComponent(
+            name=component.name, size_bytes=component.size_bytes, status=status,
+            version=component.version, installed_version=installed_version,
+        )
 
     async def cleanup_mod_uploads(self, apps: Iterable[App] = ()) -> None:
         apps = tuple(apps)
@@ -834,20 +870,21 @@ class NodeModService:
                     raise ValueError("The selected archives contain duplicate native mod identities.")
                 await manager.reload_mods()
                 installed = self._mod_upload_inventory(manager)
+                resolved = tuple(
+                    (component, self._installed_upload_component(component, installed)) for component in components
+                )
                 preview = mod_contracts.NodeModUploadPreview(
                     upload_id=uuid4().hex,
                     components=tuple(
-                        mod_contracts.NodeModUploadComponent(
-                            name=component.name, size_bytes=component.size_bytes,
-                            status=self._mod_upload_component_status(manager, component, placement, installed),
-                        )
-                        for component in components
+                        self._mod_upload_component_preview(manager, component, placement, existing)
+                        for component, existing in resolved
                     ),
                     expires_at=datetime.now(timezone.utc) + timedelta(seconds=_MOD_UPLOAD_PREVIEW_TTL_SECONDS),
                 )
                 self._staged_mod_uploads[preview.upload_id] = _StagedModUpload(
                     app_name=app.name, actor_user_id=actor_user_id, placement=placement,
                     directory=directory, components=tuple(components),
+                    existing_names={component.name: existing.name for component, existing in resolved if existing is not None},
                     expires_at=time.monotonic() + _MOD_UPLOAD_PREVIEW_TTL_SECONDS,
                 )
                 return preview
@@ -874,23 +911,71 @@ class NodeModService:
 
     async def apply_mod_upload(
         self, *, app: App, actor_user_id: int, upload_id: str, names: tuple[str, ...],
+        replace_names: tuple[str, ...] = (),
     ) -> mod_contracts.NodeModUploadBatchResult:
         async with self._lock_for_app(locks=self._mod_upload_locks, app_key=app.name):
             staged = self._require_staged_upload(app, actor_user_id, upload_id)
+            try:
+                selection = mod_contracts.NodeModUploadSelection(names=names, replace_names=replace_names)
+            except ValueError as xcp:
+                raise _http_exception(400, str(xcp)) from xcp
+            selected_names = frozenset(selection.names)
+            replacement_names = frozenset(selection.replace_names)
             require_app_stopped_for_mod_mutation(app)
             manager = app.has_mod_manager
             await manager.reload_mods()
-            selected = tuple(component for component in staged.components if component.name in names)
-            if not names or len(selected) != len(names) or len(set(names)) != len(names):
+            selected = tuple(component for component in staged.components if component.name in selected_names)
+            if len(selected) != len(selected_names):
                 raise _http_exception(400, "Select one or more components from this upload.")
             installed = self._mod_upload_inventory(manager)
-            if any(self._mod_upload_component_status(manager, component, staged.placement, installed) != "new" for component in selected):
-                raise _http_exception(409, "A selected mod is already installed or protected. Existing mods can only be skipped.")
+            sources: list[tuple[str, Path]] = []
+            replacements: list[str] = []
+            override_coremod = False
+            for component in selected:
+                existing = self._installed_upload_component(component, installed)
+                if (existing.name if existing is not None else None) != staged.existing_names.get(component.name):
+                    raise _http_exception(409, f"The installed mod changed since this preview. Upload the archive again: {component.name}")
+                preview = self._mod_upload_component_preview(manager, component, staged.placement, existing)
+                if preview.status == "protected":
+                    raise _http_exception(409, f"Protected mod components cannot be replaced: {component.name}")
+                if preview.status != "new" and component.name not in replacement_names:
+                    raise _http_exception(409, f"Mod is already installed. Select it explicitly for replacement: {component.name}")
+                if preview.status != "new" and existing is None:
+                    raise _http_exception(409, f"Mod has an unrecognised physical representation: {component.name}")
+                target_name = component.name if existing is None else existing.name
+                sources.append((target_name, component.directory))
+                if existing is not None:
+                    replacements.append(existing.name)
+                    override_coremod = override_coremod or existing.is_coremod_type
+            if len({name.casefold() for name, _directory in sources}) != len(sources):
+                raise _http_exception(400, "Multiple uploaded components would replace the same installed mod.")
+            if override_coremod:
+                try:
+                    await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
+                except PermissionError as xcp:
+                    raise _http_exception(403, str(xcp)) from xcp
+            require_app_stopped_for_mod_mutation(app)
+            replacement_folders = frozenset(replacements)
             try:
+                for name, directory in sources:
+                    placement = manager.index[name].cfg.placement if name in replacement_folders else staged.placement
+                    Mod_7D2D.set_archive_placement(directory, placement)
                 mods = await manager.add_prepared_batch(
-                    tuple((component.name, component.directory) for component in selected), placement=staged.placement,
+                    tuple(sources), placement=staged.placement,
+                    replace_names=tuple(replacements), override_coremod=override_coremod,
                 )
+            except ModUploadRollbackError as xcp:
+                recovery = staged.directory.with_name(f"recovery-{staged.directory.name}")
+                staged.directory.rename(recovery)
+                self._staged_mod_uploads.pop(upload_id)
+                log.exception("Mod upload requires manual recovery: %s", recovery)
+                raise _http_exception(
+                    500, f"Mod installation and rollback failed. Files preserved for manual recovery at {recovery}"
+                ) from xcp
             finally:
+                for component in selected:
+                    if component.directory.exists():
+                        Mod_7D2D.set_archive_placement(component.directory, ModPlacement.SERVER_ENABLED)
                 self._invalidate_mod_inventory(app.name)
                 self._invalidate_client_pack_content(app)
             self._staged_mod_uploads.pop(upload_id)

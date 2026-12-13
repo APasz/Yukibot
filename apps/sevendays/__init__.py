@@ -722,9 +722,13 @@ def _read_modinfo_root(pointer: Path) -> ET.Element[str]:
 
 
 def _read_modinfo_value(pointer: Path, field_name: str) -> str | None:
-    root = _read_modinfo_root(pointer)
+    return _modinfo_value(_read_modinfo_root(pointer), field_name)
+
+
+def _modinfo_value(root: ET.Element[str], field_name: str) -> str | None:
+    field_name = field_name.casefold()
     for node in root.iter():
-        if node.tag.casefold() != field_name.casefold():
+        if node.tag.casefold() != field_name:
             continue
         raw_value = node.attrib.get("value")
         if raw_value is None:
@@ -1674,11 +1678,23 @@ class Mod_7D2D(Mod):
         )
 
     @classmethod
-    def _validate_archive_root(cls, mod_directory: Path) -> None:
+    def _archive_mod_info_path(cls, mod_directory: Path) -> Path:
         placements = cls._existing_mod_info_placements(mod_directory)
         if len(placements) != 1:
             raise ValueError("7D2D mod archive must contain exactly one ModInfo.xml placement at its root.")
-        _read_modinfo_root(mod_directory / _SEVENDAYS_MOD_INFO_FILENAMES[placements[0]])
+        return mod_directory / _SEVENDAYS_MOD_INFO_FILENAMES[placements[0]]
+
+    @classmethod
+    def _validate_archive_root(cls, mod_directory: Path) -> None:
+        _read_modinfo_root(cls._archive_mod_info_path(mod_directory))
+
+    @classmethod
+    def set_archive_placement(cls, mod_directory: Path, placement: ModPlacement) -> None:
+        """Apply a placement marker to an already validated mod upload."""
+        source = cls._archive_mod_info_path(mod_directory)
+        target = mod_directory / _SEVENDAYS_MOD_INFO_FILENAMES[placement]
+        if source != target:
+            source.rename(target)
 
     @classmethod
     def iter_candidates(cls, folder: Path) -> tuple[Path, ...]:

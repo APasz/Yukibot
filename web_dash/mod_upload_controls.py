@@ -208,6 +208,7 @@ class ModUploadControls:
         self.update_direct_upload_status("Select mods to install.", blink=False)
 
         async def apply(names: tuple[str, ...]) -> None:
+            selected_names = frozenset(names)
             self.update_direct_upload_status(
                 f"Installing mods for {self.page.model.app_friendly}…"
             )
@@ -220,7 +221,13 @@ class ModUploadControls:
                     scopes=(NodeApiScope.MODS_WRITE,),
                     user=self.page.user,
                     method="POST",
-                    json_payload={"names": list(names)},
+                    json_payload={
+                        "names": list(names),
+                        "replace_names": [
+                            component.name for component in preview.components
+                            if component.name in selected_names and component.status in {"update", "existing"}
+                        ],
+                    },
                     timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
                 )
             except Exception:

@@ -435,6 +435,7 @@ def register_mod_routes(
         try:
             result = await mod_service.apply_mod_upload(
                 app=app, actor_user_id=actor_user_id, upload_id=upload_id, names=selection.names,
+                replace_names=selection.replace_names,
             )
         except (RunningAppModMutationError, FileExistsError) as xcp:
             raise HTTPException(409, str(xcp)) from xcp
@@ -444,7 +445,8 @@ def register_mod_routes(
             raise HTTPException(400, str(xcp)) from xcp
         audit_log(
             "mod.file_uploaded", actor_user_id=actor_user_id, node_name=auth.node_name,
-            app_name=app.name, mod_name=",".join(mod.name for mod in result.mods), required_level=Power_Level.user.name,
+            app_name=app.name, mod_name=",".join(mod.name for mod in result.mods),
+            required_level=(Power_Level.sudo if any(mod.coremod for mod in result.mods) else Power_Level.user).name,
         )
         return result.to_mapping()
 

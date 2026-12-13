@@ -20,7 +20,7 @@ from archive_safety import (
     ZipArchiveLimits, extract_rar_entries, open_rar_archive, validated_archive_member_path,
     validate_archive_member_layout, validated_rar_entries, validated_zip_entries,
 )
-from . import MOD_INFO_MAX_BYTES, _read_modinfo_value
+from . import MOD_INFO_MAX_BYTES, _modinfo_value, _read_modinfo_root
 
 _ZIP_ENCRYPTED_FLAG = 0x1
 
@@ -31,6 +31,7 @@ class PreparedModComponent:
     directory: Path
     size_bytes: int
     native_id: str | None = None
+    version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +203,11 @@ def _prepare_mod_archive(
     for root, name in roots.items():
         directory = destination.joinpath(*root.parts)
         validate_root(directory)
+        metadata = _read_modinfo_root(directory / "ModInfo.xml")
         components.append(PreparedModComponent(
             name=name, directory=directory, size_bytes=sizes[root],
-            native_id=_read_modinfo_value(directory / "ModInfo.xml", "Name"),
+            native_id=_modinfo_value(metadata, "Name"),
+            version=_modinfo_value(metadata, "Version"),
         ))
     if cancelled.is_set():
         raise InterruptedError("Mod upload cancelled.")

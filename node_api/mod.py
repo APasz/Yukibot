@@ -885,12 +885,17 @@ class NodeModUploadLimits(BaseModel):
     max_file_bytes: int = Field(gt=0)
 
 
+type NodeModUploadComponentStatus = Literal["new", "update", "existing", "protected"]
+
+
 class NodeModUploadComponent(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1)
     size_bytes: int = Field(ge=0)
-    status: Literal["new", "existing", "protected"]
+    status: NodeModUploadComponentStatus
+    version: str | None = None
+    installed_version: str | None = None
 
 
 class NodeModUploadPreview(BaseModel):
@@ -905,13 +910,20 @@ class NodeModUploadSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     names: tuple[str, ...] = Field(min_length=1)
+    replace_names: tuple[str, ...] = ()
 
-    @field_validator("names")
+    @field_validator("names", "replace_names")
     @classmethod
     def unique_names(cls, names: tuple[str, ...]) -> tuple[str, ...]:
         if any(not name for name in names) or len({name.casefold() for name in names}) != len(names):
             raise ValueError("Selected mod names must be non-empty and unique.")
         return names
+
+    @model_validator(mode="after")
+    def replacements_are_selected(self) -> NodeModUploadSelection:
+        if not set(self.replace_names).issubset(self.names):
+            raise ValueError("Replacement mods must also be selected for installation.")
+        return self
 
 
 @dataclass(frozen=True, slots=True)

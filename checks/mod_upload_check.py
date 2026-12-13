@@ -22,8 +22,10 @@ from aiohttp import web
 
 import config
 from _file import MOD_UPLOAD_STAGING_PREFIX
+from _mod_ops import RunningAppModMutationError
+from _security import Power_Level
 from apps._app import App
-from apps._config import App_Config, ModPlacement
+from apps._config import App_Config, ModMetadataOverrides, ModPlacement
 from apps._mod import Mod, Mod_Manager
 from apps._mod_metadata import ModIdentity, ModIdentityKind
 from apps.sevendays import Mod_7D2D
@@ -38,18 +40,19 @@ from web_dash.mod_uploads import mod_upload_error_detail, show_mod_upload_previe
 from web_dash.nicegui_protocols import ModWebUi
 
 
-def _info(name: str) -> str:
-    return f'<xml><Name value="{name}"/><DisplayName value="{name}"/><Version value="1.0"/></xml>'
+def _info(name: str, version: str | None = "1.0") -> str:
+    version_element = "" if version is None else f'<Version value="{version}"/>'
+    return f'<xml><Name value="{name}"/><DisplayName value="{name}"/>{version_element}</xml>'
 
 
-def _zip(names: tuple[str, ...] = ("First", "Second"), *, windows: bool = False) -> BytesIO:
+def _zip(names: tuple[str, ...] = ("First", "Second"), *, windows: bool = False, version: str | None = "1.0") -> BytesIO:
     stream = BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
         for name in names:
             prefix = f"Wrapper/Mods/{name}/"
             if windows:
                 prefix = prefix.replace("/", "\\")
-            archive.writestr(prefix + "ModInfo.xml", _info(name))
+            archive.writestr(prefix + "ModInfo.xml", _info(name, version))
             archive.writestr(prefix + "Resources/asset.unity3d", b"asset data")
     stream.seek(0)
     return stream
@@ -88,6 +91,25 @@ def _mod_api(service: NodeModService, app_model: App) -> FastAPI:
     api = FastAPI()
     register_mod_routes(api, auth=auth, resolve_app=lambda _: app_model, mod_service=service, operation_api=Mock(), client_packs=Mock(), api_prefix="/api/node", traffic_log=Mock())  # type: ignore[arg-type]
     return api
+
+
+def _preview_ui() -> tuple[MagicMock, dict[str, Callable[[], Awaitable[None]]], dict[str, Mock]]:
+    ui = MagicMock()
+    buttons: dict[str, Callable[[], Awaitable[None]]] = {}
+    checkboxes: dict[str, Mock] = {}
+
+    def button(label: str, *, on_click: Callable[[], Awaitable[None]]) -> MagicMock:
+        buttons[label] = on_click
+        return MagicMock()
+
+    def checkbox(label: str, *, value: bool) -> Mock:
+        result = Mock(value=value)
+        checkboxes[label] = result
+        return result
+
+    ui.button.side_effect = button
+    ui.checkbox.side_effect = checkbox
+    return ui, buttons, checkboxes
 
 
 def test_bundle_detects_wrappers_and_windows_paths(tmp_path: Path) -> None:
@@ -261,6 +283,455 @@ def test_existing_and_builtin_components_are_skipped_and_selected_new_mods_insta
         assert tuple(mod.name for mod in result.mods) == ("Second",)
         assert (manager.folder / "Second/Resources/asset.unity3d").read_bytes() == b"asset data"
         assert not list(manager.folder.glob(f"{MOD_UPLOAD_STAGING_PREFIX}*"))
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("placement", tuple(ModPlacement))
+def test_uploaded_version_change_replaces_files_and_preserves_configuration(
+    harness: tuple[NodeModService, App, Mod_Manager], placement: ModPlacement,
+) -> None:
+    service, app, manager = harness
+    existing = manager.folder / "First"
+    existing.mkdir()
+    marker = "ModInfo.xml" + {
+        ModPlacement.SERVER_ENABLED: "", ModPlacement.SERVER_DISABLED: ".disabled", ModPlacement.CLIENT_ONLY: ".client",
+    }[placement]
+    (existing / marker).write_text(_info("First"))
+    (existing / "obsolete.txt").write_text("old release")
+
+    async def run() -> None:
+        await manager.reload_mods()
+        mod = manager.get("First")
+        mod.cfg.metadata_overrides = ModMetadataOverrides(friendly_name="My mod", version="Display override")
+        manager._set_shared_metadata(mod)
+        mod.cfg.client_pack.included_in_client = False
+        added = mod.cfg.added
+        await manager.save_mods()
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        component, = preview.components
+        assert (component.status, component.installed_version, component.version) == ("update", "1.0", "2.0")
+        with pytest.raises(HTTPException, match="already installed"):
+            await service.apply_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",))
+        await service.apply_mod_upload(
+            app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+        )
+        await manager.reload_mods()
+        updated = manager.get("First")
+        assert updated.detect_version() == "2.0"
+        assert updated.version == "Display override"
+        assert updated.friendly == "My mod"
+        assert updated.cfg.placement is placement
+        assert updated.cfg.added == added
+        assert updated.cfg.client_pack.included_in_client is False
+        assert (existing / marker).is_file()
+        assert not (existing / "obsolete.txt").exists()
+        assert (existing / "Resources/asset.unity3d").read_bytes() == b"asset data"
+        assert not service._staged_mod_uploads
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("version", ["1.0", None])
+def test_api_allows_explicit_reinstall_without_a_version_change(
+    harness: tuple[NodeModService, App, Mod_Manager], version: str | None,
+) -> None:
+    service, app, manager = harness
+    existing = manager.folder / "First"
+    existing.mkdir()
+    (existing / "ModInfo.xml").write_text(_info("First", version))
+    (existing / "obsolete.txt").write_text("old release")
+    with TestClient(_mod_api(service, app)) as client:
+        response = client.post(
+            f"/api/node/apps/{app.name}/mods/upload/inspect",
+            files={"upload": ("update.zip", _zip(("First",), version=version).getvalue())},
+        )
+        assert response.status_code == 200, response.text
+        preview = NodeModUploadPreview.model_validate_json(response.content)
+        assert preview.components[0].status == "existing"
+        endpoint = f"/api/node/apps/{app.name}/mods/upload/{preview.upload_id}/apply"
+        assert client.post(endpoint, json={"names": ["First"]}).status_code == 409
+        assert client.post(endpoint, json={"names": ["First"], "replace_names": ["Other"]}).status_code == 422
+        installed = client.post(endpoint, json={"names": ["First"], "replace_names": ["First"]})
+        assert installed.status_code == 200, installed.text
+    assert not (existing / "obsolete.txt").exists()
+    assert (existing / "Resources/asset.unity3d").is_file()
+
+
+def test_force_reinstall_cannot_replace_protected_components(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+    service, app, manager = harness
+    existing = manager.folder / "0_TFP_Harmony"
+    existing.mkdir()
+    original = _info("0_TFP_Harmony")
+    (existing / "ModInfo.xml").write_text(original)
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("0_TFP_Harmony",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        with pytest.raises(HTTPException, match="Protected"):
+            await service.apply_mod_upload(
+                app=app, actor_user_id=42, upload_id=preview.upload_id,
+                names=("0_TFP_Harmony",), replace_names=("0_TFP_Harmony",),
+            )
+        assert (existing / "ModInfo.xml").read_text() == original
+        await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
+
+    asyncio.run(run())
+
+
+def test_update_matches_native_identity_and_preserves_installed_folder(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+    service, app, manager = harness
+    existing = manager.folder / "OldFolder"
+    existing.mkdir()
+    (existing / "ModInfo.xml").write_text(_info("First"))
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        assert preview.components[0].status == "update"
+        result = await service.apply_mod_upload(
+            app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+        )
+        assert result.mods[0].name == "OldFolder"
+        assert manager.get("OldFolder").detect_version() == "2.0"
+        assert not (manager.folder / "First").exists()
+
+    asyncio.run(run())
+
+
+def test_replacement_uses_the_folder_name_when_another_mod_has_that_friendly_name(
+    harness: tuple[NodeModService, App, Mod_Manager],
+) -> None:
+    service, app, manager = harness
+    for name in ("First", "Other"):
+        directory = manager.folder / name
+        directory.mkdir()
+        (directory / "ModInfo.xml").write_text(_info(name))
+
+    async def run() -> None:
+        await manager.reload_mods()
+        other = manager.index["Other"]
+        other.cfg.metadata_overrides = ModMetadataOverrides(friendly_name="First")
+        manager._set_shared_metadata(other)
+        await manager.save_mods()
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        await service.apply_mod_upload(
+            app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+        )
+        assert manager.index["First"].detect_version() == "2.0"
+        assert manager.index["Other"].detect_version() == "1.0"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("permitted", [False, True])
+def test_replacing_coremods_requires_sudo(
+    harness: tuple[NodeModService, App, Mod_Manager], monkeypatch: pytest.MonkeyPatch, permitted: bool,
+) -> None:
+    service, app, manager = harness
+    directory = manager.folder / "First"
+    directory.mkdir()
+    original = _info("First")
+    (directory / "ModInfo.xml").write_text(original)
+    permission = AsyncMock(side_effect=None if permitted else PermissionError("Sudo required"))
+    monkeypatch.setattr(service, "_require_acl", Mock(return_value=SimpleNamespace(perm_check=permission)))
+
+    async def run() -> None:
+        await manager.reload_mods()
+        await manager.set_coremod("First", True)
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        if permitted:
+            await service.apply_mod_upload(
+                app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+            )
+            assert manager.index["First"].detect_version() == "2.0"
+            assert manager.index["First"].is_coremod_type
+        else:
+            with pytest.raises(HTTPException) as error:
+                await service.apply_mod_upload(
+                    app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+                )
+            assert error.value.status_code == 403
+            assert (directory / "ModInfo.xml").read_text() == original
+            await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
+        permission.assert_awaited_once_with(42, Power_Level.sudo)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("replace_existing", [False, True])
+def test_server_starting_during_inventory_reload_blocks_installation(
+    harness: tuple[NodeModService, App, Mod_Manager], monkeypatch: pytest.MonkeyPatch, replace_existing: bool,
+) -> None:
+    service, app, manager = harness
+    directory = manager.folder / "First"
+    if replace_existing:
+        directory.mkdir()
+        (directory / "ModInfo.xml").write_text(_info("First"))
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        reload_mods = manager.reload_mods
+
+        async def start_server_during_reload() -> None:
+            await reload_mods()
+            monkeypatch.setattr(app, "check_running", lambda: True)
+
+        monkeypatch.setattr(manager, "reload_mods", start_server_during_reload)
+        with pytest.raises(RunningAppModMutationError):
+            await service.apply_mod_upload(
+                app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",),
+                replace_names=("First",) if replace_existing else (),
+            )
+        if replace_existing:
+            assert (directory / "ModInfo.xml").read_text() == _info("First")
+        else:
+            assert not directory.exists()
+        await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
+
+    asyncio.run(run())
+
+
+def test_native_id_and_folder_names_use_separate_namespaces(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+    service, app, manager = harness
+    for name, native_id in (("First", "Shared"), ("Shared", "Other")):
+        directory = manager.folder / name
+        directory.mkdir()
+        (directory / "ModInfo.xml").write_text(_info(native_id))
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        await service.apply_mod_upload(
+            app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+        )
+        assert manager.index["First"].detect_version() == "2.0"
+        assert manager.index["Shared"].detect_version() == "1.0"
+
+    asyncio.run(run())
+
+
+def test_duplicate_installed_native_ids_block_only_ambiguous_uploads(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+    service, app, manager = harness
+    for name in ("One", "Two"):
+        directory = manager.folder / name
+        directory.mkdir()
+        (directory / "ModInfo.xml").write_text(_info("Shared"))
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("Third",)), filename="new.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        assert preview.components[0].status == "new"
+        await service.apply_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id, names=("Third",))
+        with pytest.raises(ValueError, match="Multiple installed mods"):
+            await service.inspect_mod_uploads(
+                app=app, uploads=[UploadFile(_zip(("Shared",)), filename="ambiguous.zip")],
+                upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+            )
+        assert manager.index["One"].detect_version() == "1.0"
+        assert manager.index["Two"].detect_version() == "1.0"
+        assert not service._staged_mod_uploads
+
+    asyncio.run(run())
+
+
+def test_replacement_target_cannot_change_after_preview(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+    service, app, manager = harness
+    directory = manager.folder / "OriginalFolder"
+    directory.mkdir()
+    (directory / "ModInfo.xml").write_text(_info("First"))
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        moved = directory.rename(manager.folder / "MovedFolder")
+        with pytest.raises(HTTPException, match="changed since this preview") as error:
+            await service.apply_mod_upload(
+                app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+            )
+        assert error.value.status_code == 409
+        assert (moved / "ModInfo.xml").read_text() == _info("First")
+        assert not (manager.folder / "First").exists()
+        await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failed_name", ["First", "Second"])
+def test_failed_file_move_restores_replacements_and_staged_sources(
+    harness: tuple[NodeModService, App, Mod_Manager], monkeypatch: pytest.MonkeyPatch, failed_name: str,
+) -> None:
+    service, app, manager = harness
+    directory = manager.folder / "First"
+    directory.mkdir()
+    (directory / "ModInfo.xml").write_text(_info("First"))
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        staged = service._staged_mod_uploads[preview.upload_id]
+        failed_source = next(component.directory for component in staged.components if component.name == failed_name)
+        rename = Path.rename
+
+        def fail_install_move(source: Path, target: str | os.PathLike[str]) -> Path:
+            if source == failed_source:
+                raise OSError("Move failed")
+            return rename(source, target)
+
+        database = manager.db_path.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "rename", fail_install_move)
+            with pytest.raises(OSError, match="Move failed"):
+                await service.apply_mod_upload(
+                    app=app, actor_user_id=42, upload_id=preview.upload_id,
+                    names=("First", "Second"), replace_names=("First",),
+                )
+        assert (directory / "ModInfo.xml").read_text() == _info("First")
+        assert not (directory / "Resources").exists()
+        assert not (manager.folder / "Second").exists()
+        assert manager.db_path.read_bytes() == database
+        assert all((component.directory / "ModInfo.xml").is_file() for component in staged.components)
+        await service.apply_mod_upload(
+            app=app, actor_user_id=42, upload_id=preview.upload_id,
+            names=("First", "Second"), replace_names=("First",),
+        )
+        assert manager.index["First"].detect_version() == "2.0"
+        assert manager.index["Second"].detect_version() == "2.0"
+
+    asyncio.run(run())
+
+
+def test_failed_rollback_preserves_original_files_outside_preview_cleanup(
+    harness: tuple[NodeModService, App, Mod_Manager], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, app, manager = harness
+    original = manager.folder / "First"
+    original.mkdir()
+    (original / "ModInfo.xml").write_text(_info("First"))
+    (original / "original.txt").write_text("recover this")
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        staged = service._staged_mod_uploads[preview.upload_id]
+        rename = Path.rename
+        database = manager.db_path.read_bytes()
+        metadata = manager.shared_metadata.snapshot()
+        register = manager._register_uploaded_mods
+
+        async def fail_after_registration(mods: tuple[Mod, ...]) -> None:
+            await register(mods)
+            raise RuntimeError("Registration failed")
+
+        def fail_backup_restore(source: Path, target: str | os.PathLike[str]) -> Path:
+            if source.parent != staged.directory.parent and source.name.startswith(MOD_UPLOAD_STAGING_PREFIX):
+                raise PermissionError("Restore failed")
+            return rename(source, target)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_register_uploaded_mods", fail_after_registration)
+            patch.setattr(Path, "rename", fail_backup_restore)
+            with pytest.raises(HTTPException, match="manual recovery") as error:
+                await service.apply_mod_upload(
+                    app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+                )
+        assert error.value.status_code == 500
+        assert manager.db_path.read_bytes() == database
+        assert manager.shared_metadata.snapshot() == metadata
+        assert preview.upload_id not in service._staged_mod_uploads
+        recovery = staged.directory.with_name(f"recovery-{staged.directory.name}")
+        backups = tuple(recovery.rglob("original.txt"))
+        assert len(backups) == 1
+        assert backups[0].read_text() == "recover this"
+        assert not staged.directory.exists()
+        os.utime(recovery, (0, 0))
+        await service.cleanup_mod_uploads((app,))
+        assert backups[0].is_file()
+        next_preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(("Second",)), filename="new.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        assert backups[0].is_file()
+        await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=next_preview.upload_id)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_failed_replacement_restores_originals_and_can_be_retried(
+    harness: tuple[NodeModService, App, Mod_Manager], monkeypatch: pytest.MonkeyPatch, cancelled: bool,
+) -> None:
+    service, app, manager = harness
+    existing = manager.folder / "First"
+    existing.mkdir()
+    original = _info("First")
+    (existing / "ModInfo.xml.disabled").write_text(original)
+    (existing / "keep.txt").write_text("original data")
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(version="2.0"), filename="update.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        database = manager.db_path.read_bytes()
+        metadata = manager.shared_metadata.snapshot()
+        register = manager._register_uploaded_mods
+
+        async def fail_after_registration(mods: tuple[Mod, ...]) -> None:
+            await register(mods)
+            if cancelled:
+                raise asyncio.CancelledError
+            raise RuntimeError("replacement failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_register_uploaded_mods", fail_after_registration)
+            with pytest.raises(asyncio.CancelledError if cancelled else RuntimeError):
+                await service.apply_mod_upload(
+                    app=app, actor_user_id=42, upload_id=preview.upload_id,
+                    names=("First", "Second"), replace_names=("First",),
+                )
+        assert (existing / "ModInfo.xml.disabled").read_text() == original
+        assert (existing / "keep.txt").read_text() == "original data"
+        assert not (existing / "Resources").exists()
+        assert not (manager.folder / "Second").exists()
+        assert manager.get("First").detect_version() == "1.0"
+        assert manager.get("First").cfg.placement is ModPlacement.SERVER_DISABLED
+        assert manager.db_path.read_bytes() == database
+        assert manager.shared_metadata.snapshot() == metadata
+        assert all((component.directory / "ModInfo.xml").is_file() for component in service._staged_mod_uploads[preview.upload_id].components)
+        await service.apply_mod_upload(
+            app=app, actor_user_id=42, upload_id=preview.upload_id,
+            names=("First", "Second"), replace_names=("First",),
+        )
+        assert manager.get("First").detect_version() == "2.0"
+        assert manager.get("First").cfg.placement is ModPlacement.SERVER_DISABLED
+        assert manager.get("Second").detect_version() == "2.0"
 
     asyncio.run(run())
 
@@ -485,36 +956,70 @@ def test_upload_rejections_have_readable_details(response: str, expected: str) -
     assert mod_upload_error_detail(response) == expected
 
 
-def test_preview_selects_only_new_components(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+@pytest.mark.parametrize(("version", "force_existing"), [("1.0", False), ("1.0", True), ("2.0", False)])
+def test_preview_selects_new_mods_and_version_changes_but_allows_forced_reinstalls(
+    harness: tuple[NodeModService, App, Mod_Manager], version: str, force_existing: bool,
+) -> None:
     service, app, manager = harness
     existing = manager.folder / "First"
     existing.mkdir()
     (existing / "ModInfo.xml").write_text(_info("First"))
 
     async def run() -> None:
-        preview = await service.inspect_mod_uploads(app=app, uploads=[UploadFile(_zip(("First", "Second", "0_TFP_Harmony")), filename="pack.zip")], upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED)
-        ui = MagicMock()
-        buttons: dict[str, Callable[[], Awaitable[None]]] = {}
-        checkboxes: dict[str, Mock] = {}
-
-        def button(label: str, *, on_click: Callable[[], Awaitable[None]]) -> MagicMock:
-            buttons[label] = on_click
-            return MagicMock()
-
-        def checkbox(label: str, *, value: bool) -> Mock:
-            result = Mock(value=value)
-            checkboxes[label] = result
-            return result
-
-        ui.button.side_effect = button
-        ui.checkbox.side_effect = checkbox
+        preview = await service.inspect_mod_uploads(app=app, uploads=[UploadFile(_zip(("First", "Second", "0_TFP_Harmony"), version=version), filename="pack.zip")], upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED)
+        ui, buttons, checkboxes = _preview_ui()
         apply = AsyncMock()
         discard = AsyncMock()
         await show_mod_upload_preview(ui=cast(ModWebUi, ui), preview=preview, apply=apply, discard=discard)
-        checkboxes["First"].disable.assert_called_once()
+        checkboxes["First"].disable.assert_not_called()
+        assert checkboxes["First"].value is (version != "1.0")
         checkboxes["0_TFP_Harmony"].disable.assert_called_once()
+        apply.assert_not_awaited()
+        if force_existing:
+            checkboxes["First"].value = True
         await buttons["Install selected"]()
-        apply.assert_awaited_once_with(("Second",))
+        apply.assert_awaited_once_with(("First", "Second") if force_existing or version != "1.0" else ("Second",))
+        await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_preview_serialises_install_and_cancel_events_and_allows_retry_after_failure(
+    harness: tuple[NodeModService, App, Mod_Manager], failed: bool,
+) -> None:
+    service, app, _manager = harness
+
+    async def run() -> None:
+        preview = await service.inspect_mod_uploads(
+            app=app, uploads=[UploadFile(_zip(), filename="pack.zip")],
+            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+        )
+        ui, buttons, _checkboxes = _preview_ui()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def install(_names: tuple[str, ...]) -> None:
+            started.set()
+            await release.wait()
+            if failed and apply.await_count == 1:
+                raise RuntimeError("Installation failed")
+
+        apply = AsyncMock(side_effect=install)
+        discard = AsyncMock()
+        await show_mod_upload_preview(ui=cast(ModWebUi, ui), preview=preview, apply=apply, discard=discard)
+        task = asyncio.create_task(buttons["Install selected"]())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await buttons["Install selected"]()
+        await buttons["Cancel"]()
+        apply.assert_awaited_once_with(("First", "Second"))
+        discard.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(task, timeout=1)
+        await buttons["Install selected"]()
+        assert apply.await_count == (2 if failed else 1)
+        await buttons["Cancel"]()
+        discard.assert_not_awaited()
         await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
 
     asyncio.run(run())
