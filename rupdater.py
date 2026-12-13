@@ -757,19 +757,20 @@ def ssh_connection_options(*, control_path: Path, use_password: bool) -> list[st
     return options
 
 
-def open_ssh_master(target: RemoteTarget, control_path: Path) -> None:
-    command: list[str] = [
+def ssh_command_prefix(target: RemoteTarget, control_path: Path) -> list[str]:
+    """Reuse the master when available and retain configured authentication otherwise."""
+    command = [
         "ssh",
-        "-M",
-        "-N",
-        "-f",
         *ssh_connection_options(control_path=control_path, use_password=target.password is not None),
-        target.ssh_destination,
     ]
     if target.password is not None:
         command[:0] = ["sshpass", "-e"]
+    return command
+
+
+def open_ssh_master(target: RemoteTarget, control_path: Path) -> None:
     run_checked(
-        command,
+        [*ssh_command_prefix(target, control_path), "-M", "-N", "-f", target.ssh_destination],
         password=target.password,
     )
 
@@ -851,12 +852,11 @@ def build_remote_extract_command(target: RemoteTarget) -> str:
 def sync_files(session: RemoteSession, archive_bytes: bytes) -> None:
     run_checked(
         [
-            "ssh",
-            *ssh_connection_options(control_path=session.control_path, use_password=False),
+            *ssh_command_prefix(session.target, session.control_path),
             session.target.ssh_destination,
             build_remote_shell_command(build_remote_extract_command(session.target)),
         ],
-        password=None,
+        password=session.target.password,
         stdin_bytes=archive_bytes,
     )
 
@@ -867,12 +867,11 @@ def delete_remote_files(session: RemoteSession, files: list[Path]) -> None:
     quoted_paths: str = " ".join(shlex.quote(remote_file_path(session.target, path).as_posix()) for path in files)
     run_checked(
         [
-            "ssh",
-            *ssh_connection_options(control_path=session.control_path, use_password=False),
+            *ssh_command_prefix(session.target, session.control_path),
             session.target.ssh_destination,
             build_remote_shell_command(f"{REMOTE_RM_PATH} -f -- {quoted_paths}"),
         ],
-        password=None,
+        password=session.target.password,
     )
 
 
@@ -985,48 +984,44 @@ def build_remote_shell_command(command: str) -> str:
 def run_remote_project_command(session: RemoteSession, command: str) -> None:
     run_checked(
         [
-            "ssh",
-            *ssh_connection_options(control_path=session.control_path, use_password=False),
+            *ssh_command_prefix(session.target, session.control_path),
             session.target.ssh_destination,
             build_remote_shell_command(build_remote_project_command(session.target, command)),
         ],
-        password=None,
+        password=session.target.password,
     )
 
 
 def run_remote_project_command_captured(session: RemoteSession, command: str) -> str:
     return run_captured(
         [
-            "ssh",
-            *ssh_connection_options(control_path=session.control_path, use_password=False),
+            *ssh_command_prefix(session.target, session.control_path),
             session.target.ssh_destination,
             build_remote_shell_command(build_remote_project_command(session.target, command)),
         ],
-        password=None,
+        password=session.target.password,
     )
 
 
 def require_remote_program(session: RemoteSession, program_name: str) -> None:
     run_checked(
         [
-            "ssh",
-            *ssh_connection_options(control_path=session.control_path, use_password=False),
+            *ssh_command_prefix(session.target, session.control_path),
             session.target.ssh_destination,
             build_remote_shell_command(build_remote_program_check_command(program_name)),
         ],
-        password=None,
+        password=session.target.password,
     )
 
 
 def require_remote_command_path(session: RemoteSession, command_path: str) -> None:
     run_checked(
         [
-            "ssh",
-            *ssh_connection_options(control_path=session.control_path, use_password=False),
+            *ssh_command_prefix(session.target, session.control_path),
             session.target.ssh_destination,
             build_remote_shell_command(build_remote_command_path_check_command(command_path)),
         ],
-        password=None,
+        password=session.target.password,
     )
 
 
@@ -1098,8 +1093,7 @@ def print_synced_files(target: RemoteTarget, files: list[Path], delete_files: li
 def restart_remote(session: RemoteSession, *, auto_restart_apps: bool = True) -> None:
     run_checked(
         [
-            "ssh",
-            *ssh_connection_options(control_path=session.control_path, use_password=False),
+            *ssh_command_prefix(session.target, session.control_path),
             session.target.ssh_destination,
             build_remote_shell_command(
                 build_remote_project_command(
@@ -1108,7 +1102,7 @@ def restart_remote(session: RemoteSession, *, auto_restart_apps: bool = True) ->
                 )
             ),
         ],
-        password=None,
+        password=session.target.password,
     )
 
 

@@ -498,6 +498,40 @@ class UpdateRemotesTests(unittest.TestCase):
         self.assertIn("BatchMode=yes", options)
         self.assertIn("ControlPersist=yes", options)
 
+    def test_all_remote_commands_retain_authentication_when_the_master_is_unavailable(self) -> None:
+        for password in (None, "configured-password"):
+            with self.subTest(password_authentication=password is not None):
+                target = rupdater.RemoteTarget(
+                    "node", "example.invalid", "bot", password, PurePosixPath("/srv/yukibot"),
+                    restart_command="true",
+                )
+                session = rupdater.RemoteSession(target, Path("/tmp/nonexistent-yukibot-master.ssh"))
+                with (
+                    patch.object(rupdater, "run_checked") as checked,
+                    patch.object(rupdater, "run_captured", return_value="") as captured,
+                ):
+                    rupdater.open_ssh_master(target, session.control_path)
+                    rupdater.sync_files(session, b"archive")
+                    rupdater.delete_remote_files(session, [Path("old.py")])
+                    rupdater.run_remote_project_command(session, "true")
+                    rupdater.run_remote_project_command_captured(session, "true")
+                    rupdater.require_remote_program(session, "uv")
+                    rupdater.require_remote_command_path(session, rupdater.REMOTE_TAR_PATH)
+                    rupdater.restart_remote(session)
+                commands = [*checked.call_args_list, *captured.call_args_list]
+                self.assertEqual(len(commands), 8)
+                for invocation in commands:
+                    command = invocation.args[0]
+                    self.assertEqual(invocation.kwargs["password"], password)
+                    self.assertIn(f"ControlPath={session.control_path}", command)
+                    self.assertEqual("BatchMode=yes" in command, password is None)
+                    if password is None:
+                        self.assertEqual(command[0], "ssh")
+                    else:
+                        self.assertEqual(command[:3], ["sshpass", "-e", "ssh"])
+                        self.assertIn("PreferredAuthentications=password", command)
+                        self.assertNotIn(password, " ".join(command))
+
     def test_build_remote_command_path_check_command_fails_loudly_when_missing(self) -> None:
         command = rupdater.build_remote_command_path_check_command(rupdater.REMOTE_TAR_PATH)
 
