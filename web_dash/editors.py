@@ -4789,14 +4789,12 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
     @staticmethod
     def _console_action_input_props(parameter: NodeConsoleActionParameter) -> str:
+        props = f"filled square clearable hide-bottom-space color=accent maxlength={parameter.max_length}"
         if parameter.multiline:
-            return (
-                "filled square clearable hide-bottom-space color=accent type=textarea autogrow "
-                "input-style=min-height:7rem;"
-            )
+            return f"{props} type=textarea autogrow input-style=min-height:7rem;"
         if parameter.value_type_name.casefold() == "int":
-            return "filled square dense clearable hide-bottom-space color=accent type=number inputmode=numeric step=1"
-        return "filled square dense clearable hide-bottom-space color=accent"
+            return f"{props} dense type=number inputmode=numeric step=1"
+        return f"{props} dense"
 
     @staticmethod
     def _console_action_select_props(*, prefix: Literal["", "Choice", "Recent"], clearable: bool) -> str:

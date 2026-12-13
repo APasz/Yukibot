@@ -1230,6 +1230,30 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.text, "[Server] hi")
         self.assertEqual(result.source, ConsoleResponseSource.RCON)
 
+    def test_execute_console_action_rejects_oversized_input_before_execution(self) -> None:
+        parameter = ConsoleActionParameter[int](
+            key="day", label="Day", value_type=int, max_length=3,
+        )
+        execute = AsyncMock(return_value=ConsoleActionResult(summary="ok"))
+        action = ConsoleAction(
+            key="set_day", label="Set Day", description="Set the day.", power_level=Power_Level.sudo,
+            execute=execute, parameter=parameter,
+        )
+        app = _build_console_action_app(actions=(action,), running=True)
+        acl = Mock(perm_check=AsyncMock())
+        service = NodeApiService()
+        service.set_acl(cast(Any, acl))
+
+        with self.assertRaises(HTTPException) as raised:
+            asyncio.run(service.execute_console_action(
+                app=app, action_key=action.key, raw_value="1234", actor_user_id=42,
+            ))
+
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertEqual(raised.exception.detail, "Day must be at most 3 characters.")
+        execute.assert_not_awaited()
+        self.assertEqual(parameter.recent_inputs, ())
+
     def test_execute_console_action_skips_player_gate_for_manual_rcon_action(
         self,
     ) -> None:

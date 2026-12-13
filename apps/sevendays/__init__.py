@@ -299,6 +299,7 @@ _SEVENDAYS_PLAYER_CAPACITY_RE: Pattern[str] = re.compile(
     + r"(?:Max players\s*:\s*|GamePref\.ServerMaxPlayerCount\s*=\s*)(?P<capacity>\d+)\s*$",
 )
 _SEVENDAYS_BUSY_MESSAGE = "7D2D startup or maintenance is already in progress."
+_MAX_BLOOD_MOON_DAY: Final[int] = 2**31 - 1
 _SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS: Final[float] = 5.0
 _SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS: Final[float] = 3 * _SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS
 _SEVENDAYS_GAME_STATS_POLL_INTERVAL_SECONDS: Final[float] = 60.0
@@ -852,6 +853,14 @@ def _is_non_empty_text(raw_value: str) -> bool:
     return bool(raw_value.strip())
 
 
+def _is_blood_moon_day(raw_value: str) -> bool:
+    return (
+        raw_value.isascii()
+        and _is_non_negative_int(raw_value)
+        and 1 <= int(raw_value) <= _MAX_BLOOD_MOON_DAY
+    )
+
+
 def _normalise_sevendays_save_segment(raw_value: str, *, label: str) -> str:
     value = raw_value.strip()
     if not value:
@@ -1299,14 +1308,15 @@ def parse_admin_add_value(raw_value: str) -> SevenDaysAdminAddRequest:
 
 async def _send_console_command(
     app: "SevenDays",
-    command: str,
+    command: str | tuple[str, ...],
     *,
     success_text: str,
     response_text: str | None = None,
 ) -> ConsoleActionResult:
     was_sent = await app._relay.send(command)
     if not was_sent:
-        raise RuntimeError(f"Failed to send console command: {command}")
+        command_text = command if isinstance(command, str) else "; ".join(command)
+        raise RuntimeError(f"Failed to send console command: {command_text}")
     return ConsoleActionResult(summary=success_text, text=response_text, source=ConsoleResponseSource.TELNET)
 
 
@@ -1340,6 +1350,16 @@ async def _console_settime(app_obj: object, value: object | None) -> ConsoleActi
     app = cast(SevenDays, app_obj)
     target = cast(str, value)
     return await _send_console_command(app, f"settime {target}", success_text=f"{app.friendly}: time command sent.")
+
+
+async def _console_set_blood_moon_day(app_obj: object, value: object | None) -> ConsoleActionResult:
+    app = cast(SevenDays, app_obj)
+    day = cast(int, value)
+    return await _send_console_command(
+        app,
+        (f"setgamestat BloodMoonDay {day}", "getgamestat BloodMoonDay"),
+        success_text=f"{app.friendly}: Blood Moon day {day} requested.",
+    )
 
 
 async def _console_raw_command(app_obj: object, value: object | None) -> ConsoleActionResult:
@@ -1417,6 +1437,14 @@ _SEVENDAYS_SETTIME_PARAMETER = ConsoleActionParameter[str](
     validator=_is_non_empty_text,
     desc="Use `day`, `night`, `1300`, or `<day> <hour> <minute>` like `6 15 0`.",
     max_length=32,
+)
+_SEVENDAYS_BLOOD_MOON_DAY_PARAMETER = ConsoleActionParameter[int](
+    key="day",
+    label="Blood Moon Day",
+    value_type=int,
+    validator=_is_blood_moon_day,
+    desc="Enter a positive in-game day number, e.g. 42. Run before the horde starts.",
+    max_length=len(str(_MAX_BLOOD_MOON_DAY)),
 )
 _SEVENDAYS_RAW_COMMAND_PARAMETER = ConsoleActionParameter[str](
     key="command",
@@ -1524,6 +1552,14 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
         power_level=Power_Level.sudo,
         execute=_console_settime,
         parameter=_SEVENDAYS_SETTIME_PARAMETER,
+    ),
+    ConsoleAction(
+        key="set_blood_moon_day",
+        label="Set Blood Moon Day",
+        description="Schedule the next Blood Moon for a specific in-game day.",
+        power_level=Power_Level.sudo,
+        execute=_console_set_blood_moon_day,
+        parameter=_SEVENDAYS_BLOOD_MOON_DAY_PARAMETER,
     ),
     ConsoleAction(
         key="raw_command",

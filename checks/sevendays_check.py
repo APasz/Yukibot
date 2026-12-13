@@ -1298,6 +1298,7 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
 
     def _console_app(self, *, version: AppVersion | None = None) -> SevenDays:
         app = cast(SevenDays, object.__new__(SevenDays))
+        app.name = "sevendays_test"
         app.friendly = "7D2D Test"
         app.cfg = SimpleNamespace(version=version)
         app._relay = SimpleNamespace(send=AsyncMock(return_value=True))
@@ -1317,6 +1318,85 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
         app._relay.send.assert_awaited_once_with("mem")
         self.assertEqual(result.summary, "7D2D Test: console command sent.")
         self.assertEqual(result.source, ConsoleResponseSource.TELNET)
+
+    async def test_set_blood_moon_day_sends_validated_day(self) -> None:
+        versions = (
+            AppVersion(main="1.4", build=8),
+            AppVersion(main="2.6", build=14),
+            AppVersion(main="3.5.0", build=10),
+            AppVersion(main="3.5.0", build=16),
+        )
+        for version in versions:
+            with self.subTest(version=version.display_value):
+                app = self._console_app(version=version)
+                action = next(action for action in app.console_actions if action.key == "set_blood_moon_day")
+                self.assertEqual(action.power_level, Power_Level.sudo)
+                assert action.parameter is not None
+                self.assertEqual(action.parameter.value_type_name, "int")
+
+                for raw_value, day in ((" 42 ", 42), ("1", 1), ("2147483647", 2147483647)):
+                    with self.subTest(raw_value=raw_value):
+                        app._relay.send.reset_mock()
+                        result = await execute_console_action(
+                            app=app, is_running=lambda: True, action=action, raw_value=raw_value,
+                        )
+                        app._relay.send.assert_awaited_once_with(
+                            (f"setgamestat BloodMoonDay {day}", "getgamestat BloodMoonDay"),
+                        )
+                        self.assertEqual(result.summary, f"7D2D Test: Blood Moon day {day} requested.")
+                        self.assertEqual(result.source, ConsoleResponseSource.TELNET)
+
+    async def test_set_blood_moon_day_rejects_invalid_input_before_sending(self) -> None:
+        app = self._console_app()
+        action = next(action for action in app.console_actions if action.key == "set_blood_moon_day")
+        invalid_values = (None, "", "0", "-1", "1.5", "day", "2147483648", "9" * 10_000, "42\nshutdown", "²")
+        for raw_value in invalid_values:
+            with self.subTest(raw_value=raw_value), self.assertRaises(ValueError):
+                await execute_console_action(
+                    app=app, is_running=lambda: True, action=action, raw_value=raw_value,
+                )
+        app._relay.send.assert_not_awaited()
+
+    async def test_set_blood_moon_day_requires_running_server(self) -> None:
+        app = self._console_app()
+        action = next(action for action in app.console_actions if action.key == "set_blood_moon_day")
+        with self.assertRaisesRegex(RuntimeError, "is not running"):
+            await execute_console_action(
+                app=app, is_running=lambda: False, action=action, raw_value="42",
+            )
+        app._relay.send.assert_not_awaited()
+
+    async def test_set_blood_moon_day_reports_failed_send(self) -> None:
+        app = self._console_app()
+        app._relay.send.return_value = False
+        action = next(action for action in app.console_actions if action.key == "set_blood_moon_day")
+        with self.assertRaisesRegex(RuntimeError, "Failed to send console command"):
+            await execute_console_action(
+                app=app, is_running=lambda: True, action=action, raw_value="42",
+            )
+
+    async def test_set_blood_moon_day_readback_refreshes_the_game_time_detail(self) -> None:
+        app = self._console_app(version=AppVersion(main="2.6"))
+        app._tail_matchers = set()
+        app._console_response_matchers = set()
+        app._console_response_resetters = set()
+        clock = Provider_Time(app)
+        await clock.match_time("Day 10, 12:00")
+        await clock.match_stats("GameStat.BloodMoonDay = 14")
+        await clock.match_stats("GameStat.BloodMoonWarning = 8")
+        await clock.match_stats("GameStat.DayLightLength = 18")
+        self.assertIn("BMD: 14", await clock.detail() or "")
+
+        async def send(commands: str | tuple[str, ...]) -> bool:
+            if "getgamestat BloodMoonDay" in commands:
+                await clock.match_stats("GameStat.BloodMoonDay = 42")
+            return True
+
+        app._relay.send.side_effect = send
+        action = next(action for action in app.console_actions if action.key == "set_blood_moon_day")
+        await execute_console_action(app=app, is_running=lambda: True, action=action, raw_value="42")
+
+        self.assertIn("BMD: 42", await clock.detail() or "")
 
     async def test_shutdown_sends_saveworld_before_shutdown(self) -> None:
         app = self._console_app()

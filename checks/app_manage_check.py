@@ -538,6 +538,7 @@ class AppManageTests(unittest.TestCase):
         self.assertTrue(app.supports_console_actions)
         self.assertIn("saveworld", action_keys)
         self.assertIn("settime", action_keys)
+        self.assertIn("set_blood_moon_day", action_keys)
         self.assertIn("raw_command", action_keys)
         self.assertIn("say", action_keys)
         self.assertIn("kick", action_keys)
@@ -689,6 +690,17 @@ class AppManageTests(unittest.TestCase):
         execute.assert_awaited_once_with(app, "Alice")
         self.assertEqual(parameter.recent_inputs, ("Alice",))
         self.assertEqual(result.summary, "Minecraft Alpha: op requested.")
+
+    def test_console_parameter_limits_length_before_validation_and_conversion(self) -> None:
+        validator = Mock(return_value=True)
+        parameter = ConsoleActionParameter[int](
+            key="day", label="Day", value_type=int, validator=validator, max_length=3,
+        )
+
+        with self.assertRaisesRegex(ValueError, "Day must be at most 3 characters"):
+            parameter.parse("1234")
+        validator.assert_not_called()
+        self.assertEqual(parameter.parse(" 123 "), 123)
 
     def test_console_modal_submit_defers_execute_actions(self) -> None:
         service = AppConsoleService()

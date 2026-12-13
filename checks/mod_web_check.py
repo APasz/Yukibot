@@ -21744,6 +21744,12 @@ class ModWebTests(unittest.TestCase):
             ModWebService._console_action_input_props(multiline_parameter),
         )
         self.assertIn("type=number", ModWebService._console_action_input_props(numeric_parameter))
+        text_parameter = replace(numeric_parameter, value_type_name="str", max_length=32)
+        for parameter in (multiline_parameter, numeric_parameter, text_parameter):
+            with self.subTest(value_type=parameter.value_type_name, multiline=parameter.multiline):
+                self.assertIn(
+                    f"maxlength={parameter.max_length}", ModWebService._console_action_input_props(parameter),
+                )
 
     def test_console_action_runtime_helpers_reflect_runtime_availability(self) -> None:
         action = NodeConsoleActionEntry(

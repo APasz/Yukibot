@@ -72,6 +72,8 @@ class ConsoleActionParameter(Generic[T_co]):
 
     def parse(self, raw_value: str) -> T_co:
         value = self.normalise_input(raw_value.strip())
+        if len(value) > self.max_length:
+            raise ValueError(f"{self.label} must be at most {self.max_length} characters.")
         if self.validator is not None and not self.validator(value):
             raise ValueError(f"`{value}` not valid")
         if self.choice_spec is not None and self.strict_choice:
