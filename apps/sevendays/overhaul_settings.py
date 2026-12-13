@@ -18,6 +18,7 @@ MAX_WANDERING_HORDE_ENEMIES = 64
 class SevenDaysSettingGroup(Setting_Group):
     UNDEAD_LEGACY = "Undead Legacy"
     BAG_TIMERS = "Bag Timers"
+    SPAWN_ABUNDANCE = "Outdoor Enemy Abundance"
 
 
 def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:

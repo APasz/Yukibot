@@ -10,7 +10,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -87,7 +87,7 @@ from apps._telnet import TelnetClient
 from apps._updater import SteamCmd_Update_Manager
 from apps.sevendays.bag_timers import (
     BAG_TIMER_KEYS,
-    BAG_TIMER_MOD_NAME,
+    BAG_TIMER_MOD,
     USE_GAME_DEFAULT,
     bag_timer_files,
     bag_timer_settings,
@@ -116,6 +116,16 @@ from apps.sevendays.installation import (
 )
 from apps.sevendays.map import MapTileIndex, SevenDaysMap, SevenDaysMapCache
 from apps.sevendays.overhaul_settings import MAX_WANDERING_HORDE_ENEMIES, SevenDaysSettingGroup, undead_legacy_settings
+from apps.sevendays.spawn_abundance import (
+    DEFAULT_ABUNDANCE,
+    SPAWN_ABUNDANCE_KEYS,
+    SPAWN_ABUNDANCE_MOD,
+    SpawnAbundanceConfig,
+    load_spawn_abundance,
+    spawn_abundance_files,
+    spawn_abundance_settings,
+    sync_spawn_abundance_mod,
+)
 from archive_safety import validated_zip_entries
 from config import Activity_Manager
 from map_annotations import MapCoordinate, MapReadiness
@@ -1581,9 +1591,15 @@ _SEVENDAYS_MOD_INFO_FILENAMES: Mapping[ModPlacement, str] = {
 }
 
 
+_SEVENDAYS_MANAGED_MODS = {
+    definition.directory_name: definition for definition in (BAG_TIMER_MOD, SPAWN_ABUNDANCE_MOD)
+}
+_SEVENDAYS_MANAGED_SETTING_KEYS = BAG_TIMER_KEYS | SPAWN_ABUNDANCE_KEYS
+
+
 class Mod_7D2D(Mod):
     def __init__(self, cfg: Mod_Config):
-        self._migrate_bag_timer_classification(cfg)
+        self._migrate_managed_mod_classification(cfg)
         installation = load_undead_legacy_installation(cfg.directory.parent)
         self._overhaul_installation = (
             installation if installation is not None and cfg.name in installation.mod_names else None
@@ -1591,8 +1607,8 @@ class Mod_7D2D(Mod):
         super().__init__(cfg)
 
     @staticmethod
-    def _migrate_bag_timer_classification(cfg: Mod_Config) -> None:
-        if cfg.name == BAG_TIMER_MOD_NAME:
+    def _migrate_managed_mod_classification(cfg: Mod_Config) -> None:
+        if cfg.name in _SEVENDAYS_MANAGED_MODS:
             cfg.mod_type = ModType.YUKIBOT
             if cfg.download_block_reason is ModDownloadBlockReason.BUILTIN:
                 cfg.download_block_reason = None
@@ -1692,7 +1708,7 @@ class Mod_7D2D(Mod):
         )
 
     def default_mod_type(self) -> ModType:
-        if self.name == BAG_TIMER_MOD_NAME:
+        if self.name in _SEVENDAYS_MANAGED_MODS:
             return ModType.YUKIBOT
         if self.name in _SEVENDAYS_BUILTIN_MOD_NAMES or self._managed_overhaul_component:
             return ModType.BUILTIN
@@ -1700,7 +1716,7 @@ class Mod_7D2D(Mod):
 
     @property
     def mod_type(self) -> ModType:
-        if self.name == BAG_TIMER_MOD_NAME:
+        if self.name in _SEVENDAYS_MANAGED_MODS:
             return ModType.YUKIBOT
         return ModType.BUILTIN if self._managed_overhaul_component else super().mod_type
 
@@ -1714,8 +1730,8 @@ class Mod_7D2D(Mod):
 
     @property
     def file_mutation_error(self) -> str | None:
-        if self.name == BAG_TIMER_MOD_NAME:
-            return "Bag timers are managed in Settings. Use default to remove an override."
+        if self.name in _SEVENDAYS_MANAGED_MODS:
+            return "This mod is managed in Settings."
         if self._managed_overhaul_component:
             return "Undead Legacy components are managed by the instance and cannot be replaced, removed, or disabled as add-on mods."
         return None
@@ -1769,7 +1785,7 @@ class Mod_7D2D(Mod):
         return _mod_page_from_sevendays_website(self._mod_info_value("Website"))
 
     def sync_metadata(self) -> None:
-        self._migrate_bag_timer_classification(self.cfg)
+        self._migrate_managed_mod_classification(self.cfg)
         super().sync_metadata()
         detected_page = self.detect_mod_page()
         if detected_page is None:
@@ -2429,6 +2445,7 @@ class SevenDays_Settings(App_Settings):
         ]
         if self._undead_legacy:
             options.extend(undead_legacy_settings())
+            options.extend(spawn_abundance_settings())
         options.extend(bag_timer_settings())
         super().__init__(pointer, options, version_getter=version_getter)
 
@@ -2677,7 +2694,7 @@ class SevenDays_Settings(App_Settings):
     def load(self) -> None:
         self._require_no_maintenance()
         data = ET.parse(self.pointer).getroot().findall("property")
-        settings_by_key = {setting.key: setting for setting in super().options if setting.key not in BAG_TIMER_KEYS}
+        settings_by_key = {setting.key: setting for setting in super().options if setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS}
         seen_keys: set[str] = set()
         for setting in settings_by_key.values():
             setting.value = setting.default
@@ -2739,6 +2756,11 @@ class SevenDays_Settings(App_Settings):
             setting = self._setting_for_exact_key(key)
             if setting is not None:
                 setting.value = timers.get(key, USE_GAME_DEFAULT)
+        abundance = load_spawn_abundance(self.pointer.parent)
+        for key in SPAWN_ABUNDANCE_KEYS:
+            setting = self._setting_for_exact_key(key)
+            if setting is not None:
+                setting.value = abundance.abundance.get(key, DEFAULT_ABUNDANCE)
 
     def _validate_undead_legacy_settings(self, drafts: dict[str, DraftSettingValue]) -> None:
         if not self._undead_legacy:
@@ -2751,6 +2773,24 @@ class SevenDays_Settings(App_Settings):
             raise ValueError(
                 f"Wandering horde enemies plus their random range must not exceed {MAX_WANDERING_HORDE_ENEMIES}."
             )
+
+    def _managed_integer_overrides[K: str](
+        self, keys: Iterable[K], saved: Mapping[K, int], *, default: int,
+    ) -> dict[K, int]:
+        values = dict(saved)
+        for key in keys:
+            setting = self.get_setting(key)
+            if setting is None:
+                continue
+            value = cast(object, setting.require_value())
+            if type(value) is not int:
+                raise TypeError(f"{setting.label} must be a whole number.")
+            setting.spec.validate_value(value)
+            if value == default:
+                values.pop(key, None)
+            else:
+                values[key] = value
+        return values
 
     def save(self) -> list[ET.Element]:
         self._require_no_maintenance()
@@ -2776,7 +2816,7 @@ class SevenDays_Settings(App_Settings):
         data = root.findall("property")
         settings_by_key = {
             setting.key: setting for setting in super().options
-            if setting.key not in _TRADER_BIOME_KEYS and setting.key not in BAG_TIMER_KEYS
+            if setting.key not in _TRADER_BIOME_KEYS and setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS
         }
         seen_keys: set[str] = set()
         for element in data:
@@ -2819,26 +2859,25 @@ class SevenDays_Settings(App_Settings):
             if element is None:
                 raise ValueError(f"rwgmixer.xml is missing prefab_spawn_adjust for {definition.partial_name}")
             element.attrib["biomeTags"] = setting.value
-        timers = load_bag_timers(self.pointer.parent)
-        for key in BAG_TIMER_KEYS:
-            setting = self.get_setting(key)
-            if setting is None:
-                continue
-            value = setting.require_value()
-            if type(value) is not int:
-                raise TypeError(f"{setting.label} must be a whole number of minutes.")
-            setting.spec.validate_value(value)
-            if value == USE_GAME_DEFAULT:
-                timers.pop(key, None)
-            else:
-                timers[key] = value
-        timer_files = bag_timer_files(self.pointer.parent, timers)
-        for path in timer_files:
+        timers = self._managed_integer_overrides(
+            BAG_TIMER_KEYS, load_bag_timers(self.pointer.parent), default=USE_GAME_DEFAULT,
+        )
+        abundance = load_spawn_abundance(self.pointer.parent)
+        percentages = self._managed_integer_overrides(
+            SPAWN_ABUNDANCE_KEYS, abundance.abundance, default=DEFAULT_ABUNDANCE,
+        )
+        mod_files = {
+            **bag_timer_files(self.pointer.parent, timers),
+            **spawn_abundance_files(
+                self.pointer.parent, SpawnAbundanceConfig(abundance=percentages, pools=abundance.pools),
+            ),
+        }
+        for path in mod_files:
             path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_files({
             self.pointer: ET.tostring(root, encoding=config.STR_ENCODE),
             self.rwgmixer_pointer: ET.tostring(rwg_root, encoding=config.STR_ENCODE),
-            **timer_files,
+            **mod_files,
         })
         name_setting.value = game_name
         return root.findall("property")
@@ -3417,6 +3456,7 @@ class SevenDays(App[App_Config]):
     async def _start(self) -> bool:
         log.info(f"{__name__}.start")
         await run_blocking_cancellable(Event(), sync_bag_timer_mod, self.directory)
+        await run_blocking_cancellable(Event(), sync_spawn_abundance_mod, self.directory)
         serverconfig_path = self.directory / "serverconfig.xml"
         if serverconfig_path.is_file():
             _ensure_serverconfig_userdata_redirect(serverconfig_path)

@@ -10,10 +10,9 @@ from typing import Annotated
 
 from pydantic import AfterValidator, Field, TypeAdapter
 
-from _file import atomic_write_files
 from apps._config import AppVersion
 from apps._settings import ChoiceOption, ChoiceSpec, IntSettingSpec, Setting
-from apps.sevendays.installation import _managed_path
+from apps.sevendays.managed_mods import ManagedModDefinition, has_mod_identity, write_managed_mod_files
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
 
 USE_GAME_DEFAULT = -1
@@ -26,12 +25,13 @@ MAX_TIMER_MINUTES = (2**31 - 1) // (20 * SECONDS_PER_MINUTE) - 1
 MAX_ITEM_DROP_TIMER_MINUTES = (2**20 - 1) // SECONDS_PER_MINUTE
 BAG_TIMER_MOD_NAME = "zzzz_Yukibot_BagTimers"
 BAG_TIMER_CONFIG_PATH = Path(".yukibot/bag-timers.json")
-_MOD_INFO_PATH = Path("Mods") / BAG_TIMER_MOD_NAME / "ModInfo.xml"
-_MOD_PATCH_PATH = _MOD_INFO_PATH.parent / "Config/entityclasses.xml"
 _RUNTIME_NAME = "Yukibot.BagTimers.dll"
-_MOD_RUNTIME_PATH = _MOD_INFO_PATH.parent / _RUNTIME_NAME
 _RUNTIME_SOURCE = Path(__file__).with_name("bag_timer_mod") / _RUNTIME_NAME
-_MOD_ID = "Yukibot_BagTimers"
+BAG_TIMER_MOD = ManagedModDefinition(
+    BAG_TIMER_MOD_NAME, "Yukibot_BagTimers", "Bag Timers", "1.1.0", BAG_TIMER_CONFIG_PATH,
+    "Managed in Yukibot Settings. Server-side bag timers; restart after changes.",
+)
+_MOD_RUNTIME_PATH = BAG_TIMER_MOD.relative_directory / _RUNTIME_NAME
 _COMMON_TIMER_STOPS = (10, 20, 30, 45, 60, 120, 240)
 _BAG_TIMER_STOPS = (*_COMMON_TIMER_STOPS, 360, 720, 1440)
 _ITEM_DROP_TIMER_STOPS = (1, 2, 5, *_COMMON_TIMER_STOPS)
@@ -167,29 +167,9 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
     )
 
 
-def _path(directory: Path, relative: Path) -> Path:
-    root = directory.resolve()
-    pointer = _managed_path(root, relative, allow_symlink=False)
-    if any((root / parent).is_symlink() for parent in relative.parents if parent != Path(".")):
-        raise ValueError(f"Bag timer paths must not contain symbolic links: {relative}")
-    return pointer
-
-
 def load_bag_timers(directory: Path) -> dict[BagTimerKey, int]:
-    pointer = _path(directory, BAG_TIMER_CONFIG_PATH)
-    if not pointer.exists():
-        return {}
-    if not pointer.is_file():
-        raise ValueError("Bag timer configuration must be a regular file.")
-    if pointer.stat().st_size > 4096:
-        raise ValueError("Bag timer configuration exceeds the 4 KiB size limit.")
-    return _TIMERS.validate_json(pointer.read_bytes())
-
-
-def _has_mod_identity(pointer: Path, name: str) -> bool:
-    metadata = ET.parse(pointer).getroot()
-    names = metadata.findall("Name")
-    return metadata.tag == "xml" and len(names) == 1 and names[0].get("value") == name
+    contents = BAG_TIMER_MOD.read_configuration(directory)
+    return {} if contents is None else _TIMERS.validate_json(contents)
 
 
 def _require_item_drop_dependencies(directory: Path) -> None:
@@ -200,7 +180,7 @@ def _require_item_drop_dependencies(directory: Path) -> None:
     if any((harmony / name).exists() for name in ("ModInfo.xml.disabled", "ModInfo.xml.client")):
         raise ValueError(message)
     try:
-        valid_identity = _has_mod_identity(harmony / "ModInfo.xml", "TFP_Harmony")
+        valid_identity = has_mod_identity(harmony / "ModInfo.xml", "TFP_Harmony")
     except ET.ParseError as error:
         raise ValueError(message) from error
     if not valid_identity:
@@ -212,21 +192,8 @@ def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[
     validated = _TIMERS.validate_python(dict(timers))
     if BagTimerKey.ITEM_DROP in validated:
         _require_item_drop_dependencies(directory)
-    configuration = _path(directory, BAG_TIMER_CONFIG_PATH)
-    mod_directory = directory / _MOD_INFO_PATH.parent
-    if not validated and not configuration.exists() and not mod_directory.exists():
+    if not validated and not BAG_TIMER_MOD.has_files(directory):
         return {}
-    info = _path(directory, _MOD_INFO_PATH)
-    patch = _path(directory, _MOD_PATCH_PATH)
-    if info.exists():
-        if not info.is_file() or info.stat().st_size > 4096:
-            raise ValueError(f"Cannot use the bag timer mod folder: {info.parent}")
-        if not _has_mod_identity(info, _MOD_ID):
-            raise ValueError("The bag timer mod folder belongs to another mod.")
-    elif info.parent.exists() and any(path.is_file() or path.is_symlink() for path in info.parent.rglob("*")):
-        raise ValueError(f"The bag timer mod folder contains unrecognised files: {info.parent}")
-    if any((info.parent / filename).exists() for filename in ("ModInfo.xml.disabled", "ModInfo.xml.client")):
-        raise ValueError("The managed bag timer mod must remain server-enabled. Change its timers in Settings.")
 
     configs = ET.Element("configs")
     xml_timers = {key: minutes for key, minutes in validated.items() if _DEFINITIONS_BY_KEY[key].entity_names}
@@ -245,40 +212,19 @@ def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[
                 raise ValueError(f"{definition.label} is unsupported by this installation's entityclasses.xml.")
             ET.SubElement(configs, "set", xpath=definition.xpath).text = str(minutes * SECONDS_PER_MINUTE)
 
-    metadata = ET.Element("xml")
-    for name, value in (
-        ("Name", _MOD_ID),
-        ("DisplayName", "Yukibot Bag Timers"),
-        ("Description", "Managed in Yukibot Settings. Server-side bag timers; restart after changes."),
-        ("Author", "Yukibot"),
-        ("Version", "1.1.0"),
-    ):
-        ET.SubElement(metadata, name, value=value)
-    files = {
-        configuration: _TIMERS.dump_json(dict(sorted(validated.items())), indent=2) + b"\n",
-        patch: ET.tostring(configs, encoding="utf-8", xml_declaration=True),
-        info: ET.tostring(metadata, encoding="utf-8", xml_declaration=True),
-    }
-    # Keep a previously installed runtime current even after returning to default;
-    # it remains inert when ItemDropTimer is absent from the source configuration.
-    runtime = _path(directory, _MOD_RUNTIME_PATH)
-    if BagTimerKey.ITEM_DROP in validated or runtime.exists():
-        files[runtime] = _RUNTIME_SOURCE.read_bytes()
-    changed: dict[Path, bytes] = {}
-    for pointer, contents in files.items():
-        if pointer.exists():
-            if not pointer.is_file():
-                raise ValueError(f"Bag timer output must be a regular file: {pointer}")
-            if pointer.stat().st_size == len(contents) and pointer.read_bytes() == contents:
-                continue
-        changed[pointer] = contents
-    return changed
+    # Retain the runtime after returning to default; it stays inactive without an override.
+    runtime = BAG_TIMER_MOD.path(directory, _MOD_RUNTIME_PATH)
+    extra_files = {_RUNTIME_NAME: _RUNTIME_SOURCE.read_bytes()} if (
+        BagTimerKey.ITEM_DROP in validated or runtime.exists()
+    ) else {}
+    return BAG_TIMER_MOD.files(
+        directory,
+        configuration=_TIMERS.dump_json(dict(sorted(validated.items())), indent=2) + b"\n",
+        patches={"entityclasses.xml": configs},
+        extra_files=extra_files,
+    )
 
 
 def sync_bag_timer_mod(directory: Path) -> None:
     """Regenerate saved overrides before launch, including after game updates."""
-    files = bag_timer_files(directory, load_bag_timers(directory))
-    for path in files:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    if files:
-        atomic_write_files(files)
+    write_managed_mod_files(bag_timer_files(directory, load_bag_timers(directory)))
