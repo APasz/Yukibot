@@ -382,7 +382,10 @@ def test_remote_nodes_preserve_the_new_portal_owned_paths() -> None:
     with patch.object(
         config, "ACTIVE_BOT_PROFILE", SimpleNamespace(name=config.BotProfileName.ERIN)
     ):
-        for path in ("/mod-web/network", "/aliases", "/mod-web/aliases", "/mod-web/frontend/assets/app-hash.js"):
+        for path in (
+            "/mod-web/network", "/aliases", "/mod-web/aliases", "/auth/about", "/auth/about/", "/api/about/config",
+            "/mod-web/frontend/assets/app-hash.js",
+        ):
             assert service._remote_portal_path(path, target_node_name="erin") == path
 
 
@@ -520,9 +523,14 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
             assert response.status_code == 200, response.text
             assert response.json()["identity"]["user_id"] == identity.user_id
             assert response.headers["cache-control"] == "no-store"
-            page = client.get("/mod-web/network")
-            assert page.status_code == 200
-            assert "_nicegui" not in page.text and "socket.io" not in page.text
+            for path in ("/mod-web/network", "/auth/about"):
+                page = client.get(path)
+                assert page.status_code == 200
+                assert "_nicegui" not in page.text and "socket.io" not in page.text
+            about = client.get("/api/about/config")
+            assert about.status_code == 200
+            assert about.json()["supported_apps"] == [scope.display_name for scope in config.AppScopes]
+            assert about.headers["cache-control"] == "no-store"
             granted = client.post(
                 "/api/network/bandwidth/portal",
                 json={"duration_ms": NetworkBandwidthDuration.SECONDS_20.value},

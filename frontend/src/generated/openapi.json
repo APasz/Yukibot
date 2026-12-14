@@ -391,6 +391,27 @@
         }
       }
     },
+    "/api/about/config": {
+      "get": {
+        "tags": [
+          "about"
+        ],
+        "summary": "Config",
+        "operationId": "about_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AboutConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts/map/manifest": {
       "get": {
         "summary": "Contract Only",
@@ -484,10 +505,63 @@
   },
   "components": {
     "schemas": {
+      "AboutConfiguration": {
+        "properties": {
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "supported_apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supported Apps"
+          },
+          "repository_url": {
+            "type": "string",
+            "title": "Repository Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "supported_apps",
+          "repository_url"
+        ],
+        "title": "AboutConfiguration"
+      },
       "AliasConfiguration": {
         "properties": {
           "identity": {
             "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "can_manage_users": {
             "type": "boolean",
@@ -704,6 +778,43 @@
           "minecraft_uuid"
         ],
         "title": "AliasValues"
+      },
+      "BrowserDeployment": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "deployed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployed At"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "BrowserDeployment"
       },
       "BrowserIdentity": {
         "properties": {
@@ -1678,6 +1789,16 @@
         "properties": {
           "identity": {
             "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "targets": {
             "items": {

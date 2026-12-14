@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import identity
 
-from deployment_metadata import DeploymentMetadata
+from fastapi import Request
+from web_api.about_routes import AboutConfiguration
+from web_api.browser import BrowserIdentity
 
 # ruff: noqa: F403, F405
 from .status_support import *
+from .browser import browser_deployment
 from .ui_helpers import ModWebUiHelpersMixin
 
 
@@ -313,10 +316,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     @staticmethod
     def _generic_error_icon_markup() -> str:
         return _status_svg_markup("generic_error.svg")
-
-    @staticmethod
-    def _about_icon_markup() -> str:
-        return _status_svg_markup("about.svg", fallback_name="generic_error.svg")
 
     @staticmethod
     def _chat_unavailable_icon_markup() -> str:
@@ -639,71 +638,22 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             )
         return tuple(actions)
 
-    def _about_page_config(self) -> _ModWebStatusPageConfig:
-        return _ModWebStatusPageConfig(
-            title="About Yukibot",
-            support_text="Discord, web, and dedicated game-server operations brought together in one place.",
-            badge_text="About",
-            badge_tone="black",
-            accent_color_hex="#8b5cf6",
-            icon_markup=self._about_icon_markup(),
-            detail_label="Project",
-            detail_text=("This rewrite was started by NaiTechie, also known as AiviA, and completed by APasz."),
-            actions=(
-                _ModWebLinkSpec(label="GitHub", url=_MOD_WEB_REPOSITORY_URL, new_tab=True),
-                _ModWebLinkSpec(label="Home", url=self.index_path()),
-            ),
+    def about_configuration(self, request: Request) -> AboutConfiguration:
+        account: BrowserIdentity | None = None
+        if self._auth.enabled and self._acl is not None:
+            user = self._auth.current_user(request)
+            if user is not None:
+                account = self.browser_identity_for(user)
+        return AboutConfiguration(
+            identity=account,
+            deployment=browser_deployment(),
+            supported_apps=self._about_supported_app_names(),
+            repository_url=_MOD_WEB_REPOSITORY_URL,
         )
-
-    @staticmethod
-    def _about_deployment_text() -> str | None:
-        metadata: DeploymentMetadata | None = config.MOD_WEB_DEPLOYMENT_METADATA
-        build_sha: str | None = config.MOD_WEB_BUILD_SHA
-        if metadata is None:
-            return f"Build {build_sha[:7]}" if build_sha is not None else None
-
-        deployed_at: str = metadata.deployed_at.strftime("%-d %b %Y, %H:%M UTC")
-        build_text: str = f"Build {metadata.revision[:7]}"
-        if metadata.version is None:
-            return f"{build_text} · deployed {deployed_at}"
-        return f"{metadata.version} · {build_text} · deployed {deployed_at}"
 
     @staticmethod
     def _about_supported_app_names() -> tuple[str, ...]:
         return tuple(scope.display_name for scope in config.AppScopes)
-
-    def _render_about_page(self, *, ui: ModWebUi) -> None:
-        self._apply_theme(ui=ui)
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_status_page_panel(ui=ui, config=self._about_page_config())
-            deployment_text: str | None = self._about_deployment_text()
-            if deployment_text is not None:
-                with ui.card().classes("mod-card w-full"):
-                    with ui.column().classes("gap-1 p-5"):
-                        ui.label("Portal deployment").classes("text-xl font-bold mod-title-small")
-                        ui.label(deployment_text).classes("text-sm mod-subtitle")
-            with ui.card().classes("mod-card w-full"):
-                with ui.column().classes("gap-5 p-5"):
-                    with ui.column().classes("gap-1"):
-                        ui.label("What Yukibot does").classes("text-xl font-bold mod-title-small")
-                        ui.label(
-                            "Yukibot is a Discord bot and web dashboard built to operate a small number of "
-                            "dedicated game servers. It combines live status, lifecycle controls, updates, "
-                            "mods, configurations, saves, chat relay, and game-specific tools behind one "
-                            "interface. Available features vary by game and server."
-                        ).classes("text-sm mod-subtitle")
-                    with ui.column().classes("gap-2"):
-                        ui.label("Supported applications").classes("text-xl font-bold mod-title-small")
-                        with ui.row().classes("gap-2 flex-wrap"):
-                            for app_name in self._about_supported_app_names():
-                                self._badge(ui=ui, text=app_name, tone="grey")
-                    with ui.column().classes("gap-1"):
-                        ui.label("How it fits together").classes("text-xl font-bold mod-title-small")
-                        ui.label(
-                            "This portal provides a shared dashboard for the Discord bots' "
-                            "own nodes. Identity is Discord backed while a separate ACL controls "
-                            "what each account may view or change."
-                        ).classes("text-sm mod-subtitle")
 
     def _render_login_dev_error_preview_card(self, *, ui: ModWebUi) -> None:
         with ui.card().classes("mod-card w-full"):

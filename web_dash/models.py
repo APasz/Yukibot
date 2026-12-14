@@ -177,6 +177,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         "/aliases",
         "/mod-web/aliases",
         "/mod-web/frontend/",
+        "/api/about/",
     )
     _NODE_SCOPED_PATH_PREFIX: str = "/mod-web/nodes/"
     _DEFAULT_APP_COLOR_HEX: str = "#96212B"
@@ -2284,7 +2285,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         if path.startswith("/_nicegui") or path.startswith("/static"):
             return None
         is_portal_profile: bool = config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL
-        if path.startswith("/auth/"):
+        if path.startswith("/auth/") and path.rstrip("/") != "/auth/about":
             if is_portal_profile:
                 return None
             return f"/auth/login?{urlencode({'next_path': '/'})}"

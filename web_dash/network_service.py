@@ -37,6 +37,7 @@ from web_api.network_models import (
 )
 from web_api.network_reports import NetworkReportStore
 
+from .browser import browser_deployment
 from .constants import _PORTAL_HEALTH_PATH, log
 from .remote_node_monitor import RemoteNodeAvailability
 from .service_base import ModWebServiceSupport
@@ -68,6 +69,10 @@ class ModWebNetworkMixin(ModWebServiceSupport):
         user = self._require_http_user(
             request=request, required_level=Power_Level.visitor
         )
+        return self.browser_identity_for(user)
+
+    def browser_identity_for(self, user: ModWebUser) -> BrowserIdentity:
+        """Present an existing session; page access checks remain with the caller."""
         return BrowserIdentity(
             user_id=str(user.discord_id),
             display_name=self._web_display_name(user),
@@ -110,6 +115,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
         )
         return NetworkConfiguration(
             identity=identity,
+            deployment=browser_deployment(),
             targets=targets,
             bandwidth_target_ids=[
                 target.id

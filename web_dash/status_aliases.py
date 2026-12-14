@@ -23,6 +23,7 @@ from web_api.aliases_models import (
     AliasValues,
 )
 
+from .browser import browser_deployment
 from .constants import log
 from .service_base import ModWebServiceSupport
 
@@ -95,6 +96,7 @@ class ModWebStatusAliasesMixin(ModWebServiceSupport):
         scope_labels = {scope.value: scope.display_name for scope in config.AppScopes}
         return AliasConfiguration(
             identity=self.browser_identity(request),
+            deployment=browser_deployment(),
             can_manage_users=can_manage,
             scopes=sorted(
                 (AliasScope(key=scope, label=scope_labels.get(scope, scope)) for scope in self._alias_known_scopes()),

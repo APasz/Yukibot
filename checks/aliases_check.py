@@ -111,6 +111,7 @@ def test_standalone_pages_keep_login_and_deep_links(aliases: AliasesFixture, pat
     client, _, _ = aliases
     response = client.get(path + "?user=7", follow_redirects=False)
     assert response.status_code == 303
+    assert response.headers["cache-control"] == "no-store"
     assert "next_path=" in response.headers["location"] and "user%3D7" in response.headers["location"]
     response = client.get(path, headers={"x-test-level": "visitor"})
     assert response.status_code == 200
@@ -506,7 +507,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.on("request", lambda request: writes.append(request.url) if request.method == "PUT" else None)
             page.goto(f"http://127.0.0.1:{port}/mod-web/aliases")
             expect(page.get_by_role("heading", name="Identity & Aliases")).to_be_visible()
-            expect(page.get_by_role("link", name="Home", exact=True)).to_be_visible()
+            expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
             assert page.locator(".aliases-page").evaluate("element => getComputedStyle(element).display") == "grid"
             assert page.locator(".alias-save-bar").evaluate("element => getComputedStyle(element).position") == "sticky"
             columns = page.locator(".alias-layout").evaluate(

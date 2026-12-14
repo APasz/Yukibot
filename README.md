@@ -60,7 +60,7 @@ uv run python main.py
 
 ### Svelte frontend
 
-Network Diagnostics (`/mod-web/network`) and Aliases (`/aliases`, also `/mod-web/aliases`) use standalone Svelte + TypeScript pages. Open them from the user utilities menu. They use the existing Discord session and ACL, alongside the NiceGUI pages, without creating a NiceGUI client or Socket.IO connection. Python hosts both through the current server.
+Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), and About (`/auth/about`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics and Aliases use the existing Discord session and ACL; About remains public, with account navigation for signed-in users.
 
 Build the browser assets with Node.js 22 and pnpm:
 
@@ -71,7 +71,7 @@ pnpm --dir frontend build
 
 The build regenerates TypeScript API types and the browser-draft validation schema from `web_api`'s Python contracts. `rupdater.py` checks for pnpm, Node.js, and uv, then installs locked frontend dependencies and builds locally before any deployment. Releases build before committing so their revision includes the generated assets; regular and `--all-tracked` updates also transfer the complete compiled frontend. Build failures stop before committing or contacting a remote. `--check` and `--dry` use existing assets without building. Production serves the static assets and does not need Node.js or pnpm. Missing builds produce a clear 503 page without preventing the rest of the dashboard from starting.
 
-For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases` to develop the Aliases page. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
+For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases` or `?page=about` to develop those pages. About also works while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
 
 The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`; account navigation, tabs and expandable panels are reusable components. The header keeps the user's avatar, display name, access badge and authorized utilities. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
 
@@ -87,7 +87,15 @@ The Aliases browser checks start a temporary local server and exercise the compi
 BOT_PROFILE=yuki YUKIBOT_ALIASES_BROWSER=1 uv run pytest checks/aliases_check.py -q
 ```
 
-Both browser suites use Playwright Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chrome/Chromium binary.
+The browser suites use Playwright Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chrome/Chromium binary.
+
+#### About
+
+About keeps project credits and links and lists supported applications from Python config. The shared Svelte footer shows a subtle short-SHA chip when build metadata is available. Hover, focus, or tap it for the full SHA, release version, and deployment time in the browser's local timezone. The optional legacy build SHA also works without a deployment timestamp. In `INDEV`, missing build metadata uses a clearly labeled dummy preview. Signed-out visitors see a sign-in link; signed-in users retain their account and utilities menu. With Vite running, check both states and responsive layouts with:
+
+```bash
+BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/about_check.py -q
+```
 
 #### Network diagnostics
 

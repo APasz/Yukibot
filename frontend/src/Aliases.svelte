@@ -318,7 +318,11 @@
   }}
 />
 
-<AppShell identity={configuration?.identity ?? null} currentPage="/aliases">
+<AppShell
+  identity={configuration?.identity ?? null}
+  deployment={configuration?.deployment ?? null}
+  currentPage="/aliases"
+>
   <div class="aliases-page">
     <header class="aliases-heading">
       <h1>Identity &amp; Aliases</h1>

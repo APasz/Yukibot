@@ -190,16 +190,16 @@ def recording(report_id: UUID | None = None) -> dict[str, object]:
 def test_page_is_standalone_and_uses_existing_login(client: TestClient) -> None:
     response = client.get("/mod-web/network", follow_redirects=False)
     assert response.status_code == 303
+    assert response.headers["cache-control"] == "no-store"
     assert response.headers["location"] == "/auth/login?next_path=%2Fmod-web%2Fnetwork"
     page = client.get("/mod-web/network", headers={"x-test-user": "one"})
     assert page.status_code == 200
     assert page.headers["cache-control"] == "no-store"
     assert "app-hash.js" in page.text
     assert "_nicegui" not in page.text and "socket.io" not in page.text
-    assert (
-        client.get("/mod-web/network", headers={"x-test-user": "blocked"}).status_code
-        == 403
-    )
+    blocked = client.get("/mod-web/network", headers={"x-test-user": "blocked"})
+    assert blocked.status_code == 403
+    assert blocked.headers["cache-control"] == "no-store"
 
 
 def test_assets_are_immutable_and_cannot_escape_asset_directory(

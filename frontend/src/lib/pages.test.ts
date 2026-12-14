@@ -1,0 +1,19 @@
+import { describe, expect, it } from 'vitest';
+import { resolvePage } from './pages';
+
+describe('standalone page routing', () => {
+  it.each([
+    ['/auth/about', '?page=aliases', 'about'],
+    ['/auth/about/', '', 'about'],
+    ['/aliases', '?page=about', 'aliases'],
+    ['/mod-web/aliases', '?page=about', 'aliases'],
+    ['/mod-web/aliases/', '', 'aliases'],
+    ['/mod-web/network', '?page=about', 'network'],
+    ['/mod-web/frontend/', '?page=about', 'about'],
+    ['/mod-web/frontend', '?page=aliases', 'aliases'],
+    ['/mod-web/frontend/', '?page=unknown', 'network'],
+    ['/mod-web/frontend/', '', 'network'],
+  ])('resolves %s%s to %s', (path, query, expected) => {
+    expect(resolvePage(path, query)).toBe(expected);
+  });
+});

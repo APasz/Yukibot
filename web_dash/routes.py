@@ -19,6 +19,7 @@ from web_api.network_bandwidth import (
     create_bandwidth_transfer_router,
 )
 from web_api.aliases_routes import create_aliases_router
+from web_api.about_routes import create_about_router
 from web_api.browser import BrowserBodyLimitMiddleware
 from web_api.network_routes import create_network_router
 
@@ -186,6 +187,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin):
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_aliases_router(self))
+        nicegui_app.include_router(create_about_router(self.about_configuration))
         nicegui_app.include_router(
             create_bandwidth_transfer_router(
                 self._node_api.bandwidth, prefix=PORTAL_BANDWIDTH_PREFIX
@@ -462,11 +464,6 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin):
                 ui=ui,
                 detail=detail if isinstance(detail, str) and detail else "Discord sign-in did not complete.",
             )
-
-        @ui.page("/auth/about")
-        async def _about(request: Request) -> None:
-            del request
-            self._render_about_page(ui=ui)
 
         @nicegui_app.get("/auth/logout")
         def _logout(request: Request) -> RedirectResponse:

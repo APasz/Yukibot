@@ -142,6 +142,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/about/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Config */
+        get: operations["about_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/contracts/map/manifest": {
         parameters: {
             query?: never;
@@ -231,9 +248,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AboutConfiguration */
+        AboutConfiguration: {
+            identity: components["schemas"]["BrowserIdentity"] | null;
+            deployment?: components["schemas"]["BrowserDeployment"] | null;
+            /** Supported Apps */
+            supported_apps: string[];
+            /** Repository Url */
+            repository_url: string;
+        };
         /** AliasConfiguration */
         AliasConfiguration: {
             identity: components["schemas"]["BrowserIdentity"];
+            deployment?: components["schemas"]["BrowserDeployment"] | null;
             /** Can Manage Users */
             can_manage_users: boolean;
             /** Scopes */
@@ -309,6 +336,15 @@ export interface components {
             steam_id: string;
             /** Minecraft Uuid */
             minecraft_uuid: string;
+        };
+        /** BrowserDeployment */
+        BrowserDeployment: {
+            /** Revision */
+            revision: string;
+            /** Deployed At */
+            deployed_at?: string | null;
+            /** Version */
+            version?: string | null;
         };
         /** BrowserIdentity */
         BrowserIdentity: {
@@ -654,6 +690,7 @@ export interface components {
         /** NetworkConfiguration */
         NetworkConfiguration: {
             identity: components["schemas"]["BrowserIdentity"];
+            deployment?: components["schemas"]["BrowserDeployment"] | null;
             /** Targets */
             targets: components["schemas"]["NetworkTarget"][];
             /** Bandwidth Target Ids */
@@ -1187,6 +1224,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    about_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AboutConfiguration"];
                 };
             };
         };

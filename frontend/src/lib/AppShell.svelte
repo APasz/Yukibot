@@ -1,28 +1,68 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { Identity } from './types';
+  import type { Deployment, Identity } from './types';
   import Icon from './Icon.svelte';
-  let utilities: HTMLDetailsElement;
+  let utilities = $state<HTMLDetailsElement>();
+  let buildInfo = $state<HTMLDivElement>();
+  let buildInfoVisible = $state(false);
+  const buildTooltipId = $props.id();
   let {
     identity,
+    deployment = null,
     children,
     currentPage = '/mod-web/network',
-  }: { identity: Identity | null; children: Snippet; currentPage?: string } = $props();
+    signInHref,
+  }: {
+    identity: Identity | null;
+    deployment?: Deployment | null;
+    children: Snippet;
+    currentPage?: string;
+    signInHref?: string;
+  } = $props();
+  const deployedAt = $derived(
+    deployment?.deployed_at
+      ? new Date(deployment.deployed_at).toLocaleString(undefined, {
+          dateStyle: 'medium',
+          timeStyle: 'long',
+        })
+      : null,
+  );
 
   function closeMenu(): void {
     if (utilities) utilities.open = false;
+  }
+
+  function showBuildInfo(): void {
+    buildInfoVisible = true;
+  }
+
+  function hideBuildInfo(): void {
+    buildInfoVisible = false;
+  }
+
+  function leaveBuildInfo(event: PointerEvent): void {
+    if (event.pointerType !== 'touch' && !buildInfo?.contains(document.activeElement))
+      hideBuildInfo();
+  }
+
+  function blurBuildInfo(): void {
+    if (!buildInfo?.matches(':hover')) hideBuildInfo();
   }
 </script>
 
 <svelte:window
   onkeydown={(event) => {
-    if (event.key === 'Escape' && utilities?.open) {
+    if (event.key !== 'Escape') return;
+    hideBuildInfo();
+    if (utilities?.open) {
       closeMenu();
       utilities.querySelector('summary')?.focus();
     }
   }}
   onpointerdown={(event) => {
-    if (event.target instanceof Node && !utilities?.contains(event.target)) closeMenu();
+    if (!(event.target instanceof Node)) return;
+    if (!utilities?.contains(event.target)) closeMenu();
+    if (!buildInfo?.contains(event.target)) hideBuildInfo();
   }}
 />
 
@@ -49,24 +89,115 @@
           </div>
         </div>
       {/if}
-      <a class="icon-button" href="/mod-web" aria-label="Home" title="Home"><Icon name="home" /></a>
-      <details class="utility-menu" bind:this={utilities}>
-        <summary class="icon-button" aria-label="Utilities" title="Utilities"
-          ><Icon name="menu" /></summary
-        >
-        <div class="utility-menu-items">
-          <span class="eyebrow">Utilities</span>
-          {#each identity?.utilities ?? [] as utility}<a
-              href={utility.href}
-              onclick={closeMenu}
-              target={utility.new_tab ? '_blank' : undefined}
-              rel={utility.new_tab ? 'noopener' : undefined}
-              title={utility.new_tab ? 'Opens in a new tab' : undefined}
-              aria-current={utility.href === currentPage ? 'page' : undefined}>{utility.label}</a
-            >{/each}
-        </div>
-      </details>
+      {#if !identity && signInHref}<a class="sign-in-link" href={signInHref}>Sign in</a>{/if}
+      {#if identity?.utilities.length}
+        <details class="utility-menu" bind:this={utilities}>
+          <summary class="icon-button" aria-label="Utilities" title="Utilities"
+            ><Icon name="menu" /></summary
+          >
+          <div class="utility-menu-items">
+            <span class="eyebrow">Utilities</span>
+            {#each identity?.utilities ?? [] as utility}<a
+                href={utility.href}
+                onclick={closeMenu}
+                target={utility.new_tab ? '_blank' : undefined}
+                rel={utility.new_tab ? 'noopener' : undefined}
+                title={utility.new_tab ? 'Opens in a new tab' : undefined}
+                aria-current={utility.href === currentPage ? 'page' : undefined}>{utility.label}</a
+              >{/each}
+          </div>
+        </details>
+      {/if}
     </nav>
   </header>
   <main id="main-content" tabindex="-1">{@render children()}</main>
+  {#if deployment}
+    {@const shortRevision = deployment.revision.slice(0, 7)}
+    <footer class="build-footer" aria-label="Deployment">
+      <div
+        class="build-info"
+        bind:this={buildInfo}
+        role="group"
+        aria-label="Build information"
+        onpointerenter={showBuildInfo}
+        onpointerleave={leaveBuildInfo}
+      >
+        <button
+          class="build-chip"
+          type="button"
+          aria-label={`Build ${shortRevision}`}
+          aria-describedby={buildTooltipId}
+          onfocus={showBuildInfo}
+          onblur={blurBuildInfo}
+          onclick={showBuildInfo}><code>{shortRevision}</code></button
+        >
+        <div class="build-tooltip" id={buildTooltipId} role="tooltip" hidden={!buildInfoVisible}>
+          <code>{deployment.revision}</code>
+          {#if deployment.version}<span>{deployment.version}</span>{/if}
+          {#if deployedAt}<span
+              >Deployed <time datetime={deployment.deployed_at ?? undefined}>{deployedAt}</time
+              ></span
+            >{/if}
+        </div>
+      </div>
+    </footer>
+  {/if}
 </div>
+
+<style>
+  .app-shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+  }
+  .build-footer {
+    position: relative;
+    display: flex;
+    justify-content: flex-end;
+    margin-top: auto;
+    padding-bottom: 12px;
+  }
+  .build-info {
+    max-width: 100%;
+  }
+  .build-chip {
+    min-height: 26px;
+    padding: 2px 8px;
+    border-color: var(--mod-border);
+    background: var(--mod-card);
+    color: var(--mod-muted);
+    font-size: 0.7rem;
+    font-weight: 400;
+  }
+  .build-tooltip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: 0;
+    z-index: 10;
+    display: grid;
+    gap: 6px;
+    width: max-content;
+    max-width: min(420px, 100%);
+    padding: 12px;
+    border: 1px solid var(--mod-border-hot);
+    background: var(--mod-card);
+    color: var(--mod-muted);
+    font-size: 0.75rem;
+  }
+  .build-tooltip code {
+    color: var(--mod-text);
+  }
+  .build-tooltip::after {
+    content: '';
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    height: 8px;
+  }
+  .sign-in-link {
+    font-size: 0.8rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+</style>

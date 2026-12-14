@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .browser import BrowserIdentity
+from .browser import BrowserDeployment, BrowserIdentity
 from node_api.process import NodeAppProcessSummary
 
 type Percent = Annotated[int, Field(ge=0, le=100)]
@@ -147,6 +147,7 @@ class NetworkTarget(NetworkModel):
 
 class NetworkConfiguration(NetworkModel):
     identity: BrowserIdentity
+    deployment: BrowserDeployment | None = None
     targets: list[NetworkTarget] = Field(max_length=NETWORK_LIMITS.max_targets)
     bandwidth_target_ids: list[NetworkNodeId] = Field(
         max_length=NETWORK_LIMITS.max_targets

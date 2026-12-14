@@ -194,6 +194,8 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
                 page.get_by_role("heading", name="Ready when you are")
             ).to_be_visible()
             page.clock.install()
+            expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
+            expect(page.get_by_role("link", name="Home", exact=True)).to_have_count(0)
             expect(page.get_by_text(identity.display_name, exact=True)).to_be_visible()
             expect(page.get_by_text("Root", exact=True)).to_be_visible()
             expect(

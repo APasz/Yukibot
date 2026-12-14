@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, overload
 
+from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity
 
 from mirror_service import MirrorService
@@ -1173,9 +1174,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_render_app_node_badge"]) -> Callable[..., None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_about_page"]) -> Callable[..., None]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_render_chat_event_group"]) -> Callable[..., None]: ...
 
     @overload
@@ -1221,6 +1219,12 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["browser_identity"]) -> Callable[[Request], BrowserIdentity]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["browser_identity_for"]) -> Callable[[ModWebUser], BrowserIdentity]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["about_configuration"]) -> Callable[[Request], AboutConfiguration]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_app_installer_page"]) -> Callable[..., Awaitable[None]]: ...

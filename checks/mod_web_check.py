@@ -124,6 +124,7 @@ from apps._names import NameGroup
 from config import BotConfiguration, BotMetadataSnapshot, ModWebServerConfig
 from currency_conversion import CurrencyConversionBatch, CurrencyRateProvider
 from deployment_metadata import DeploymentMetadata
+from web_dash.browser import browser_deployment
 from font_assets import FontAssetEntry, font_assets
 from mod_web_auth import ModWebUser
 from node_api.app_installer import (
@@ -9195,18 +9196,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual([action.label for action in actions], ["About", "GitHub"])
 
-    def test_about_page_config_credits_project_history(self) -> None:
-        page_config = ModWebService()._about_page_config()
-
-        self.assertEqual(page_config.title, "About Yukibot")
-        self.assertIn("NaiTechie", page_config.detail_text or "")
-        self.assertIn("AiviA", page_config.detail_text or "")
-        self.assertIn("APasz", page_config.detail_text or "")
-        self.assertIn("rgba(167, 139, 250", page_config.icon_markup or "")
-        self.assertEqual([action.label for action in page_config.actions], ["GitHub", "Home"])
-        self.assertTrue(page_config.actions[0].new_tab)
-
-    def test_about_deployment_text_shows_version_build_and_deployment_time(
+    def test_browser_deployment_preserves_revision_version_and_timestamp(
         self,
     ) -> None:
         metadata = DeploymentMetadata(
@@ -9217,23 +9207,29 @@ class ModWebTests(unittest.TestCase):
         )
         with (
             patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", metadata),
-            patch.object(config, "MOD_WEB_BUILD_SHA", metadata.revision),
+            patch.object(config, "MOD_WEB_BUILD_SHA", "1234567"),
+            patch.object(config, "INDEV", True),
         ):
-            deployment_text = ModWebService._about_deployment_text()
+            deployment = browser_deployment()
 
-        self.assertEqual(
-            deployment_text,
-            "v2026.07.31.1 · Build abcdef1 · deployed 31 Jul 2026, 04:30 UTC",
-        )
+        self.assertIsNotNone(deployment)
+        assert deployment is not None
+        self.assertEqual(deployment.revision, metadata.revision)
+        self.assertEqual(deployment.deployed_at, metadata.deployed_at)
+        self.assertEqual(deployment.version, metadata.version)
 
-    def test_about_deployment_text_uses_legacy_build_fallback(self) -> None:
+    def test_browser_deployment_uses_legacy_build_without_inventing_a_timestamp(self) -> None:
         with (
             patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", None),
             patch.object(config, "MOD_WEB_BUILD_SHA", "abcdef1234567890"),
+            patch.object(config, "INDEV", True),
         ):
-            deployment_text = ModWebService._about_deployment_text()
+            deployment = browser_deployment()
 
-        self.assertEqual(deployment_text, "Build abcdef1")
+        self.assertIsNotNone(deployment)
+        assert deployment is not None
+        self.assertEqual(deployment.revision, "abcdef1234567890")
+        self.assertIsNone(deployment.deployed_at)
 
     def test_about_supported_apps_follow_configured_app_scopes(self) -> None:
         self.assertEqual(
@@ -22755,7 +22751,7 @@ class ModWebTests(unittest.TestCase):
             patch.object(
                 service,
                 "_user_has_level",
-                side_effect=lambda _user, level: level is Power_Level.sudo,
+                side_effect=lambda _user, level: level <= Power_Level.sudo,
             ),
         ):
             service._render_user_header(ui=cast(ModWebUi, cast(object, ui)), user=user)
@@ -22867,6 +22863,7 @@ class ModWebTests(unittest.TestCase):
             ),
             patch.object(service, "_user_level_label", return_value="Visitor"),
             patch.object(service, "_user_level_tone", return_value="grey"),
+            patch.object(service, "_user_has_level", side_effect=lambda _user, level: level <= Power_Level.visitor),
             patch.object(service, "_user_can_use_fake_chat_preview", return_value=False),
         ):
             service._render_user_header(ui=cast(ModWebUi, cast(object, ui)), user=user)
@@ -23433,6 +23430,7 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(ui.navigated_to, ["/mod-web/app-installer", "/aliases", "/auth/about"])
 
         required_levels: dict[ModWebUserPlateAction, Power_Level] = {
+            ModWebUserPlateAction.ALIASES: Power_Level.visitor,
             ModWebUserPlateAction.MIRRORS: Power_Level.user,
             ModWebUserPlateAction.INSTALL_APP: Power_Level.sudo,
             ModWebUserPlateAction.NETWORK_DIAGNOSTICS: Power_Level.visitor,

@@ -3,6 +3,7 @@ import type { components } from '../generated/api';
 type Schemas = components['schemas'];
 export type Configuration = Schemas['NetworkConfiguration'];
 export type Identity = Schemas['BrowserIdentity'];
+export type Deployment = Schemas['BrowserDeployment'];
 export type Limits = Schemas['NetworkLimits'];
 export type Target = Schemas['NetworkTarget'];
 export type Recording = Schemas['NetworkReportInput'];

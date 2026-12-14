@@ -3,13 +3,15 @@
 from collections.abc import Callable
 from html import escape
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from deployment_metadata import parse_deployment_revision
 from mod_web_theme import BadgeTone
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -59,6 +61,14 @@ class BrowserBodyLimitMiddleware:
         await self.app(scope, replay, send)
 
 
+class BrowserDeployment(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    revision: Annotated[str, AfterValidator(parse_deployment_revision)]
+    deployed_at: AwareDatetime | None = None
+    version: str | None = None
+
+
 class BrowserUtilityLink(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -86,21 +96,26 @@ async def no_browser_cache(response: Response) -> None:
 def frontend_page(
     request: Request,
     *,
-    authorize: Callable[[Request], object],
+    authorize: Callable[[Request], object] | None,
     title: str,
     frontend_root: Path = FRONTEND_ROOT,
 ) -> HTMLResponse | FileResponse | RedirectResponse:
+    headers = {"Cache-Control": "no-store"}
     try:
-        authorize(request)
+        if authorize is not None:
+            authorize(request)
     except HTTPException as error:
         if error.status_code == 401:
             next_path = request.url.path
             if request.url.query:
                 next_path += f"?{request.url.query}"
-            return RedirectResponse(f"/auth/login?{urlencode({'next_path': next_path})}", status_code=303)
+            return RedirectResponse(
+                f"/auth/login?{urlencode({'next_path': next_path})}", status_code=303, headers=headers
+            )
         return HTMLResponse(
             f"<h1>{escape(title)} unavailable</h1><p>{escape(str(error.detail))}</p>",
             status_code=error.status_code,
+            headers=headers,
         )
     index = frontend_root / "index.html"
     if not index.is_file():
@@ -109,8 +124,9 @@ def frontend_page(
             "<p>Run <code>pnpm --dir frontend install</code> and "
             "<code>pnpm --dir frontend build</code> before starting Portal.</p>",
             status_code=503,
+            headers=headers,
         )
-    return FileResponse(index, headers={"Cache-Control": "no-store"})
+    return FileResponse(index, headers=headers)
 
 
 def require_same_origin(request: Request) -> str:

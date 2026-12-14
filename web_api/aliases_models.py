@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from hikari.snowflakes import Snowflake
 from pydantic import BaseModel, ConfigDict, Field
 
-from .browser import BrowserIdentity
+from .browser import BrowserDeployment, BrowserIdentity
 
 type AliasUserId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]
 type AliasRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -51,6 +51,7 @@ class AliasScope(AliasModel):
 
 class AliasConfiguration(AliasModel):
     identity: BrowserIdentity
+    deployment: BrowserDeployment | None = None
     can_manage_users: bool
     scopes: list[AliasScope]
     users: list[AliasUserOption]
