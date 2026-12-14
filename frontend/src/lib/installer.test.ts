@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   changeInstallProfile,
+  changeFactorioAccess,
+  changeFactorioCredential,
+  changeFactorioAuthenticationSource,
+  selectFactorioCredentialSource,
   clearInstallSecrets,
   installDraft,
   installBranches,
+  installFields,
   installBranchKind,
   installerSteps,
   installRequest,
@@ -165,5 +170,145 @@ describe('installer drafts', () => {
     });
     expect(clearInstallSecrets(recipe, draft).inputs).toEqual({});
     expect(draft.inputs.steam_game_server_login_token).toBe('secret');
+  });
+});
+
+const factorioRecipe: InstallRecipe = {
+  ...recipe,
+  scope: 'factorio',
+  label: 'Factorio',
+  default_port: 34197,
+  default_branch_id: 'stable',
+  profiles: [{ profile: 'standard', label: 'Standard' }],
+  branches: [
+    { branch_id: 'stable', label: 'Stable' },
+    { branch_id: 'experimental', label: 'Experimental' },
+  ],
+  fields: [
+    { key: 'factorio_username', label: 'Factorio username', kind: 'text', required: false },
+    { key: 'factorio_token', label: 'Factorio token', kind: 'password', required: false },
+    {
+      key: 'factorio_password',
+      label: 'Factorio account password',
+      kind: 'password',
+      required: false,
+    },
+  ],
+};
+
+describe('Factorio installation access', () => {
+  const source = {
+    app_name: 'factorio_alpha',
+    label: 'Factory Alpha',
+    username: 'factory',
+    credential_kinds: ['factorio_token', 'factorio_password'] as const,
+  };
+
+  it('requires an existing source and sends its reference without manual credentials', () => {
+    let draft = changeFactorioAccess(installDraft(factorioRecipe), true);
+    draft.inputs = { factorio_username: 'manual-user', factorio_token: 'manual-secret' };
+    draft = changeFactorioAuthenticationSource(draft, 'existing');
+    expect(draft.inputs).toEqual({});
+    expect(() => installRequest(factorioRecipe, draft)).toThrow('Choose a Factorio instance');
+    draft = selectFactorioCredentialSource(draft, 'other-node', {
+      ...source,
+      credential_kinds: [...source.credential_kinds],
+    });
+    expect(draft.factorioCredential).toBe('factorio_token');
+    expect(installFields(factorioRecipe, draft)).toEqual([]);
+    expect(installRequest(factorioRecipe, draft)).toMatchObject({
+      inputs: {},
+      factorio_credential_source: {
+        node_name: 'other-node',
+        app_name: 'factorio_alpha',
+        kind: 'factorio_token',
+      },
+    });
+    draft = changeFactorioCredential(draft, 'factorio_password');
+    expect(installRequest(factorioRecipe, draft, true).factorio_credential_source?.kind).toBe(
+      'factorio_password',
+    );
+    draft = changeFactorioAuthenticationSource(draft, 'manual');
+    expect(draft.factorioCredentialSource).toBeNull();
+    expect(draft.inputs).toEqual({});
+  });
+
+  it('selects saved passwords when no token is available and clears references for direct connect', () => {
+    let draft = selectFactorioCredentialSource(
+      changeFactorioAccess(installDraft(factorioRecipe), true),
+      'erin',
+      { ...source, credential_kinds: ['factorio_password'] },
+    );
+    expect(draft.factorioCredential).toBe('factorio_password');
+    draft = changeFactorioAccess(draft, false);
+    expect(draft.factorioCredentialSource).toBeNull();
+    expect(installRequest(factorioRecipe, draft)).not.toHaveProperty('factorio_credential_source');
+  });
+
+  it('rejects unavailable credential sources', () => {
+    const draft = changeFactorioAccess(installDraft(factorioRecipe), true);
+    expect(() =>
+      selectFactorioCredentialSource(draft, 'erin', { ...source, credential_kinds: [] }),
+    ).toThrow('no usable saved authentication');
+  });
+
+  it('defaults to direct connect without credentials', () => {
+    const draft = installDraft(factorioRecipe);
+    expect(installFields(factorioRecipe, draft)).toEqual([]);
+    expect(installRequest(factorioRecipe, draft)).toMatchObject({
+      branch_id: 'stable',
+      public_listing: false,
+      inputs: {},
+    });
+  });
+
+  it.each(['factorio_token', 'factorio_password'] as const)(
+    'requires a username and selected credential, %s, for public listing',
+    (kind) => {
+      let draft = changeFactorioCredential(
+        changeFactorioAccess(installDraft(factorioRecipe), true),
+        kind,
+      );
+      expect(() => installRequest(factorioRecipe, draft)).toThrow('username is required');
+      draft.inputs.factorio_username = 'factory';
+      expect(() => installRequest(factorioRecipe, draft)).toThrow('is required');
+      const secret = kind === 'factorio_password' ? ' secret with spaces ' : 'secret-token';
+      draft.inputs[kind] = secret;
+      expect(installRequest(factorioRecipe, draft, true).inputs).toEqual({
+        factorio_username: 'factory',
+        [kind]: 'preflight-secret',
+      });
+      expect(installRequest(factorioRecipe, draft).inputs).toEqual({
+        factorio_username: 'factory',
+        [kind]: secret,
+      });
+      expect(clearInstallSecrets(factorioRecipe, draft).inputs).toEqual({
+        factorio_username: 'factory',
+      });
+    },
+  );
+
+  it('clears credentials when changing authentication or disabling public listing', () => {
+    let draft = changeFactorioAccess(installDraft(factorioRecipe), true);
+    draft.inputs = { factorio_username: 'factory', factorio_token: 'token' };
+    draft = changeFactorioCredential(draft, 'factorio_password');
+    expect(draft.inputs).toEqual({ factorio_username: 'factory' });
+    expect(installFields(factorioRecipe, draft).map((field) => field.key)).toEqual([
+      'factorio_username',
+      'factorio_password',
+    ]);
+    draft.inputs.factorio_password = 'password';
+    draft = changeFactorioAccess(draft, false);
+    expect(draft.inputs).toEqual({});
+    expect(installRequest(factorioRecipe, draft).inputs).toEqual({});
+  });
+
+  it('preserves a password made entirely of whitespace', () => {
+    const draft = changeFactorioCredential(
+      changeFactorioAccess(installDraft(factorioRecipe), true),
+      'factorio_password',
+    );
+    draft.inputs = { factorio_username: 'factory', factorio_password: '   ' };
+    expect(installRequest(factorioRecipe, draft).inputs?.factorio_password).toBe('   ');
   });
 });

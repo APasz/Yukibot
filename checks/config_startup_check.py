@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
+
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -67,6 +69,40 @@ assert "PUBLIC_IP" not in vars(config)
                 directory,
             )
         assert list(Path(directory).iterdir()) == []
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, True), ("", True), ("true", True), ("false", False), ("1", True), ("0", False)])
+def test_factorio_sudo_copy_flag_loads_from_environment(raw: str | None, expected: bool) -> None:
+    with TemporaryDirectory() as directory:
+        _run_isolated(
+            f"""
+import os
+raw = {raw!r}
+if raw is not None:
+    os.environ["FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY"] = raw
+import config
+assert config.FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY is {expected!r}
+assert config.INDEV is False
+""",
+            directory,
+        )
+
+
+def test_factorio_sudo_copy_flag_rejects_invalid_environment_values() -> None:
+    with TemporaryDirectory() as directory:
+        _run_isolated(
+            """
+import os
+os.environ["FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY"] = "sometimes"
+try:
+    import config
+except ValueError as error:
+    assert "FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY must be a boolean flag" in str(error)
+else:
+    raise AssertionError("Invalid credential-copy policy was accepted")
+""",
+            directory,
+        )
 
 
 def test_runtime_configuration_publishes_only_after_success() -> None:

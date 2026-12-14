@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from apps._install_types import AppInstallInput as AppInstallInput
-from apps._config import AppVersion, SteamUpdateConfig
+from apps._config import AppVersion, FactorioUpdateConfig, SteamUpdateConfig
 from apps._steam import (
     normalise_steam_game_server_login_token,
 )
@@ -24,6 +24,7 @@ class AppInstanceCreateRequest:
     initial_version: AppVersion | None = None
     clear_template_version: bool = False
     steam_game_server_login_token: str | None = field(default=None, repr=False)
+    factorio_update: FactorioUpdateConfig | None = None
 
     def __post_init__(self) -> None:
         if type(self.clear_template_version) is not bool:
@@ -32,6 +33,8 @@ class AppInstanceCreateRequest:
             raise ValueError(
                 "An app instance cannot clear and set its initial version."
             )
+        if self.factorio_update is not None and self.scope != "factorio":
+            raise ValueError("Factorio installation settings require the Factorio scope.")
 
 
 type AppSteamInstallPostProcessor = Callable[
@@ -68,24 +71,38 @@ def _validate_install_inputs(
         )
 
 
-@dataclass(frozen=True, slots=True)
-class AppSteamInstallRecipe:
-    """A supported SteamCMD-backed app installation target."""
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AppInstallRecipe:
+    """Common adapter-owned inputs for a supported installation target."""
 
     scope: str
     label: str
     default_port: int | None
-    steam_update: SteamUpdateConfig
     inputs: tuple[AppInstallInput, ...] = ()
     game_server_login_token_app_id: int | None = None
-    post_steam_install: AppSteamInstallPostProcessor | None = None
 
     def __post_init__(self) -> None:
         _validate_install_inputs(
             install_inputs=self.inputs,
             game_app_id=self.game_server_login_token_app_id,
-            owner="Steam install recipes",
+            owner="App install recipes",
         )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AppSteamInstallRecipe(AppInstallRecipe):
+    steam_update: SteamUpdateConfig
+    post_steam_install: AppSteamInstallPostProcessor | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AppFactorioInstallRecipe(AppInstallRecipe):
+    factorio_update: FactorioUpdateConfig
+
+    def __post_init__(self) -> None:
+        AppInstallRecipe.__post_init__(self)
+        if self.scope != "factorio":
+            raise ValueError("Factorio installation recipes require the Factorio scope.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +143,7 @@ class AppInstanceTemplate:
     api_port: int | None = None
     steam_update: SteamUpdateConfig | None = None
     steam_update_factory: Callable[[], SteamUpdateConfig] | None = None
+    factorio_update: FactorioUpdateConfig | None = None
     post_steam_install: AppSteamInstallPostProcessor | None = None
 
     first_install_subfolder: str | None = None
@@ -152,6 +170,10 @@ class AppInstanceTemplate:
             raise ValueError(
                 "App instance templates may define either a Steam config or a Steam config factory."
             )
+        if self.factorio_update is not None and (
+            self.steam_update is not None or self.steam_update_factory is not None
+        ):
+            raise ValueError("App instance templates must define only one installation source.")
         _validate_install_inputs(
             install_inputs=self.install_inputs,
             game_app_id=self.game_server_login_token_app_id,
@@ -191,4 +213,6 @@ class AppInstanceTemplate:
             payload["steam_update"] = steam_update.model_dump(
                 mode="json", exclude_none=True
             )
+        if self.factorio_update is not None:
+            payload["factorio_update"] = self.factorio_update.model_dump(mode="json", exclude_none=True)
         return payload

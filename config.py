@@ -74,6 +74,7 @@ class EnvSettings(BaseSettings):
     indev: str | None = None
     bypass_web_auth: str | None = None
     allow_unauth_node_api: str | None = None
+    factorio_allow_sudo_credential_copy: str | None = None
     data_authority_host: str | None = None
     data_authority_token: str | None = None
     data_authority_timeout_seconds: str | None = None
@@ -1170,7 +1171,7 @@ _APP_INSTALLER_SCOPE_CHARACTERS: frozenset[str] = frozenset("abcdefghijklmnopqrs
 
 
 class AppInstallerSettings(BaseModel):
-    """Node-local policy for SteamCMD app installation."""
+    """Node-local policy for app installation."""
 
     allowed_scopes: tuple[str, ...] | None = None
 
@@ -1949,9 +1950,9 @@ def _parse_timeout_seconds(raw: str | None, *, default: float) -> float:
     return value
 
 
-def _parse_env_flag(raw: str | None, *, var_name: str) -> bool:
+def _parse_env_flag(raw: str | None, *, var_name: str, default: bool = False) -> bool:
     if raw is None:
-        return False
+        return default
     value = raw.strip().casefold()
     if value in {"1", "true", "yes", "y", "on"}:
         return True
@@ -2070,6 +2071,11 @@ BYPASS_WEB_AUTH = INDEV and _parse_env_flag(_env_settings.bypass_web_auth, var_n
 ALLOW_UNAUTH_NODE_API = _parse_env_flag(
     _env_settings.allow_unauth_node_api,
     var_name="ALLOW_UNAUTH_NODE_API",
+)
+FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY = _parse_env_flag(
+    _env_settings.factorio_allow_sudo_credential_copy,
+    var_name="FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY",
+    default=True,
 )
 DATA_AUTHORITY_HOST = _env_settings.data_authority_host
 DATA_AUTHORITY_TOKEN = _env_settings.data_authority_token

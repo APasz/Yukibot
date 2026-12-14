@@ -1,6 +1,7 @@
 """Opt-in Chromium checks against a built frontend with simulated install APIs."""
 
 import os
+import json
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -9,6 +10,10 @@ import pytest
 
 from checks.app_installer_frontend_check import RECIPE, STATUS
 from apps._install_types import AppInstallProfile
+from apps._installation_models import AppFactorioInstallRecipe, AppInstanceInstallDefaults
+from apps._config import FactorioUpdateConfig
+from apps.factorio import APP_REGISTRATION as FACTORIO_REGISTRATION
+from node_api.app_installer import NodeAppInstallerService
 from node_api.app_install_models import (
     NodeAppInstallBranch,
     NodeAppInstallCatalog,
@@ -33,6 +38,169 @@ def _configuration(*nodes: str) -> InstallerConfiguration:
         ),
         availability=InstallAvailability(blocked=False, recovering=False),
     )
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) -> None:
+    from playwright.sync_api import Route, expect, sync_playwright
+
+    template = FACTORIO_REGISTRATION.template
+    recipe = NodeAppInstallerService._catalog_recipe(
+        AppFactorioInstallRecipe(
+            scope="factorio", label="Factorio", default_port=template.join_port,
+            factorio_update=FactorioUpdateConfig(), inputs=template.install_inputs,
+        ),
+        defaults=AppInstanceInstallDefaults(instance_key="alpha", subfolder="factorio-alpha"),
+    )
+    preflights: list[dict[str, object]] = []
+    submissions: list[dict[str, object]] = []
+    source_available = True
+    deferred_sources: list[Route] = []
+    defer_sources = False
+
+    def route_api(route: Route) -> None:
+        path = urlsplit(route.request.url).path
+        if path.endswith("/config"):
+            route.fulfill(json=_configuration("erin").model_dump(mode="json"))
+        elif path.endswith("/availability"):
+            route.fulfill(json={"blocked": False, "recovering": False})
+        elif path.endswith("/catalog"):
+            route.fulfill(json=NodeAppInstallCatalog(node="erin", recipes=(recipe,)).to_mapping())
+        elif path.endswith("/apps/factorio"):
+            route.fulfill(json=recipe.to_mapping())
+        elif path.endswith("/factorio-credential-sources"):
+            if defer_sources:
+                deferred_sources.append(route)
+                return
+            route.fulfill(json=[
+                {"node_name": "nova", "label": "Nova", "sources": [{
+                    "app_name": "factorio_alpha", "label": "Existing Factory", "username": "factory",
+                    "credential_kinds": ["factorio_token", "factorio_password"],
+                }] if source_available else []},
+                {"node_name": "offline", "label": "Offline", "sources": [], "unavailable_reason": "Node unavailable"},
+            ])
+        elif path.endswith("/preflight"):
+            preflights.append(route.request.post_data_json)
+            route.fulfill(json={"node": "erin", "scope": "factorio", "message": "Ready."})
+        elif path.endswith("/jobs"):
+            body = route.request.post_data_json
+            submissions.append(body)
+            if body.get("factorio_credential_source"):
+                route.fulfill(status=403, json={"detail": "Source server settings read access denied."})
+            else:
+                status = replace(STATUS, scope="factorio", state=NodeAppInstallState.READY, app_name="factorio_alpha")
+                route.fulfill(json=InstallJob(status=status, running=False, operation_url="/operation", app_url="/factorio").model_dump(mode="json"))
+        else:
+            raise AssertionError(path)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 1000})
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("**/api/app-installer/**", route_api)
+            page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer")
+            page.get_by_role("button", name="Erin", exact=True).click()
+            page.get_by_role("button", name="Factorio", exact=True).click()
+            expect(page.get_by_label("Release branch")).to_have_value("stable")
+            page.get_by_role("button", name="Next", exact=True).click()
+            expect(page.get_by_label("Server listing")).to_have_value("direct")
+            expect(page.get_by_label("Factorio username")).to_have_count(0)
+            page.get_by_role("button", name="Next", exact=True).click()
+            expect(page.get_by_text("your real world is created", exact=False)).to_be_visible()
+            page.get_by_role("button", name="Review install", exact=True).click()
+            expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+            assert preflights[-1]["public_listing"] is False and preflights[-1]["inputs"] == {}
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_label("Server listing").select_option("public")
+            page.get_by_role("button", name="Next", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("Factorio username is required")
+            page.get_by_label("Factorio username", exact=True).fill("factory")
+            page.get_by_label("Factorio token", exact=True).fill("secret-token")
+            page.get_by_label("Authentication", exact=True).select_option("factorio_password")
+            expect(page.get_by_label("Factorio account password", exact=True)).to_have_value("")
+            page.get_by_label("Factorio account password", exact=True).fill(" secret-password ")
+            page.get_by_label("Authentication", exact=True).select_option("factorio_token")
+            expect(page.get_by_label("Factorio token", exact=True)).to_have_value("")
+            page.get_by_label("Factorio token", exact=True).fill("secret-token")
+            assert page.get_by_label("Factorio token", exact=True).get_attribute("type") == "password"
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            screenshot_directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+            screenshot_directory.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(screenshot_directory / f"factorio-public-{width}.png"), full_page=True)
+            page.get_by_role("button", name="Next", exact=True).click()
+            page.get_by_role("button", name="Review install", exact=True).click()
+            expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+            assert preflights[-1]["public_listing"] is True
+            assert preflights[-1]["inputs"] == {"factorio_username": "factory", "factorio_token": "preflight-secret"}
+            expect(page.locator("body")).not_to_contain_text("secret-token")
+            assert "secret-token" not in page.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_label("Authentication source", exact=True).select_option("existing")
+            source_select = page.get_by_label("Existing Factorio instance", exact=True)
+            expect(source_select).to_be_enabled()
+            expect(page.get_by_label("Factorio username", exact=True)).to_have_count(0)
+            expect(page.get_by_label("Factorio token", exact=True)).to_have_count(0)
+            page.get_by_role("button", name="Next", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("Choose a Factorio instance")
+            source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
+            expect(page.get_by_label("Authentication", exact=True)).to_have_value("factorio_token")
+            page.get_by_label("Authentication", exact=True).select_option("factorio_password")
+            expect(page.get_by_text("Node: Nova · Username: factory", exact=True)).to_be_visible()
+            expect(page.get_by_role("alert")).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.screenshot(path=str(screenshot_directory / f"factorio-copy-{width}.png"), full_page=True)
+            page.get_by_role("button", name="Next", exact=True).click()
+            page.get_by_role("button", name="Review install", exact=True).click()
+            expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
+            assert preflights[-1]["inputs"] == {}
+            assert preflights[-1]["factorio_credential_source"] == {"node_name": "nova", "app_name": "factorio_alpha", "kind": "factorio_password"}
+            expect(page.get_by_text("Authentication: Nova / Existing Factory · Account password", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_role("button", name="Back", exact=True).click()
+            defer_sources = True
+            page.get_by_role("button", name="Refresh instances", exact=True).click()
+            expect(source_select).to_be_disabled()
+            page.get_by_role("button", name="Back", exact=True).click()
+            assert len(deferred_sources) == 1
+            deferred_sources[0].fulfill(status=401, json={"detail": "Stale authentication error"})
+            page.get_by_role("button", name="Next", exact=True).click()
+            expect(source_select).to_be_enabled()
+            expect(page.get_by_role("alert")).to_have_count(0)
+            defer_sources = False
+            source_available = False
+            page.get_by_role("button", name="Refresh instances", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("no longer available")
+            expect(source_select).to_have_value("")
+            source_available = True
+            page.get_by_role("button", name="Refresh instances", exact=True).click()
+            expect(source_select).to_be_enabled()
+            source_select.select_option(json.dumps(["nova", "factorio_alpha"], separators=(",", ":")))
+            page.get_by_role("button", name="Next", exact=True).click()
+            page.get_by_role("button", name="Review install", exact=True).click()
+            page.get_by_role("button", name="Install", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("Source server settings read access denied")
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_label("Authentication source", exact=True).select_option("manual")
+            page.get_by_label("Factorio username", exact=True).fill("factory")
+            page.get_by_label("Authentication", exact=True).select_option("factorio_password")
+            page.get_by_label("Factorio account password", exact=True).fill("   ")
+            page.get_by_role("button", name="Next", exact=True).click()
+            page.get_by_role("button", name="Review install", exact=True).click()
+            expect(page.get_by_text("Factorio account password: ready", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Install", exact=True)).to_be_enabled()
+            page.get_by_role("button", name="Install", exact=True).click()
+            expect(page.get_by_role("region", name="Install status")).to_be_visible()
+            assert submissions[-1]["inputs"] == {"factorio_username": "factory", "factorio_password": "   "}
+            assert "factorio_credential_source" not in submissions[-1]
+            assert not errors
+        finally:
+            browser.close()
 
 
 @pytest.mark.skipif(
@@ -119,7 +287,7 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             page.get_by_role("button", name="Erin", exact=True).click()
             expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
             page.get_by_role("button", name="Garry's Mod", exact=True).click()
-            expect(page.get_by_label("Release / Steam branch")).to_have_value("public")
+            expect(page.get_by_label("Release branch")).to_have_value("public")
             page.get_by_role("button", name="Next", exact=True).click()
             page.get_by_role("button", name="Next", exact=True).click()
             expect(page.get_by_role("alert")).to_contain_text("GSLT is required")
@@ -332,7 +500,7 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
             deferred[0].fulfill(json=recipe.to_mapping())
             expect(header_status).to_have_text("Branches loaded")
             selector = page.get_by_role(
-                "combobox", name="Release / Steam branch", exact=True
+                "combobox", name="Release branch", exact=True
             )
             expect(selector).to_have_value("public")
             expect(selector).to_have_accessible_description(
@@ -390,6 +558,96 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
             ).to_have_attribute("aria-pressed", "false")
             expect(page.locator(".wizard-header")).not_to_contain_text(recipe.label)
             assert not errors
+        finally:
+            browser.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
+)
+@pytest.mark.parametrize("width", (320, 1280))
+@pytest.mark.parametrize(
+    "terminal_state",
+    (NodeAppInstallState.READY, NodeAppInstallState.FAILED, NodeAppInstallState.INTERRUPTED),
+)
+def test_monitor_preserves_log_disclosure_and_follows_output(
+    width: int, terminal_state: NodeAppInstallState
+) -> None:
+    from playwright.sync_api import Route, expect, sync_playwright
+
+    reads = 0
+    state = NodeAppInstallState.INSTALLING
+
+    def route_api(route: Route) -> None:
+        nonlocal reads
+        path = urlsplit(route.request.url).path
+        if path.endswith("/config"):
+            route.fulfill(json=_configuration("erin").model_dump(mode="json"))
+        elif path.endswith("/jobs/job-1"):
+            reads += 1
+            status = replace(
+                STATUS,
+                summary=f"Status read {reads}",
+                state=state,
+                progress_percent=100.0,
+                log_lines=tuple(f"Output line {index}" for index in range(reads, reads + 100)),
+            )
+            route.fulfill(json=InstallJob(
+                status=status, running=status.running, operation_url="/job-1"
+            ).model_dump(mode="json"))
+        else:
+            raise AssertionError(path)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 1000})
+            page.clock.install()
+            page.route("**/api/app-installer/**", route_api)
+            page.goto(
+                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")
+                + "/?page=installer&node=erin&job=job-1"
+            )
+            output = page.get_by_label("Installer output", exact=True)
+            summary = page.locator("details.install-log > summary")
+            expect(summary).to_be_visible()
+            expect(output).not_to_be_visible()
+            assert page.locator(".progress-row > span").evaluate("""element => {
+                const label = element.getBoundingClientRect();
+                const bar = element.previousElementSibling.getBoundingClientRect();
+                const text = document.createRange();
+                text.selectNodeContents(element);
+                return text.getClientRects().length === 1 && label.left >= bar.right
+                    && Math.abs((label.top + label.bottom - bar.top - bar.bottom) / 2) < 1;
+            }""")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+            summary.click()
+            for read in (1, 2):
+                expect(page.get_by_text(f"Status read {read}", exact=True)).to_be_visible()
+                expect(output).to_be_visible()
+                page.wait_for_function("""() => {
+                    const output = document.querySelector('textarea[aria-label="Installer output"]');
+                    return output.scrollTop > 0
+                        && output.scrollTop + output.clientHeight >= output.scrollHeight - 1;
+                }""")
+                if read == 1:
+                    page.clock.run_for(1500)
+
+            summary.click()
+            page.clock.run_for(1500)
+            expect(page.get_by_text("Status read 3", exact=True)).to_be_visible()
+            expect(output).not_to_be_visible()
+            summary.click()
+            expect(output).to_be_visible()
+            if terminal_state is not NodeAppInstallState.READY:
+                summary.click()
+            state = terminal_state
+            page.clock.run_for(1500)
+            expect(page.get_by_role("button", name="Install another app")).to_be_visible()
+            expect(output).to_be_visible()
         finally:
             browser.close()
 

@@ -1584,7 +1584,7 @@ class GmodInstallerTests(unittest.TestCase):
             (scope_path / "__init__.py").write_text("", encoding="utf-8")
             os.chdir(directory)
             try:
-                recipes = manager.list_steam_install_recipes()
+                recipes = manager.list_install_recipes()
                 self.assertEqual(len(recipes), 1)
                 recipe = recipes[0]
                 self.assertEqual(recipe.scope, "gmod")

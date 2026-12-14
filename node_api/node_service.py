@@ -107,7 +107,7 @@ class NodeManagementService:
             settings=manager.app_installer_settings(),
             available_apps=tuple(
                 NodeAppInstallScopeOption(scope=recipe.scope, label=recipe.label)
-                for recipe in manager.list_steam_install_recipes()
+                for recipe in manager.list_install_recipes()
             ),
         )
 

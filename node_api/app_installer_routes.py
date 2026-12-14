@@ -11,17 +11,20 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any, Protocol
 
-from fastapi import Body, Request
+from fastapi import Body, Request, Response
 from pydantic import ValidationError
 
 from _audit import audit_log
 from _security import Power_Level
+from apps._install_types import AppInstallInput, FactorioCredentialKind
+from apps.factorio.installation import FactorioInstallCredentials
 from .app_install_models import (
     NodeAppInstallCatalog,
     NodeAppInstallPreflight,
     NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallStatus,
+    NodeFactorioCredentialSources,
 )
 from .request_auth import NodeRequestContext
 from .route_contracts import HttpExceptionFactory
@@ -34,6 +37,12 @@ class NodeAppInstallerRouteService(Protocol):
     async def build_catalog(self) -> NodeAppInstallCatalog: ...
 
     async def build_recipe(self, *, scope: str) -> NodeAppInstallRecipe: ...
+
+    async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources: ...
+
+    async def factorio_credentials(
+        self, *, actor_user_id: int, app_name: str, kind: FactorioCredentialKind,
+    ) -> FactorioInstallCredentials: ...
 
     async def preflight_install(
         self,
@@ -107,6 +116,33 @@ def register_app_installer_routes(
         except ValueError as xcp:
             raise http_exception(404, str(xcp)) from xcp
 
+    @nicegui_app.get(f"{api_prefix}/app-installer/factorio/credential-sources")
+    async def _credential_sources(request: Request, access_token: str | None = None) -> dict[str, object]:
+        context = auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APP_MANAGE,))
+        actor_user_id = auth.require_actor(context).require_actor_user_id()
+        try:
+            sources = await installer.factorio_credential_sources(actor_user_id=actor_user_id)
+        except PermissionError as error:
+            raise http_exception(403, str(error)) from None
+        return sources.model_dump(mode="json")
+
+    @nicegui_app.post(f"{api_prefix}/app-installer/factorio/credentials/{{app_name}}")
+    async def _credentials(
+        app_name: str, kind: FactorioCredentialKind, request: Request, response: Response, access_token: str | None = None,
+    ) -> dict[AppInstallInput, str]:
+        response.headers["Cache-Control"] = "no-store"
+        context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.APP_MANAGE,))
+        actor_user_id = auth.require_actor(context).require_actor_user_id()
+        try:
+            credentials = await installer.factorio_credentials(actor_user_id=actor_user_id, app_name=app_name, kind=kind)
+        except PermissionError as error:
+            raise http_exception(403, str(error)) from None
+        except LookupError:
+            raise http_exception(404, "The source Factorio instance was not found.") from None
+        except ValueError as error:
+            raise http_exception(400, str(error)) from None
+        return credentials.to_inputs()
+
     @nicegui_app.post(f"{api_prefix}/app-installer/jobs")
     async def _start_job(
         request: Request,
@@ -141,7 +177,7 @@ def register_app_installer_routes(
             node_name=auth.node_name,
             app_scope=install_request.scope,
             instance_key=install_request.instance_key,
-            steam_branch_id=install_request.steam_branch_id,
+            branch_id=install_request.branch_id,
             job_id=status.job_id,
             required_level=Power_Level.sudo.name,
         )

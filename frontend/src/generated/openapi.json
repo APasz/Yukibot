@@ -547,6 +547,31 @@
         }
       }
     },
+    "/api/app-installer/factorio-credential-sources": {
+      "get": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Credential Sources",
+        "operationId": "installer_factorio_credential_sources",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FactorioCredentialNode"
+                  },
+                  "type": "array",
+                  "title": "Response Installer Factorio Credential Sources"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/app-installer/nodes/{node_name}/preflight": {
       "post": {
         "tags": [
@@ -570,7 +595,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NodeAppInstallRequest"
+                "$ref": "#/components/schemas/InstallRequest"
               }
             }
           }
@@ -622,7 +647,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NodeAppInstallRequest"
+                "$ref": "#/components/schemas/InstallRequest"
               }
             }
           }
@@ -1124,7 +1149,10 @@
         "type": "string",
         "enum": [
           "admin_password",
-          "steam_game_server_login_token"
+          "steam_game_server_login_token",
+          "factorio_username",
+          "factorio_token",
+          "factorio_password"
         ],
         "title": "AppInstallInput",
         "description": "A typed app-specific value requested by an installation recipe."
@@ -1302,6 +1330,98 @@
         ],
         "title": "DelayedProbe"
       },
+      "FactorioCredentialKind": {
+        "type": "string",
+        "enum": [
+          "factorio_token",
+          "factorio_password"
+        ]
+      },
+      "FactorioCredentialNode": {
+        "properties": {
+          "node_name": {
+            "type": "string",
+            "title": "Node Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "avatar_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Uri"
+          },
+          "color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color Hex"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/NodeFactorioCredentialSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "default": []
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_name",
+          "label"
+        ],
+        "title": "FactorioCredentialNode"
+      },
+      "FactorioCredentialReference": {
+        "properties": {
+          "node_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Node Name"
+          },
+          "app_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "App Name"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FactorioCredentialKind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_name",
+          "app_name",
+          "kind"
+        ],
+        "title": "FactorioCredentialReference"
+      },
       "FailedProbe": {
         "properties": {
           "target_id": {
@@ -1433,6 +1553,91 @@
           "operation_url"
         ],
         "title": "InstallJob"
+      },
+      "InstallRequest": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "instance_key": {
+            "type": "string",
+            "title": "Instance Key"
+          },
+          "friendly_name": {
+            "type": "string",
+            "title": "Friendly Name"
+          },
+          "subfolder": {
+            "type": "string",
+            "title": "Subfolder"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "branch_id": {
+            "type": "string",
+            "title": "Branch Id"
+          },
+          "public_listing": {
+            "type": "boolean",
+            "title": "Public Listing",
+            "default": false
+          },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/AppInstallInput"
+            },
+            "type": "object",
+            "title": "Inputs"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/AppInstallProfile",
+            "default": "standard"
+          },
+          "archive_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Source"
+          },
+          "factorio_credential_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactorioCredentialReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "instance_key",
+          "friendly_name",
+          "subfolder",
+          "branch_id"
+        ],
+        "title": "InstallRequest"
       },
       "InstallerConfiguration": {
         "properties": {
@@ -3118,76 +3323,6 @@
         ],
         "title": "NodeAppInstallRecipe"
       },
-      "NodeAppInstallRequest": {
-        "properties": {
-          "scope": {
-            "type": "string",
-            "title": "Scope"
-          },
-          "instance_key": {
-            "type": "string",
-            "title": "Instance Key"
-          },
-          "friendly_name": {
-            "type": "string",
-            "title": "Friendly Name"
-          },
-          "subfolder": {
-            "type": "string",
-            "title": "Subfolder"
-          },
-          "port": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Port"
-          },
-          "steam_branch_id": {
-            "type": "string",
-            "title": "Steam Branch Id"
-          },
-          "inputs": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "propertyNames": {
-              "$ref": "#/components/schemas/AppInstallInput"
-            },
-            "type": "object",
-            "title": "Inputs"
-          },
-          "profile": {
-            "$ref": "#/components/schemas/AppInstallProfile",
-            "default": "standard"
-          },
-          "archive_source": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Archive Source"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "scope",
-          "instance_key",
-          "friendly_name",
-          "subfolder",
-          "steam_branch_id"
-        ],
-        "title": "NodeAppInstallRequest"
-      },
       "NodeAppInstallState": {
         "type": "string",
         "enum": [
@@ -3418,6 +3553,58 @@
           "captured_at_ms"
         ],
         "title": "NodeAppProcessSummary"
+      },
+      "NodeFactorioCredentialSource": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "App Name"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          },
+          "credential_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/FactorioCredentialKind"
+            },
+            "type": "array",
+            "title": "Credential Kinds",
+            "default": []
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_name",
+          "label"
+        ],
+        "title": "NodeFactorioCredentialSource",
+        "description": "Safe authentication metadata for one installed Factorio instance."
       },
       "Percent": {
         "type": "integer",

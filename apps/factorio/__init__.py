@@ -8,7 +8,6 @@ import re
 import signal
 import shutil
 import subprocess
-import tarfile
 import tempfile
 import threading
 import time
@@ -16,10 +15,10 @@ import zipfile
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from re import Match, Pattern
-from types import MappingProxyType
-from typing import ClassVar, Final, Generic, TypeAlias, TypeVar, assert_never, cast, overload
+from typing import ClassVar, Generic, TypeAlias, TypeVar, assert_never, cast, overload
 from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
@@ -30,7 +29,7 @@ from modmux.models import ModID, Provider
 from modmux.modmux_errors import ModMuxError
 
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _discord import (
     App_Bound,
     DC_Bound,
@@ -65,8 +64,9 @@ from apps._config import (
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot, prepare_instance_config_update
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleExecutor, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
+from apps._install_types import AppInstallInput, FACTORIO_DEFAULT_SAVE_FILE
 from apps._mod import Mod, humanise_mod_identifier
-from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
+from apps._platform import AppPlatform
 from apps._rcon import RconClient
 from apps._registry import AppRegistration
 from apps._save_files import (
@@ -113,33 +113,35 @@ from relay_notices import (
     render_notice_text,
 )
 
+from apps.factorio.releases import (
+    _FACTORIO_PLATFORM_BUILDS,
+    _FACTORIO_UPDATE_BRANCHES,
+    _json_object,
+    _load_json_object,
+    _ensure_factorio_binary_executable,
+    _factorio_download_archive_path,
+    _factorio_download_url,
+    _factorio_latest_headless_versions as _factorio_latest_headless_versions,
+    _factorio_platform_build,
+    _parse_factorio_version_text,
+    detect_factorio_version as detect_factorio_version,
+    download_factorio_release,
+    extract_factorio_release,
+    fetch_factorio_releases,
+    run_factorio_command,
+)
+
 log = logging.getLogger(__name__)
 
 _FACTORIO_DEFAULT_GAME_PORT = 34197
 _FACTORIO_RCON_PORT = 27015
-_FACTORIO_VERSION_RE: Pattern[str] = re.compile(r"Factorio (?P<version>\d+\.\d+\.\d+)")
+_FACTORIO_TEMPORARY_SAVE_SUFFIX = "tmp.zip"
 _FACTORIO_INFO_JSON_NAME = "info.json"
 _FACTORIO_IGNORED_MOD_FILES: frozenset[str] = frozenset({"mod-list.json", "mod-settings.dat"})
 _FACTORIO_MOD_VERSION_RE: Pattern[str] = re.compile(
     r"_(?P<version>v?\d+(?:\.\d+)+(?:[-+._][A-Za-z0-9]+)*)$",
     re.IGNORECASE,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class _FactorioPlatformBuild:
-    download_target: str
-    binary_path: PurePosixPath
-
-
-_FACTORIO_PLATFORM_BUILDS: Final[Mapping[AppPlatform, _FactorioPlatformBuild]] = MappingProxyType({
-    LINUX_X86_64: _FactorioPlatformBuild("linux64", PurePosixPath("bin/x64/factorio")),
-    LINUX_ARM64: _FactorioPlatformBuild("linux-arm64", PurePosixPath("bin/arm64/factorio")),
-})
-
-
-def _factorio_platform_build() -> _FactorioPlatformBuild:
-    return _FACTORIO_PLATFORM_BUILDS[Factorio.require_supported_platform()]
 
 
 def _factorio_game_port(join_port: int | None) -> int:
@@ -193,26 +195,6 @@ _FACTORIO_LINE_MATCHER = Callable[[str], Awaitable[None]]
 _FactorioSettingValue = TypeVar("_FactorioSettingValue", str, bool, int)
 FactorioRconCommand: TypeAlias = str | dict[str, str]
 FactorioRconResponse: TypeAlias = str | dict[str, str | None] | None
-_FACTORIO_UPDATE_BRANCHES: tuple[FactorioUpdateBranch, ...] = (
-    FactorioUpdateBranch.STABLE,
-    FactorioUpdateBranch.EXPERIMENTAL,
-)
-
-
-def _json_object(value: object, *, label: str) -> dict[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{label} must be a JSON object.")
-    mapping = cast(Mapping[object, object], value)
-    result: dict[str, object] = {}
-    for key, item in mapping.items():
-        if not isinstance(key, str):
-            raise ValueError(f"{label} keys must be strings.")
-        result[key] = item
-    return result
-
-
-def _load_json_object(raw: str | bytes, *, label: str) -> dict[str, object]:
-    return _json_object(cast(object, json.loads(raw)), label=label)
 
 
 @dataclass(frozen=True, slots=True)
@@ -495,58 +477,6 @@ def factorio_mod_portal_credentials_from_server_settings(settings_path: Path) ->
     if not username or not token:
         raise ValueError("Factorio server settings username and token are required to download mods.")
     return FactorioModPortalCredentials(username=username, token=token)
-
-
-def detect_factorio_version(*, directory: Path) -> AppVersion | None:
-    info_path: Path = directory / "data" / "base" / _FACTORIO_INFO_JSON_NAME
-    if info_path.exists():
-        try:
-            payload = _load_json_object(info_path.read_text(config.STR_ENCODE), label=f"{info_path} metadata")
-            raw_version = payload.get("version")
-            if isinstance(raw_version, str) and raw_version.strip():
-                return AppVersion(main=raw_version.strip())
-        except (OSError, ValueError) as xcp:
-            log.warning("Failed to inspect Factorio base metadata %s: %s", info_path, xcp)
-    log_file: Path = directory / "factorio-current.log"
-    if not log_file.exists():
-        return None
-    try:
-        for line in log_file.read_text(config.STR_ENCODE, errors="ignore").splitlines():
-            if match := _FACTORIO_VERSION_RE.search(line):
-                return AppVersion(main=match.group("version").strip())
-    except OSError as xcp:
-        log.warning("Failed to inspect Factorio log %s: %s", log_file, xcp)
-    return None
-
-
-def _parse_factorio_version_text(version_text: str, *, label: str) -> tuple[int, ...]:
-    text: str = version_text.strip()
-    if not text:
-        raise ValueError(f"{label} must not be empty.")
-    parts: list[str] = text.split(".")
-    if not all(part.isdecimal() for part in parts):
-        raise ValueError(f"{label} is invalid: {version_text!r}")
-    return tuple[int, ...](map(int, parts))
-
-
-def _factorio_latest_headless_versions(payload: Mapping[str, object]) -> dict[FactorioUpdateBranch, tuple[int, ...]]:
-    versions: dict[FactorioUpdateBranch, tuple[int, ...]] = {}
-    for branch in _FACTORIO_UPDATE_BRANCHES:
-        branch_payload: dict[str, object] = _json_object(
-            payload.get(branch.value), label=f"Factorio latest releases.{branch.value}"
-        )
-        raw_version: object | None = branch_payload.get("headless")
-        if not isinstance(raw_version, str):
-            raise ValueError(f"Factorio latest releases {branch.value}.headless version is invalid.")
-        versions[branch] = _parse_factorio_version_text(
-            raw_version,
-            label=f"Factorio latest releases {branch.value}.headless version",
-        )
-    return versions
-
-
-def _factorio_download_url(version_text: str) -> str:
-    return f"https://factorio.com/get-download/{version_text}/headless/{_factorio_platform_build().download_target}"
 
 
 def parse_factorio_mod_portal_url(raw_url: str) -> str:
@@ -949,27 +879,6 @@ async def download_factorio_mods_from_portal(
                 )
             )
     return tuple(downloads)
-
-
-def _normalise_factorio_archive_member_path(member_name: str) -> Path:
-    pure_path: PurePosixPath = PurePosixPath(member_name)
-    if not member_name or pure_path.is_absolute() or ".." in pure_path.parts:
-        raise ValueError(f"Factorio archive member path is invalid: {member_name}")
-    return Path(*pure_path.parts)
-
-
-def _factorio_download_archive_path(*, tmp_dir: Path, branch: FactorioUpdateBranch, version_text: str) -> Path:
-    return tmp_dir / f"factorio-{branch.value}-{_factorio_platform_build().download_target}-{version_text}.tar.xz"
-
-
-def _ensure_factorio_binary_executable(binary_path: Path) -> None:
-    if not binary_path.is_file():
-        raise FileNotFoundError(f"Factorio binary does not exist: {binary_path}")
-    current_mode = binary_path.stat().st_mode
-    if current_mode & 0o111:
-        return
-    binary_path.chmod(current_mode | 0o111)
-    log.warning("Restored execute permissions for Factorio binary: %s", binary_path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1515,7 +1424,7 @@ class Factorio_Settings(App_Settings):
             "Fresh Save Name",
             "factorio_fresh_save_file",
             [],
-            default="New World.zip",
+            default=FACTORIO_DEFAULT_SAVE_FILE,
             power_level=Power_Level.sudo,
             desc="Used only when Create Fresh World is selected. The .zip suffix is optional.",
         )
@@ -2032,36 +1941,34 @@ class Factorio(App[App_Config]):
     async def _create_fresh_world(self, save_file: str) -> None:
         binary_path = _factorio_platform_build().binary_path.as_posix()
         filename = _normalise_factorio_save_filename(save_file)
-        save_path = self.directory / "saves" / filename
-        if save_path.exists():
+        directory = self.directory.absolute()
+        save_path = directory / "saves" / filename
+        if save_path.exists() or save_path.is_symlink():
             raise FileExistsError(f"Cannot create a fresh Factorio world because the save already exists: {filename}")
         save_path.parent.mkdir(parents=True, exist_ok=True)
-        command = [
-            binary_path,
-            "--create",
-            f"saves/{filename}",
-            "--map-gen-settings",
-            str(factorio_config_path(self.directory, "map-gen-settings.json")),
-            "--map-settings",
-            str(factorio_config_path(self.directory, "map-settings.json")),
-        ]
         log.info("Creating fresh Factorio world for %s: %s", self.friendly, filename)
-        try:
-            await run_blocking(
-                subprocess.run,
-                command,
-                cwd=self.directory,
-                check=True,
-                capture_output=True,
-                text=True,
-                encoding=config.STR_ENCODE,
+        with tempfile.TemporaryDirectory(prefix=".yukibot-world-", dir=save_path.parent) as temporary:
+            staged_save = Path(temporary) / filename
+            command = [
+                binary_path,
+                "--create",
+                staged_save.relative_to(directory).as_posix(),
+                "--map-gen-settings",
+                str(factorio_config_path(directory, "map-gen-settings.json")),
+                "--map-settings",
+                str(factorio_config_path(directory, "map-settings.json")),
+            ]
+            await run_factorio_command(
+                command, directory=directory,
+                failure_label=f"Failed to create fresh Factorio world {filename}",
             )
-        except subprocess.CalledProcessError as xcp:
-            error_output: object = cast(object, xcp.stderr) or cast(object, xcp.stdout)
-            detail = str(error_output or "Factorio did not provide an error message.").strip()
-            raise RuntimeError(f"Failed to create fresh Factorio world {filename}: {detail}") from xcp
-        if not save_path.is_file():
-            raise RuntimeError(f"Factorio did not create the requested fresh world save: {filename}")
+            if not staged_save.is_file():
+                raise RuntimeError(f"Factorio did not create the requested fresh world save: {filename}")
+            try:
+                # Publish the complete save without replacing a concurrent upload.
+                save_path.hardlink_to(staged_save)
+            except FileExistsError:
+                raise FileExistsError(f"Cannot replace a Factorio save created during world generation: {filename}")
 
     @property
     def _map_exchange_output_directory(self) -> Path:
@@ -2294,12 +2201,11 @@ class Factorio(App[App_Config]):
         File_Utils.remove(save_path, silent=False, resolve=False)
         return current_save
 
-    async def start(self) -> bool:
-        log.info(f"{__name__}.start")
-        _ensure_factorio_binary_executable(self.directory / _factorio_platform_build().binary_path)
-        self._startup_error = None
-
+    async def _prepare_start_save(self) -> str | None:
+        """Resolve the configured save or generate it using the current mods and settings."""
         selected_save_file = self.cfg.factorio_save_file
+        if selected_save_file is not None:
+            selected_save_file = _normalise_factorio_save_filename(selected_save_file)
         if self.cfg.factorio_create_fresh_world:
             if selected_save_file is None:
                 raise ValueError("A fresh Factorio world requires a save filename.")
@@ -2308,21 +2214,28 @@ class Factorio(App[App_Config]):
             self.persist_instance_config_overrides()
 
         if selected_save_file is not None:
-            selected_save_path = self.directory / "saves" / _normalise_factorio_save_filename(selected_save_file)
+            selected_save_path = self.directory / "saves" / selected_save_file
             if not selected_save_path.is_file():
                 raise FileNotFoundError(f"Selected Factorio save does not exist: {selected_save_file}")
+        elif not any(path.is_file() and not path.name.endswith(_FACTORIO_TEMPORARY_SAVE_SUFFIX) for path in (self.directory / "saves").glob("*.zip")):
+            raise FileNotFoundError("No Factorio saves are available. Upload a save or select Create Fresh World in Settings.")
+        return selected_save_file
+
+    async def start(self) -> bool:
+        log.info(f"{__name__}.start")
+        _ensure_factorio_binary_executable(self.directory / _factorio_platform_build().binary_path)
+        self._startup_error = None
+
+        selected_save_file = await self._prepare_start_save()
         self.cmd_start = self._factorio_start_command(
             factorio_server_settings_path(self.directory),
             save_file=selected_save_file,
             game_port=_factorio_game_port(self.cfg.join_port),
         )
 
-        for item in (self.directory / "saves").iterdir():
-            if item.is_dir():
-                continue
-            if not item.name.endswith("tmp.zip"):
-                continue
-            File_Utils.remove(item, silent=True, resolve=True)
+        for item in (self.directory / "saves").glob(f"*{_FACTORIO_TEMPORARY_SAVE_SUFFIX}"):
+            if item.name != selected_save_file and (item.is_file() or item.is_symlink()):
+                item.unlink(missing_ok=True)
 
         if self.yuki_bridge_enabled:
             self._reset_bridge_events_file()
@@ -2765,7 +2678,9 @@ class Factorio_Updater(Update_Manager):
                     detail=f"Extracting {archive_path.name}.",
                     progress_percent=80.0,
                 )
-                await run_blocking(self._install_release_archive, archive_path)
+                # File replacement must finish before releasing its archive or scope lock.
+                install_task = asyncio.create_task(run_blocking(self._install_release_archive, archive_path))
+                installation_cancelled = await wait_with_deferred_cancellation(install_task)
             finally:
                 File_Utils.remove(archive_path, silent=True, resolve=False)
 
@@ -2788,6 +2703,8 @@ class Factorio_Updater(Update_Manager):
                 detail="Factorio release installed successfully.",
                 progress_percent=100.0,
             )
+            if installation_cancelled:
+                raise asyncio.CancelledError
             return AppUpdateOperationResult(
                 kind=kind,
                 message=message,
@@ -2795,6 +2712,14 @@ class Factorio_Updater(Update_Manager):
                 selected_branch_id=branch.value,
                 selected_branch_label=branch.display_label,
             )
+        except asyncio.CancelledError:
+            if self.status().running:
+                self._finish_operation(
+                    state=AppUpdateState.FAILED,
+                    summary=f"{kind.value.title()} cancelled for {self.app.friendly}.",
+                    detail="The operation stopped before installing the release.",
+                )
+            raise
         except Exception as xcp:
             self._finish_operation(
                 state=AppUpdateState.FAILED,
@@ -2817,77 +2742,29 @@ class Factorio_Updater(Update_Manager):
 
     async def download_release(self, *, branch: FactorioUpdateBranch, version_text: str) -> Path:
         version_text = self.stringise(_parse_factorio_version_text(version_text, label="Factorio download version"))
-        url = _factorio_download_url(version_text)
-        archive_path = _factorio_download_archive_path(
-            tmp_dir=config.DIR_TMP,
-            branch=branch,
-            version_text=version_text,
-        )
-        self._append_log(f"Downloading {url}")
-        timeout = aiohttp.ClientTimeout(total=None, connect=60, sock_read=300)
-        try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url) as response:
-                    if response.status != 200:
-                        raise RuntimeError(f"Factorio download failed with HTTP {response.status}.")
-                    total_bytes = response.content_length
-                    downloaded_bytes = 0
-                    with open(archive_path, "wb") as archive_file:
-                        async for chunk in response.content.iter_chunked(262_144):
-                            archive_file.write(chunk)
-                            downloaded_bytes += len(chunk)
-                            progress_percent = 40.0
-                            detail = f"Downloaded {downloaded_bytes} bytes."
-                            if total_bytes is not None and total_bytes > 0:
-                                ratio = min(1.0, downloaded_bytes / total_bytes)
-                                progress_percent = 15.0 + (ratio * 55.0)
-                                detail = f"Downloaded {downloaded_bytes} of {total_bytes} bytes ({ratio * 100.0:.2f}%)."
-                            self._update_running_status(
-                                summary=f"Downloading {branch.display_label.lower()} release...",
-                                detail=detail,
-                                progress_percent=progress_percent,
-                            )
-        except Exception:
-            File_Utils.remove(archive_path, silent=True, resolve=False)
-            raise
+        archive_path = _factorio_download_archive_path(tmp_dir=config.DIR_TMP, branch=branch, version_text=version_text)
+        self._append_log(f"Downloading {_factorio_download_url(version_text)}")
+
+        def report(downloaded_bytes: int, total_bytes: int | None) -> None:
+            progress_percent = 40.0
+            detail = f"Downloaded {downloaded_bytes} bytes."
+            if total_bytes is not None and total_bytes > 0:
+                ratio = min(1.0, downloaded_bytes / total_bytes)
+                progress_percent = 15.0 + ratio * 55.0
+                detail = f"Downloaded {downloaded_bytes} of {total_bytes} bytes ({ratio * 100.0:.2f}%)."
+            self._update_running_status(
+                summary=f"Downloading {branch.display_label.lower()} release...",
+                detail=detail,
+                progress_percent=progress_percent,
+            )
+
+        await download_factorio_release(archive_path, version_text=version_text, progress=report)
         self._append_log(f"Downloaded archive: {archive_path.name}")
         return archive_path
 
-    @staticmethod
-    async def fetch_latest_versions() -> dict[FactorioUpdateBranch, tuple[int, ...]]:
-        url = "https://factorio.com/api/latest-releases"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url) as response:
-                if response.status != 200:
-                    raise RuntimeError(f"Failed to fetch Factorio latest versions: HTTP {response.status}.")
-                data = _json_object(cast(object, await response.json()), label="Factorio latest releases")
-        return _factorio_latest_headless_versions(data)
+    fetch_latest_versions = staticmethod(fetch_factorio_releases)
 
-    @staticmethod
-    def _extract_archive_root(archive_path: Path, staging_dir: Path) -> Path:
-        with tarfile.open(archive_path, mode="r:xz") as archive:
-            for member in archive.getmembers():
-                relative_path = _normalise_factorio_archive_member_path(member.name)
-                target_path = staging_dir / relative_path
-                if member.isdir():
-                    target_path.mkdir(parents=True, exist_ok=True)
-                    target_path.chmod(member.mode & 0o7777)
-                    continue
-                if member.issym() or member.islnk():
-                    raise ValueError(f"Factorio archive symlinks are not supported: {member.name}")
-                if not member.isfile():
-                    continue
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                source = archive.extractfile(member)
-                if source is None:
-                    raise ValueError(f"Factorio archive member could not be read: {member.name}")
-                with source, open(target_path, "wb") as target:
-                    shutil.copyfileobj(source, target)
-                target_path.chmod(member.mode & 0o7777)
-        extracted_root = staging_dir / "factorio"
-        if not extracted_root.is_dir():
-            raise FileNotFoundError("Factorio archive did not contain the expected root directory.")
-        return extracted_root
+    _extract_archive_root = staticmethod(extract_factorio_release)
 
     @staticmethod
     def _overlay_directory(source_root: Path, target_root: Path) -> None:
@@ -2984,7 +2861,7 @@ class Factorio_Updater(Update_Manager):
     @staticmethod
     def _apply_directory_ownership(root: Path) -> None:
         username, group_name = _owner_group()
-        for pointer in (root, *root.rglob("*")):
+        for pointer in chain((root,), root.rglob("*")):
             if pointer.is_symlink():
                 continue
             shutil.chown(pointer, user=username, group=group_name)
@@ -3739,7 +3616,9 @@ APP_REGISTRATION = AppRegistration(
         client_mods_dir="{WD}/mods",
         client_overrides_dir="{WD}/client-overrides",
         server_log_file="{WD}/factorio-current.log",
-        join_port=34197,
+        join_port=_FACTORIO_DEFAULT_GAME_PORT,
+        factorio_update=FactorioUpdateConfig(),
+        install_inputs=(AppInstallInput.FACTORIO_USERNAME, AppInstallInput.FACTORIO_TOKEN, AppInstallInput.FACTORIO_PASSWORD),
     ),
 )
 

@@ -66,7 +66,7 @@ _STEAM_BRANCH_REFRESH_RETRY_SECONDS = 5 * 60.0
 def redact_steamcmd_output(
     *,
     text: str,
-    steam_update: SteamUpdateConfig,
+    steam_update: SteamUpdateConfig | None = None,
     additional_secrets: Sequence[str | None] = (),
 ) -> str:
     """Strip terminal controls and redact SteamCMD credentials and related secrets."""
@@ -74,8 +74,8 @@ def redact_steamcmd_output(
     return _redact_steamcmd_text(
         text=text,
         secrets=(
-            steam_update.login.password,
-            steam_update.selected_branch_config.beta_password,
+            steam_update.login.password if steam_update is not None else None,
+            steam_update.selected_branch_config.beta_password if steam_update is not None else None,
             *additional_secrets,
         ),
     )

@@ -85,7 +85,7 @@ class _InstallerManager:
         self.loaded_instances: list[tuple[str, str]] = []
         self.discarded_instances: list[tuple[str, str]] = []
 
-    def list_steam_install_recipes(self) -> tuple[AppSteamInstallRecipe, ...]:
+    def list_install_recipes(self) -> tuple[AppSteamInstallRecipe, ...]:
         return (self.recipe,)
 
     def suggest_instance_install_defaults(self, *, scope: str) -> AppInstanceInstallDefaults:
@@ -255,13 +255,13 @@ class AppInstallerCheck(unittest.TestCase):
         )
         operations.begin(operation_id=operation.operation_id, progress=NodeOperationProgress(summary="Installing."))
         before_revision = operations.get(operation.operation_id).detail_revision
-        service._record_overhaul_progress(operation.operation_id, "Downloading Undead Legacy.")
+        service._record_preparation_progress(operation.operation_id, "Downloading Undead Legacy.")
         running = operations.get(operation.operation_id)
         self.assertEqual(running.summary, "Downloading Undead Legacy.")
         self.assertEqual(running.log_lines, ("Downloading Undead Legacy.",))
         self.assertEqual(running.detail_revision, before_revision + 1)
         cancelled = operations.request_cancellation(operation_id=operation.operation_id)
-        service._record_overhaul_progress(operation.operation_id, "Reusing a cached Undead Legacy archive.")
+        service._record_preparation_progress(operation.operation_id, "Reusing a cached Undead Legacy archive.")
         after = operations.get(operation.operation_id)
         self.assertEqual(after.state, NodeOperationState.CANCEL_REQUESTED)
         self.assertEqual((after.summary, after.detail, after.phase), (cancelled.summary, cancelled.detail, cancelled.phase))
@@ -1340,7 +1340,7 @@ class AppInstallerCheck(unittest.TestCase):
             node_name="node-a",
             app_scope="demo",
             instance_key="alpha",
-            steam_branch_id="public",
+            branch_id="public",
             job_id="job-1",
             required_level=Power_Level.sudo.name,
         )

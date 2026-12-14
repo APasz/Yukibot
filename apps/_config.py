@@ -18,7 +18,7 @@ from modmux.models import Provider
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 import config
-from apps._install_types import AppInstallProfile as AppInstallProfile
+from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, AppInstallProfile as AppInstallProfile
 from archive_safety import validated_archive_member_path
 from _resolator import Resolutator
 from _security import Access_Control, Power_Level
@@ -2138,7 +2138,7 @@ class App_Config(BaseModel):
     factorio_chat_relay_use_shout: bool = True
     factorio_save_file: str | None = None
     factorio_create_fresh_world: bool = False
-    factorio_fresh_save_file: str = "New World.zip"
+    factorio_fresh_save_file: str = FACTORIO_DEFAULT_SAVE_FILE
     rcon_requires_online_players: bool | None = None
     version: AppVersion | None = None
     steam_update: SteamUpdateConfig | None = None

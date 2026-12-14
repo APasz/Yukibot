@@ -169,17 +169,17 @@ def test_base_initialisation_rejects_an_unsupported_host_before_creating_files(
 def test_discovery_and_install_recipes_follow_adapter_support(manager: App_Manager) -> None:
     with _host("linux"):
         assert manager.list_create_scopes() == ("minecraft", "sevendays")
-        assert tuple(recipe.scope for recipe in manager.list_steam_install_recipes()) == ("sevendays",)
+        assert tuple(recipe.scope for recipe in manager.list_install_recipes()) == ("sevendays",)
     with _host("win32"):
         assert manager.list_create_scopes() == ()
         assert manager.list_known_scopes() == ()
-        assert manager.list_steam_install_recipes() == ()
+        assert manager.list_install_recipes() == ()
         with patch.object(SevenDays, "supported_platforms", frozenset({WINDOWS_X86_64})):
             assert manager.list_create_scopes() == ("sevendays",)
-            assert tuple(recipe.scope for recipe in manager.list_steam_install_recipes()) == ("sevendays",)
+            assert tuple(recipe.scope for recipe in manager.list_install_recipes()) == ("sevendays",)
     with _host("linux", "arm64"):
         assert manager.list_create_scopes() == ()
-        assert manager.list_steam_install_recipes() == ()
+        assert manager.list_install_recipes() == ()
 
 
 @pytest.mark.parametrize("target", (WINDOWS_X86_64, LINUX_ARM64))

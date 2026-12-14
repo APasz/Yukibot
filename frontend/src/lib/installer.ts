@@ -5,7 +5,10 @@ export type InstallAvailability = components['schemas']['InstallAvailability'];
 export type InstallJob = components['schemas']['InstallJob'];
 export type InstallCatalog = components['schemas']['NodeAppInstallCatalog'];
 export type InstallRecipe = components['schemas']['NodeAppInstallRecipe'];
-export type InstallRequest = components['schemas']['NodeAppInstallRequest'];
+export type InstallRequest = components['schemas']['InstallRequest'];
+export type FactorioCredentialNode = components['schemas']['FactorioCredentialNode'];
+export type FactorioCredentialSource = components['schemas']['NodeFactorioCredentialSource'];
+type FactorioCredentialReference = NonNullable<InstallRequest['factorio_credential_source']>;
 export type InstallProfile = components['schemas']['AppInstallProfile'];
 export type InstallInputs = Partial<Record<components['schemas']['AppInstallInput'], string>>;
 export type InstallerStep = 'node' | 'app' | 'release' | 'requirements' | 'server' | 'review';
@@ -51,6 +54,10 @@ export interface InstallDraft {
   archiveSource: string;
   inputs: InstallInputs;
   identityCustomized: boolean;
+  publicListing: boolean;
+  factorioCredential: FactorioCredentialReference['kind'];
+  factorioAuthenticationSource: 'manual' | 'existing';
+  factorioCredentialSource: Pick<FactorioCredentialReference, 'node_name' | 'app_name'> | null;
 }
 
 export const stepLabels: Record<InstallerStep, string> = {
@@ -84,6 +91,10 @@ export function installDraft(recipe: InstallRecipe): InstallDraft {
     archiveSource: '',
     inputs: {},
     identityCustomized: false,
+    publicListing: false,
+    factorioCredential: 'factorio_token',
+    factorioAuthenticationSource: 'manual',
+    factorioCredentialSource: null,
   };
 }
 
@@ -138,12 +149,93 @@ export function changeInstallProfile(
 }
 
 export function validateRequirements(recipe: InstallRecipe, draft: InstallDraft): void {
-  for (const field of recipe.fields) {
-    const value = draft.inputs[field.key] ?? '';
-    if (field.required && !value.trim()) throw new Error(`${field.label} is required.`);
+  if (
+    recipe.scope === 'factorio' &&
+    draft.publicListing &&
+    draft.factorioAuthenticationSource === 'existing' &&
+    !draft.factorioCredentialSource
+  )
+    throw new Error('Choose a Factorio instance with saved authentication.');
+  for (const field of installFields(recipe, draft)) {
+    const value = installInputValue(field.key, draft.inputs[field.key]);
+    if ((field.required || (recipe.scope === 'factorio' && draft.publicListing)) && !value)
+      throw new Error(`${field.label} is required.`);
     if (field.key === 'steam_game_server_login_token' && /\s/.test(value))
       throw new Error(`${field.label} must not contain whitespace.`);
   }
+}
+
+export function installInputValue(key: keyof InstallInputs, raw = ''): string {
+  return key === 'factorio_password' ? raw : raw.trim();
+}
+
+export function installFields(recipe: InstallRecipe, draft: InstallDraft): InstallRecipe['fields'] {
+  if (recipe.scope !== 'factorio') return recipe.fields;
+  return draft.publicListing && draft.factorioAuthenticationSource === 'manual'
+    ? recipe.fields.filter(
+        (field) => field.key === 'factorio_username' || field.key === draft.factorioCredential,
+      )
+    : [];
+}
+
+export function changeFactorioAccess(draft: InstallDraft, publicListing: boolean): InstallDraft {
+  return publicListing
+    ? { ...draft, publicListing }
+    : {
+        ...draft,
+        publicListing,
+        inputs: clearFactorioInputs(draft.inputs, true),
+        factorioCredentialSource: null,
+        factorioAuthenticationSource: 'manual',
+      };
+}
+
+function clearFactorioInputs(values: InstallInputs, clearUsername: boolean): InstallInputs {
+  const inputs = { ...values };
+  if (clearUsername) delete inputs.factorio_username;
+  delete inputs.factorio_token;
+  delete inputs.factorio_password;
+  return inputs;
+}
+
+export function changeFactorioAuthenticationSource(
+  draft: InstallDraft,
+  source: InstallDraft['factorioAuthenticationSource'],
+): InstallDraft {
+  return {
+    ...draft,
+    inputs: clearFactorioInputs(draft.inputs, true),
+    factorioCredentialSource: null,
+    factorioAuthenticationSource: source,
+    factorioCredential: 'factorio_token',
+  };
+}
+
+export function selectFactorioCredentialSource(
+  draft: InstallDraft,
+  nodeName: string,
+  source: FactorioCredentialSource,
+): InstallDraft {
+  if (source.unavailable_reason || !source.username || !source.credential_kinds.length)
+    throw new Error('This Factorio instance has no usable saved authentication.');
+  return {
+    ...changeFactorioAuthenticationSource(draft, 'existing'),
+    factorioCredentialSource: { node_name: nodeName, app_name: source.app_name },
+    factorioCredential: source.credential_kinds.includes('factorio_token')
+      ? 'factorio_token'
+      : 'factorio_password',
+  };
+}
+
+export function changeFactorioCredential(
+  draft: InstallDraft,
+  credential: InstallDraft['factorioCredential'],
+): InstallDraft {
+  return {
+    ...draft,
+    factorioCredential: credential,
+    inputs: clearFactorioInputs(draft.inputs, false),
+  };
 }
 
 export function installRequest(
@@ -164,8 +256,8 @@ export function installRequest(
   )
     throw new Error('Choose an available release.');
   const inputs: InstallInputs = {};
-  for (const field of recipe.fields) {
-    const value = draft.inputs[field.key]?.trim();
+  for (const field of installFields(recipe, draft)) {
+    const value = installInputValue(field.key, draft.inputs[field.key]);
     if (value)
       inputs[field.key] = preflight && field.kind === 'password' ? 'preflight-secret' : value;
   }
@@ -175,7 +267,19 @@ export function installRequest(
     friendly_name: draft.friendlyName.trim(),
     subfolder: draft.subfolder.trim(),
     port: port ? Number(port) : null,
-    steam_branch_id: profile.steam_branch_id ?? draft.branch,
+    branch_id: profile.steam_branch_id ?? draft.branch,
+    public_listing: recipe.scope === 'factorio' && draft.publicListing,
+    ...(recipe.scope === 'factorio' &&
+    draft.publicListing &&
+    draft.factorioAuthenticationSource === 'existing' &&
+    draft.factorioCredentialSource
+      ? {
+          factorio_credential_source: {
+            ...draft.factorioCredentialSource,
+            kind: draft.factorioCredential,
+          },
+        }
+      : {}),
     inputs,
     profile: draft.profile,
     archive_source: draft.archiveSource.trim() || null,

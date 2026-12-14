@@ -1,9 +1,10 @@
 """Installation identities shared with browser contracts without runtime setup."""
 
 import enum
-from typing import Final
+from typing import Final, Literal
 
 DEFAULT_INSTANCE_KEY: Final[str] = "alpha"
+FACTORIO_DEFAULT_SAVE_FILE: Final[str] = "New World.zip"
 STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL: Final[str] = (
     "https://steamcommunity.com/dev/managegameservers"
 )
@@ -19,6 +20,9 @@ class AppInstallInput(enum.StrEnum):
 
     ADMIN_PASSWORD = "admin_password"
     GAME_SERVER_LOGIN_TOKEN = "steam_game_server_login_token"
+    FACTORIO_USERNAME = "factorio_username"
+    FACTORIO_TOKEN = "factorio_token"
+    FACTORIO_PASSWORD = "factorio_password"
 
     @property
     def label(self) -> str:
@@ -26,6 +30,12 @@ class AppInstallInput(enum.StrEnum):
             return "Admin password"
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
             return "Steam Game Server Login Token (GSLT)"
+        if self is AppInstallInput.FACTORIO_USERNAME:
+            return "Factorio username"
+        if self is AppInstallInput.FACTORIO_TOKEN:
+            return "Factorio token"
+        if self is AppInstallInput.FACTORIO_PASSWORD:
+            return "Factorio account password"
         raise ValueError(f"Unsupported app installation input: {self}")
 
     @property
@@ -34,31 +44,49 @@ class AppInstallInput(enum.StrEnum):
             return "For a new Satisfactory server, use this password when claiming it in the game client."
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
             return "Create a unique GSLT for this server in Steam Game Server Accounts. It is stored write-only."
+        if self is AppInstallInput.FACTORIO_USERNAME:
+            return "Your factorio.com username, required for public listing."
+        if self is AppInstallInput.FACTORIO_TOKEN:
+            return "Use the authentication token from your Factorio account profile."
+        if self is AppInstallInput.FACTORIO_PASSWORD:
+            return "Your Factorio account password, used instead of a token."
         raise ValueError(f"Unsupported app installation input: {self}")
 
     @property
     def action_label(self) -> str | None:
         """Optional external action that helps satisfy this requirement."""
 
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return None
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
             return "Manage tokens on Steam"
-        raise ValueError(f"Unsupported app installation input: {self}")
+        if self is AppInstallInput.FACTORIO_TOKEN:
+            return "Open Factorio profile"
+        return None
 
     @property
     def action_url(self) -> str | None:
         """Optional external action URL that helps satisfy this requirement."""
 
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return None
         if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
             return STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
-        raise ValueError(f"Unsupported app installation input: {self}")
+        if self is AppInstallInput.FACTORIO_TOKEN:
+            return "https://factorio.com/profile"
+        return None
+
+    @property
+    def required(self) -> bool:
+        """Whether every installation requires this input, independent of setup choices."""
+        return self is AppInstallInput.ADMIN_PASSWORD or self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN
 
     @property
     def is_secret(self) -> bool:
-        return (
-            self is AppInstallInput.ADMIN_PASSWORD
-            or self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN
-        )
+        return self is not AppInstallInput.FACTORIO_USERNAME
+
+    def normalise(self, value: str) -> str:
+        """Preserve account passwords exactly while trimming other installer values."""
+        return value if self is AppInstallInput.FACTORIO_PASSWORD else value.strip()
+
+
+type FactorioCredentialKind = Literal[AppInstallInput.FACTORIO_TOKEN, AppInstallInput.FACTORIO_PASSWORD]
+FACTORIO_CREDENTIAL_KINDS: Final[tuple[FactorioCredentialKind, ...]] = (
+    AppInstallInput.FACTORIO_TOKEN, AppInstallInput.FACTORIO_PASSWORD,
+)

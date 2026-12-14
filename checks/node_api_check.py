@@ -8796,7 +8796,7 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock()
         settings = config.AppInstallerSettings(allowed_scopes=("satisfactory",))
         manager.app_installer_settings = Mock(return_value=settings)
-        manager.list_steam_install_recipes = Mock(
+        manager.list_install_recipes = Mock(
             return_value=(SimpleNamespace(scope="satisfactory", label="Satisfactory"),)
         )
         manager.set_app_installer_settings = Mock(return_value=config.AppInstallerSettings(allowed_scopes=()))

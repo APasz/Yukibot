@@ -40,6 +40,10 @@ class ConfigEnvFlagTests(unittest.TestCase):
         self.assertFalse(config._parse_env_flag("False", var_name="INDEV"))
         self.assertFalse(config._parse_env_flag(None, var_name="INDEV"))
 
+    def test_parse_env_flag_supports_an_enabled_default(self) -> None:
+        self.assertTrue(config._parse_env_flag(None, var_name="FLAG", default=True))
+        self.assertFalse(config._parse_env_flag("false", var_name="FLAG", default=True))
+
     def test_parse_env_flag_rejects_ambiguous_value(self) -> None:
         with self.assertRaisesRegex(ValueError, "INDEV must be a boolean flag"):
             config._parse_env_flag("development", var_name="INDEV")

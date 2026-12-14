@@ -1,4 +1,4 @@
-"""Instance creation and Steam installation planning with explicit adapter dependencies."""
+"""Instance creation and installation planning with explicit adapter dependencies."""
 
 import logging
 from collections.abc import Callable, Iterable, Mapping
@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Final
 
 import config
-from apps._install_types import DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY
+from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY
 from apps._app import App
 from apps._config import (
     App_Config,
@@ -21,6 +21,8 @@ from apps._installation_models import (
     AppInstanceCreationPlan,
     AppInstanceInstallDefaults,
     AppInstanceTemplate,
+    AppInstallRecipe,
+    AppFactorioInstallRecipe,
     AppSteamInstallRecipe,
 )
 from apps._instances import AppInstanceStore, as_json_mapping, read_json_object
@@ -184,13 +186,13 @@ class AppInstanceInstaller:
             instance_key=instance_key, subfolder=subfolder
         )
 
-    def list_steam_install_recipes(self) -> tuple[AppSteamInstallRecipe, ...]:
-        """Return the node's supported SteamCMD installation recipes."""
+    def list_install_recipes(self) -> tuple[AppInstallRecipe, ...]:
+        """Return the node's native installation recipes."""
 
         recipes = [
             recipe
             for entry in _scope_paths()
-            if (recipe := self._steam_install_recipe_for_scope(entry.name)) is not None
+            if (recipe := self._install_recipe_for_scope(entry.name)) is not None
         ]
         return tuple(sorted(recipes, key=lambda recipe: recipe.label.casefold()))
 
@@ -275,8 +277,8 @@ class AppInstanceInstaller:
                 mode="json", exclude_none=True
             )
         if plan.steam_branch is not None:
-            steam_recipe = self._steam_install_recipe_for_scope(plan.scope)
-            if steam_recipe is None:
+            steam_recipe = self._install_recipe_for_scope(plan.scope)
+            if not isinstance(steam_recipe, AppSteamInstallRecipe):
                 raise ValueError(
                     f"SteamCMD installation is not supported for scope `{plan.scope}`."
                 )
@@ -287,6 +289,11 @@ class AppInstanceInstaller:
             next_payload["steam_update"] = selected_steam_update.model_dump(
                 mode="json", exclude_none=True
             )
+        if request.factorio_update is not None:
+            next_payload["factorio_update"] = request.factorio_update.model_dump(mode="json", exclude_none=True)
+            next_payload["factorio_save_file"] = FACTORIO_DEFAULT_SAVE_FILE
+            next_payload["factorio_create_fresh_world"] = True
+            next_payload.pop("factorio_fresh_save_file", None)
 
         AppInstanceStore(plan.instances_path).add(plan.instance_key, next_payload)
         instance_name = f"{plan.scope}_{plan.instance_key}"
@@ -345,9 +352,9 @@ class AppInstanceInstaller:
             or instance_template_for_scope(scope_path.name) is not None
         )
 
-    def _steam_install_recipe_for_scope(
+    def _install_recipe_for_scope(
         self, scope: str
-    ) -> AppSteamInstallRecipe | None:
+    ) -> AppInstallRecipe | None:
         scope_key = scope.strip().casefold()
         scope_path = Path("apps") / scope_key
         if not scope_path.is_dir() or not (scope_path / "__init__.py").is_file():
@@ -356,10 +363,18 @@ class AppInstanceInstaller:
         if app_cls.platform_support_error() is not None:
             return None
         template = instance_template_for_scope(scope_key)
-        if (
-            template is None
-            or (steam_update := template.resolved_steam_update()) is None
-        ):
+        if template is None:
+            return None
+        if template.factorio_update is not None:
+            return AppFactorioInstallRecipe(
+                scope=scope_key,
+                label=template.label or scope_key.title(),
+                default_port=template.join_port,
+                inputs=template.install_inputs,
+                factorio_update=template.factorio_update,
+            )
+        steam_update = template.resolved_steam_update()
+        if steam_update is None:
             return None
         configured_template = self._find_instance_template(
             read_json_object(scope_path / "instances.json")
@@ -422,8 +437,8 @@ class AppInstanceInstaller:
             if preset is not None and preset.required_selected_branch is not None:
                 return preset.required_selected_branch
             return None
-        recipe = self._steam_install_recipe_for_scope(scope)
-        if recipe is None:
+        recipe = self._install_recipe_for_scope(scope)
+        if not isinstance(recipe, AppSteamInstallRecipe):
             raise ValueError(
                 f"SteamCMD installation is not supported for scope `{scope}`."
             )

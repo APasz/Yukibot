@@ -3836,7 +3836,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             os.chdir(temp_path)
             try:
-                recipes = manager.list_steam_install_recipes()
+                recipes = manager.list_install_recipes()
             finally:
                 os.chdir(original_cwd)
 
@@ -3856,7 +3856,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             os.chdir(temp_path)
             try:
-                recipes = manager.list_steam_install_recipes()
+                recipes = manager.list_install_recipes()
             finally:
                 os.chdir(original_cwd)
 
@@ -3883,7 +3883,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             os.chdir(temp_path)
             try:
-                recipes = manager.list_steam_install_recipes()
+                recipes = manager.list_install_recipes()
             finally:
                 os.chdir(original_cwd)
 

@@ -1,5 +1,7 @@
 """Installer browser API permissions, secret handling and Portal orchestration."""
 
+import asyncio
+
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -19,6 +21,7 @@ from node_api.app_install_models import (
     NodeAppInstallInputKind,
     NodeAppInstallPreflight,
     NodeAppInstallRecipe,
+    NodeAppInstallRequest,
     NodeAppInstallState,
     NodeAppInstallStatus,
 )
@@ -66,7 +69,7 @@ PAYLOAD = {
     "instance_key": "alpha",
     "friendly_name": "GMod Alpha",
     "subfolder": "gmod-alpha",
-    "steam_branch_id": "public",
+    "branch_id": "public",
     "inputs": {"steam_game_server_login_token": "write-only-secret"},
 }
 
@@ -489,3 +492,20 @@ def test_recipe_rejects_ambiguous_or_unavailable_choices(
 ) -> None:
     with pytest.raises(ValueError):
         replace(RECIPE, **changes)
+
+
+@pytest.mark.parametrize("preflight", (False, True))
+def test_remote_install_requests_keep_the_legacy_node_wire_format(installer: InstallerFixture, preflight: bool) -> None:
+    _, service = installer
+    reply = NodeAppInstallPreflight(node="erin", scope="gmod", message="Ready").to_mapping() if preflight else STATUS.to_mapping()
+    remote = AsyncMock(return_value=reply)
+    request = NodeAppInstallRequest.model_validate(PAYLOAD)
+    user = ModWebUser(42, "Finch", None, None)
+    method = service._preflight_app_install if preflight else service._start_node_app_install
+    with patch.object(service, "_remote_json_async", new=remote):
+        asyncio.run(method(node=service._installer_node("erin"), request=request, user=user))
+    payload = remote.await_args.kwargs["json_payload"]
+    assert payload["steam_branch_id"] == "public"
+    assert "branch_id" not in payload
+    assert "public_listing" not in payload
+    assert NodeAppInstallRequest.model_validate(payload).branch_id == "public"

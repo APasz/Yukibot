@@ -5,11 +5,11 @@ from __future__ import annotations
 import enum
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Annotated, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
-from apps._install_types import AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY
+from apps._install_types import AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, FactorioCredentialKind
 from .operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
 
 
@@ -473,21 +473,63 @@ class NodeAppInstallPreflight:
         }
 
 
+class NodeFactorioCredentialSource(BaseModel):
+    """Safe authentication metadata for one installed Factorio instance."""
+
+    app_name: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    username: str | None = None
+    credential_kinds: tuple[FactorioCredentialKind, ...] = ()
+    unavailable_reason: str | None = None
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def _validate_availability(self) -> "NodeFactorioCredentialSource":
+        if len(set(self.credential_kinds)) != len(self.credential_kinds):
+            raise ValueError("Saved authentication types must be unique.")
+        if self.credential_kinds:
+            if not self.username or self.unavailable_reason is not None:
+                raise ValueError("Available authentication requires a username and no failure reason.")
+        elif self.username is not None or not self.unavailable_reason:
+            raise ValueError("Unavailable authentication requires a reason and no username.")
+        return self
+
+
+class NodeFactorioCredentialSources(BaseModel):
+    node: str = Field(min_length=1)
+    sources: tuple[NodeFactorioCredentialSource, ...]
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def _validate_sources(self) -> "NodeFactorioCredentialSources":
+        names = {source.app_name.casefold() for source in self.sources}
+        if len(names) != len(self.sources):
+            raise ValueError("Saved authentication sources must be unique.")
+        return self
+
+
 class NodeAppInstallRequest(BaseModel):
     scope: str
     instance_key: str
     friendly_name: str
     subfolder: str
     port: int | None = None
-    steam_branch_id: str
-    inputs: dict[AppInstallInput, str] = Field(default_factory=dict, repr=False)
+    # Portal and nodes may be upgraded separately, so preserve the existing node wire key.
+    branch_id: str = Field(
+        validation_alias=AliasChoices("branch_id", "steam_branch_id"),
+        serialization_alias="steam_branch_id",
+    )
+    public_listing: bool = Field(default=False, strict=True)
+    inputs: dict[AppInstallInput, Annotated[str, StringConstraints(strip_whitespace=False)]] = Field(default_factory=dict, repr=False)
     profile: AppInstallProfile = AppInstallProfile.STANDARD
     archive_source: str | None = None
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     @field_validator(
-        "scope", "instance_key", "friendly_name", "subfolder", "steam_branch_id"
+        "scope", "instance_key", "friendly_name", "subfolder", "branch_id"
     )
     @classmethod
     def _validate_required_text(cls, value: str, info: ValidationInfo) -> str:
@@ -521,7 +563,7 @@ class NodeAppInstallRequest(BaseModel):
                 raise ValueError("Install input is not supported.") from xcp
             if not isinstance(raw_value, str):
                 raise ValueError(f"{input_key.value} must be text")
-            value = raw_value.strip()
+            value = input_key.normalise(raw_value)
             if value:
                 inputs[input_key] = value
         return inputs

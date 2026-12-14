@@ -46,6 +46,7 @@ from apps._installation_models import (
     AppInstanceTemplate as AppInstanceTemplate,
     AppSteamInstallPostProcessor as AppSteamInstallPostProcessor,
     AppSteamInstallRecipe as AppSteamInstallRecipe,
+    AppInstallRecipe as AppInstallRecipe,
 )
 from apps._instances import (
     AppInstanceStore,
@@ -1174,8 +1175,8 @@ class App_Manager(metaclass=config.Singleton):
         scopes.update(scope.strip().lower() for scope in self.list_create_scopes() if scope.strip())
         return tuple(sorted(scopes, key=str.casefold))
 
-    def list_steam_install_recipes(self) -> tuple[AppSteamInstallRecipe, ...]:
-        return self._instance_installer.list_steam_install_recipes()
+    def list_install_recipes(self) -> tuple[AppInstallRecipe, ...]:
+        return self._instance_installer.list_install_recipes()
 
     def prepare_instance_creation(self, request: AppInstanceCreateRequest) -> AppInstanceCreationPlan:
         self._require_instance_creation_idle(request)

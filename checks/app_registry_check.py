@@ -124,7 +124,7 @@ def test_new_adapter_supplies_its_own_installation_without_central_configuration
     read = Mock(wraps=read_json_object)
     with monkeypatch.context() as catalog_check:
         catalog_check.setattr("apps._installation.read_json_object", read)
-        (recipe,) = installer.list_steam_install_recipes()
+        (recipe,) = installer.list_install_recipes()
     read.assert_called_once_with(Path("apps/custom/instances.json"))
     build_config.assert_called_once_with()
     assert recipe.scope == "custom" and recipe.steam_update.app_id == 12345

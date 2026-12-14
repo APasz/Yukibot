@@ -5,9 +5,15 @@
   import { api, ApiError, errorMessage, requireData } from './lib/api';
   import {
     changeInstallProfile,
+    changeFactorioAccess,
+    changeFactorioCredential,
+    changeFactorioAuthenticationSource,
+    selectFactorioCredentialSource,
     clearInstallSecrets,
     installDraft,
     installBranches,
+    installFields,
+    installInputValue,
     installerSteps,
     installRequest,
     refreshInstallDraft,
@@ -17,6 +23,7 @@
     stepLabels,
     validateRequirements,
     type InstallAvailability,
+    type FactorioCredentialNode,
     type InstallCatalog,
     type InstallDraft,
     type InstallerConfiguration,
@@ -43,8 +50,13 @@
   let statusError = $state<{ message: string; retryable: boolean } | null>(null);
   let availabilityError = $state<string | null>(null);
   let preflightMessage = $state('');
+  let credentialNodes = $state.raw<FactorioCredentialNode[]>([]);
+  let credentialsLoading = $state(false);
+  let credentialError = $state<string | null>(null);
   let accessError = $state<'expired' | 'forbidden' | null>(null);
   let advanced = $state(false);
+  let installLogOpen = $state(false);
+  let installLogElement = $state<HTMLTextAreaElement>();
   let heading = $state<HTMLHeadingElement>();
   let noticeElement = $state<HTMLDivElement>();
   let generation = 0;
@@ -63,6 +75,28 @@
   const steps = $derived(installerSteps(recipe));
   const node = $derived(configuration?.nodes.find((node) => node.node_name === nodeName));
   const profile = $derived(recipe && draft ? selectedProfile(recipe, draft) : null);
+  const installLog = $derived(job?.status.log_lines.join('\n') ?? '');
+  const installFailed = $derived(
+    job?.status.state === 'failed' || job?.status.state === 'interrupted',
+  );
+  const credentialGroups = $derived(
+    credentialNodes.map((node) => ({
+      node,
+      choices: node.sources.map((source) => ({
+        key: JSON.stringify([node.node_name, source.app_name]),
+        node,
+        source,
+      })),
+    })),
+  );
+  const credentialChoices = $derived(credentialGroups.flatMap((group) => group.choices));
+  const selectedCredential = $derived(
+    credentialChoices.find(
+      ({ node, source }) =>
+        node.node_name === draft?.factorioCredentialSource?.node_name &&
+        source.app_name === draft?.factorioCredentialSource?.app_name,
+    ),
+  );
 
   const branches = $derived(recipe ? installBranches(recipe) : []);
   const branchKind = $derived(recipe && draft ? releaseKind(recipe, draft) : null);
@@ -76,7 +110,7 @@
       description: 'Experimental branch: follows experimental or beta releases.',
     },
     pinned: { icon: 'pin', description: 'Pinned to a specific version branch.' },
-    named: { icon: 'branch', description: 'Uses the selected Steam branch.' },
+    named: { icon: 'branch', description: 'Uses the selected release branch.' },
   };
   const releaseIndicator = $derived(branchKind ? releaseIndicators[branchKind] : null);
   const releaseHintId = $props.id();
@@ -114,6 +148,19 @@
     void tick().then(() => heading?.focus());
   });
 
+  $effect(() => {
+    if (installFailed) installLogOpen = true;
+  });
+
+  $effect(() => {
+    const element = installLogElement;
+    if (installLog && installLogOpen && element) {
+      void tick().then(() => {
+        element.scrollTop = element.scrollHeight;
+      });
+    }
+  });
+
   function installerData<T>(result: { data?: T; error?: unknown; response: Response }): T {
     const detail =
       result.error &&
@@ -128,10 +175,13 @@
     });
   }
 
-  function fail(error: unknown): void {
+  function fail(error: unknown, scope: 'installer' | 'selection' = 'installer'): void {
     if (destroyed) return;
     notice = errorMessage(error);
-    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+    if (
+      error instanceof ApiError &&
+      (error.status === 401 || (error.status === 403 && scope === 'installer'))
+    ) {
       accessError = error.status === 401 ? 'expired' : 'forbidden';
       clearTimeout(pollTimer);
     }
@@ -171,6 +221,50 @@
     pending = null;
     notice = null;
     step = next;
+  }
+
+  function setFactorioAuthentication(updated: InstallDraft): void {
+    draft = updated;
+    notice = null;
+    credentialError = null;
+  }
+
+  async function loadCredentialSources(): Promise<void> {
+    if (credentialsLoading) return;
+    credentialsLoading = true;
+    credentialError = null;
+    const requestId = generation;
+    try {
+      const result = installerData(
+        await api.GET('/api/app-installer/factorio-credential-sources', {
+          signal: requestSignal(true),
+        }),
+      );
+      if (destroyed || generation !== requestId) return;
+      credentialNodes = result;
+      if (draft?.factorioCredentialSource) {
+        const reference = draft.factorioCredentialSource;
+        const source = result
+          .find((node) => node.node_name === reference.node_name)
+          ?.sources.find((source) => source.app_name === reference.app_name);
+        if (
+          !source ||
+          source.unavailable_reason ||
+          !source.credential_kinds.includes(draft.factorioCredential)
+        ) {
+          draft = { ...draft, factorioCredentialSource: null };
+          credentialError =
+            'The selected authentication is no longer available. Choose another source.';
+        }
+      }
+    } catch (error) {
+      if (!destroyed && generation === requestId) {
+        credentialError = errorMessage(error);
+        failAccess(error);
+      }
+    } finally {
+      credentialsLoading = false;
+    }
   }
 
   async function chooseNode(name: string): Promise<void> {
@@ -281,7 +375,7 @@
       preflightMessage = result.message;
       step = 'review';
     } catch (error) {
-      fail(error);
+      fail(error, 'selection');
     } finally {
       pending = null;
     }
@@ -321,7 +415,7 @@
       statusError = null;
       updateJobUrl();
     } catch (error) {
-      fail(error);
+      fail(error, 'selection');
     } finally {
       pending = null;
       void poll();
@@ -426,6 +520,7 @@
     jobGeneration++;
     jobId = '';
     job = null;
+    installLogOpen = false;
     recipe = null;
     draft = null;
     catalog = null;
@@ -443,7 +538,7 @@
     notice = null;
     try {
       configuration = installerData(
-        await api.GET('/api/app-installer/config', { signal: requests.signal }),
+        await api.GET('/api/app-installer/config', { signal: requestSignal() }),
       );
       availability = configuration.availability;
       const query = new URLSearchParams(window.location.search);
@@ -541,10 +636,7 @@
             >
               {job.status.detail}
             </p>{/if}
-          {#if job.status.log_lines.length}<details
-              class="install-log"
-              open={['failed', 'interrupted'].includes(job.status.state)}
-            >
+          {#if job.status.log_lines.length}<details class="install-log" bind:open={installLogOpen}>
               <summary
                 >Installer output <span class="muted">({job.status.log_lines.length} lines)</span
                 ></summary
@@ -553,7 +645,8 @@
                 aria-label="Installer output"
                 readonly
                 rows="6"
-                value={job.status.log_lines.join('\n')}
+                bind:this={installLogElement}
+                value={installLog}
               ></textarea>
             </details>{/if}
           <div class="actions">
@@ -708,7 +801,7 @@
               {:else}
                 <div class="release-row">
                   <label
-                    >Release / Steam branch
+                    >Release branch
                     <select
                       bind:value={draft.branch}
                       aria-describedby={releaseIndicator ? releaseHintId : undefined}
@@ -730,14 +823,154 @@
             </div>
           {:else if step === 'requirements'}
             <p class="muted">
-              These values are used only for this install. Secret values are never shown again.
+              These values configure the new server. Secret values are never shown again here.
             </p>
-            {#each recipe.fields as field}<div class="requirement">
+            {#if recipe.scope === 'factorio'}
+              <div class="requirement">
+                <label for={`${releaseHintId}-listing`}>Server listing</label>
+                <select
+                  id={`${releaseHintId}-listing`}
+                  value={draft.publicListing ? 'public' : 'direct'}
+                  onchange={(event) => {
+                    if (draft)
+                      setFactorioAuthentication(
+                        changeFactorioAccess(draft, event.currentTarget.value === 'public'),
+                      );
+                  }}
+                >
+                  <option value="direct">Direct connect only</option>
+                  <option value="public">Public listing</option>
+                </select>
+              </div>
+              {#if draft.publicListing}
+                <div class="requirement">
+                  <label for={`${releaseHintId}-authentication-source`}>Authentication source</label
+                  >
+                  <select
+                    id={`${releaseHintId}-authentication-source`}
+                    value={draft.factorioAuthenticationSource}
+                    onchange={(event) => {
+                      if (!draft) return;
+                      const source =
+                        event.currentTarget.value === 'existing' ? 'existing' : 'manual';
+                      setFactorioAuthentication(changeFactorioAuthenticationSource(draft, source));
+                      if (source === 'existing') void loadCredentialSources();
+                    }}
+                  >
+                    <option value="manual">Enter manually</option>
+                    <option value="existing">Copy from existing instance</option>
+                  </select>
+                </div>
+                {#if draft.factorioAuthenticationSource === 'existing'}
+                  <div class="requirement">
+                    <label for={`${releaseHintId}-credential-instance`}
+                      >Existing Factorio instance</label
+                    >
+                    <select
+                      id={`${releaseHintId}-credential-instance`}
+                      value={selectedCredential?.key ?? ''}
+                      disabled={credentialsLoading}
+                      onchange={(event) => {
+                        if (!draft) return;
+                        const choice = credentialChoices.find(
+                          (choice) => choice.key === event.currentTarget.value,
+                        );
+                        setFactorioAuthentication(
+                          choice
+                            ? selectFactorioCredentialSource(
+                                draft,
+                                choice.node.node_name,
+                                choice.source,
+                              )
+                            : { ...draft, factorioCredentialSource: null },
+                        );
+                      }}
+                    >
+                      <option value=""
+                        >{credentialsLoading ? 'Loading instances…' : 'Choose an instance'}</option
+                      >
+                      {#each credentialGroups as { node: sourceNode, choices }}
+                        <optgroup label={sourceNode.label}>
+                          {#if sourceNode.unavailable_reason}
+                            <option disabled>{sourceNode.unavailable_reason}</option>
+                          {:else if !sourceNode.sources.length}
+                            <option disabled>No installed Factorio instances</option>
+                          {:else}
+                            {#each choices as choice}
+                              <option
+                                value={choice.key}
+                                disabled={!!choice.source.unavailable_reason ||
+                                  !choice.source.credential_kinds.length}
+                              >
+                                {choice.source.label}{choice.source.username
+                                  ? ` · ${choice.source.username}`
+                                  : ''}{choice.source.unavailable_reason
+                                  ? ` — ${choice.source.unavailable_reason}`
+                                  : ''}
+                              </option>
+                            {/each}
+                          {/if}
+                        </optgroup>
+                      {/each}
+                    </select>
+                    {#if selectedCredential}<p class="muted">
+                        Node: {selectedCredential.node.label} · Username: {selectedCredential.source
+                          .username}
+                      </p>{/if}
+                    <p class="muted">
+                      Saved secrets stay on the servers. This creates an independent copy.
+                    </p>
+                    {#if credentialError}<p role="alert">{credentialError}</p>{/if}
+                    <button
+                      class="secondary"
+                      disabled={credentialsLoading}
+                      onclick={() => void loadCredentialSources()}>Refresh instances</button
+                    >
+                  </div>
+                {/if}
+                {#if draft.factorioAuthenticationSource === 'manual' || selectedCredential}
+                  <div class="requirement">
+                    <label for={`${releaseHintId}-authentication`}>Authentication</label>
+                    <select
+                      id={`${releaseHintId}-authentication`}
+                      value={draft.factorioCredential}
+                      onchange={(event) => {
+                        if (draft)
+                          setFactorioAuthentication(
+                            changeFactorioCredential(
+                              draft,
+                              event.currentTarget.value === 'factorio_password'
+                                ? 'factorio_password'
+                                : 'factorio_token',
+                            ),
+                          );
+                      }}
+                    >
+                      <option
+                        value="factorio_token"
+                        disabled={draft.factorioAuthenticationSource === 'existing' &&
+                          !selectedCredential?.source.credential_kinds.includes('factorio_token')}
+                        >Token (recommended)</option
+                      >
+                      <option
+                        value="factorio_password"
+                        disabled={draft.factorioAuthenticationSource === 'existing' &&
+                          !selectedCredential?.source.credential_kinds.includes(
+                            'factorio_password',
+                          )}>Account password</option
+                      >
+                    </select>
+                  </div>
+                {/if}
+              {/if}
+            {/if}
+            {#each installFields(recipe, draft) as field}<div class="requirement">
                 <label
                   >{field.label}<input
                     type={field.kind === 'password' ? 'password' : 'text'}
                     bind:value={draft.inputs[field.key]}
-                    required={field.required}
+                    required={field.required ||
+                      (recipe.scope === 'factorio' && draft.publicListing)}
                     autocomplete="off"
                   /></label
                 >{#if field.help_text}<p class="muted">
@@ -752,6 +985,7 @@
               </div>{/each}
             <div class="actions">
               <button class="secondary" onclick={() => goTo('release')}>Back</button><button
+                disabled={credentialsLoading && draft.factorioAuthenticationSource === 'existing'}
                 onclick={nextFromRequirements}>Next</button
               >
             </div>
@@ -771,6 +1005,11 @@
                 <p class="muted">
                   Some games reserve related network ports as part of their server setup.
                 </p>
+                {#if recipe.scope === 'factorio'}<p class="muted">
+                    Installation checks a disposable world. Add your mods and adjust generation
+                    settings afterwards; your real world is created when you first start the server.
+                    You can also upload and select an existing save.
+                  </p>{/if}
                 <button
                   class="secondary"
                   type="button"
@@ -831,14 +1070,26 @@
               availability when it starts.
             </p>
             <dl>
-              {#each [['Node', node?.label], ['Game', recipe.label], ['Installation', profile?.label], ['Release', releaseLabel(recipe, draft)], ['Server name', draft.friendlyName], ['Game port', draft.port || 'Use game default'], ['Instance ID', draft.instanceKey], ['Install folder', draft.subfolder], ...(profile?.steam_branch_id ? [['Archive', draft.archiveSource || 'Official download']] : [])] as [label, value]}<div
+              {#each [['Node', node?.label], ['Game', recipe.label], ['Installation', profile?.label], ['Release', releaseLabel(recipe, draft)], ['Server name', draft.friendlyName], ['Game port', draft.port || 'Use game default'], ...(recipe.scope === 'factorio' ? [['Listing', draft.publicListing ? 'Public' : 'Direct connect only']] : []), ['Instance ID', draft.instanceKey], ['Install folder', draft.subfolder], ...(profile?.steam_branch_id ? [['Archive', draft.archiveSource || 'Official download']] : [])] as [label, value]}<div
                 >
                   <dt>{label}</dt>
                   <dd>{value}</dd>
                 </div>{/each}
             </dl>
-            {#each recipe.fields as field}<p class="muted">
-                {field.label}: {draft.inputs[field.key]?.trim() ? 'ready' : 'not supplied'}
+            {#if draft.publicListing && draft.factorioCredentialSource}
+              <p class="muted">
+                Authentication: {selectedCredential?.node.label ??
+                  draft.factorioCredentialSource.node_name} / {selectedCredential?.source.label ??
+                  draft.factorioCredentialSource.app_name} · {draft.factorioCredential ===
+                'factorio_token'
+                  ? 'Token'
+                  : 'Account password'}
+              </p>
+            {/if}
+            {#each installFields(recipe, draft) as field}<p class="muted">
+                {field.label}: {installInputValue(field.key, draft.inputs[field.key])
+                  ? 'ready'
+                  : 'not supplied'}
               </p>{/each}
             <div class="actions">
               <button class="secondary" disabled={locked} onclick={() => goTo('server')}
@@ -1043,8 +1294,13 @@
     gap: 16px;
   }
   progress {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     accent-color: var(--mod-accent);
+  }
+  .progress-row > span {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   textarea {
     font-family: monospace;

@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from apps._install_types import FactorioCredentialKind
 
 from node_api.app_install_models import (
     NodeAppInstallCatalog,
@@ -16,6 +18,7 @@ from node_api.app_install_models import (
     NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallStatus,
+    NodeFactorioCredentialSource,
 )
 from .browser import (
     FRONTEND_ROOT,
@@ -58,6 +61,32 @@ class InstallJob(InstallerModel):
     app_url: str | None = None
 
 
+class FactorioCredentialNode(InstallerNode):
+    sources: tuple[NodeFactorioCredentialSource, ...] = ()
+    unavailable_reason: str | None = None
+
+
+class FactorioCredentialReference(InstallerModel):
+    node_name: str = Field(min_length=1)
+    app_name: str = Field(min_length=1)
+    kind: FactorioCredentialKind
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class InstallRequest(NodeAppInstallRequest):
+    factorio_credential_source: FactorioCredentialReference | None = None
+
+    @model_validator(mode="after")
+    def _validate_credential_source(self) -> "InstallRequest":
+        if self.factorio_credential_source is not None:
+            if self.scope.casefold() != "factorio" or not self.public_listing:
+                raise ValueError("Copied Factorio credentials require public listing.")
+            if self.inputs:
+                raise ValueError("Choose copied credentials or manual authentication.")
+        return self
+
+
 class AppInstallerBackend(Protocol):
     def authorize_installer(self, request: Request) -> None: ...
     def installer_configuration(self, request: Request) -> InstallerConfiguration: ...
@@ -68,11 +97,14 @@ class AppInstallerBackend(Protocol):
     async def installer_recipe(
         self, request: Request, node_name: str, scope: str
     ) -> NodeAppInstallRecipe: ...
+    async def installer_factorio_credential_sources(
+        self, request: Request
+    ) -> tuple[FactorioCredentialNode, ...]: ...
     async def installer_preflight(
-        self, request: Request, node_name: str, payload: NodeAppInstallRequest
+        self, request: Request, node_name: str, payload: InstallRequest
     ) -> NodeAppInstallPreflight: ...
     async def installer_start(
-        self, request: Request, node_name: str, payload: NodeAppInstallRequest
+        self, request: Request, node_name: str, payload: InstallRequest
     ) -> InstallJob: ...
     async def installer_job(
         self, request: Request, node_name: str, job_id: str, *, cancel: bool = False
@@ -151,12 +183,19 @@ def create_app_installer_router(
     ) -> NodeAppInstallRecipe:
         return await service().installer_recipe(request, node_name, scope)
 
+    @router.get(
+        "/api/app-installer/factorio-credential-sources",
+        operation_id="installer_factorio_credential_sources",
+    )
+    async def credential_sources(request: Request) -> tuple[FactorioCredentialNode, ...]:
+        return await service().installer_factorio_credential_sources(request)
+
     @router.post(
         "/api/app-installer/nodes/{node_name}/preflight",
         operation_id="installer_preflight",
     )
     async def preflight(
-        request: Request, node_name: str, payload: NodeAppInstallRequest
+        request: Request, node_name: str, payload: InstallRequest
     ) -> NodeAppInstallPreflight:
         require_same_origin(request)
         return await service().installer_preflight(request, node_name, payload)
@@ -165,7 +204,7 @@ def create_app_installer_router(
         "/api/app-installer/nodes/{node_name}/jobs", operation_id="installer_start"
     )
     async def start(
-        request: Request, node_name: str, payload: NodeAppInstallRequest
+        request: Request, node_name: str, payload: InstallRequest
     ) -> InstallJob:
         require_same_origin(request)
         return await service().installer_start(request, node_name, payload)

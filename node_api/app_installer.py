@@ -1,4 +1,4 @@
-"""Node-local, recipe-driven SteamCMD app provisioning."""
+"""Node-local, recipe-driven app provisioning."""
 
 from __future__ import annotations
 
@@ -23,21 +23,28 @@ from .app_install_models import (
     NodeAppInstallStatus as NodeAppInstallStatus,
     NodeAppInstallPreflight as NodeAppInstallPreflight,
     NodeAppInstallRequest as NodeAppInstallRequest,
+    NodeFactorioCredentialSource,
+    NodeFactorioCredentialSources,
     _STANDARD_INSTALL_PROFILE,
     _required_text,
     _mapping_sequence,
 )
 from _manager import (
+    ManagedApp,
     AppInstallInput,
     AppInstanceCreateRequest,
     AppInstanceCreationPlan,
     AppInstanceInstallDefaults,
-    AppSteamInstallPostProcessor,
     AppSteamInstallRecipe,
+    AppInstallRecipe,
 )
 from _async_utils import run_blocking
 from _security import Access_Control, Power_Level
-from apps._config import AppInstallProfile, SteamUpdateBranch, SteamUpdateConfig
+from apps._config import AppInstallProfile, FactorioUpdateBranch, FactorioUpdateConfig, SteamUpdateConfig
+from apps._installation_models import AppFactorioInstallRecipe
+from apps._install_types import FactorioCredentialKind
+from apps.factorio import factorio_server_settings_path
+from apps.factorio.installation import FactorioInstallCredentials, factorio_install_credentials, prepare_factorio_install, read_factorio_install_credentials
 from apps.sevendays.installation import (
     UNDEAD_LEGACY_RELEASE,
     cleanup_install_downloads,
@@ -159,17 +166,23 @@ class NodeAppInstallerSettingsMutationResult:
 class _ValidatedInstallRequest:
     """All resolved, non-mutating values needed to begin an app install."""
 
-    recipe: AppSteamInstallRecipe
+    recipe: AppInstallRecipe
     request: NodeAppInstallRequest
     create_request: AppInstanceCreateRequest
     plan: AppInstanceCreationPlan
     archive_source: Path | None
+    factorio_credentials: FactorioInstallCredentials | None = None
 
 
 class NodeAppInstallerManager(Protocol):
     """The narrow manager interface needed by the installer service."""
 
-    def list_steam_install_recipes(self) -> tuple[AppSteamInstallRecipe, ...]: ...
+    @property
+    def apps(self) -> Mapping[str, ManagedApp]: ...
+
+    def get(self, name: str) -> ManagedApp: ...
+
+    def list_install_recipes(self) -> tuple[AppInstallRecipe, ...]: ...
 
     def suggest_instance_install_defaults(self, *, scope: str) -> AppInstanceInstallDefaults: ...
 
@@ -246,7 +259,7 @@ class NodeAppInstallerService:
         scope: str,
         manager: NodeAppInstallerManager | None = None,
     ) -> NodeAppInstallRecipe:
-        """Return one install recipe with its current Steam release options.
+        """Return one app's install recipe, discovering Steam releases when needed.
 
         The main catalogue intentionally avoids SteamCMD app-info discovery so
         choosing an app remains responsive. Release discovery happens only
@@ -336,10 +349,9 @@ class NodeAppInstallerService:
                     manager=resolved_manager,
                     plan=validated.plan,
                     create_request=validated.create_request,
-                    steam_update=validated.recipe.steam_update.with_selected_branch(
-                        validated.request.steam_branch_id, add_if_missing=True,
-                    ),
-                    post_steam_install=validated.recipe.post_steam_install,
+                    recipe=validated.recipe,
+                    branch_id=validated.request.branch_id,
+                    factorio_credentials=validated.factorio_credentials,
                     secret_values=secret_values,
                     profile=validated.request.profile,
                     archive_source=validated.archive_source,
@@ -389,6 +401,69 @@ class NodeAppInstallerService:
             self._operations.hard_cancel(operation_id=operation.operation_id)
         )
 
+    async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources:
+        """Describe saved authentication without disclosing either secret."""
+        self._ensure_available()
+        acl = self._resolve_acl(None)
+        await acl.perm_check(actor_user_id, Power_Level.sudo)
+        apps = tuple(
+            (app, acl.can(actor_user_id, self._factorio_credential_copy_level(app)))
+            for app in self._resolve_manager(None).apps.values() if app.scope == "factorio"
+        )
+
+        def describe() -> NodeFactorioCredentialSources:
+            sources: list[NodeFactorioCredentialSource] = []
+            for app, can_read in sorted(apps, key=lambda entry: entry[0].name.casefold()):
+                if not can_read:
+                    credentials = ()
+                    reason = "Server settings read access is required to copy authentication."
+                else:
+                    try:
+                        credentials = read_factorio_install_credentials(factorio_server_settings_path(app.directory))
+                        reason = None if credentials else "No saved username and token or password."
+                    except (OSError, ValueError):
+                        credentials = ()
+                        reason = "Saved Factorio authentication could not be read."
+                sources.append(NodeFactorioCredentialSource(
+                    app_name=app.name,
+                    label=app.friendly,
+                    username=credentials[0].username if credentials else None,
+                    credential_kinds=tuple(credential.kind for credential in credentials),
+                    unavailable_reason=reason,
+                ))
+            return NodeFactorioCredentialSources(node=self._node_name(), sources=tuple(sources))
+
+        return await run_blocking(describe)
+
+    async def factorio_credentials(
+        self, *, actor_user_id: int, app_name: str, kind: FactorioCredentialKind,
+    ) -> FactorioInstallCredentials:
+        """Resolve a fresh credential snapshot for an authenticated node-to-node copy."""
+        self._ensure_available()
+        acl = self._resolve_acl(None)
+        await acl.perm_check(actor_user_id, Power_Level.sudo)
+        try:
+            app = self._resolve_manager(None).get(app_name)
+        except ValueError:
+            raise LookupError("The source Factorio instance was not found.") from None
+        if app.scope != "factorio":
+            raise ValueError("Credential source must be a Factorio instance.")
+        await acl.perm_check(actor_user_id, self._factorio_credential_copy_level(app))
+        try:
+            credentials = await run_blocking(read_factorio_install_credentials, factorio_server_settings_path(app.directory))
+        except (OSError, ValueError):
+            raise ValueError("Saved Factorio authentication could not be read.") from None
+        for credential in credentials:
+            if credential.kind == kind:
+                return credential
+        raise ValueError("The selected Factorio username and authentication type are no longer available.")
+
+    @staticmethod
+    def _factorio_credential_copy_level(app: ManagedApp) -> Power_Level:
+        if config.FACTORIO_ALLOW_SUDO_CREDENTIAL_COPY:
+            return Power_Level.sudo
+        return app.config_file_read_level_for_root("server")
+
     def _ensure_available(self) -> None:
         if self._require_available is not None:
             self._require_available()
@@ -420,8 +495,9 @@ class NodeAppInstallerService:
         manager: NodeAppInstallerManager,
         plan: AppInstanceCreationPlan,
         create_request: AppInstanceCreateRequest,
-        steam_update: SteamUpdateConfig,
-        post_steam_install: AppSteamInstallPostProcessor | None,
+        recipe: AppInstallRecipe,
+        branch_id: str,
+        factorio_credentials: FactorioInstallCredentials | None,
         secret_values: tuple[str, ...],
         profile: AppInstallProfile = AppInstallProfile.STANDARD,
         archive_source: Path | None = None,
@@ -429,6 +505,10 @@ class NodeAppInstallerService:
         app_name: str | None = None
         instance_created = False
         promoted = False
+        steam_update = (
+            recipe.steam_update.with_selected_branch(branch_id, add_if_missing=True)
+            if isinstance(recipe, AppSteamInstallRecipe) else None
+        )
         try:
             operation = self._operations.begin(
                 operation_id=operation_id,
@@ -443,54 +523,28 @@ class NodeAppInstallerService:
                 return
             staging_directory.parent.mkdir(parents=True, exist_ok=True)
             staging_directory.mkdir()
-            branch = steam_update.selected_branch_config
-            command = build_steamcmd_command(
-                steam_update=steam_update,
-                install_dir=staging_directory,
-                branch=branch,
-                validate=False,
-            )
-            log.info(
-                "Starting app install: node=%s job=%s scope=%s branch=%s",
-                self._node_name(),
-                operation_id,
-                plan.scope,
-                branch.branch_id,
-            )
-            completed = await run_steamcmd_command(
-                command=command,
-                cwd=staging_directory,
-                on_output=lambda source, line: self._record_output(
-                    operation_id=operation_id,
-                    source=source,
-                    line=line,
-                    steam_update=steam_update,
+            if isinstance(recipe, AppSteamInstallRecipe) and steam_update is not None:
+                await self._install_steam_app(
+                    operation_id=operation_id, staging_directory=staging_directory,
+                    recipe=recipe, steam_update=steam_update, create_request=create_request,
                     secret_values=secret_values,
-                ),
-            )
-            self._raise_if_install_cancellation_requested(operation_id=operation_id)
-            if not completed:
-                raise RuntimeError("SteamCMD did not confirm the install.")
-            if not any(staging_directory.iterdir()):
-                raise RuntimeError("SteamCMD completed without installing files.")
-            if post_steam_install is not None:
-                self._operations.update_active(
-                    operation_id=operation_id,
-                    progress=NodeOperationProgress(
-                        summary="Preparing app.",
-                        phase=NodeAppInstallState.INSTALLING.value,
-                        progress_percent=99.0,
-                    ),
                 )
-                await post_steam_install(staging_directory, create_request)
-
-            if profile is AppInstallProfile.UNDEAD_LEGACY:
-                await prepare_undead_legacy_install(
-                    staging_directory,
-                    cache_directory=self.download_cache_directory,
-                    archive_source=archive_source,
-                    report=lambda message: self._record_overhaul_progress(operation_id, message),
+                if profile is AppInstallProfile.UNDEAD_LEGACY:
+                    await prepare_undead_legacy_install(
+                        staging_directory,
+                        cache_directory=self.download_cache_directory,
+                        archive_source=archive_source,
+                        report=lambda message: self._record_preparation_progress(operation_id, message),
+                    )
+            elif isinstance(recipe, AppFactorioInstallRecipe):
+                version = await prepare_factorio_install(
+                    staging_directory, branch=FactorioUpdateBranch(branch_id),
+                    friendly_name=plan.friendly_name, credentials=factorio_credentials,
+                    report=lambda message: self._record_preparation_progress(operation_id, message),
                 )
+                create_request = replace(create_request, initial_version=version, clear_template_version=False)
+            else:
+                raise TypeError("Unsupported app installation recipe.")
 
             self._raise_if_install_cancellation_requested(operation_id=operation_id)
             self._operations.update_active(
@@ -584,23 +638,77 @@ class NodeAppInstallerService:
                     staging_directory,
                 )
 
+    async def _install_steam_app(
+        self, *, operation_id: str, staging_directory: Path,
+        recipe: AppSteamInstallRecipe, steam_update: SteamUpdateConfig,
+        create_request: AppInstanceCreateRequest, secret_values: tuple[str, ...],
+    ) -> None:
+        branch = steam_update.selected_branch_config
+        command = build_steamcmd_command(
+            steam_update=steam_update,
+            install_dir=staging_directory,
+            branch=branch,
+            validate=False,
+        )
+        log.info(
+            "Starting app install: node=%s job=%s scope=%s branch=%s",
+            self._node_name(),
+            operation_id,
+            recipe.scope,
+            branch.branch_id,
+        )
+        completed = await run_steamcmd_command(
+            command=command,
+            cwd=staging_directory,
+            on_output=lambda source, line: self._record_output(
+                operation_id=operation_id,
+                source=source,
+                line=line,
+                steam_update=steam_update,
+                secret_values=secret_values,
+            ),
+        )
+        self._raise_if_install_cancellation_requested(operation_id=operation_id)
+        if not completed:
+            raise RuntimeError("SteamCMD did not confirm the install.")
+        if not any(staging_directory.iterdir()):
+            raise RuntimeError("SteamCMD completed without installing files.")
+        if recipe.post_steam_install is not None:
+            self._operations.update_active(
+                operation_id=operation_id,
+                progress=NodeOperationProgress(
+                    summary="Preparing app.",
+                    phase=NodeAppInstallState.INSTALLING.value,
+                    progress_percent=99.0,
+                ),
+            )
+            await recipe.post_steam_install(staging_directory, create_request)
+
     @staticmethod
     def _catalog_recipe(
-        recipe: AppSteamInstallRecipe,
+        recipe: AppInstallRecipe,
         *,
         defaults: AppInstanceInstallDefaults,
     ) -> NodeAppInstallRecipe:
+        if isinstance(recipe, AppSteamInstallRecipe):
+            selected_branch = recipe.steam_update.selected_branch
+            branches = tuple(
+                NodeAppInstallBranch(branch_id=branch.branch_id, label=branch.display_label)
+                for branch in recipe.steam_update.branches
+            )
+        elif isinstance(recipe, AppFactorioInstallRecipe):
+            selected_branch = recipe.factorio_update.selected_branch.value
+            branches = tuple(NodeAppInstallBranch(branch_id=branch.value, label=branch.display_label) for branch in FactorioUpdateBranch)
+        else:
+            raise TypeError("Unsupported app installation recipe.")
         return NodeAppInstallRecipe(
             scope=recipe.scope,
             label=recipe.label,
             default_port=recipe.default_port,
-            default_branch_id=recipe.steam_update.selected_branch,
+            default_branch_id=selected_branch,
             default_instance_key=defaults.instance_key,
             default_subfolder=defaults.subfolder,
-            branches=tuple(
-                NodeAppInstallBranch(branch_id=branch.branch_id, label=branch.display_label)
-                for branch in recipe.steam_update.branches
-            ),
+            branches=branches,
             fields=tuple(
                 NodeAppInstallField(
                     key=install_input,
@@ -618,7 +726,7 @@ class NodeAppInstallerService:
                         if install_input.is_secret
                         else NodeAppInstallInputKind.TEXT
                     ),
-                    required=True,
+                    required=install_input.required,
                 )
                 for install_input in recipe.inputs
             ),
@@ -635,7 +743,7 @@ class NodeAppInstallerService:
             ),
         )
 
-    def _record_overhaul_progress(self, operation_id: str, message: str) -> None:
+    def _record_preparation_progress(self, operation_id: str, message: str) -> None:
         self._record_install_progress(
             operation=self._operations.get(operation_id),
             progress=NodeOperationProgress(summary=message, phase=NodeAppInstallState.INSTALLING.value),
@@ -656,20 +764,20 @@ class NodeAppInstallerService:
             return
         self._operations.update_active(operation_id=operation.operation_id, progress=progress, log_line=log_line)
 
-    def _available_recipes(self, *, manager: NodeAppInstallerManager) -> tuple[AppSteamInstallRecipe, ...]:
+    def _available_recipes(self, *, manager: NodeAppInstallerManager) -> tuple[AppInstallRecipe, ...]:
         """Return recipes allowed by the node policy without SteamCMD discovery."""
 
-        recipes = manager.list_steam_install_recipes()
+        recipes = manager.list_install_recipes()
         policy = self._scope_policy()
         return tuple(recipe for recipe in recipes if policy.allows(recipe.scope))
 
     async def _recipe_for_scope(
         self, *, manager: NodeAppInstallerManager, scope: str, discover_branches: bool = True,
-    ) -> AppSteamInstallRecipe:
+    ) -> AppInstallRecipe:
         scope_key = scope.strip().casefold()
         for recipe in self._available_recipes(manager=manager):
             if recipe.scope.casefold() == scope_key:
-                return await self._with_discovered_branches(recipe) if discover_branches else recipe
+                return await self._with_discovered_branches(recipe) if discover_branches and isinstance(recipe, AppSteamInstallRecipe) else recipe
         raise ValueError("That app is not available for installation.")
 
     async def _validated_install_request(
@@ -686,19 +794,24 @@ class NodeAppInstallerService:
         if request.profile is AppInstallProfile.UNDEAD_LEGACY:
             if recipe.scope != "sevendays":
                 raise ValueError("Undead Legacy is only supported for fresh 7D2D instances.")
-            if request.steam_branch_id != UNDEAD_LEGACY_RELEASE.steam_branch:
+            if request.branch_id != UNDEAD_LEGACY_RELEASE.steam_branch:
                 raise ValueError(f"Undead Legacy {UNDEAD_LEGACY_RELEASE.version} requires game {UNDEAD_LEGACY_RELEASE.game_version}.")
             archive_source = await run_blocking(validate_overhaul_archive_source, request.archive_source)
-            branch = SteamUpdateBranch(branch_id=UNDEAD_LEGACY_RELEASE.steam_branch)
+            branch_id = UNDEAD_LEGACY_RELEASE.steam_branch
         else:
             archive_source = None
             if request.archive_source:
                 raise ValueError("An overhaul archive requires the Undead Legacy installation profile.")
-            branch = self._recipe_branch(recipe=recipe, branch_id=request.steam_branch_id)
+            branch_id = self._recipe_branch(recipe=recipe, branch_id=request.branch_id)
         normalised_request = request.model_copy(
-            update={"scope": recipe.scope, "steam_branch_id": branch.branch_id}
+            update={"scope": recipe.scope, "branch_id": branch_id}
         )
         self._validate_recipe_inputs(recipe=recipe, inputs=normalised_request.inputs)
+        credentials = None
+        if isinstance(recipe, AppFactorioInstallRecipe):
+            credentials = factorio_install_credentials(public_listing=request.public_listing, inputs=request.inputs)
+        elif request.public_listing:
+            raise ValueError("Public listing setup is only supported by Factorio.")
         create_request = self._create_request(normalised_request)
         plan = manager.prepare_instance_creation(create_request)
         if plan.directory.exists():
@@ -709,6 +822,7 @@ class NodeAppInstallerService:
             create_request=create_request,
             plan=plan,
             archive_source=archive_source,
+            factorio_credentials=credentials,
         )
 
     @staticmethod
@@ -736,14 +850,19 @@ class NodeAppInstallerService:
         return replace(recipe, steam_update=preset.normalise_config(steam_update))
 
     @staticmethod
-    def _recipe_branch(*, recipe: AppSteamInstallRecipe, branch_id: str) -> SteamUpdateBranch:
+    def _recipe_branch(*, recipe: AppInstallRecipe, branch_id: str) -> str:
         try:
-            return recipe.steam_update.branch(branch_id)
+            if isinstance(recipe, AppSteamInstallRecipe):
+                return recipe.steam_update.branch(branch_id).branch_id
+            if isinstance(recipe, AppFactorioInstallRecipe):
+                return recipe.factorio_update.branch(branch_id).value
+            raise TypeError("Unsupported app installation recipe.")
         except ValueError as xcp:
             raise ValueError("That release channel is not available.") from xcp
 
     @staticmethod
     def _create_request(request: NodeAppInstallRequest) -> AppInstanceCreateRequest:
+        factorio_branch = FactorioUpdateBranch(request.branch_id) if request.scope == "factorio" else None
         return AppInstanceCreateRequest(
             scope=request.scope,
             instance_key=request.instance_key,
@@ -752,14 +871,18 @@ class NodeAppInstallerService:
             port=request.port,
             admin_password=request.inputs.get(AppInstallInput.ADMIN_PASSWORD),
             steam_game_server_login_token=request.inputs.get(AppInstallInput.GAME_SERVER_LOGIN_TOKEN),
-            steam_branch=request.steam_branch_id,
+            steam_branch=request.branch_id if factorio_branch is None else None,
+            factorio_update=(
+                FactorioUpdateConfig(selected_branch=factorio_branch, installed_branch=factorio_branch)
+                if factorio_branch is not None else None
+            ),
             clear_template_version=True,
         )
 
     @staticmethod
     def _validate_recipe_inputs(
         *,
-        recipe: AppSteamInstallRecipe,
+        recipe: AppInstallRecipe,
         inputs: Mapping[AppInstallInput, str],
     ) -> None:
         supported_inputs = frozenset(recipe.inputs)
@@ -767,7 +890,7 @@ class NodeAppInstallerService:
         if unsupported_inputs:
             raise ValueError("An install detail is not supported by that app.")
         for input_key in recipe.inputs:
-            if input_key not in inputs:
+            if input_key.required and input_key not in inputs:
                 raise ValueError(f"{input_key.label} is required.")
 
     def _record_output(
@@ -813,7 +936,7 @@ class NodeAppInstallerService:
     def _redact_install_detail(
         *,
         detail: str,
-        steam_update: SteamUpdateConfig,
+        steam_update: SteamUpdateConfig | None,
         secret_values: tuple[str, ...],
     ) -> str:
         return redact_steamcmd_output(

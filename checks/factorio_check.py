@@ -4,6 +4,7 @@ import json
 import signal
 import subprocess
 import tarfile
+import threading
 import unittest
 import zipfile
 from collections import Counter
@@ -268,21 +269,22 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             app.friendly = "ARM Factorio"
             commands: list[list[str]] = []
 
-            async def create_world(_function: object, command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            async def create_world(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 commands.append(command)
-                (root / "saves" / "ARM.zip").write_bytes(b"fresh world")
+                (root / command[2]).write_bytes(b"fresh world")
                 return subprocess.CompletedProcess(command, 0)
 
             with (
                 patch.object(AppPlatform, "current", return_value=LINUX_ARM64),
                 patch("apps.factorio.config.env_req", return_value="secret"),
-                patch("apps.factorio.run_blocking", new=AsyncMock(side_effect=create_world)),
+                patch("apps.factorio.run_factorio_command", new=AsyncMock(side_effect=create_world)),
             ):
                 command = app._factorio_start_command(root / "settings.json", save_file="ARM.zip", game_port=34197)
                 asyncio.run(app._create_fresh_world("ARM.zip"))
 
             self.assertEqual(command[:3], ["bin/arm64/factorio", "--start-server", "saves/ARM.zip"])
-            self.assertEqual(commands[0][:3], ["bin/arm64/factorio", "--create", "saves/ARM.zip"])
+            self.assertEqual(commands[0][:2], ["bin/arm64/factorio", "--create"])
+            self.assertEqual(Path(commands[0][2]).name, "ARM.zip")
             self.assertTrue((root / "saves/ARM.zip").is_file())
 
     def test_create_fresh_world_generates_selected_save_with_map_settings(self) -> None:
@@ -292,16 +294,17 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             app.directory = root
             app.friendly = "Factorio Alpha"
 
-            async def run_create(_function: object, command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-                self.assertEqual(command[:3], ["bin/x64/factorio", "--create", "saves/Orbit.zip"])
+            async def run_create(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                self.assertEqual(command[:2], ["bin/x64/factorio", "--create"])
+                self.assertEqual(Path(command[2]).name, "Orbit.zip")
                 self.assertIn("--map-gen-settings", command)
                 self.assertIn("--map-settings", command)
-                self.assertEqual(kwargs["cwd"], root)
+                self.assertEqual(kwargs["directory"], root)
                 (root / "saves").mkdir(exist_ok=True)
-                (root / "saves" / "Orbit.zip").write_bytes(b"fresh world")
+                (root / command[2]).write_bytes(b"fresh world")
                 return subprocess.CompletedProcess(command, 0)
 
-            with patch("apps.factorio.run_blocking", new=AsyncMock(side_effect=run_create)), patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
+            with patch("apps.factorio.run_factorio_command", new=AsyncMock(side_effect=run_create)), patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
                 asyncio.run(app._create_fresh_world("Orbit.zip"))
 
             self.assertTrue((root / "saves" / "Orbit.zip").is_file())
@@ -1482,6 +1485,75 @@ class FactorioVersionDetectionTests(unittest.TestCase):
 
 
 class FactorioUpdaterTests(unittest.TestCase):
+    def test_cancellation_finishes_the_archive_worker_before_releasing_its_lock(self) -> None:
+        async def run(root: Path) -> None:
+            app = _FakeFactorioUpdateApp(root)
+            updater = Factorio_Updater(app, base=True)
+            competing = Factorio_Updater(_FakeFactorioUpdateApp(root / "other"), base=True)
+            archive = root / "release.tar.xz"
+            archive.touch()
+            entered = threading.Event()
+            release = threading.Event()
+
+            def install(_archive: Path) -> None:
+                entered.set()
+                if not release.wait(timeout=5):
+                    raise RuntimeError("Archive worker was not released.")
+
+            with (
+                patch.object(updater, "fetch_latest_versions", new=AsyncMock(return_value={FactorioUpdateBranch.STABLE: (2, 1, 25)})),
+                patch.object(updater, "download_release", new=AsyncMock(return_value=archive)),
+                patch.object(updater, "_install_release_archive", side_effect=install),
+            ):
+                task = asyncio.create_task(updater.update_selected())
+                try:
+                    async def started() -> None:
+                        while not entered.is_set():
+                            await asyncio.sleep(0.005)
+
+                    await asyncio.wait_for(started(), timeout=5)
+                    task.cancel()
+                    await asyncio.sleep(0.02)
+                    self.assertFalse(task.done(), "Cancellation released a running archive worker.")
+                    self.assertTrue(archive.exists(), "Archive was deleted while its worker still needed it.")
+                    with self.assertRaisesRegex(RuntimeError, "already in progress"):
+                        competing._begin_selected_operation(AppUpdateOperationKind.UPDATE)
+                finally:
+                    release.set()
+                    await asyncio.gather(task, return_exceptions=True)
+                    if competing._held_scope_update_lock is not None:
+                        competing._release_scope_update_lock()
+                self.assertEqual(updater.version, (2, 1, 25))
+                self.assertEqual(updater.status().state, AppUpdateState.SUCCEEDED)
+                self.assertFalse(archive.exists())
+                self.assertEqual(app.persisted, 1)
+
+        with TemporaryDirectory() as temporary:
+            asyncio.run(run(Path(temporary)))
+
+    def test_cancellation_during_release_discovery_finishes_status(self) -> None:
+        async def run(root: Path) -> None:
+            updater = Factorio_Updater(_FakeFactorioUpdateApp(root), base=True)
+            entered = asyncio.Event()
+
+            async def discover() -> dict[FactorioUpdateBranch, tuple[int, ...]]:
+                entered.set()
+                await asyncio.Future[None]()
+                return {}
+
+            with patch.object(updater, "fetch_latest_versions", new=discover):
+                task = asyncio.create_task(updater.update_selected())
+                await entered.wait()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            self.assertFalse(updater.status().running)
+            self.assertEqual(updater.status().state, AppUpdateState.FAILED)
+            self.assertIsNone(updater._held_scope_update_lock)
+
+        with TemporaryDirectory() as temporary:
+            asyncio.run(run(Path(temporary)))
+
     def test_factorio_download_archive_path_uses_tmp_root_without_subdirectory(self) -> None:
         with patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
             archive_path = _factorio_download_archive_path(

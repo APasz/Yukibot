@@ -227,6 +227,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/app-installer/factorio-credential-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Credential Sources */
+        get: operations["installer_factorio_credential_sources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/app-installer/nodes/{node_name}/preflight": {
         parameters: {
             query?: never;
@@ -478,7 +495,7 @@ export interface components {
          * @description A typed app-specific value requested by an installation recipe.
          * @enum {string}
          */
-        AppInstallInput: "admin_password" | "steam_game_server_login_token";
+        AppInstallInput: "admin_password" | "steam_game_server_login_token" | "factorio_username" | "factorio_token" | "factorio_password";
         /**
          * AppInstallProfile
          * @enum {string}
@@ -544,6 +561,34 @@ export interface components {
              */
             status: "browser_delayed";
         };
+        /** @enum {string} */
+        FactorioCredentialKind: "factorio_token" | "factorio_password";
+        /** FactorioCredentialNode */
+        FactorioCredentialNode: {
+            /** Node Name */
+            node_name: string;
+            /** Label */
+            label: string;
+            /** Avatar Uri */
+            avatar_uri?: string | null;
+            /** Color Hex */
+            color_hex?: string | null;
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["NodeFactorioCredentialSource"][];
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
+        };
+        /** FactorioCredentialReference */
+        FactorioCredentialReference: {
+            /** Node Name */
+            node_name: string;
+            /** App Name */
+            app_name: string;
+            kind: components["schemas"]["FactorioCredentialKind"];
+        };
         /** FailedProbe */
         FailedProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -584,6 +629,35 @@ export interface components {
             operation_url: string;
             /** App Url */
             app_url?: string | null;
+        };
+        /** InstallRequest */
+        InstallRequest: {
+            /** Scope */
+            scope: string;
+            /** Instance Key */
+            instance_key: string;
+            /** Friendly Name */
+            friendly_name: string;
+            /** Subfolder */
+            subfolder: string;
+            /** Port */
+            port?: number | null;
+            /** Branch Id */
+            branch_id: string;
+            /**
+             * Public Listing
+             * @default false
+             */
+            public_listing: boolean;
+            /** Inputs */
+            inputs?: {
+                [key: string]: string;
+            };
+            /** @default standard */
+            profile: components["schemas"]["AppInstallProfile"];
+            /** Archive Source */
+            archive_source?: string | null;
+            factorio_credential_source?: components["schemas"]["FactorioCredentialReference"] | null;
         };
         /** InstallerConfiguration */
         InstallerConfiguration: {
@@ -1160,29 +1234,6 @@ export interface components {
              */
             profiles: components["schemas"]["NodeAppInstallProfile"][];
         };
-        /** NodeAppInstallRequest */
-        NodeAppInstallRequest: {
-            /** Scope */
-            scope: string;
-            /** Instance Key */
-            instance_key: string;
-            /** Friendly Name */
-            friendly_name: string;
-            /** Subfolder */
-            subfolder: string;
-            /** Port */
-            port?: number | null;
-            /** Steam Branch Id */
-            steam_branch_id: string;
-            /** Inputs */
-            inputs?: {
-                [key: string]: string;
-            };
-            /** @default standard */
-            profile: components["schemas"]["AppInstallProfile"];
-            /** Archive Source */
-            archive_source?: string | null;
-        };
         /**
          * NodeAppInstallState
          * @enum {string}
@@ -1240,6 +1291,25 @@ export interface components {
             read_bytes_per_second?: number | null;
             /** Write Bytes Per Second */
             write_bytes_per_second?: number | null;
+        };
+        /**
+         * NodeFactorioCredentialSource
+         * @description Safe authentication metadata for one installed Factorio instance.
+         */
+        NodeFactorioCredentialSource: {
+            /** App Name */
+            app_name: string;
+            /** Label */
+            label: string;
+            /** Username */
+            username?: string | null;
+            /**
+             * Credential Kinds
+             * @default []
+             */
+            credential_kinds: components["schemas"]["FactorioCredentialKind"][];
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
         };
         Percent: number;
         /** RecordedContext */
@@ -1689,6 +1759,26 @@ export interface operations {
             };
         };
     };
+    installer_factorio_credential_sources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactorioCredentialNode"][];
+                };
+            };
+        };
+    };
     installer_preflight: {
         parameters: {
             query?: never;
@@ -1700,7 +1790,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NodeAppInstallRequest"];
+                "application/json": components["schemas"]["InstallRequest"];
             };
         };
         responses: {
@@ -1735,7 +1825,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NodeAppInstallRequest"];
+                "application/json": components["schemas"]["InstallRequest"];
             };
         };
         responses: {
