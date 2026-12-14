@@ -413,7 +413,7 @@
 
 <svelte:head><title>Network Diagnostics · Yukibot</title></svelte:head>
 
-<AppShell identity={configuration?.identity ?? null} deployment={configuration?.deployment ?? null}>
+<AppShell identity={configuration?.identity ?? null}>
   <section class="page-hero">
     <div class="hero-main">
       <div class="hero-title">

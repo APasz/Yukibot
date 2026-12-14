@@ -497,11 +497,7 @@
   {/if}
 {/snippet}
 
-<AppShell
-  identity={configuration?.identity ?? null}
-  deployment={configuration?.deployment}
-  currentPage="/mod-web/app-installer"
->
+<AppShell identity={configuration?.identity ?? null} currentPage="/mod-web/app-installer">
   <div class="installer">
     <header class="page-intro">
       <h1>App Installer</h1>

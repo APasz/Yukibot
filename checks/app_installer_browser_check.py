@@ -21,12 +21,13 @@ from web_api.app_installer_routes import (
     InstallAvailability,
     InstallJob,
 )
-from web_api.browser import BrowserIdentity
+from web_api.browser import BrowserDeployment, BrowserIdentity
 
 
 def _configuration(*nodes: str) -> InstallerConfiguration:
     return InstallerConfiguration(
         identity=BrowserIdentity(user_id="42", display_name="Finch", is_admin=True),
+        deployment=BrowserDeployment(revision="abcdef1"),
         nodes=tuple(
             InstallerNode(node_name=name, label=name.title()) for name in nodes
         ),
@@ -116,6 +117,7 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
                 os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
             )
             page.get_by_role("button", name="Erin", exact=True).click()
+            expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
             page.get_by_role("button", name="Garry's Mod", exact=True).click()
             expect(page.get_by_label("Release / Steam branch")).to_have_value("public")
             page.get_by_role("button", name="Next", exact=True).click()

@@ -495,6 +495,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
     try:
         with (
             patch.object(service, "_alias_known_scopes", return_value=tuple(scope.value for scope in config.AppScopes)),
+            patch.object(config, "MOD_WEB_BUILD_SHA", "abcdef1"),
             sync_playwright() as playwright,
         ):
             browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
@@ -519,6 +520,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
                 page.screenshot(path=str(Path(directory) / f"aliases-initial-{width}.png"), full_page=True)
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
             for field in page.get_by_role("textbox").all():
                 field.focus()
                 expect(field).to_be_in_viewport()

@@ -101,7 +101,7 @@ BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv
 
 #### About
 
-About keeps project credits and links and lists supported applications from Python config. The shared Svelte footer shows a subtle short-SHA chip when build metadata is available. Hover, focus, or tap it for the full SHA, release version, and deployment time in the browser's local timezone. The optional legacy build SHA also works without a deployment timestamp. In `INDEV`, missing build metadata uses a clearly labeled dummy preview. Signed-out visitors see a sign-in link; signed-in users retain their account and utilities menu. With Vite running, check both states and responsive layouts with:
+About keeps project credits and links and lists supported applications from Python config. Only the About page footer shows a subtle short-SHA chip when build metadata is available. Hover, focus, or tap it for the full SHA, release version, and deployment time in the browser's local timezone. The optional legacy build SHA also works without a deployment timestamp. In `INDEV`, missing build metadata uses a clearly labeled dummy preview. Signed-out visitors see a sign-in link; signed-in users retain their account and utilities menu. With Vite running, check both states and responsive layouts with:
 
 ```bash
 BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/about_check.py -q

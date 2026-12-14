@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from web_api.browser import BrowserIdentity, BrowserUtilityLink
+from web_api.browser import BrowserDeployment, BrowserIdentity, BrowserUtilityLink
 from web_api.network_models import (
     NETWORK_LIMITS,
     NetworkConfiguration,
@@ -56,6 +56,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
     )
     configuration = NetworkConfiguration(
         identity=identity,
+        deployment=BrowserDeployment(revision="abcdef1"),
         targets=targets,
         bandwidth_target_ids=["yuki", "erin"],
         limits=NETWORK_LIMITS,
@@ -197,6 +198,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
             expect(page.get_by_role("link", name="Home", exact=True)).to_have_count(0)
             expect(page.get_by_text(identity.display_name, exact=True)).to_be_visible()
+            expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
             expect(page.get_by_text("Root", exact=True)).to_be_visible()
             expect(
                 page.get_by_role("img", name=f"{identity.display_name} avatar")
