@@ -412,6 +412,347 @@
         }
       }
     },
+    "/api/app-installer/config": {
+      "get": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Configuration",
+        "operationId": "installer_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallerConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-installer/availability": {
+      "get": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Availability",
+        "operationId": "installer_availability",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallAvailability"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-installer/nodes/{node_name}/catalog": {
+      "get": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Catalog",
+        "operationId": "installer_catalog",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeAppInstallCatalog"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-installer/nodes/{node_name}/apps/{scope}": {
+      "get": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Recipe",
+        "operationId": "installer_recipe",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeAppInstallRecipe"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-installer/nodes/{node_name}/preflight": {
+      "post": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Preflight",
+        "operationId": "installer_preflight",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeAppInstallRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeAppInstallPreflight"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-installer/nodes/{node_name}/jobs": {
+      "post": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Start",
+        "operationId": "installer_start",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeAppInstallRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallJob"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-installer/nodes/{node_name}/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Job",
+        "operationId": "installer_job",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallJob"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-installer/nodes/{node_name}/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "app-installer"
+        ],
+        "summary": "Cancel",
+        "operationId": "installer_cancel",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallJob"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts/map/manifest": {
       "get": {
         "summary": "Contract Only",
@@ -779,6 +1120,23 @@
         ],
         "title": "AliasValues"
       },
+      "AppInstallInput": {
+        "type": "string",
+        "enum": [
+          "admin_password",
+          "steam_game_server_login_token"
+        ],
+        "title": "AppInstallInput",
+        "description": "A typed app-specific value requested by an installation recipe."
+      },
+      "AppInstallProfile": {
+        "type": "string",
+        "enum": [
+          "standard",
+          "undead_legacy"
+        ],
+        "title": "AppInstallProfile"
+      },
       "BrowserDeployment": {
         "properties": {
           "revision": {
@@ -1011,6 +1369,146 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "InstallAvailability": {
+        "properties": {
+          "blocked": {
+            "type": "boolean",
+            "title": "Blocked"
+          },
+          "recovering": {
+            "type": "boolean",
+            "title": "Recovering"
+          },
+          "operation_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "blocked",
+          "recovering"
+        ],
+        "title": "InstallAvailability"
+      },
+      "InstallJob": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/NodeAppInstallStatus"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "operation_url": {
+            "type": "string",
+            "title": "Operation Url"
+          },
+          "app_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "running",
+          "operation_url"
+        ],
+        "title": "InstallJob"
+      },
+      "InstallerConfiguration": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/InstallerNode"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "availability": {
+            "$ref": "#/components/schemas/InstallAvailability"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "nodes",
+          "availability"
+        ],
+        "title": "InstallerConfiguration"
+      },
+      "InstallerNode": {
+        "properties": {
+          "node_name": {
+            "type": "string",
+            "title": "Node Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "avatar_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Uri"
+          },
+          "color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color Hex"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_name",
+          "label"
+        ],
+        "title": "InstallerNode"
       },
       "MapAnnotation": {
         "properties": {
@@ -2354,6 +2852,451 @@
           "kind"
         ],
         "title": "NetworkTarget"
+      },
+      "NodeAppInstallBranch": {
+        "properties": {
+          "branch_id": {
+            "type": "string",
+            "title": "Branch Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "branch_id",
+          "label"
+        ],
+        "title": "NodeAppInstallBranch"
+      },
+      "NodeAppInstallCatalog": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "recipes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeAppInstallRecipe"
+            },
+            "type": "array",
+            "title": "Recipes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "node",
+          "recipes"
+        ],
+        "title": "NodeAppInstallCatalog"
+      },
+      "NodeAppInstallField": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/AppInstallInput"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NodeAppInstallInputKind"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "help_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help Text"
+          },
+          "action_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Label"
+          },
+          "action_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Url"
+          },
+          "game_server_login_token_app_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Game Server Login Token App Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "kind",
+          "required"
+        ],
+        "title": "NodeAppInstallField"
+      },
+      "NodeAppInstallInputKind": {
+        "type": "string",
+        "enum": [
+          "text",
+          "password"
+        ],
+        "title": "NodeAppInstallInputKind"
+      },
+      "NodeAppInstallPreflight": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "node",
+          "scope",
+          "message"
+        ],
+        "title": "NodeAppInstallPreflight",
+        "description": "A non-secret validation result shown before an install starts."
+      },
+      "NodeAppInstallProfile": {
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/AppInstallProfile"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "steam_branch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steam Branch Id"
+          },
+          "game_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Game Version"
+          },
+          "overhaul_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overhaul Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile",
+          "label"
+        ],
+        "title": "NodeAppInstallProfile"
+      },
+      "NodeAppInstallRecipe": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "default_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Port"
+          },
+          "default_branch_id": {
+            "type": "string",
+            "title": "Default Branch Id"
+          },
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/NodeAppInstallBranch"
+            },
+            "type": "array",
+            "title": "Branches"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/NodeAppInstallField"
+            },
+            "type": "array",
+            "title": "Fields",
+            "default": []
+          },
+          "default_instance_key": {
+            "type": "string",
+            "title": "Default Instance Key",
+            "default": "alpha"
+          },
+          "default_subfolder": {
+            "type": "string",
+            "title": "Default Subfolder",
+            "default": ""
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/NodeAppInstallProfile"
+            },
+            "type": "array",
+            "title": "Profiles",
+            "default": [
+              {
+                "profile": "standard",
+                "label": "Standard"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "label",
+          "default_port",
+          "default_branch_id",
+          "branches"
+        ],
+        "title": "NodeAppInstallRecipe"
+      },
+      "NodeAppInstallRequest": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "instance_key": {
+            "type": "string",
+            "title": "Instance Key"
+          },
+          "friendly_name": {
+            "type": "string",
+            "title": "Friendly Name"
+          },
+          "subfolder": {
+            "type": "string",
+            "title": "Subfolder"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "steam_branch_id": {
+            "type": "string",
+            "title": "Steam Branch Id"
+          },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/AppInstallInput"
+            },
+            "type": "object",
+            "title": "Inputs"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/AppInstallProfile",
+            "default": "standard"
+          },
+          "archive_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "instance_key",
+          "friendly_name",
+          "subfolder",
+          "steam_branch_id"
+        ],
+        "title": "NodeAppInstallRequest"
+      },
+      "NodeAppInstallState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "installing",
+          "registering",
+          "cancel_requested",
+          "ready",
+          "failed",
+          "cancelled",
+          "interrupted"
+        ],
+        "title": "NodeAppInstallState"
+      },
+      "NodeAppInstallStatus": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "state": {
+            "$ref": "#/components/schemas/NodeAppInstallState"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "app_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Name"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "progress_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Percent"
+          },
+          "log_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Log Lines",
+            "default": []
+          },
+          "started_at_unix_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At Unix Ms"
+          },
+          "finished_at_unix_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At Unix Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "node",
+          "scope",
+          "state",
+          "summary"
+        ],
+        "title": "NodeAppInstallStatus"
       },
       "NodeAppProcessSummary": {
         "properties": {

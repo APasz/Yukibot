@@ -8,9 +8,12 @@ describe('standalone page routing', () => {
     ['/aliases', '?page=about', 'aliases'],
     ['/mod-web/aliases', '?page=about', 'aliases'],
     ['/mod-web/aliases/', '', 'aliases'],
+    ['/app-installer', '?page=about', 'installer'],
+    ['/mod-web/app-installer/', '', 'installer'],
     ['/mod-web/network', '?page=about', 'network'],
     ['/mod-web/frontend/', '?page=about', 'about'],
     ['/mod-web/frontend', '?page=aliases', 'aliases'],
+    ['/mod-web/frontend/', '?page=installer', 'installer'],
     ['/mod-web/frontend/', '?page=unknown', 'network'],
     ['/mod-web/frontend/', '', 'network'],
   ])('resolves %s%s to %s', (path, query, expected) => {

@@ -18,6 +18,7 @@ from modmux.models import Provider
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 import config
+from apps._install_types import AppInstallProfile as AppInstallProfile
 from archive_safety import validated_archive_member_path
 from _resolator import Resolutator
 from _security import Access_Control, Power_Level
@@ -1019,11 +1020,6 @@ def app_title_font_default_label(*, scope: str | None) -> str:
 def _css_font_family_literal(family_name: str) -> str:
     escaped_family_name = family_name.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped_family_name}"'
-
-
-class AppInstallProfile(enum.StrEnum):
-    STANDARD = "standard"
-    UNDEAD_LEGACY = "undead_legacy"
 
 
 class ModDownloadBlockReason(enum.StrEnum):

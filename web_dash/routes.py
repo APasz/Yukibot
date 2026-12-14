@@ -20,9 +20,11 @@ from web_api.network_bandwidth import (
 )
 from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
+from web_api.app_installer_routes import create_app_installer_router
 from web_api.browser import BrowserBodyLimitMiddleware
 from web_api.network_routes import create_network_router
 
+from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .constants import (
     _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
@@ -116,7 +118,7 @@ class _ModWebGZipMiddleware(GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
-class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin):
+class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppInstallerMixin):
     @staticmethod
     def _app_page_route(
         *,
@@ -187,6 +189,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin):
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_aliases_router(self))
+        nicegui_app.include_router(create_app_installer_router(self))
         nicegui_app.include_router(create_about_router(self.about_configuration))
         nicegui_app.include_router(
             create_bandwidth_transfer_router(
@@ -1207,14 +1210,6 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin):
                 user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.user)
                 if user is not None:
                     await self._render_mirrors_page(ui=ui, user=user)
-
-        @ui.page("/app-installer")
-        @ui.page("/mod-web/app-installer")
-        async def _app_installer_page(request: Request) -> None:
-            traffic_log.info("Rendering app installer")
-            user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.sudo)
-            if user is not None:
-                await self._render_app_installer_page(ui=ui, user=user)
 
         @self._app_page_route(ui=ui, path="/apps/{app_name}")
         async def _app_alias_page(app_name: str, request: Request) -> None:

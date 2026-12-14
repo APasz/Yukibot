@@ -6,7 +6,7 @@ from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity
 
 from mirror_service import MirrorService
-from node_api.app_installer import NodeAppInstallStatus
+from node_api.app_install_models import NodeAppInstallStatus
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
 from apps._mod_catalog import ModSourceKind
@@ -722,6 +722,9 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_primary_guild_bot_role_color_hex"]) -> Callable[..., str | None]: ...
 
     @overload
+    def __getattr__(self, name: Literal["_node_bot_avatar_uri"]) -> Callable[..., str]: ...
+
+    @overload
     def __getattr__(self, name: Literal["_node_bot_avatar_markup"]) -> Callable[..., str]: ...
 
     @overload
@@ -741,9 +744,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_persist_uploaded_file"]) -> Callable[..., Awaitable[Path]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_portal_app_install_lease_held_by_other"]) -> Callable[..., bool]: ...
 
     @overload
     def __getattr__(self, name: Literal["_page_tabs"]) -> Callable[..., tuple[ModWebAppTabDefinition, ...]]: ...

@@ -1,0 +1,1098 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import AppShell from './lib/AppShell.svelte';
+  import Icon, { type IconName } from './lib/Icon.svelte';
+  import { api, ApiError, errorMessage, requireData } from './lib/api';
+  import {
+    changeInstallProfile,
+    clearInstallSecrets,
+    installDraft,
+    installBranches,
+    installerSteps,
+    installRequest,
+    refreshInstallDraft,
+    releaseLabel,
+    releaseKind,
+    selectedProfile,
+    stepLabels,
+    validateRequirements,
+    type InstallAvailability,
+    type InstallCatalog,
+    type InstallDraft,
+    type InstallerConfiguration,
+    type InstallerStep,
+    type InstallJob,
+    type InstallRecipe,
+    type ReleaseKind,
+  } from './lib/installer';
+
+  let configuration = $state.raw<InstallerConfiguration | null>(null);
+  let availability = $state.raw<InstallAvailability | null>(null);
+  let catalog = $state.raw<InstallCatalog | null>(null);
+  let recipe = $state.raw<InstallRecipe | null>(null);
+  let draft = $state<InstallDraft | null>(null);
+  let step = $state<InstallerStep>('node');
+  let nodeName = $state('');
+  let jobId = $state('');
+  let job = $state.raw<InstallJob | null>(null);
+  let pending = $state<'config' | 'catalog' | 'release' | 'preflight' | 'start' | 'cancel' | null>(
+    'config',
+  );
+  let notice = $state<string | null>(null);
+  let releaseError = $state<string | null>(null);
+  let statusError = $state<{ message: string; retryable: boolean } | null>(null);
+  let availabilityError = $state<string | null>(null);
+  let preflightMessage = $state('');
+  let accessError = $state<'expired' | 'forbidden' | null>(null);
+  let advanced = $state(false);
+  let heading = $state<HTMLHeadingElement>();
+  let noticeElement = $state<HTMLDivElement>();
+  let generation = 0;
+  let jobGeneration = 0;
+  let destroyed = false;
+  let pollRunning = false;
+  let pollFailures = 0;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let choiceRequests: AbortController | null = null;
+  const STATUS_POLL_MS = 1500;
+  const AVAILABILITY_POLL_MS = 5000;
+  const MAX_POLL_DELAY_MS = 30000;
+  const REQUEST_TIMEOUT_MS = 60000;
+  const requests = new AbortController();
+  const locked = $derived(pending === 'preflight' || pending === 'start' || !!job?.running);
+  const steps = $derived(installerSteps(recipe));
+  const node = $derived(configuration?.nodes.find((node) => node.node_name === nodeName));
+  const profile = $derived(recipe && draft ? selectedProfile(recipe, draft) : null);
+
+  const branches = $derived(recipe ? installBranches(recipe) : []);
+  const branchKind = $derived(recipe && draft ? releaseKind(recipe, draft) : null);
+  const releaseIndicators: Record<ReleaseKind, { icon: IconName; description: string }> = {
+    stable: {
+      icon: 'shield-check',
+      description: 'Stable branch: follows the current stable release.',
+    },
+    experimental: {
+      icon: 'alert',
+      description: 'Experimental branch: follows experimental or beta releases.',
+    },
+    pinned: { icon: 'pin', description: 'Pinned to a specific version branch.' },
+    named: { icon: 'branch', description: 'Uses the selected Steam branch.' },
+  };
+  const releaseIndicator = $derived(branchKind ? releaseIndicators[branchKind] : null);
+  const releaseHintId = $props.id();
+  type WizardStatus = {
+    tone: 'busy' | 'ready' | 'warning' | 'error';
+    label: string;
+    detail?: string;
+  };
+  const statusIcons: Record<WizardStatus['tone'], IconName> = {
+    busy: 'spinner',
+    ready: 'check',
+    warning: 'alert',
+    error: 'close',
+  };
+  const headerStatus = $derived.by((): WizardStatus | null => {
+    if (pending === 'release') return { tone: 'busy', label: 'Loading branches' };
+    if (pending === 'preflight') return { tone: 'busy', label: 'Checking setup' };
+    if (pending === 'start') return { tone: 'busy', label: 'Starting install' };
+    if (notice) return { tone: 'error', label: 'Check setup', detail: notice };
+    if (step === 'release')
+      return releaseError
+        ? { tone: 'warning', label: 'Cached branches', detail: releaseError }
+        : { tone: 'ready', label: 'Branches loaded' };
+    if (step === 'review') {
+      if (availabilityError)
+        return { tone: 'error', label: 'Availability unknown', detail: availabilityError };
+      if (availability?.blocked) return { tone: 'warning', label: 'Installer busy' };
+      return { tone: 'ready', label: 'Ready to install', detail: preflightMessage };
+    }
+    return null;
+  });
+
+  $effect(() => {
+    step;
+    void tick().then(() => heading?.focus());
+  });
+
+  function installerData<T>(result: { data?: T; error?: unknown; response: Response }): T {
+    const detail =
+      result.error &&
+      typeof result.error === 'object' &&
+      'detail' in result.error &&
+      typeof result.error.detail === 'string'
+        ? result.error.detail
+        : null;
+    return requireData(result, {
+      [result.response.status]:
+        detail ?? `The server returned HTTP ${result.response.status}. Please try again.`,
+    });
+  }
+
+  function fail(error: unknown): void {
+    if (destroyed) return;
+    notice = errorMessage(error);
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      accessError = error.status === 401 ? 'expired' : 'forbidden';
+      clearTimeout(pollTimer);
+    }
+    void tick().then(() => noticeElement?.focus());
+  }
+
+  function failAccess(error: unknown): void {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) fail(error);
+  }
+
+  function requestSignal(choice = false): AbortSignal {
+    const signals = [requests.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)];
+    if (choice) {
+      choiceRequests?.abort();
+      choiceRequests = new AbortController();
+      signals.push(choiceRequests.signal);
+    }
+    return AbortSignal.any(signals);
+  }
+
+  function goTo(next: InstallerStep): void {
+    if (locked) return;
+    generation++;
+    choiceRequests?.abort();
+    choiceRequests = null;
+    if (next === 'node' || next === 'app') {
+      recipe = null;
+      draft = null;
+      releaseError = null;
+      preflightMessage = '';
+      advanced = false;
+      if (next === 'node') {
+        nodeName = '';
+        catalog = null;
+      }
+    }
+    pending = null;
+    notice = null;
+    step = next;
+  }
+
+  async function chooseNode(name: string): Promise<void> {
+    if (locked) return;
+    goTo('app');
+    nodeName = name;
+    catalog = null;
+    recipe = null;
+    draft = null;
+    job = null;
+    advanced = false;
+    pending = 'catalog';
+    const requestId = generation;
+    try {
+      const result = installerData(
+        await api.GET('/api/app-installer/nodes/{node_name}/catalog', {
+          params: { path: { node_name: name } },
+          signal: requestSignal(true),
+        }),
+      );
+      if (destroyed || generation !== requestId) return;
+      catalog = result;
+    } catch (error) {
+      if (generation === requestId) fail(error);
+    } finally {
+      if (generation === requestId) pending = null;
+    }
+  }
+
+  async function chooseRecipe(choice: InstallRecipe): Promise<void> {
+    if (locked) return;
+    goTo('release');
+    recipe = choice;
+    draft = installDraft(choice);
+    advanced = false;
+    await refreshRecipe();
+  }
+
+  async function refreshRecipe(): Promise<void> {
+    if (!recipe || !draft || locked || pending === 'release') return;
+    const scope = recipe.scope;
+    const requestId = ++generation;
+    pending = 'release';
+    releaseError = null;
+    try {
+      const result = installerData(
+        await api.GET('/api/app-installer/nodes/{node_name}/apps/{scope}', {
+          params: { path: { node_name: nodeName, scope } },
+          signal: requestSignal(true),
+        }),
+      );
+      if (destroyed || generation !== requestId || !draft) return;
+      draft = refreshInstallDraft(result, draft);
+      recipe = result;
+    } catch (error) {
+      if (!destroyed && generation === requestId) {
+        releaseError = errorMessage(error);
+        failAccess(error);
+      }
+    } finally {
+      if (generation === requestId) pending = null;
+    }
+  }
+
+  function nextFromRelease(): void {
+    if (!recipe || !draft || pending === 'release') return;
+    if (
+      !profile?.steam_branch_id &&
+      !recipe.branches.some((branch) => branch.branch_id === draft?.branch)
+    ) {
+      fail(new Error('Choose an available release.'));
+      return;
+    }
+    goTo(recipe.fields.length ? 'requirements' : 'server');
+  }
+
+  function nextFromRequirements(): void {
+    if (!recipe || !draft) return;
+    try {
+      validateRequirements(recipe, draft);
+      goTo('server');
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  function changeProfile(value: string): void {
+    if (!recipe || !draft) return;
+    const profile = recipe.profiles.find((profile) => profile.profile === value);
+    if (!profile) throw new Error('The selected installation profile is unavailable.');
+    draft = changeInstallProfile(recipe, draft, profile.profile);
+  }
+
+  async function review(): Promise<void> {
+    if (!recipe || !draft || locked) return;
+    notice = null;
+    try {
+      const payload = installRequest(recipe, draft, true);
+      pending = 'preflight';
+      const result = installerData(
+        await api.POST('/api/app-installer/nodes/{node_name}/preflight', {
+          params: { path: { node_name: nodeName } },
+          body: payload,
+          signal: requestSignal(),
+        }),
+      );
+      if (destroyed) return;
+      preflightMessage = result.message;
+      step = 'review';
+    } catch (error) {
+      fail(error);
+    } finally {
+      pending = null;
+    }
+  }
+
+  function updateJobUrl(): void {
+    const url = new URL(window.location.href);
+    if (jobId) {
+      url.searchParams.set('node', nodeName);
+      url.searchParams.set('job', jobId);
+    } else {
+      url.searchParams.delete('node');
+      url.searchParams.delete('job');
+    }
+    window.history.replaceState(null, '', url);
+  }
+
+  async function startInstall(): Promise<void> {
+    if (!recipe || !draft || locked || availability?.blocked || availabilityError || !availability)
+      return;
+    notice = null;
+    try {
+      const payload = installRequest(recipe, draft);
+      jobGeneration++;
+      pending = 'start';
+      const result = installerData(
+        await api.POST('/api/app-installer/nodes/{node_name}/jobs', {
+          params: { path: { node_name: nodeName } },
+          body: payload,
+          signal: requestSignal(),
+        }),
+      );
+      if (destroyed) return;
+      job = result;
+      jobId = result.status.job_id;
+      draft = clearInstallSecrets(recipe, draft);
+      statusError = null;
+      updateJobUrl();
+    } catch (error) {
+      fail(error);
+    } finally {
+      pending = null;
+      void poll();
+    }
+  }
+
+  async function cancelInstall(): Promise<void> {
+    if (!job?.running || pending === 'cancel' || job.status.state === 'cancel_requested') return;
+    jobGeneration++;
+    pending = 'cancel';
+    notice = null;
+    try {
+      job = installerData(
+        await api.POST('/api/app-installer/nodes/{node_name}/jobs/{job_id}/cancel', {
+          params: { path: { node_name: nodeName, job_id: jobId } },
+          signal: requestSignal(),
+        }),
+      );
+      statusError = null;
+    } catch (error) {
+      fail(error);
+    } finally {
+      pending = null;
+    }
+  }
+
+  function schedulePoll(): void {
+    clearTimeout(pollTimer);
+    if (
+      destroyed ||
+      accessError ||
+      !configuration ||
+      document.hidden ||
+      (job && !job.running) ||
+      (jobId && statusError && !statusError.retryable)
+    )
+      return;
+    const interval = jobId ? STATUS_POLL_MS : AVAILABILITY_POLL_MS;
+    pollTimer = setTimeout(
+      () => void poll(),
+      Math.min(interval * 2 ** Math.min(pollFailures, 5), MAX_POLL_DELAY_MS),
+    );
+  }
+
+  async function poll(): Promise<void> {
+    if (pollRunning || destroyed || accessError || !configuration || document.hidden) return;
+    clearTimeout(pollTimer);
+    pollRunning = true;
+    let failed = false;
+    try {
+      if (jobId) {
+        if ((job && !job.running) || pending === 'cancel') return;
+        const requestGeneration = jobGeneration;
+        try {
+          const result = installerData(
+            await api.GET('/api/app-installer/nodes/{node_name}/jobs/{job_id}', {
+              params: { path: { node_name: nodeName, job_id: jobId } },
+              signal: requestSignal(),
+            }),
+          );
+          if (!destroyed && requestGeneration === jobGeneration) {
+            job = result;
+            statusError = null;
+          }
+        } catch (error) {
+          if (destroyed || requestGeneration !== jobGeneration) return;
+          failed = true;
+          statusError = {
+            message: errorMessage(error),
+            retryable: !(
+              error instanceof ApiError && [400, 401, 403, 404, 422].includes(error.status)
+            ),
+          };
+          if (error instanceof ApiError && error.status === 404) job = null;
+          failAccess(error);
+        }
+      } else {
+        try {
+          const result = installerData(
+            await api.GET('/api/app-installer/availability', { signal: requestSignal() }),
+          );
+          if (!destroyed) {
+            availability = result;
+            availabilityError = null;
+          }
+        } catch (error) {
+          if (destroyed) return;
+          failed = true;
+          availabilityError = errorMessage(error);
+          failAccess(error);
+        }
+      }
+    } finally {
+      pollRunning = false;
+      pollFailures = failed ? pollFailures + 1 : 0;
+      schedulePoll();
+    }
+  }
+
+  function newInstall(): void {
+    if (job?.running || pending) return;
+    jobGeneration++;
+    jobId = '';
+    job = null;
+    recipe = null;
+    draft = null;
+    catalog = null;
+    statusError = null;
+    availability = null;
+    availabilityError = null;
+    pollFailures = 0;
+    goTo('node');
+    updateJobUrl();
+    void poll();
+  }
+
+  async function load(): Promise<void> {
+    pending = 'config';
+    notice = null;
+    try {
+      configuration = installerData(
+        await api.GET('/api/app-installer/config', { signal: requests.signal }),
+      );
+      availability = configuration.availability;
+      const query = new URLSearchParams(window.location.search);
+      jobId = query.get('job') ?? '';
+      nodeName = query.get('node') ?? '';
+      if (jobId && !nodeName) {
+        jobId = '';
+        throw new Error('This install link is missing its node.');
+      }
+      if (jobId) void poll();
+      else schedulePoll();
+    } catch (error) {
+      fail(error);
+    } finally {
+      pending = null;
+    }
+  }
+
+  onMount(() => {
+    void load();
+    const visibilityChanged = (): void => {
+      if (document.hidden) clearTimeout(pollTimer);
+      else void poll();
+    };
+    document.addEventListener('visibilitychange', visibilityChanged);
+    return () => {
+      destroyed = true;
+      generation++;
+      clearTimeout(pollTimer);
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      requests.abort();
+      choiceRequests?.abort();
+    };
+  });
+</script>
+
+<svelte:head><title>App Installer · Yukibot</title></svelte:head>
+
+{#snippet releaseBadge()}
+  {#if releaseIndicator}
+    <span
+      class="release-indicator"
+      class:experimental={branchKind === 'experimental'}
+      role="img"
+      aria-label={releaseIndicator.description}
+      title={releaseIndicator.description}
+    >
+      <Icon name={releaseIndicator.icon} />
+      <span class="sr-only" id={releaseHintId}>{releaseIndicator.description}</span>
+    </span>
+  {/if}
+{/snippet}
+
+<AppShell
+  identity={configuration?.identity ?? null}
+  deployment={configuration?.deployment}
+  currentPage="/mod-web/app-installer"
+>
+  <div class="installer">
+    <header class="page-intro">
+      <h1>App Installer</h1>
+      <p class="muted">Choose a node, game, release, and server setup.</p>
+    </header>
+    {#if notice}
+      <div class="notice error" role="alert" tabindex="-1" bind:this={noticeElement}>
+        {notice}
+        {#if accessError === 'expired'}<a
+            href={`/auth/login?next_path=${encodeURIComponent(window.location.pathname + window.location.search)}`}
+            >Sign in again</a
+          >{/if}
+      </div>
+    {/if}
+    {#if pending === 'config'}<section class="panel" role="status">Loading installer…</section>
+    {:else if !configuration}<button onclick={load}>Retry</button>
+    {:else if jobId}
+      <section class="panel status-panel" aria-label="Install status">
+        <div class="status-heading">
+          <h2>Install status</h2>
+          <span class="badge">{job?.status.state.replaceAll('_', ' ') ?? 'Connecting'}</span>
+        </div>
+        {#if statusError && !accessError}<div class="notice error" role="alert">
+            {statusError.message}{#if statusError.retryable}
+              Progress will reconnect automatically.{/if}
+          </div>
+          <div class="actions">
+            <button class="secondary" onclick={poll}>Retry status</button>
+            {#if !job && !accessError}<button onclick={newInstall}>Back to installer</button>{/if}
+          </div>{/if}
+        {#if job}
+          <p role="status">{job.status.summary}</p>
+          {#if job.status.progress_percent !== null && job.status.progress_percent !== undefined}<div
+              class="progress-row"
+            >
+              <progress max="100" value={job.status.progress_percent} aria-label="Install progress"
+              ></progress><span>{job.status.progress_percent.toFixed(1)}%</span>
+            </div>{/if}
+          {#if job.status.detail?.trim() && job.status.detail.trim() !== job.status.summary.trim()}<p
+              class="muted"
+            >
+              {job.status.detail}
+            </p>{/if}
+          {#if job.status.log_lines.length}<details
+              class="install-log"
+              open={['failed', 'interrupted'].includes(job.status.state)}
+            >
+              <summary
+                >Installer output <span class="muted">({job.status.log_lines.length} lines)</span
+                ></summary
+              >
+              <textarea
+                aria-label="Installer output"
+                readonly
+                rows="6"
+                value={job.status.log_lines.join('\n')}
+              ></textarea>
+            </details>{/if}
+          <div class="actions">
+            <a href={job.operation_url}>View operation</a>{#if job.app_url}<a href={job.app_url}
+                >Open app</a
+              >{/if}
+          </div>
+          {#if job.running}<button
+              class="secondary"
+              disabled={pending === 'cancel' ||
+                job.status.state === 'cancel_requested' ||
+                accessError !== null}
+              onclick={cancelInstall}
+              >{pending === 'cancel' || job.status.state === 'cancel_requested'
+                ? 'Cancellation requested…'
+                : 'Cancel install'}</button
+            >
+          {:else}<button onclick={newInstall}>Install another app</button>{/if}
+        {:else if !statusError}<p role="status">Connecting to install…</p>{/if}
+      </section>
+    {:else if !configuration.nodes.length}<section class="panel">
+        No app nodes are available.
+      </section>
+    {:else}
+      {#if availabilityError && !accessError}<div class="notice error" role="status">
+          Install availability could not be checked: {availabilityError}
+        </div>
+      {:else if availability?.blocked}<div class="notice" role="status">
+          <p>Another app install is active. You can continue configuring this install.</p>
+          {#if availability.recovering}<p>
+              Portal is reconciling install state and waiting for all nodes to be reachable.
+            </p>{/if}{#if availability.operation_url}<a href={availability.operation_url}
+              >View active install</a
+            >{/if}
+        </div>{/if}
+      <ol class="steps" aria-label="Installation steps">
+        {#each steps as item, index}<li
+            class:current={step === item}
+            class:complete={index < steps.indexOf(step)}
+            aria-current={step === item ? 'step' : undefined}
+          >
+            <span>{index + 1}</span>{stepLabels[item]}
+          </li>{/each}
+      </ol>
+      <section class="panel wizard" aria-busy={pending !== null}>
+        <div class="wizard-header">
+          <div>
+            <span class="eyebrow">Step {steps.indexOf(step) + 1} of {steps.length}</span>
+            <h2 bind:this={heading} tabindex="-1">
+              {step === 'node'
+                ? 'Choose a node'
+                : step === 'app'
+                  ? 'Choose a game'
+                  : step === 'server'
+                    ? 'Set up the server'
+                    : step === 'review'
+                      ? 'Review install'
+                      : stepLabels[step]}
+            </h2>
+            {#if recipe}<p class="muted">{node?.label} · {recipe.label}</p>{/if}
+          </div>
+          <div class="wizard-status" role="status" aria-atomic="true">
+            {#if headerStatus}
+              <span
+                class="status-message"
+                class:busy={headerStatus.tone === 'busy'}
+                class:error={headerStatus.tone === 'error'}
+                class:warning={headerStatus.tone === 'warning'}
+                title={headerStatus.detail}
+              >
+                <span class:spinning={headerStatus.tone === 'busy'}
+                  ><Icon name={statusIcons[headerStatus.tone]} /></span
+                >
+                {headerStatus.label}
+              </span>
+            {/if}
+          </div>
+        </div>
+        {#if step === 'node'}
+          <div class="choices">
+            {#each configuration.nodes as available}<button
+                class="choice secondary"
+                aria-pressed={available.node_name === nodeName}
+                onclick={() => chooseNode(available.node_name)}
+                ><span class="node-choice"
+                  >{#if available.avatar_uri}<img
+                      src={available.avatar_uri}
+                      alt=""
+                      referrerpolicy="no-referrer"
+                    />{/if}<strong style:color={available.color_hex ?? undefined}
+                    >{available.label}</strong
+                  ></span
+                >{#if available.label.toLowerCase() !== available.node_name.toLowerCase()}<span
+                    class="muted">{available.node_name}</span
+                  >{/if}</button
+              >{/each}
+          </div>
+        {:else if step === 'app'}
+          {#if pending === 'catalog'}<p role="status">
+              Loading app choices…
+            </p>{:else if catalog?.recipes.length}<div class="choices">
+              {#each catalog.recipes as available}<button
+                  class="choice secondary"
+                  onclick={() => chooseRecipe(available)}><strong>{available.label}</strong></button
+                >{/each}
+            </div>{:else if catalog}<p class="muted">
+              This node has no installable apps.
+            </p>{:else}<button class="secondary" onclick={() => chooseNode(nodeName)}
+              >Retry app choices</button
+            >{/if}
+          <div class="actions">
+            <button class="secondary" onclick={() => goTo('node')}>Back</button>
+          </div>
+        {:else if recipe && draft}
+          {#if step === 'release'}
+            {#if releaseError}<div class="notice" role="status">
+                Could not refresh release options; using cached choices. {releaseError}<button
+                  class="secondary"
+                  onclick={refreshRecipe}>Retry releases</button
+                >
+              </div>{/if}
+            <fieldset
+              class="release-fields"
+              class:two-columns={recipe.profiles.length > 1 && !profile?.steam_branch_id}
+              disabled={pending === 'release' || locked}
+            >
+              {#if recipe.profiles.length > 1}<label
+                  >Installation<select
+                    value={draft.profile}
+                    onchange={(event) => changeProfile(event.currentTarget.value)}
+                    >{#each recipe.profiles as available}<option value={available.profile}
+                        >{available.label}</option
+                      >{/each}</select
+                  ></label
+                >{/if}
+              {#if profile?.steam_branch_id}<div class="release-summary">
+                  <p>{releaseLabel(recipe, draft)}</p>
+                  {@render releaseBadge()}
+                </div>
+                <p class="muted">
+                  Fresh installation. Game and overhaul updates are deferred for this profile.
+                </p>
+                <label
+                  >Optional ZIP path on {node?.label}<input
+                    bind:value={draft.archiveSource}
+                  /></label
+                >
+                <p class="muted">
+                  Leave blank to download the official release, or supply the absolute path to a
+                  complete ZIP already on this node.
+                </p>
+              {:else}
+                <div class="release-row">
+                  <label
+                    >Release / Steam branch
+                    <select
+                      bind:value={draft.branch}
+                      aria-describedby={releaseIndicator ? releaseHintId : undefined}
+                    >
+                      {#each branches as branch}<option value={branch.branch_id}
+                          >{branch.label}</option
+                        >{/each}
+                    </select>
+                  </label>
+                  {@render releaseBadge()}
+                </div>
+              {/if}
+            </fieldset>
+            <div class="actions">
+              <button class="secondary" onclick={() => goTo('app')}>Back</button><button
+                disabled={pending === 'release'}
+                onclick={nextFromRelease}>Next</button
+              >
+            </div>
+          {:else if step === 'requirements'}
+            <p class="muted">
+              These values are used only for this install. Secret values are never shown again.
+            </p>
+            {#each recipe.fields as field}<div class="requirement">
+                <label
+                  >{field.label}<input
+                    type={field.kind === 'password' ? 'password' : 'text'}
+                    bind:value={draft.inputs[field.key]}
+                    required={field.required}
+                    autocomplete="off"
+                  /></label
+                >{#if field.help_text}<p class="muted">
+                    {field.help_text}
+                  </p>{/if}{#if field.game_server_login_token_app_id}<p class="muted">
+                    Required Steam App ID: {field.game_server_login_token_app_id}
+                  </p>{/if}{#if field.action_label && field.action_url}<a
+                    href={field.action_url}
+                    target="_blank"
+                    rel="noopener noreferrer">{field.action_label}</a
+                  >{/if}
+              </div>{/each}
+            <div class="actions">
+              <button class="secondary" onclick={() => goTo('release')}>Back</button><button
+                onclick={nextFromRequirements}>Next</button
+              >
+            </div>
+          {:else if step === 'server'}
+            <form
+              onsubmit={(event) => {
+                event.preventDefault();
+                void review();
+              }}
+            >
+              <fieldset disabled={locked}>
+                <div class="fields">
+                  <label>Server name<input bind:value={draft.friendlyName} required /></label><label
+                    >Game port<input bind:value={draft.port} inputmode="numeric" /></label
+                  >
+                </div>
+                <p class="muted">
+                  Some games reserve related network ports as part of their server setup.
+                </p>
+                <button
+                  class="secondary"
+                  type="button"
+                  aria-expanded={advanced}
+                  onclick={() => (advanced = !advanced)}
+                  >{advanced ? 'Hide' : 'Show'} advanced settings</button
+                >
+                {#if advanced}
+                  <p class="muted">
+                    The instance ID and install folder are suggested from this app's existing
+                    instances.
+                  </p>
+                  <div class="fields">
+                    <label
+                      >Instance ID<input
+                        bind:value={draft.instanceKey}
+                        oninput={() => {
+                          if (draft) draft.identityCustomized = true;
+                        }}
+                        required
+                      /></label
+                    ><label
+                      >Install folder<input
+                        bind:value={draft.subfolder}
+                        oninput={() => {
+                          if (draft) draft.identityCustomized = true;
+                        }}
+                        required
+                      /></label
+                    >
+                  </div>
+                  {#if draft.identityCustomized}<button
+                      class="secondary"
+                      type="button"
+                      onclick={() => {
+                        if (draft && recipe) {
+                          draft.instanceKey = recipe.default_instance_key;
+                          draft.subfolder = recipe.default_subfolder;
+                          draft.identityCustomized = false;
+                        }
+                      }}>Reset suggested IDs</button
+                    >{/if}{/if}
+                <div class="actions">
+                  <button
+                    class="secondary"
+                    type="button"
+                    onclick={() => goTo(recipe?.fields.length ? 'requirements' : 'release')}
+                    >Back</button
+                  ><button type="submit"
+                    >{pending === 'preflight' ? 'Checking server setup…' : 'Review install'}</button
+                  >
+                </div>
+              </fieldset>
+            </form>
+          {:else if step === 'review'}
+            <p class="muted">
+              Check these choices before the installer begins. The node rechecks folder and instance
+              availability when it starts.
+            </p>
+            <dl>
+              {#each [['Node', node?.label], ['Game', recipe.label], ['Installation', profile?.label], ['Release', releaseLabel(recipe, draft)], ['Server name', draft.friendlyName], ['Game port', draft.port || 'Use game default'], ['Instance ID', draft.instanceKey], ['Install folder', draft.subfolder], ...(profile?.steam_branch_id ? [['Archive', draft.archiveSource || 'Official download']] : [])] as [label, value]}<div
+                >
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>{/each}
+            </dl>
+            {#each recipe.fields as field}<p class="muted">
+                {field.label}: {draft.inputs[field.key]?.trim() ? 'ready' : 'not supplied'}
+              </p>{/each}
+            <div class="actions">
+              <button class="secondary" disabled={locked} onclick={() => goTo('server')}
+                >Back</button
+              ><button
+                disabled={locked ||
+                  accessError !== null ||
+                  !availability ||
+                  availability.blocked ||
+                  !!availabilityError}
+                onclick={startInstall}
+                >{pending === 'start' ? 'Starting install…' : 'Install'}</button
+              >
+            </div>
+          {/if}
+        {/if}
+      </section>
+    {/if}
+  </div>
+</AppShell>
+
+<style>
+  .wizard-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .wizard-status {
+    margin-left: auto;
+  }
+  .status-message,
+  .status-message > span,
+  .release-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .status-message {
+    gap: 8px;
+    color: var(--mod-positive-text);
+    font-size: 0.8rem;
+  }
+  .status-message.busy {
+    color: var(--mod-muted);
+  }
+  .status-message.error {
+    color: var(--mod-negative-text);
+  }
+  .status-message.warning,
+  .release-indicator.experimental {
+    color: var(--mod-warning-text);
+  }
+  .spinning {
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinning {
+      animation: none;
+    }
+  }
+  .release-row,
+  .release-summary {
+    display: flex;
+    align-items: flex-end;
+    gap: 12px;
+  }
+  .release-row > label,
+  .release-summary > p {
+    flex: 1;
+    min-width: 0;
+  }
+  .release-indicator {
+    flex-shrink: 0;
+    width: 24px;
+    height: var(--control-height);
+    color: var(--mod-muted);
+  }
+  .release-summary {
+    align-items: center;
+  }
+  .installer,
+  .wizard,
+  .status-panel,
+  .page-intro,
+  fieldset,
+  form,
+  .requirement {
+    display: grid;
+    gap: var(--layout-gap);
+  }
+  .installer {
+    padding-block: 0 12px;
+  }
+  .page-intro {
+    gap: 4px;
+  }
+  .page-intro h1 {
+    font-size: clamp(1.5rem, 3vw, 2rem);
+  }
+  .release-fields.two-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: end;
+  }
+  .install-log summary {
+    cursor: pointer;
+    font-size: 0.85rem;
+  }
+  .install-log textarea {
+    margin-top: 8px;
+  }
+
+  .steps {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 0;
+    margin: 0;
+    gap: 12px 24px;
+    list-style: none;
+    color: var(--mod-muted);
+    font-size: 0.8rem;
+  }
+  .steps li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .steps li > span {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--mod-border-hot);
+  }
+  .steps .current {
+    color: var(--mod-accent-text);
+    font-weight: 700;
+  }
+  .steps .current > span,
+  .steps .complete > span {
+    border-color: var(--mod-accent-border);
+    background: var(--mod-accent-dark);
+  }
+  .choices,
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .choice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    padding: 12px;
+    min-height: 60px;
+  }
+  .node-choice {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .node-choice img {
+    width: 36px;
+    height: 36px;
+    object-fit: cover;
+  }
+  .choice[aria-pressed='true'] {
+    border-color: var(--mod-accent-border);
+  }
+  fieldset {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+  }
+  .actions a,
+  .requirement a {
+    color: var(--mod-accent-text);
+    font-size: 0.85rem;
+  }
+  .requirement {
+    gap: 6px;
+  }
+  .status-heading,
+  .progress-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+  }
+  progress {
+    width: 100%;
+    accent-color: var(--mod-accent);
+  }
+  textarea {
+    font-family: monospace;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px 24px;
+    margin: 0;
+  }
+  dl > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  dt {
+    color: var(--mod-muted);
+    font-size: 0.85rem;
+  }
+  dd {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+  h2:focus {
+    outline: none;
+  }
+  @media (max-width: 900px) {
+    dl {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 600px) {
+    .choices,
+    .fields,
+    .release-fields.two-columns {
+      grid-template-columns: 1fr;
+    }
+    .steps {
+      gap: 8px 12px;
+    }
+    dl > div {
+      grid-template-columns: 1fr;
+      gap: 2px;
+    }
+  }
+</style>

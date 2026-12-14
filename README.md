@@ -60,7 +60,7 @@ uv run python main.py
 
 ### Svelte frontend
 
-Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), and About (`/auth/about`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics and Aliases use the existing Discord session and ACL; About remains public, with account navigation for signed-in users.
+Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), and App Installer (`/app-installer`, also `/mod-web/app-installer`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics, Aliases and App Installer use the existing Discord session and ACL; About remains public, with account navigation for signed-in users.
 
 Build the browser assets with Node.js 22 and pnpm:
 
@@ -71,7 +71,7 @@ pnpm --dir frontend build
 
 The build regenerates TypeScript API types and the browser-draft validation schema from `web_api`'s Python contracts. `rupdater.py` checks for pnpm, Node.js, and uv, then installs locked frontend dependencies and builds locally before any deployment. Releases build before committing so their revision includes the generated assets; regular and `--all-tracked` updates also transfer the complete compiled frontend. Build failures stop before committing or contacting a remote. `--check` and `--dry` use existing assets without building. Production serves the static assets and does not need Node.js or pnpm. Missing builds produce a clear 503 page without preventing the rest of the dashboard from starting.
 
-For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases` or `?page=about` to develop those pages. About also works while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
+For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases`, `?page=about` or `?page=installer` to develop those pages. About also works while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
 
 The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`; account navigation, tabs and expandable panels are reusable components. The header keeps the user's avatar, display name, access badge and authorized utilities. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
 
@@ -88,6 +88,16 @@ BOT_PROFILE=yuki YUKIBOT_ALIASES_BROWSER=1 uv run pytest checks/aliases_check.py
 ```
 
 The browser suites use Playwright Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chrome/Chromium binary.
+
+#### App Installer
+
+The Sudo-only installer keeps node, game, live Steam release, requirements, server setup and review steps, including Undead Legacy profiles. Python owns preflight validation, node policy and the Portal-wide single-install lease. Requirements stay in page memory, are masked during preflight and cleared after a successful start. Progress, logs and cancellation use the existing Operations service. The job link retains its node and operation ID so a reload reconnects; configuration drafts do not survive a reload. Monitoring pauses in hidden tabs, backs off after temporary failures, and stops after completion or lost access. Installer output is collapsible and opens automatically on failure.
+
+With Vite running, check mobile, tablet and desktop layouts, reload recovery, cancellation and stale-response handling using simulated install APIs:
+
+```bash
+BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/app_installer_frontend_check.py checks/app_installer_browser_check.py -q
+```
 
 #### About
 

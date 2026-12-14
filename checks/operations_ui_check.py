@@ -17,6 +17,7 @@ from node_api.operations import (
 )
 from node_auth import NodeApiScope
 from web_dash.app_installer import ModWebAppInstallerMixin
+from web_dash.portal_app_installer import PortalAppInstallOperation
 from web_dash.operation_stream import ModWebNodeOperationSnapshot
 from web_dash.operations_ui import (
     ModWebOperationActivityFilter,
@@ -98,6 +99,10 @@ class _AppInstallerRequestHarness(ModWebAppInstallerMixin):
     def __init__(self, responses: tuple[dict[str, object], ...]) -> None:
         self.calls: list[dict[str, object]] = []
         self._responses = iter(responses)
+
+    def _observe_portal_app_install_operation(self, operation: PortalAppInstallOperation) -> bool:
+        del operation
+        return False
 
     async def _remote_json_async(self, **kwargs: object) -> dict[str, object]:
         self.calls.append(kwargs)

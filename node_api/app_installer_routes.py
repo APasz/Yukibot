@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from _audit import audit_log
 from _security import Power_Level
-from .app_installer import (
+from .app_install_models import (
     NodeAppInstallCatalog,
     NodeAppInstallPreflight,
     NodeAppInstallRecipe,

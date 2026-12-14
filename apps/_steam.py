@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Final, TypeGuard, cast
 
 from apps._config import SteamUpdateBranch, SteamUpdateConfig, SteamUpdatePreset
+from apps._install_types import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL as STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
 
 log = logging.getLogger(__name__)
 
 STEAM_BRANCH_CACHE_TTL_SECONDS: Final[float] = 12 * 60 * 60
-STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL: Final[str] = "https://steamcommunity.com/dev/managegameservers"
 _STEAM_APP_INFO_TIMEOUT_SECONDS: Final[float] = 30.0
 
 

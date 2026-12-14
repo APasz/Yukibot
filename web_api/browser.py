@@ -28,6 +28,7 @@ class BrowserBodyLimitMiddleware:
         if scope["type"] != "http" or not (
             (scope["method"] == "POST" and scope["path"] == "/api/network/reports")
             or (scope["method"] == "PUT" and scope["path"].startswith("/api/aliases/users/"))
+            or (scope["method"] == "POST" and scope["path"].startswith("/api/app-installer/"))
         ):
             await self.app(scope, receive, send)
             return

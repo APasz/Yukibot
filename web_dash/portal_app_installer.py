@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from threading import RLock
 from uuid import uuid4
 
-from node_api.app_installer import NodeAppInstallStatus
+from node_api.app_install_models import NodeAppInstallStatus
 from node_api.operation_service import NodeOperationView
 from node_api.operations import NodeOperationKind, NodeOperationState
 from node_auth import NodeApiScope
@@ -104,13 +104,6 @@ class PortalAppInstallCoordinator:
         with self._lock:
             return self._lease
 
-    def held_by_other(self, *, owner_token: str) -> bool:
-        """Return whether another install start or recovery lease holds policy."""
-
-        with self._lock:
-            lease = self._lease
-            return lease is not None and lease.owner_token != owner_token
-
     def acquire_start(self, *, owner_token: str, node_name: str) -> None:
         """Atomically reserve the global lease before a node start request."""
 
@@ -149,16 +142,6 @@ class PortalAppInstallCoordinator:
                 operation_id=operation_id,
                 starting=False,
             )
-
-    def release_failed_start(self, *, owner_token: str) -> bool:
-        """Release a reservation only when its node start request failed."""
-
-        with self._lock:
-            lease = self._lease
-            if lease is None or not lease.starting or lease.owner_token != owner_token:
-                return False
-            self._lease = None
-            return True
 
     def observe_operation(
         self,
@@ -290,9 +273,6 @@ class ModWebPortalAppInstallerMixin(ModWebServiceSupport):
     _portal_app_install_multiple_warning_active = False
     _portal_app_install_recovery_error: str | None = None
 
-    def _portal_app_install_lease_held_by_other(self, *, owner_token: str) -> bool:
-        return self._portal_app_install_coordinator.held_by_other(owner_token=owner_token)
-
     async def _start_portal_app_install(
         self,
         *,
@@ -323,7 +303,8 @@ class ModWebPortalAppInstallerMixin(ModWebServiceSupport):
             )
             raise
         except Exception:
-            self._portal_app_install_coordinator.release_failed_start(
+            # A lost or invalid reply does not prove that the node rejected the job.
+            self._portal_app_install_coordinator.mark_start_outcome_unknown(
                 owner_token=lease_owner_token
             )
             raise

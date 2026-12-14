@@ -1,13 +1,12 @@
 """Typed installation contracts shared by adapters, installers and user interfaces."""
 
-import enum
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apps._install_types import AppInstallInput as AppInstallInput
 from apps._config import AppVersion, SteamUpdateConfig
 from apps._steam import (
-    STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL,
     normalise_steam_game_server_login_token,
 )
 
@@ -38,56 +37,6 @@ class AppInstanceCreateRequest:
 type AppSteamInstallPostProcessor = Callable[
     [Path, AppInstanceCreateRequest], Awaitable[None]
 ]
-
-
-class AppInstallInput(enum.StrEnum):
-    """A typed app-specific value requested by an installation recipe."""
-
-    ADMIN_PASSWORD = "admin_password"
-    GAME_SERVER_LOGIN_TOKEN = "steam_game_server_login_token"
-
-    @property
-    def label(self) -> str:
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return "Admin password"
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return "Steam Game Server Login Token (GSLT)"
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def help_text(self) -> str:
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return "For a new Satisfactory server, use this password when claiming it in the game client."
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return "Create a unique GSLT for this server in Steam Game Server Accounts. It is stored write-only."
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def action_label(self) -> str | None:
-        """Optional external action that helps satisfy this requirement."""
-
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return None
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return "Manage tokens on Steam"
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def action_url(self) -> str | None:
-        """Optional external action URL that helps satisfy this requirement."""
-
-        if self is AppInstallInput.ADMIN_PASSWORD:
-            return None
-        if self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN:
-            return STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
-        raise ValueError(f"Unsupported app installation input: {self}")
-
-    @property
-    def is_secret(self) -> bool:
-        return (
-            self is AppInstallInput.ADMIN_PASSWORD
-            or self is AppInstallInput.GAME_SERVER_LOGIN_TOKEN
-        )
 
 
 def _validate_install_inputs(

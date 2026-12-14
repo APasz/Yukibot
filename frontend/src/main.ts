@@ -10,5 +10,7 @@ const { default: Page } =
     ? await import('./About.svelte')
     : page === 'aliases'
       ? await import('./Aliases.svelte')
-      : await import('./App.svelte');
+      : page === 'installer'
+        ? await import('./AppInstaller.svelte')
+        : await import('./App.svelte');
 mount(Page, { target });

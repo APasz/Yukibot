@@ -39,7 +39,6 @@ from apps._app import (
     ChatRelaySupport,
 )
 from apps._config import (
-    AppInstallProfile,
     AppTitleFont,
     ClientPackConfig,
     ClientPackKubeJsScript,
@@ -128,14 +127,8 @@ from web_dash.browser import browser_deployment
 from font_assets import FontAssetEntry, font_assets
 from mod_web_auth import ModWebUser
 from node_api.app_installer import (
-    NodeAppInstallBranch,
-    NodeAppInstallCatalog,
     NodeAppInstallerSettingsState,
-    NodeAppInstallField,
-    NodeAppInstallInputKind,
     NodeAppInstallPreflight,
-    NodeAppInstallProfile,
-    NodeAppInstallRecipe,
     NodeAppInstallRequest,
     NodeAppInstallScopeOption,
     NodeAppInstallState,
@@ -230,8 +223,6 @@ from relay_notices import (
 )
 from restart_state import RestartKind
 from web_dash.app_installer import (
-    _AppInstallerPageState,
-    _notify_in_page_client,
     _preflight_install_request,
     _redact_install_error_detail,
     _validate_preflight_result,
@@ -4456,7 +4447,6 @@ class ModWebTests(unittest.TestCase):
         ):
             coordinator = PortalAppInstallCoordinator()
             coordinator.acquire_start(owner_token="first", node_name="erin")
-            self.assertTrue(coordinator.held_by_other(owner_token="second"))
             with self.assertRaisesRegex(PortalAppInstallConflictError, PORTAL_APP_INSTALL_CONFLICT_MESSAGE):
                 coordinator.acquire_start(owner_token="second", node_name="yuki")
             coordinator.associate_operation(
@@ -4645,6 +4635,10 @@ class ModWebTests(unittest.TestCase):
                         owner_token="page-1",
                         start_install=fail_to_start,
                     )
+            failed_lease = service._portal_app_install_coordinator.current()
+            assert failed_lease is not None
+            self.assertTrue(failed_lease.unresolved_recovery_conflict)
+            service._portal_app_install_coordinator.reconcile_operations(())
             self.assertIsNone(service._portal_app_install_coordinator.current())
 
             completed_status = replace(
@@ -4709,9 +4703,6 @@ class ModWebTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_app_installer_starts_without_a_selected_node(self) -> None:
-        self.assertIsNone(_AppInstallerPageState().node_name)
-
     def test_status_detail_only_displays_additional_information(self) -> None:
         summary = "Downloading game files — 3.0% (491.64 MiB of 15.75 GiB)"
         for detail in (None, "", " \n ", summary, f"  {summary}\n"):
@@ -4720,47 +4711,6 @@ class ModWebTests(unittest.TestCase):
         for detail in ("Warning: retrying download.", f"{summary}\nERROR! Disk write failed."):
             with self.subTest(detail=detail):
                 self.assertEqual(distinct_status_detail(summary=summary, detail=detail), detail)
-
-    def test_app_installer_keeps_overhaul_branch_when_releases_refresh(self) -> None:
-        standard = NodeAppInstallProfile(profile=AppInstallProfile.STANDARD, label="Vanilla")
-        overhaul = NodeAppInstallProfile(
-            profile=AppInstallProfile.UNDEAD_LEGACY, label="Undead Legacy", steam_branch_id="v2.6",
-            game_version="2.6", overhaul_version="2.7.40",
-        )
-        recipe = NodeAppInstallRecipe(
-            scope="sevendays", label="7 Days to Die", default_port=26900, default_branch_id="public",
-            branches=(NodeAppInstallBranch(branch_id="public", label="Stable"),), profiles=(standard, overhaul),
-        )
-        state = _AppInstallerPageState(node_name="erin")
-        state.apply_catalog(NodeAppInstallCatalog(node="erin", recipes=(recipe,)))
-        state.apply_recipe(recipe)
-        state.profile = AppInstallProfile.UNDEAD_LEGACY
-        state.archive_source = "/archives/overhaul.zip"
-        state.apply_release_recipe(recipe)
-        self.assertEqual(state.steam_branch_id, "v2.6")
-        self.assertEqual(state.archive_source, "/archives/overhaul.zip")
-        state.apply_release_recipe(replace(recipe, profiles=(standard,)))
-        self.assertIs(state.profile, AppInstallProfile.STANDARD)
-        self.assertEqual(state.steam_branch_id, "public")
-        self.assertEqual(state.archive_source, "")
-
-    def test_app_installer_recipe_defaults_use_the_node_instance_identity(self) -> None:
-        recipe = NodeAppInstallRecipe(
-            scope="ets",
-            label="Euro Truck Simulator 2",
-            default_port=27015,
-            default_branch_id="public",
-            default_instance_key="alpha",
-            default_subfolder="ets-alpha",
-            branches=(NodeAppInstallBranch(branch_id="public", label="Public"),),
-        )
-        state = _AppInstallerPageState(node_name="erin")
-
-        state.apply_recipe(recipe)
-
-        self.assertEqual(state.friendly_name, "Euro Truck Simulator 2 Server")
-        self.assertEqual(state.instance_key, "alpha")
-        self.assertEqual(state.subfolder, "ets-alpha")
 
     def test_app_installer_preflight_replaces_write_only_values(self) -> None:
         secret = "write-only-token"
@@ -4794,59 +4744,6 @@ class ModWebTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different app"):
             _validate_preflight_result(result=result, node_name="erin", scope="ats")
 
-    def test_app_installer_replaces_the_selected_recipe_with_live_release_options(self) -> None:
-        cached_recipe = NodeAppInstallRecipe(
-            scope="sevendays",
-            label="7 Days to Die",
-            default_port=26900,
-            default_branch_id="public",
-            branches=(NodeAppInstallBranch(branch_id="public", label="Public"),),
-            fields=(
-                NodeAppInstallField(
-                    key=AppInstallInput.ADMIN_PASSWORD.value,
-                    label="Admin password",
-                    kind=NodeAppInstallInputKind.PASSWORD,
-                    required=True,
-                ),
-            ),
-        )
-        state = _AppInstallerPageState(node_name="erin")
-        state.apply_catalog(NodeAppInstallCatalog(node="erin", recipes=(cached_recipe,)))
-        state.apply_recipe(cached_recipe)
-        state.inputs[AppInstallInput.ADMIN_PASSWORD] = "retained"
-        state.steam_branch_id = "unavailable"
-        state.release_loading = True
-
-        state.apply_release_recipe(
-            NodeAppInstallRecipe(
-                scope="sevendays",
-                label="7 Days to Die",
-                default_port=26900,
-                default_branch_id="latest_experimental",
-                branches=(
-                    NodeAppInstallBranch(
-                        branch_id="latest_experimental",
-                        label="Latest Experimental",
-                    ),
-                ),
-                fields=(
-                    NodeAppInstallField(
-                        key=AppInstallInput.GAME_SERVER_LOGIN_TOKEN.value,
-                        label="Steam Game Server Login Token (GSLT)",
-                        kind=NodeAppInstallInputKind.PASSWORD,
-                        required=True,
-                    ),
-                ),
-            )
-        )
-
-        self.assertFalse(state.release_loading)
-        self.assertIsNone(state.release_error)
-        self.assertEqual(state.steam_branch_id, "latest_experimental")
-        self.assertEqual(state.inputs, {AppInstallInput.GAME_SERVER_LOGIN_TOKEN: ""})
-        assert state.catalog is not None
-        self.assertEqual(state.catalog.recipes[0].branches[0].label, "Latest Experimental")
-
     def test_app_installer_error_redacts_secret_recipe_values(self) -> None:
         token = "gmod-secret-token"
 
@@ -4857,48 +4754,6 @@ class ModWebTests(unittest.TestCase):
 
         self.assertNotIn(token, detail)
         self.assertIn("[REDACTED]", detail)
-
-    def test_app_installer_notification_reenters_captured_page_client(self) -> None:
-        class FakeClient:
-            def __init__(self) -> None:
-                self.in_context = False
-                self.enter_count = 0
-                self.exit_count = 0
-
-            def __enter__(self) -> "FakeClient":
-                self.in_context = True
-                self.enter_count += 1
-                return self
-
-            def __exit__(self, *args: object) -> bool:
-                del args
-                self.in_context = False
-                self.exit_count += 1
-                return False
-
-        class FakeUi:
-            def __init__(self, *, client: FakeClient) -> None:
-                self.client = client
-                self.notifications: list[tuple[str, str | None, bool]] = []
-
-            def notify(self, message: str, *, type: str | None = None, multi_line: bool = False) -> None:
-                if not self.client.in_context:
-                    raise RuntimeError("The parent element this slot belongs to has been deleted.")
-                self.notifications.append((message, type, multi_line))
-
-        client = FakeClient()
-        ui = FakeUi(client=client)
-
-        _notify_in_page_client(
-            ui=cast(ModWebUi, cast(object, ui)),
-            client=cast(Any, client),
-            message="Install started.",
-            tone="positive",
-        )
-
-        self.assertEqual(client.enter_count, 1)
-        self.assertEqual(client.exit_count, 1)
-        self.assertEqual(ui.notifications, [("Install started.", "positive", False)])
 
     def test_render_node_system_page_reconnects_after_transient_node_restart(
         self,

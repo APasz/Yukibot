@@ -10,7 +10,6 @@ from node_api.mod import NodeModEntry
 
 from . import avatars as mod_web_avatars
 from .actions import ModWebActionsMixin
-from .app_installer import ModWebAppInstallerMixin
 from .app_page import ModWebAppPageMixin
 from .backend import ModWebDashboardBackend
 from .chat import ModWebChatMixin
@@ -95,7 +94,6 @@ class ModWebService(
     ModWebTabsMixin,
     ModWebModelsMixin,
     ModWebPortalAppInstallerMixin,
-    ModWebAppInstallerMixin,
     ModWebOperationsMixin,
     ModWebHomeMixin,
     ModWebStatusMixin,

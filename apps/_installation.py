@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Final
 
 import config
+from apps._install_types import DEFAULT_INSTANCE_KEY as DEFAULT_INSTANCE_KEY
 from apps._app import App
 from apps._config import (
     App_Config,
@@ -33,8 +34,6 @@ from apps._steam import (
 log = logging.getLogger(__name__)
 
 type ManagedAppType = type[App[App_Config]]
-
-DEFAULT_INSTANCE_KEY: Final[str] = "alpha"
 
 _DEFAULT_INSTANCE_KEY_SEQUENCE: Final[tuple[str, ...]] = (
     DEFAULT_INSTANCE_KEY,

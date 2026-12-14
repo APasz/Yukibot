@@ -159,6 +159,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/app-installer/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["installer_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-installer/availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Availability */
+        get: operations["installer_availability"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-installer/nodes/{node_name}/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalog */
+        get: operations["installer_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-installer/nodes/{node_name}/apps/{scope}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recipe */
+        get: operations["installer_recipe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-installer/nodes/{node_name}/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preflight */
+        post: operations["installer_preflight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-installer/nodes/{node_name}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start */
+        post: operations["installer_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-installer/nodes/{node_name}/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job */
+        get: operations["installer_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-installer/nodes/{node_name}/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel */
+        post: operations["installer_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/contracts/map/manifest": {
         parameters: {
             query?: never;
@@ -337,6 +473,17 @@ export interface components {
             /** Minecraft Uuid */
             minecraft_uuid: string;
         };
+        /**
+         * AppInstallInput
+         * @description A typed app-specific value requested by an installation recipe.
+         * @enum {string}
+         */
+        AppInstallInput: "admin_password" | "steam_game_server_login_token";
+        /**
+         * AppInstallProfile
+         * @enum {string}
+         */
+        AppInstallProfile: "standard" | "undead_legacy";
         /** BrowserDeployment */
         BrowserDeployment: {
             /** Revision */
@@ -418,6 +565,44 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** InstallAvailability */
+        InstallAvailability: {
+            /** Blocked */
+            blocked: boolean;
+            /** Recovering */
+            recovering: boolean;
+            /** Operation Url */
+            operation_url?: string | null;
+        };
+        /** InstallJob */
+        InstallJob: {
+            status: components["schemas"]["NodeAppInstallStatus"];
+            /** Running */
+            running: boolean;
+            /** Operation Url */
+            operation_url: string;
+            /** App Url */
+            app_url?: string | null;
+        };
+        /** InstallerConfiguration */
+        InstallerConfiguration: {
+            identity: components["schemas"]["BrowserIdentity"];
+            deployment?: components["schemas"]["BrowserDeployment"] | null;
+            /** Nodes */
+            nodes: components["schemas"]["InstallerNode"][];
+            availability: components["schemas"]["InstallAvailability"];
+        };
+        /** InstallerNode */
+        InstallerNode: {
+            /** Node Name */
+            node_name: string;
+            /** Label */
+            label: string;
+            /** Avatar Uri */
+            avatar_uri?: string | null;
+            /** Color Hex */
+            color_hex?: string | null;
         };
         /** MapAnnotation */
         MapAnnotation: {
@@ -877,6 +1062,159 @@ export interface components {
              */
             kind: "portal" | "node";
         };
+        /** NodeAppInstallBranch */
+        NodeAppInstallBranch: {
+            /** Branch Id */
+            branch_id: string;
+            /** Label */
+            label: string;
+        };
+        /** NodeAppInstallCatalog */
+        NodeAppInstallCatalog: {
+            /** Node */
+            node: string;
+            /** Recipes */
+            recipes: components["schemas"]["NodeAppInstallRecipe"][];
+        };
+        /** NodeAppInstallField */
+        NodeAppInstallField: {
+            key: components["schemas"]["AppInstallInput"];
+            /** Label */
+            label: string;
+            kind: components["schemas"]["NodeAppInstallInputKind"];
+            /** Required */
+            required: boolean;
+            /** Help Text */
+            help_text?: string | null;
+            /** Action Label */
+            action_label?: string | null;
+            /** Action Url */
+            action_url?: string | null;
+            /** Game Server Login Token App Id */
+            game_server_login_token_app_id?: number | null;
+        };
+        /**
+         * NodeAppInstallInputKind
+         * @enum {string}
+         */
+        NodeAppInstallInputKind: "text" | "password";
+        /**
+         * NodeAppInstallPreflight
+         * @description A non-secret validation result shown before an install starts.
+         */
+        NodeAppInstallPreflight: {
+            /** Node */
+            node: string;
+            /** Scope */
+            scope: string;
+            /** Message */
+            message: string;
+        };
+        /** NodeAppInstallProfile */
+        NodeAppInstallProfile: {
+            profile: components["schemas"]["AppInstallProfile"];
+            /** Label */
+            label: string;
+            /** Steam Branch Id */
+            steam_branch_id?: string | null;
+            /** Game Version */
+            game_version?: string | null;
+            /** Overhaul Version */
+            overhaul_version?: string | null;
+        };
+        /** NodeAppInstallRecipe */
+        NodeAppInstallRecipe: {
+            /** Scope */
+            scope: string;
+            /** Label */
+            label: string;
+            /** Default Port */
+            default_port: number | null;
+            /** Default Branch Id */
+            default_branch_id: string;
+            /** Branches */
+            branches: components["schemas"]["NodeAppInstallBranch"][];
+            /**
+             * Fields
+             * @default []
+             */
+            fields: components["schemas"]["NodeAppInstallField"][];
+            /**
+             * Default Instance Key
+             * @default alpha
+             */
+            default_instance_key: string;
+            /**
+             * Default Subfolder
+             * @default
+             */
+            default_subfolder: string;
+            /**
+             * Profiles
+             * @default [
+             *       {
+             *         "profile": "standard",
+             *         "label": "Standard"
+             *       }
+             *     ]
+             */
+            profiles: components["schemas"]["NodeAppInstallProfile"][];
+        };
+        /** NodeAppInstallRequest */
+        NodeAppInstallRequest: {
+            /** Scope */
+            scope: string;
+            /** Instance Key */
+            instance_key: string;
+            /** Friendly Name */
+            friendly_name: string;
+            /** Subfolder */
+            subfolder: string;
+            /** Port */
+            port?: number | null;
+            /** Steam Branch Id */
+            steam_branch_id: string;
+            /** Inputs */
+            inputs?: {
+                [key: string]: string;
+            };
+            /** @default standard */
+            profile: components["schemas"]["AppInstallProfile"];
+            /** Archive Source */
+            archive_source?: string | null;
+        };
+        /**
+         * NodeAppInstallState
+         * @enum {string}
+         */
+        NodeAppInstallState: "queued" | "installing" | "registering" | "cancel_requested" | "ready" | "failed" | "cancelled" | "interrupted";
+        /** NodeAppInstallStatus */
+        NodeAppInstallStatus: {
+            /** Job Id */
+            job_id: string;
+            /** Node */
+            node: string;
+            /** Scope */
+            scope: string;
+            state: components["schemas"]["NodeAppInstallState"];
+            /** Summary */
+            summary: string;
+            /** App Name */
+            app_name?: string | null;
+            /** Detail */
+            detail?: string | null;
+            /** Progress Percent */
+            progress_percent?: number | null;
+            /**
+             * Log Lines
+             * @default []
+             */
+            log_lines: string[];
+            /** Started At Unix Ms */
+            started_at_unix_ms?: number | null;
+            /** Finished At Unix Ms */
+            finished_at_unix_ms?: number | null;
+        };
         /** NodeAppProcessSummary */
         NodeAppProcessSummary: {
             /**
@@ -1244,6 +1582,243 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AboutConfiguration"];
+                };
+            };
+        };
+    };
+    installer_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerConfiguration"];
+                };
+            };
+        };
+    };
+    installer_availability: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallAvailability"];
+                };
+            };
+        };
+    };
+    installer_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeAppInstallCatalog"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    installer_recipe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                scope: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeAppInstallRecipe"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    installer_preflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeAppInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeAppInstallPreflight"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    installer_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeAppInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    installer_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    installer_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
