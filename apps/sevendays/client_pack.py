@@ -1,4 +1,4 @@
-"""Export managed Undead Legacy clients for Windows and Proton."""
+"""Export 7D2D client configuration and managed Undead Legacy Windows/Proton packs."""
 
 from __future__ import annotations
 
@@ -22,11 +22,82 @@ from apps.sevendays.installation import (
     _managed_path,
     require_undead_legacy_installation,
 )
+from apps.sevendays.platform_config import (
+    EOS_RETIREMENT_NOTICE,
+    EOS_RETIREMENT_URL,
+    PLATFORM_CONFIG_NAME,
+    PLATFORM_PROFILE_NOTICE,
+    load_platform_config,
+)
 
 
 _RUNTIME_DEFAULTS = Path(__file__).with_name("client_runtime")
 _LAUNCHER_NAME = "Start Undead Legacy.cmd"
 _GUIDE_NAME = "README-Undead-Legacy.txt"
+_PLATFORM_GUIDE_NAME = "README-7D2D-Platforms.txt"
+
+
+def _platform_entries(
+    directory: Path, *, game_version: AppVersion | None, game_root_layout: bool, branch_id: str | None = None,
+) -> tuple[ArchiveDataEntry, ...]:
+    platform_config = load_platform_config(directory)
+    platform_config.validate_compatibility(
+        version=game_version, directory=directory,
+        branch_id=branch_id if game_version is None or game_version.main is None else None,
+    )
+    client_lines = ["platform=Steam", f"crossplatform={platform_config.crossplatform}"]
+    # Newer clients also require the publisher's backend selection.
+    if platform_config.backend_platform is not None:
+        client_lines.append(f"backendplatform={platform_config.backend_platform}")
+    relative = PurePosixPath(PLATFORM_CONFIG_NAME)
+    source = PLATFORM_CONFIG_NAME
+    if not game_root_layout:
+        relative = PurePosixPath("overrides") / relative
+        source = relative.as_posix()
+    layout_instructions = (
+        "Extract this pack into the game directory, preserving its folder layout."
+        if game_root_layout else
+        "Mod folders belong inside Mods; files inside overrides belong in the game\n"
+        "directory, preserving their relative paths."
+    )
+    guide = f'''7 Days to Die - client platform configuration
+
+Use the same game version and mods as the server.
+Copy {source} beside the game's executable, replacing platform.cfg.
+Keep platform.cfg outside the Mods directory.
+{layout_instructions}
+
+{EOS_RETIREMENT_NOTICE}
+This pack's platform.cfg matches the server's crossplatform setting.
+Steam verification or a game update may replace it; reapply it afterward.
+
+PLAYER PROFILES
+{PLATFORM_PROFILE_NOTICE}
+If your character appears reset, ask the server administrator to restore the
+existing player save under the matching Steam/EOS ID before continuing to play.
+This pack does not migrate player saves.
+
+Official guidance: {EOS_RETIREMENT_URL}
+'''
+    return (
+        ArchiveDataEntry(relative, ("\r\n".join(client_lines) + "\r\n").encode("utf-8")),
+        ArchiveDataEntry(PurePosixPath(_PLATFORM_GUIDE_NAME), guide.replace("\n", "\r\n").encode("utf-8")),
+    )
+
+
+def build_sevendays_client_pack_entries(
+    directory: Path, entries: tuple[ArchiveEntry, ...], *, game_version: AppVersion | None,
+    branch_id: str | None = None,
+) -> tuple[ArchiveEntry | ArchiveDataEntry, ...]:
+    """Keep vanilla mod layout and add game-root platform overrides and guidance."""
+    try:
+        result = (*entries, *_platform_entries(
+            directory, game_version=game_version, game_root_layout=False, branch_id=branch_id,
+        ))
+        _validate_client_layout(result)
+        return result
+    except (OSError, ValueError) as error:
+        raise ClientPackValidationError(f"Cannot build the 7D2D client pack: {error}") from error
 
 
 def _runtime_entry(directory: Path, file: UndeadLegacyManagedFile) -> ArchiveEntry:
@@ -80,7 +151,7 @@ def _client_members(entries: tuple[ArchiveEntry | ArchiveDataEntry, ...]) -> Ite
 
 
 def _validate_client_layout(entries: tuple[ArchiveEntry | ArchiveDataEntry, ...]) -> None:
-    validate_archive_member_layout(_client_members(entries), archive_label="UL Windows client pack")
+    validate_archive_member_layout(_client_members(entries), archive_label="7D2D client pack")
 
 
 def _windows_launcher(release: UndeadLegacyRelease) -> bytes:
@@ -208,6 +279,9 @@ def build_undead_legacy_client_pack_entries(
         output.extend((
             ArchiveDataEntry(PurePosixPath(_LAUNCHER_NAME), _windows_launcher(release)),
             ArchiveDataEntry(PurePosixPath(_GUIDE_NAME), _setup_guide(release)),
+        ))
+        output.extend(_platform_entries(
+            directory, game_version=AppVersion(main=release.game_version), game_root_layout=True,
         ))
         result = tuple(output)
         _validate_client_layout(result)

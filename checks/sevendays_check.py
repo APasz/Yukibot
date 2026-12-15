@@ -59,6 +59,7 @@ from apps.sevendays import (
     parse_gamestat_value,
 )
 from apps.sevendays.horde import VagrantStormSnapshot, vagrant_storms_disable_vanilla
+from apps.sevendays.platform_config import SevenDaysPlatformConfig
 from checks.rar_helpers import stored_rar
 
 
@@ -2856,9 +2857,15 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app._console_response_matchers = set()
         app._console_response_resetters = set()
         app._server_ready = asyncio.Event()
+        app._startup_error = None
         matcher = Matchers(app)
+        matcher.reset_startup(SevenDaysPlatformConfig.parse("platform=Steam\ncrossplatform=NONE\n"))
 
         await matcher.match_ready("2026-05-23T11:19:12 8.590 INF StartAsServer")
+        self.assertFalse(app._server_ready.is_set())
+        await matcher.match_ready("2026-05-23T11:19:52 48.590 INF StartGame done")
+        self.assertFalse(app._server_ready.is_set())
+        await matcher.match_ready("INF [Steamworks.NET] GameServer.LogOn successful")
 
         self.assertTrue(app._server_ready.is_set())
 
@@ -2877,6 +2884,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         app._console_response_resetters = set()
         app._std_launch = AsyncMock()
         app._configure_telnet_client = AsyncMock()
+        app._prepare_startup_platform_config = AsyncMock()
         app.check_running = lambda: True
         relay_reader = object()
         app._relay = SimpleNamespace(
@@ -2888,7 +2896,9 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         async def wait_for_ready_event(*args: object, **kwargs: object) -> None:
             self.assertFalse(app._running)
             self.assertEqual(args, (app._server_ready,))
-            self.assertEqual(kwargs, {"timeout_seconds": 900.0, "ready_label": "server readiness"})
+            self.assertEqual(kwargs["timeout_seconds"], 900.0)
+            self.assertEqual(kwargs["ready_label"], "server readiness")
+            self.assertTrue(callable(kwargs["failure_reason"]))
             call_order.append("ready")
 
         async def start_players(*, save: Path | None, read_telnet: bool) -> None:
@@ -2954,6 +2964,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             )
             app.check_running = lambda: True
             app._configure_telnet_client = AsyncMock()
+            app._prepare_startup_platform_config = AsyncMock()
             app._relay = SimpleNamespace(
                 setup=AsyncMock(return_value=object()),
                 connected_event=asyncio.Event(),
@@ -3005,6 +3016,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             app._console_response_matchers = set()
             app._console_response_resetters = set()
             app._configure_telnet_client = AsyncMock()
+            app._prepare_startup_platform_config = AsyncMock()
             app._std_launch = AsyncMock(
                 side_effect=lambda: runtime_log.write_text("INF StartAsServer\n", encoding="utf-8")
             )

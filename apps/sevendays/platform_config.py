@@ -1,0 +1,217 @@
+"""7D2D platform configuration and compatibility with retired EOS releases."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from enum import StrEnum
+import logging
+from pathlib import Path
+import re
+from threading import Event
+from typing import Final
+
+from _async_utils import run_blocking, run_blocking_cancellable, wait_with_deferred_cancellation
+from _file import atomic_write_files
+from apps._config import AppVersion, SteamUpdateBranch
+from apps._config_files import MAX_CONFIG_FILE_BYTES
+from apps._installation_models import AppInstanceCreateRequest
+from apps._updater import SteamCmd_Update_Manager, find_steam_app_manifest, read_steam_app_manifest
+
+
+log = logging.getLogger(__name__)
+STEAM_APP_ID: Final[int] = 294420
+PLATFORM_CONFIG_NAME = "platform.cfg"
+PLATFORM_PROFILE_NOTICE = (
+    "Changing crossplatform can change player profile IDs between EOS and Steam. "
+    "Existing characters may appear reset until their player saves are migrated. "
+    "Back up the save before changing this setting."
+)
+EOS_RETIREMENT_NOTICE = "EOS support ended on 14 December 2026 for game versions older than 3.0."
+EOS_RETIREMENT_URL = (
+    "https://support.7daystodie.com/hc/en-us/articles/"
+    "56459240530452-Older-Builds-Pre-V3-0-Epic-Online-Services-Support-Ends-December-14"
+)
+_RELEASE_VERSION_RE = re.compile(r"[vV]?\s*(?P<major>\d+)\.\d+(?:\.\d+)*(?:\s*\([bB]\d+\))?")
+_ALPHA_VERSION_RE = re.compile(r"(?:alpha|[aA])\s*\d+(?:\.\d+)*(?:[ _-].*)?", re.IGNORECASE)
+_PROPERTY_KEY_RE = re.compile(r"[a-z][a-z0-9_]*")
+
+
+class CrossPlatform(StrEnum):
+    NONE = "NONE"
+    EOS = "EOS"
+
+
+class NativePlatform(StrEnum):
+    STEAM = "Steam"
+    EOS = "EOS"
+    LAN = "LAN"
+    XBL = "XBL"
+    PSN = "PSN"
+
+
+@dataclass(frozen=True, slots=True)
+class SevenDaysPlatformConfig:
+    native_platform: NativePlatform
+    crossplatform: CrossPlatform
+    content: str = field(repr=False)
+    crossplatform_span: tuple[int, int] = field(repr=False)
+    backend_platform: str | None = None
+
+    @classmethod
+    def parse(cls, content: str) -> SevenDaysPlatformConfig:
+        if len(content.encode("utf-8")) > MAX_CONFIG_FILE_BYTES:
+            raise ValueError(f"platform.cfg exceeds {MAX_CONFIG_FILE_BYTES} bytes.")
+        values: dict[str, str] = {}
+        crossplatform_span: tuple[int, int] | None = None
+        offset = 0
+        for number, raw_line in enumerate(content.splitlines(keepends=True), start=1):
+            line = raw_line.rstrip("\r\n")
+            line_offset = offset
+            offset += len(raw_line)
+            if not line.strip() or line.lstrip().startswith(("#", ";", "//")):
+                continue
+            key, separator, value = line.partition("=")
+            if not separator or _PROPERTY_KEY_RE.fullmatch(key) is None or "=" in value:
+                raise ValueError(f"Invalid platform.cfg assignment on line {number}; use key=value.")
+            if key in values:
+                raise ValueError(f"Duplicate platform.cfg setting: {key}.")
+            values[key] = value.strip()
+            if key == "crossplatform":
+                start = line_offset + len(key) + 1 + len(value) - len(value.lstrip())
+                crossplatform_span = start, start + len(values[key])
+        native_platform = next(
+            (platform for platform in NativePlatform if platform.value.casefold() == values.get("platform", "").casefold()),
+            None,
+        )
+        if native_platform is None:
+            raise ValueError("platform.cfg requires a valid platform setting (Steam, EOS, LAN, XBL or PSN).")
+        try:
+            crossplatform = CrossPlatform(values.get("crossplatform", "").upper())
+        except ValueError as error:
+            raise ValueError("platform.cfg requires one crossplatform setting: EOS or NONE.") from error
+        if crossplatform_span is None:
+            raise ValueError("platform.cfg requires a crossplatform assignment.")
+        backend_platform = values.get("backendplatform")
+        if backend_platform is not None and not backend_platform:
+            raise ValueError("platform.cfg backendplatform must not be empty.")
+        return cls(native_platform, crossplatform, content, crossplatform_span, backend_platform)
+
+    def with_crossplatform(self, crossplatform: CrossPlatform) -> str:
+        if self.crossplatform is crossplatform:
+            return self.content
+        start, end = self.crossplatform_span
+        return self.content[:start] + crossplatform.value + self.content[end:]
+
+    def validate_compatibility(
+        self, *, version: AppVersion | None, branch_id: str | None = None, directory: Path | None = None,
+    ) -> None:
+        if self.crossplatform is not CrossPlatform.NONE and requires_disabled_crossplatform(
+            version, branch_id=branch_id, directory=directory,
+        ):
+            raise ValueError(
+                f"{EOS_RETIREMENT_NOTICE} Set crossplatform=NONE in Configs > Platform Config. {PLATFORM_PROFILE_NOTICE}"
+            )
+
+
+def requires_disabled_crossplatform(
+    version: AppVersion | None, *, branch_id: str | None = None, directory: Path | None = None,
+) -> bool:
+    """Prefer the installed branch to stale logs or a selected, uninstalled branch."""
+    if directory is not None:
+        manifest = find_steam_app_manifest(directory, app_id=STEAM_APP_ID)
+        if manifest is not None:
+            installed_branch = read_steam_app_manifest(manifest, app_id=STEAM_APP_ID).branch_id
+            # A moving channel can also describe an old installation never updated.
+            branch_id = (
+                None if installed_branch in {"public", "latest_experimental"} and version is not None and version.main is not None
+                else installed_branch
+            )
+    candidate = branch_id
+    if candidate is None and version is not None:
+        candidate = version.main
+    if candidate is not None:
+        candidate = candidate.strip()
+        if _ALPHA_VERSION_RE.fullmatch(candidate):
+            return True
+        if match := _RELEASE_VERSION_RE.fullmatch(candidate):
+            return int(match.group("major")) < 3
+        # Both moving channels have passed the EOS retirement's 3.0 boundary.
+        if branch_id is not None and candidate in {"public", "latest_experimental"}:
+            return False
+    raise ValueError("Cannot determine 7D2D EOS compatibility without a recognised game version or Steam branch.")
+
+
+def load_platform_config(directory: Path) -> SevenDaysPlatformConfig:
+    pointer = directory / PLATFORM_CONFIG_NAME
+    if pointer.is_symlink():
+        raise ValueError("platform.cfg must not be a symbolic link.")
+    with pointer.open("rb") as source:
+        content = source.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(content) > MAX_CONFIG_FILE_BYTES:
+        raise ValueError(f"platform.cfg exceeds {MAX_CONFIG_FILE_BYTES} bytes.")
+    return SevenDaysPlatformConfig.parse(content.decode("utf-8"))
+
+
+def _write_platform_config(directory: Path, content: str) -> None:
+    pointer = directory / PLATFORM_CONFIG_NAME
+    if pointer.is_symlink():
+        raise ValueError("platform.cfg must not be a symbolic link.")
+    atomic_write_files({pointer: content.encode("utf-8")})
+
+
+def configure_platform_file(
+    directory: Path, *, version: AppVersion | None = None, branch_id: str | None = None,
+    previous_crossplatform: CrossPlatform | None = None,
+) -> None:
+    parsed = load_platform_config(directory)
+    crossplatform = (
+        CrossPlatform.NONE if requires_disabled_crossplatform(version, branch_id=branch_id)
+        else previous_crossplatform or parsed.crossplatform
+    )
+    if parsed.crossplatform is crossplatform:
+        return
+    _write_platform_config(directory, parsed.with_crossplatform(crossplatform))
+    log.warning("Set %s crossplatform=%s. %s", directory / PLATFORM_CONFIG_NAME, crossplatform, PLATFORM_PROFILE_NOTICE)
+
+
+async def prepare_sevendays_platform_config(directory: Path, request: AppInstanceCreateRequest) -> None:
+    await run_blocking_cancellable(Event(), configure_platform_file, directory, branch_id=request.steam_branch)
+
+
+class SevenDaysSteamUpdater(SteamCmd_Update_Manager):
+    """Retain the chosen identity provider when Steam replaces platform.cfg."""
+
+    _post_update_version: AppVersion | None = None
+
+    def _detect_installed_version(self) -> AppVersion | None:
+        return self._post_update_version or super()._detect_installed_version()
+
+    async def _run_steamcmd(self, *, branch: SteamUpdateBranch, validate: bool) -> bool:
+        requires_disabled_crossplatform(None, branch_id=branch.branch_id)
+        self._post_update_version = None
+        previous_manifest = await run_blocking(self._read_installed_manifest)
+        previous: SevenDaysPlatformConfig | None = None
+        pointer = self.app.directory / PLATFORM_CONFIG_NAME
+        if pointer.exists() or pointer.is_symlink():
+            previous = await run_blocking(load_platform_config, self.app.directory)
+        succeeded = False
+        try:
+            completed = await super()._run_steamcmd(branch=branch, validate=validate)
+            if completed:
+                await run_blocking_cancellable(
+                    Event(), configure_platform_file, self.app.directory, branch_id=branch.branch_id,
+                    previous_crossplatform=previous.crossplatform if previous is not None else None,
+                )
+                current_manifest = await run_blocking(self._read_installed_manifest)
+                if current_manifest is not None and current_manifest != previous_manifest:
+                    self._post_update_version = AppVersion(
+                        steam_build=current_manifest.build_id, steam_branch=current_manifest.branch_id,
+                    )
+                succeeded = True
+            return completed
+        finally:
+            if not succeeded and previous is not None:
+                restoration = asyncio.create_task(run_blocking(_write_platform_config, self.app.directory, previous.content))
+                if await wait_with_deferred_cancellation(restoration):
+                    raise asyncio.CancelledError

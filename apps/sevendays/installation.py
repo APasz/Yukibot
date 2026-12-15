@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
@@ -25,7 +25,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from _async_utils import run_blocking, run_blocking_cancellable
 from archive_safety import ZipArchiveLimits, validated_archive_member_path, validated_zip_entries
 from apps._config import AppVersion
-from apps._steam import parse_steam_keyvalues_mapping
+from apps._updater import find_steam_app_manifest, read_steam_app_manifest
+from apps.sevendays.platform_config import (
+    PLATFORM_CONFIG_NAME,
+    PLATFORM_PROFILE_NOTICE,
+    STEAM_APP_ID,
+    CrossPlatform,
+    configure_platform_file,
+    load_platform_config,
+    requires_disabled_crossplatform,
+)
 from safe_http import PublicAddressResolver, validate_public_http_url
 
 
@@ -44,7 +53,7 @@ _SHA256_PATTERN = r"^[a-f0-9]{64}$"
 _CORE_DLL = "Mods/UndeadLegacy/UndeadLegacy.dll"
 _MONO_RUNTIME_DIRECTORY = Path("7DaysToDieServer_Data/MonoBleedingEdge")
 _MONO_CONFIG = _MONO_RUNTIME_DIRECTORY / "etc/mono/config"
-_RUNTIME_CONFIGURATION_FILES = frozenset({_MONO_CONFIG.as_posix(), UNDEAD_LEGACY_LAUNCHER, "serverconfig.xml"})
+_RUNTIME_CONFIGURATION_FILES = frozenset({_MONO_CONFIG.as_posix(), UNDEAD_LEGACY_LAUNCHER, "serverconfig.xml", PLATFORM_CONFIG_NAME})
 _MONO_LIBRARY_TARGETS = {
     "dl": "libdl.so.2",
     "System.Native": "libmono-native.so",
@@ -229,6 +238,7 @@ class UndeadLegacyHealthIssue:
     message: str
     repairable: bool
     package_file: Path | None = None
+    changes_player_identity: bool = False
 
 
 def undead_legacy_download_cache_directory(*, root: Path, node_name: str) -> Path:
@@ -288,36 +298,17 @@ def inspect_undead_legacy_installation(
     installation = require_undead_legacy_installation(directory)
     issues: list[UndeadLegacyHealthIssue] = []
     resolved_directory = directory.resolve()
-    for relative in (*_REQUIRED_GAME_FILES, *_REQUIRED_FILES, UNDEAD_LEGACY_LAUNCHER, "serverconfig.xml"):
+    for relative in (*_REQUIRED_GAME_FILES, *_REQUIRED_FILES, UNDEAD_LEGACY_LAUNCHER, "serverconfig.xml", PLATFORM_CONFIG_NAME):
         try:
             _managed_path(resolved_directory, relative, allow_symlink=str(relative) not in _RUNTIME_CONFIGURATION_FILES)
         except ValueError as error:
             issues.append(UndeadLegacyHealthIssue(str(error), False))
     if issues:
         return tuple(issues)
-    manifest = directory / "steamapps/appmanifest_294420.acf"
-    if manifest.is_file():
+    manifest = find_steam_app_manifest(directory, app_id=STEAM_APP_ID)
+    if manifest is not None:
         try:
-            state = parse_steam_keyvalues_mapping(
-                manifest.read_text(encoding="utf-8"), source_label="7D2D Steam manifest"
-            ).get("AppState")
-            if not isinstance(state, Mapping):
-                raise ValueError("Missing AppState.")
-            user_config = state.get("MountedConfig", state.get("UserConfig"))
-            branch = (
-                next(
-                    (
-                        value
-                        for key, value in user_config.items()
-                        if isinstance(key, str) and key.casefold() == "betakey"
-                    ),
-                    "public",
-                )
-                if isinstance(user_config, Mapping)
-                else "public"
-            )
-            if not isinstance(branch, str) or not branch.strip():
-                raise ValueError("Invalid game branch.")
+            branch = read_steam_app_manifest(manifest, app_id=STEAM_APP_ID).branch_id
             if branch != f"v{installation.game_version}":
                 issues.append(
                     UndeadLegacyHealthIssue(
@@ -415,6 +406,14 @@ def inspect_undead_legacy_installation(
             issues.append(UndeadLegacyHealthIssue("Undead Legacy requires one EACEnabled property set to false.", True))
     except (OSError, ET.ParseError) as error:
         issues.append(UndeadLegacyHealthIssue(f"Cannot read serverconfig.xml: {error}", False))
+    try:
+        platform_config = load_platform_config(directory)
+        if requires_disabled_crossplatform(AppVersion(main=installation.game_version)) and platform_config.crossplatform is not CrossPlatform.NONE:
+            issues.append(UndeadLegacyHealthIssue(
+                "Legacy 7D2D requires crossplatform=NONE in platform.cfg.", True, changes_player_identity=True,
+            ))
+    except (OSError, ValueError) as error:
+        issues.append(UndeadLegacyHealthIssue(f"Cannot read platform.cfg: {error}", False))
     return tuple(issues)
 
 
@@ -641,6 +640,7 @@ def _prepare_overhaul_files(directory: Path, archives: tuple[Path, ...], release
     tree.write(config_path, encoding="utf-8", xml_declaration=True)
     (directory / "userdata").mkdir(exist_ok=True)
     _configure_undead_legacy_runtime(directory)
+    configure_platform_file(directory, version=AppVersion(main=release.game_version))
     manifest = UndeadLegacyInstallation(
         version=release.version, game_version=release.game_version, core_sha256=release.core_sha256,
         mod_names=tuple(mod_names), managed_files=files,
@@ -714,6 +714,8 @@ def _repair_runtime_configuration(directory: Path) -> None:
     for node in nodes[1:]:
         tree.getroot().remove(node)
     tree.write(serverconfig, encoding="utf-8", xml_declaration=True)
+    installation = require_undead_legacy_installation(directory)
+    configure_platform_file(directory, version=AppVersion(main=installation.game_version))
 
 
 def _repair_overhaul_files(
@@ -771,6 +773,8 @@ async def repair_undead_legacy_installation(
     if not issues and installation.managed_files:
         report("Undead Legacy is healthy; no files need repair.")
         return
+    if any(issue.changes_player_identity for issue in issues):
+        report(PLATFORM_PROFILE_NOTICE)
     if installation.managed_files and not any(issue.package_file is not None for issue in issues):
         report("Repairing Undead Legacy launch configuration.")
         await run_blocking_cancellable(Event(), _repair_runtime_configuration, directory)

@@ -84,7 +84,6 @@ from apps._settings import (
 )
 from apps._tailer import Tailer
 from apps._telnet import TelnetClient
-from apps._updater import SteamCmd_Update_Manager
 from apps.sevendays.bag_timers import (
     BAG_TIMER_KEYS,
     BAG_TIMER_MOD,
@@ -116,6 +115,17 @@ from apps.sevendays.installation import (
 )
 from apps.sevendays.map import MapTileIndex, SevenDaysMap, SevenDaysMapCache
 from apps.sevendays.overhaul_settings import MAX_WANDERING_HORDE_ENEMIES, SevenDaysSettingGroup, undead_legacy_settings
+from apps.sevendays.platform_config import (
+    PLATFORM_CONFIG_NAME,
+    PLATFORM_PROFILE_NOTICE,
+    STEAM_APP_ID,
+    CrossPlatform,
+    NativePlatform,
+    SevenDaysPlatformConfig,
+    SevenDaysSteamUpdater,
+    load_platform_config,
+    prepare_sevendays_platform_config,
+)
 from apps.sevendays.spawn_abundance import (
     DEFAULT_ABUNDANCE,
     SPAWN_ABUNDANCE_KEYS,
@@ -279,7 +289,21 @@ _SEVENDAYS_VERSION_BUILD_RE = re.compile(
     r"(?P<main>\d+(?:\.\d+)*)(?:\s*\((?P<parenthesized>[^)]+)\)|\s*(?P<suffix>[bB]\d+))",
     re.IGNORECASE,
 )
-_SEVENDAYS_READY_RE: Pattern[str] = re.compile(r"\bStartAsServer\b")
+_SEVENDAYS_READY_RE: Pattern[str] = re.compile(r"StartGame done")
+_SEVENDAYS_STARTUP_LINE_PREFIX_RE = re.compile(
+    r"^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d+(?:\.\d+)?\s+)?"
+    r"(?:INF|WRN|ERR|EXC)\s+"
+)
+_SEVENDAYS_PLATFORM_READY_PATTERNS: Mapping[NativePlatform, Pattern[str]] = MappingProxyType({
+    NativePlatform.STEAM: re.compile(r"\[Steamworks\.NET\] GameServer\.LogOn successful(?:, .*)?"),
+    NativePlatform.EOS: re.compile(r"\[EOS\] Server registered, session: .+"),
+})
+_SEVENDAYS_PLATFORM_STARTUP_ERROR_PATTERNS: Mapping[NativePlatform, Pattern[str]] = MappingProxyType({
+    NativePlatform.EOS: re.compile(r"\[EOS\] Failed registering session on backend:.*"),
+    NativePlatform.STEAM: re.compile(
+        r"\[Steamworks\.NET\] (?:Could not initialize GameServer|GameServer\.(?:Init|LogOn) failed|GameServer\.LogOn timed out).*"
+    ),
+})
 _SEVENDAYS_TELNET_STARTUP_ERROR_RE: Pattern[str] = re.compile(r"\bError in Telnet\.ctor\b", re.IGNORECASE)
 _SEVENDAYS_CONSOLE_LINE_PREFIX = (
     r"^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d+(?:\.\d+)?\s+INF\s+)?"
@@ -337,7 +361,6 @@ _SEVENDAYS_DEFAULT_SERVER_PORT: int = 26900
 _SEVENDAYS_GAME_UDP_PORT_OFFSETS: Final[tuple[int, ...]] = (1, 2, 3)
 _SEVENDAYS_DEFAULT_WEB_DASHBOARD_PORT: int = 8080
 _SEVENDAYS_DEFAULT_TELNET_PORT: int = 8081
-STEAM_APP_ID: Final[int] = 294420
 STEAM_UPDATE_PRESET: Final[SteamUpdatePreset] = SteamUpdatePreset(
     app_id=STEAM_APP_ID,
     default_selected_branch="public",
@@ -3001,9 +3024,9 @@ class SevenDays(App[App_Config]):
         super().__init__(bot, am, cfg, settings, Mod_7D2D)
         self.act_err_threshold = 100
         if cfg.steam_update is not None and overhaul is None:
-            self.updater = SteamCmd_Update_Manager(self)
+            self.updater = SevenDaysSteamUpdater(self)
         self.apply_version(
-            detect_sevendays_version(directory=cfg.directory, server_log=cfg.server_log_file),
+            self.detect_installed_version(),
             persist=False,
         )
 
@@ -3021,6 +3044,7 @@ class SevenDays(App[App_Config]):
         self._server_ready = asyncio.Event()
         self._startup_sandbox_options_task: asyncio.Task[None] | None = None
         self._telnet_startup_error: str | None = None
+        self._startup_error: str | None = None
         self.am_receiver = Receiver(self)
         self._players = Players(self)
         self._activities = Activities(self)
@@ -3029,6 +3053,9 @@ class SevenDays(App[App_Config]):
         log.debug(f"{__name__}.Created")
 
     def detect_installed_version(self) -> AppVersion | None:
+        cached = self.cfg.version
+        if cached is not None and cached.main is None and cached.steam_build is not None:
+            return None
         return detect_sevendays_version(directory=self.cfg.directory, server_log=self.cfg.server_log_file)
 
     @property
@@ -3115,6 +3142,16 @@ class SevenDays(App[App_Config]):
                 content_validator=_validate_sevendays_serverconfig_content,
             ),
             AppConfigFileRoot(
+                id="platform",
+                label="Platform Config",
+                path=self.directory / PLATFORM_CONFIG_NAME,
+                kind=AppConfigFileKind.GAME,
+                recursive=False,
+                suffixes=frozenset({".cfg"}),
+                write_notice=PLATFORM_PROFILE_NOTICE,
+                content_validator=self._validate_platform_config_content,
+            ),
+            AppConfigFileRoot(
                 id="rwg-mixer",
                 label="RWG Mixer",
                 path=self.directory / "Data" / "Config" / "rwgmixer.xml",
@@ -3123,6 +3160,26 @@ class SevenDays(App[App_Config]):
                 suffixes=frozenset({".xml"}),
             ),
         )
+
+    def _validate_platform_config_content(self, content: str) -> None:
+        self._validate_platform_config(SevenDaysPlatformConfig.parse(content))
+
+    def _validate_platform_config(self, parsed: SevenDaysPlatformConfig) -> None:
+        version = self.cfg.version
+        steam_update = self.cfg.steam_update
+        parsed.validate_compatibility(
+            version=version, directory=self.directory,
+            branch_id=steam_update.selected_branch if (version is None or version.main is None) and steam_update else None,
+        )
+
+    def _read_startup_platform_config(self) -> SevenDaysPlatformConfig:
+        parsed = load_platform_config(self.directory)
+        self._validate_platform_config(parsed)
+        return parsed
+
+    async def _prepare_startup_platform_config(self) -> None:
+        parsed = await run_blocking(self._read_startup_platform_config)
+        self._matchers.reset_startup(parsed)
 
     @property
     def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
@@ -3507,6 +3564,7 @@ class SevenDays(App[App_Config]):
 
     async def _start(self) -> bool:
         log.info(f"{__name__}.start")
+        await self._prepare_startup_platform_config()
         await run_blocking_cancellable(Event(), sync_bag_timer_mod, self.directory)
         await run_blocking_cancellable(Event(), sync_spawn_abundance_mod, self.directory)
         serverconfig_path = self.directory / "serverconfig.xml"
@@ -3524,6 +3582,7 @@ class SevenDays(App[App_Config]):
                 )
         self._server_ready.clear()
         self._telnet_startup_error = None
+        self._startup_error = None
         await self._configure_telnet_client()
         previous_log_signatures = _snapshot_sevendays_runtime_logs(
             directory=self.directory,
@@ -3555,6 +3614,7 @@ class SevenDays(App[App_Config]):
                     self._server_ready,
                     timeout_seconds=900.0,
                     ready_label="server readiness",
+                    failure_reason=lambda: self._startup_error or self._telnet_startup_error,
                 )
                 if self._telnet_startup_error is not None:
                     raise RuntimeError(f"7D2D Telnet failed to start: {self._telnet_startup_error}")
@@ -3567,6 +3627,7 @@ class SevenDays(App[App_Config]):
                     self._server_ready,
                     timeout_seconds=900.0,
                     ready_label="server readiness",
+                    failure_reason=lambda: self._startup_error or self._telnet_startup_error,
                 )
             await self._players.start(save=runtime_save, read_telnet=runtime_log is not None)
             await self._activities.start()
@@ -3730,6 +3791,9 @@ class Matchers:
         self._sandbox_section: str | None = None
         self._sandbox_options: list[SevenDaysSandboxOption] = []
         self._sandbox_write_lock = asyncio.Lock()
+        self._startup_finished = False
+        self._required_platforms: frozenset[NativePlatform] | None = None
+        self._registered_platforms: set[NativePlatform] = set()
         app._tail_matchers.add(self.match_version)
         app._tail_matchers.add(self.match_telnet_startup_error)
         app._tail_matchers.add(self.match_ready)
@@ -3757,10 +3821,36 @@ class Matchers:
         self.app.apply_version(version, persist=True)
 
     async def match_ready(self, line: str) -> None:
-        if _SEVENDAYS_READY_RE.search(line):
-            if not self.app._server_ready.is_set():
-                log.info("%s matched 7D2D ready line: %s", self.app.name, line)
-                self.app._server_ready.set()
+        if self._required_platforms is None or self.app._server_ready.is_set():
+            return
+        message = _SEVENDAYS_STARTUP_LINE_PREFIX_RE.sub("", line.strip(), count=1)
+        for platform in self._required_platforms:
+            if _SEVENDAYS_PLATFORM_STARTUP_ERROR_PATTERNS[platform].fullmatch(message):
+                self.app._startup_error = f"7D2D platform registration failed: {line}"
+                return
+        if _SEVENDAYS_READY_RE.fullmatch(message):
+            self._startup_finished = True
+        for platform in self._required_platforms:
+            if platform not in self._registered_platforms and _SEVENDAYS_PLATFORM_READY_PATTERNS[platform].fullmatch(message):
+                self._registered_platforms.add(platform)
+        if (
+            self._startup_finished
+            and self._required_platforms <= self._registered_platforms
+            and self.app._startup_error is None
+        ):
+            log.info("%s finished 7D2D startup and platform registration: %s", self.app.name, line)
+            self.app._server_ready.set()
+
+    def reset_startup(self, platform_config: SevenDaysPlatformConfig) -> None:
+        required = {platform_config.native_platform}
+        if platform_config.crossplatform is CrossPlatform.EOS:
+            required.add(NativePlatform.EOS)
+        required.discard(NativePlatform.LAN)
+        if not required <= _SEVENDAYS_PLATFORM_READY_PATTERNS.keys():
+            raise ValueError("7D2D startup readiness is unsupported for the configured native platform.")
+        self._required_platforms = frozenset(required)
+        self._registered_platforms.clear()
+        self._startup_finished = False
 
     async def match_telnet_startup_error(self, line: str) -> None:
         if _SEVENDAYS_TELNET_STARTUP_ERROR_RE.search(line):
@@ -4344,6 +4434,7 @@ APP_REGISTRATION = AppRegistration(
         server_log_file="{WD}/server_stdout.log",
         join_port=26900,
         steam_update_factory=STEAM_UPDATE_PRESET.build_config,
+        post_steam_install=prepare_sevendays_platform_config,
     ),
 )
 

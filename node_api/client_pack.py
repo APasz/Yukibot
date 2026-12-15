@@ -60,7 +60,11 @@ from apps.minecraft.pack_export import (
     preflight_minecraft_pack,
 )
 from apps.sevendays import SevenDays
-from apps.sevendays.client_pack import build_undead_legacy_client_pack_entries, undead_legacy_client_file_hashes
+from apps.sevendays.client_pack import (
+    build_sevendays_client_pack_entries,
+    build_undead_legacy_client_pack_entries,
+    undead_legacy_client_file_hashes,
+)
 from .app_state import ClientPackFilePreview
 from .mod import (
     NodeClientPackConfigUpdateRequest,
@@ -291,6 +295,11 @@ class NodeClientPackService:
         if isinstance(app, SevenDays) and app.undead_legacy_installation is not None:
             return build_undead_legacy_client_pack_entries(
                 app.directory, app.has_mod_manager, entries, game_version=app.cfg.version,
+            )
+        if isinstance(app, SevenDays):
+            return build_sevendays_client_pack_entries(
+                app.directory, entries, game_version=app.cfg.version,
+                branch_id=app.cfg.steam_update.selected_branch if app.cfg.steam_update is not None else None,
             )
         if not isinstance(app, Minecraft):
             return entries

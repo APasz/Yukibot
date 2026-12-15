@@ -2851,11 +2851,14 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         state: dict[str, str] = {
             "root_id": layout.selected_root_id,
             "config_id": layout.selected_config_id,
+            "loaded_config_id": "",
         }
+        load_generation = 0
 
         config_select: Select | None = None
         save_button: Button | None = None
         delete_button: Button | None = None
+        write_notice_label: Label | None = None
 
         def selected_config_entry() -> NodeConfigEntry | None:
             return config_by_id.get(state["config_id"])
@@ -2864,6 +2867,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             selected_entry = selected_config_entry()
             can_save_selected = (
                 selected_entry is not None
+                and state["loaded_config_id"] == state["config_id"]
                 and selected_entry.can_write
                 and self._user_has_level(user, selected_entry.write_power_level)
             )
@@ -2885,6 +2889,9 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
         def set_selected_config(config_id: str | None) -> None:
             state["config_id"] = config_id or ""
+            state["loaded_config_id"] = ""
+            if write_notice_label is not None:
+                write_notice_label.set_visibility(False)
             if not config_id:
                 update_selected_config_action_controls()
                 return
@@ -2894,11 +2901,16 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             update_selected_config_action_controls()
 
         async def load_config(config_id: str, *, notify: bool = False) -> None:
+            nonlocal load_generation
             if not config_id:
                 ui.notify("Select a config file first.", type="warning")
                 return
             if loaded_label is None or meta_label is None:
                 raise ValueError("Config tab header labels are not available.")
+            load_generation += 1
+            generation = load_generation
+            state["loaded_config_id"] = ""
+            update_selected_config_action_controls()
             try:
                 loaded: NodeConfigContent = await self._read_config_content(model=model, config_id=config_id, user=user)
             except Exception as xcp:
@@ -2909,12 +2921,21 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                     config_id,
                     xcp,
                 )
-                ui.notify(f"Config load failed: {xcp}", type="negative")
+                if generation == load_generation and config_id == state["config_id"]:
+                    ui.notify(f"Config load failed: {xcp}", type="negative")
                 return
+            if generation != load_generation or config_id != state["config_id"]:
+                return
+            config_by_id[config_id] = loaded.config
             editor.set_language(self._config_editor_language(loaded.config))
             editor.set_value(loaded.content)
+            state["loaded_config_id"] = config_id
             loaded_label.set_text(f"{loaded.config.root_label} / {loaded.config.relative_path}")
             meta_label.set_text(f"{loaded.config.size_text} · modified {loaded.config.modified_at}")
+            if write_notice_label is not None:
+                write_notice_label.set_text(loaded.config.write_notice or "")
+                write_notice_label.set_visibility(bool(loaded.config.write_notice))
+            update_selected_config_action_controls()
             if loaded.warning is not None:
                 ui.notify(loaded.warning, type="warning", multi_line=True)
             elif notify:
@@ -2929,6 +2950,9 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             config_id: str = state["config_id"]
             if not config_id:
                 ui.notify("Select a config file first.", type="warning")
+                return
+            if state["loaded_config_id"] != config_id:
+                ui.notify("Wait for the selected config file to load before saving.", type="warning")
                 return
             selected_entry = selected_config_entry()
             if selected_entry is None:
@@ -2961,8 +2985,9 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 )
                 ui.notify(f"Config save failed: {xcp}", type="negative")
                 return
-            loaded_label.set_text(f"{saved.config.root_label} / {saved.config.relative_path}")
-            meta_label.set_text(f"{saved.config.size_text} · modified {saved.config.modified_at}")
+            if config_id == state["loaded_config_id"]:
+                loaded_label.set_text(f"{saved.config.root_label} / {saved.config.relative_path}")
+                meta_label.set_text(f"{saved.config.size_text} · modified {saved.config.modified_at}")
             ui.notify(saved.config.write_notice or "Config saved.", type="positive")
 
         delete_dialog: Dialog | None = None
@@ -3071,13 +3096,14 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
         async def config_selection_changed(event: ModWebValueContainer) -> None:
             config_id: str = _value_as_text(event).strip()
+            set_selected_config(config_id or None)
             if not config_id:
                 return
-            set_selected_config(config_id)
             await load_config(config_id)
 
         async def load_initial_config() -> None:
-            await load_config(layout.selected_config_id)
+            if state["loaded_config_id"] != state["config_id"]:
+                await load_config(state["config_id"])
 
         async def root_selection_changed(event: ModWebValueContainer) -> None:
             root_id: str = _value_as_text(event).strip()
@@ -3099,6 +3125,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 )
                 if loaded_label is None or meta_label is None:
                     raise ValueError("Config tab header labels are not available.")
+                write_notice_label = ui.label("").classes("text-warning text-sm")
+                write_notice_label.set_visibility(False)
                 if is_factorio_app:
                     self._render_factorio_mod_settings_panel(ui=ui, model=model, user=user, can_write=can_write)
                 with ui.row().classes("mod-tab-toolbar mod-tab-toolbar-surface w-full"):

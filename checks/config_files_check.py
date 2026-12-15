@@ -481,7 +481,7 @@ class ConfigFileTests(unittest.TestCase):
         self.assertEqual(factorio_roots[2].write_power_level_override, Power_Level.sudo)
         self.assertEqual(
             [(root.id, root.path.name) for root in sevendays_roots],
-            [("server", "serverconfig.xml"), ("rwg-mixer", "rwgmixer.xml")],
+            [("server", "serverconfig.xml"), ("platform", "platform.cfg"), ("rwg-mixer", "rwgmixer.xml")],
         )
 
     def test_factorio_lowest_config_read_level_uses_sudo_map_root_overrides(self) -> None:

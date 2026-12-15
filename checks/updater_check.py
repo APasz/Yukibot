@@ -5,6 +5,8 @@ import unittest
 from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 
 import apps._steam as steam_metadata
@@ -29,7 +31,9 @@ from apps._updater import (
     _consume_steamcmd_stream,
     format_steamcmd_output,
     run_steamcmd_command,
+    read_steam_app_manifest,
 )
+from apps.sevendays.platform_config import SevenDaysSteamUpdater
 
 
 class _FakeApp:
@@ -77,6 +81,185 @@ class _FakeApp:
 
 
 class UpdaterTests(unittest.TestCase):
+    def test_steam_manifest_prefers_mounted_branch_and_accepts_real_key_casing(self) -> None:
+        with TemporaryDirectory() as temporary:
+            pointer = Path(temporary) / "manifest.acf"
+            for mounted, expected in (('"BetaKey" "v2.6"', "v2.6"), ("", "public")):
+                with self.subTest(mounted=mounted):
+                    pointer.write_text(
+                        f'"APPSTATE" {{ "AppID" "294420" "BuildID" "123" "MountedConfig" {{ {mounted} }} '
+                        '"UserConfig" { "betakey" "v3.5.0" } }', encoding="utf-8",
+                    )
+                    state = read_steam_app_manifest(pointer, app_id=294420)
+                    self.assertEqual(state.branch_id, expected)
+                    self.assertEqual(state.build_id, 123)
+            for invalid in (
+                '"AppState" { "appid" "123" }',
+                '"AppState" { "MountedConfig" { "BetaKey" "v2.6" "betakey" "public" } }',
+            ):
+                pointer.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    read_steam_app_manifest(pointer, app_id=294420)
+
+    def test_failed_or_cancelled_sevendays_updates_restore_the_original_config(self) -> None:
+        async def exercise(outcome: Literal["false", "error", "cancel"]) -> None:
+            with TemporaryDirectory() as temporary:
+                app = _FakeApp(Path(temporary))
+                pointer = app.directory / "platform.cfg"
+                original = b"# custom settings\r\nplatform=Steam\r\ncrossplatform=NONE\r\n"
+                pointer.write_bytes(original)
+                changed = asyncio.Event()
+
+                async def replace_config(_updater: SteamCmd_Update_Manager, **_kwargs: object) -> bool:
+                    pointer.write_bytes(b"incomplete replacement")
+                    changed.set()
+                    if outcome == "cancel":
+                        await asyncio.Event().wait()
+                    if outcome == "error":
+                        raise RuntimeError("Steam failed")
+                    return False
+
+                with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                    updater = SevenDaysSteamUpdater(app)
+                with patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=replace_config):
+                    task = asyncio.create_task(updater.verify_selected())
+                    async with asyncio.timeout(2):
+                        await changed.wait()
+                        if outcome == "cancel":
+                            task.cancel()
+                            with self.assertRaises(asyncio.CancelledError):
+                                await task
+                        elif outcome == "error":
+                            with self.assertRaisesRegex(RuntimeError, "Steam failed"):
+                                await task
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, "did not complete"):
+                                await task
+                self.assertEqual(pointer.read_bytes(), original)
+                self.assertEqual(updater.status().state, AppUpdateState.FAILED)
+                self.assertFalse(updater._operation_running)
+                if outcome == "cancel":
+                    self.assertEqual(updater.status().detail, "Operation cancelled.")
+        for outcome in ("false", "error", "cancel"):
+            with self.subTest(outcome=outcome):
+                asyncio.run(exercise(outcome))
+
+    def test_cancellation_waits_for_platform_write_before_restoring_identity(self) -> None:
+        async def exercise() -> None:
+            with TemporaryDirectory() as temporary:
+                app = _FakeApp(Path(temporary))
+                pointer = app.directory / "platform.cfg"
+                original = b"platform=Steam\ncrossplatform=NONE\n"
+                pointer.write_bytes(original)
+                started, release, stopped = Event(), Event(), Event()
+
+                def blocked_write(*_args: object, **_kwargs: object) -> None:
+                    started.set()
+                    try:
+                        if not release.wait(3):
+                            raise TimeoutError("Worker was not released")
+                        pointer.write_bytes(b"platform=Steam\ncrossplatform=EOS\n")
+                    finally:
+                        stopped.set()
+
+                with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                    updater = SevenDaysSteamUpdater(app)
+                with (
+                    patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=AsyncMock(return_value=True)),
+                    patch("apps.sevendays.platform_config.configure_platform_file", new=blocked_write),
+                ):
+                    task = asyncio.create_task(updater._run_steamcmd(branch=SteamUpdateBranch(branch_id="public"), validate=True))
+                    try:
+                        async with asyncio.timeout(2):
+                            while not started.is_set():
+                                await asyncio.sleep(0.005)
+                        task.cancel()
+                        await asyncio.sleep(0.02)
+                        self.assertFalse(task.done())
+                    finally:
+                        release.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(pointer.read_bytes(), original)
+        asyncio.run(exercise())
+
+    def test_sevendays_updates_and_verification_reapply_platform_policy(self) -> None:
+        async def exercise(*, branch_id: str, previous: str | None, expected: str, verify: bool) -> None:
+            with TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                app = _FakeApp(directory)
+                pointer = directory / "platform.cfg"
+                if previous is not None:
+                    pointer.write_text(f"platform=Steam\ncrossplatform={previous}\n", encoding="utf-8")
+
+                async def replace_config(_updater: SteamCmd_Update_Manager, *, branch: SteamUpdateBranch, validate: bool) -> bool:
+                    self.assertEqual(branch.branch_id, branch_id)
+                    self.assertEqual(validate, verify)
+                    pointer.write_text(
+                        "platform=Steam\ncrossplatform=EOS\nbackendplatform=Kraken\n", encoding="utf-8",
+                    )
+                    return True
+
+                with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                    updater = SevenDaysSteamUpdater(app)
+                with patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=replace_config):
+                    completed = await updater._run_steamcmd(branch=SteamUpdateBranch(branch_id=branch_id), validate=verify)
+                self.assertTrue(completed)
+                self.assertIn(f"crossplatform={expected}\n", pointer.read_text(encoding="utf-8"))
+                self.assertIn("backendplatform=Kraken", pointer.read_text(encoding="utf-8"))
+
+        for verify in (False, True):
+            for branch_id, previous, expected in (
+                ("v2.6", "EOS", "NONE"), ("alpha21.2", "EOS", "NONE"),
+                ("v3.0", "NONE", "NONE"), ("public", "NONE", "NONE"),
+                ("public", "EOS", "EOS"), ("v2.6", None, "NONE"),
+            ):
+                with self.subTest(branch=branch_id, previous=previous, verify=verify):
+                    asyncio.run(exercise(branch_id=branch_id, previous=previous, expected=expected, verify=verify))
+
+    def test_sevendays_changed_build_invalidates_stale_log_version(self) -> None:
+        async def exercise(*, changed: bool) -> None:
+            with TemporaryDirectory() as temporary:
+                app = _FakeApp(Path(temporary))
+                old_version = AppVersion(main="2.6", steam_build=123, steam_branch="public")
+                app.cfg.version = old_version
+                manifest = app.directory / "steamapps/appmanifest_294420.acf"
+                manifest.parent.mkdir()
+                manifest.write_text('"AppState" { "buildid" "123" "MountedConfig" {} }', encoding="utf-8")
+                (app.directory / "platform.cfg").write_text("platform=Steam\ncrossplatform=NONE\n", encoding="utf-8")
+
+                async def install(*_args: object, **_kwargs: object) -> bool:
+                    if changed:
+                        manifest.write_text('"AppState" { "buildid" "456" "MountedConfig" {} }', encoding="utf-8")
+                    return True
+
+                with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                    updater = SevenDaysSteamUpdater(app)
+                with (
+                    patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=install),
+                    patch.object(app, "detect_installed_version", return_value=old_version),
+                ):
+                    await updater.update_selected()
+                expected = AppVersion(steam_build=456, steam_branch="public") if changed else old_version
+                self.assertEqual(app.applied_versions[-1], expected)
+
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                asyncio.run(exercise(changed=changed))
+
+    def test_unknown_sevendays_branch_fails_before_steam_changes_files(self) -> None:
+        async def exercise() -> None:
+            with TemporaryDirectory() as temporary:
+                app = _FakeApp(Path(temporary))
+                with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                    updater = SevenDaysSteamUpdater(app)
+                with patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=AsyncMock()) as install:
+                    with self.assertRaisesRegex(ValueError, "Cannot determine"):
+                        await updater._run_steamcmd(branch=SteamUpdateBranch(branch_id="custom"), validate=False)
+                    install.assert_not_awaited()
+        asyncio.run(exercise())
+
     def test_steamcmd_output_formats_the_reported_download(self) -> None:
         output = format_steamcmd_output(
             "\x1b[0m Update state (0x61) downloading, progress: 16.83 (2847540397 / 16916605506)\r\n"

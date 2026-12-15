@@ -501,6 +501,7 @@ def test_start_blocks_settings_io_until_cancelled_worker_finishes(
             stopped.set()
 
     monkeypatch.setattr("apps.sevendays.sync_bag_timer_mod", sync)
+    monkeypatch.setattr(app, "_prepare_startup_platform_config", AsyncMock())
 
     async def exercise() -> None:
         task = asyncio.create_task(app.start())
@@ -561,6 +562,7 @@ def test_cancelled_start_finishes_cleanup_before_releasing_settings(
     terminate = AsyncMock()
     monkeypatch.setattr(app, "check_running", lambda: True)
     monkeypatch.setattr(app, "_configure_telnet_client", AsyncMock())
+    monkeypatch.setattr(app, "_prepare_startup_platform_config", AsyncMock())
     monkeypatch.setattr(app, "_std_launch", AsyncMock(side_effect=block if phase == "launch" else None))
     monkeypatch.setattr(app, "_cleanup_runtime_components", cleanup_mock)
     monkeypatch.setattr(app, "_terminate", terminate)

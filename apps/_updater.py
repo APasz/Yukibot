@@ -693,11 +693,11 @@ class SteamCmd_Update_Manager(Update_Manager):
                 selected_branch_id=branch.branch_id,
                 selected_branch_label=branch.display_label,
             )
-        except Exception as xcp:
+        except (Exception, asyncio.CancelledError) as xcp:
             self._finish_operation(
                 state=AppUpdateState.FAILED,
                 summary=f"{kind.value.title()} failed for {self.app.friendly}.",
-                detail=str(xcp),
+                detail="Operation cancelled." if isinstance(xcp, asyncio.CancelledError) else str(xcp),
             )
             log.warning(
                 "Steam update task failed: app=%s kind=%s branch=%s error=%s",
@@ -789,25 +789,7 @@ class SteamCmd_Update_Manager(Update_Manager):
         manifest_path = self._installed_manifest_path()
         if manifest_path is None:
             return None
-        raw_root = parse_steam_keyvalues_mapping(
-            manifest_path.read_text(encoding=config.STR_ENCODE),
-            source_label=f"Steam app manifest {manifest_path}",
-        )
-        raw_state = raw_root.get("AppState")
-        if not isinstance(raw_state, Mapping):
-            raise ValueError(f"Steam app manifest is invalid: {manifest_path}")
-        build_id = _optional_positive_int(raw_state.get("buildid"), field_name="Steam build id")
-        raw_user_config = raw_state.get("UserConfig")
-        branch_id: str | None = None
-        if isinstance(raw_user_config, Mapping):
-            branch_id = _optional_text(raw_user_config.get("betakey"))
-        if branch_id is None:
-            branch_id = "public"
-        return SteamAppManifestState(
-            app_id=self._app_id,
-            build_id=build_id,
-            branch_id=branch_id,
-        )
+        return read_steam_app_manifest(manifest_path, app_id=self._app_id)
 
     def _safe_read_installed_manifest(self) -> SteamAppManifestState | None:
         try:
@@ -833,11 +815,7 @@ class SteamCmd_Update_Manager(Update_Manager):
         return manifest_state
 
     def _installed_manifest_path(self) -> Path | None:
-        manifest_name = f"appmanifest_{self._app_id}.acf"
-        for candidate in _steam_manifest_candidates(self.app.directory, manifest_name=manifest_name):
-            if candidate.is_file():
-                return candidate
-        return None
+        return find_steam_app_manifest(self.app.directory, app_id=self._app_id)
 
     def _steam_update_config(self) -> SteamUpdateConfig:
         cfg = self._app_config()
@@ -1066,6 +1044,44 @@ def _optional_positive_int(raw: object, *, field_name: str) -> int | None:
     if not text.isdecimal():
         raise ValueError(f"{field_name} is invalid.")
     return int(text)
+
+
+def read_steam_app_manifest(pointer: Path, *, app_id: int) -> SteamAppManifestState:
+    """Read the mounted branch; Steam's KeyValues identifiers are case insensitive."""
+    root = parse_steam_keyvalues_mapping(
+        pointer.read_text(encoding=config.STR_ENCODE), source_label=f"Steam app manifest {pointer}",
+    )
+
+    def casefolded_mapping(raw: object) -> dict[str, object]:
+        source = _mapping(raw, label="Steam manifest")
+        result: dict[str, object] = {}
+        for key, value in source.items():
+            normalised = key.casefold()
+            if normalised in result:
+                raise ValueError(f"Duplicate Steam manifest key: {key}.")
+            result[normalised] = value
+        return result
+
+    state = casefolded_mapping(casefolded_mapping(root).get("appstate"))
+    recorded_app_id = _optional_positive_int(state.get("appid"), field_name="Steam app id")
+    if recorded_app_id is not None and recorded_app_id != app_id:
+        raise ValueError(f"Steam manifest belongs to app {recorded_app_id}, expected {app_id}.")
+    build_id = _optional_positive_int(state.get("buildid"), field_name="Steam build id")
+    branch_id: str | None = None
+    for key in ("mountedconfig", "userconfig"):
+        raw_config = state.get(key)
+        if raw_config is None:
+            continue
+        branch_id = _optional_text(casefolded_mapping(raw_config).get("betakey"))
+        break
+    return SteamAppManifestState(app_id=app_id, build_id=build_id, branch_id=branch_id or "public")
+
+
+def find_steam_app_manifest(directory: Path, *, app_id: int) -> Path | None:
+    return next(
+        (pointer for pointer in _steam_manifest_candidates(directory, manifest_name=f"appmanifest_{app_id}.acf") if pointer.is_file()),
+        None,
+    )
 
 
 def _steam_manifest_candidates(directory: Path, *, manifest_name: str) -> tuple[Path, ...]:

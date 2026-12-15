@@ -68,6 +68,7 @@ def package_files() -> dict[str, bytes]:
 def app_directory(tmp_path: Path) -> Path:
     directory = tmp_path / "app"
     directory.mkdir()
+    (directory / "platform.cfg").write_bytes(b"platform=Steam\r\ncrossplatform=EOS\r\nserverplatforms=Steam,XBL,PSN,LAN,\r\n")
     (directory / "serverconfig.xml").write_text(
         '<ServerSettings><property name="EACEnabled" value="true"/></ServerSettings>', encoding="utf-8",
     )
@@ -121,6 +122,7 @@ def test_full_install_creates_portable_profile(
     assert (app_directory / "README.md").read_text() == "game instructions"
     assert (app_directory / ".yukibot/undead-legacy-docs/README.md").read_bytes() == package_files["README.md"]
     assert (app_directory / "userdata").is_dir()
+    assert b"crossplatform=NONE\r\n" in (app_directory / "platform.cfg").read_bytes()
 
 
 def test_compressed_prefabs_can_exceed_default_upload_ratio(
@@ -472,7 +474,7 @@ def test_loaded_overhaul_uses_its_launcher_and_disables_steam_updater(
         steam_update=SteamUpdateConfig(app_id=294420),
     )
     updater = Mock()
-    monkeypatch.setattr("apps.sevendays.SteamCmd_Update_Manager", updater)
+    monkeypatch.setattr("apps.sevendays.SevenDaysSteamUpdater", updater)
     app = SevenDays(Mock(), Mock(), app_config)
     assert app.cmd_start == ["sh", installation.UNDEAD_LEGACY_LAUNCHER]
     assert app.updater is None
@@ -713,6 +715,7 @@ def test_runtime_configuration_repair_does_not_download_archives(
 @pytest.mark.parametrize("relative", [
     installation.UNDEAD_LEGACY_LAUNCHER,
     "serverconfig.xml",
+    "platform.cfg",
     "7DaysToDieServer_Data/MonoBleedingEdge/etc/mono/config",
 ])
 def test_repair_refuses_paths_outside_the_installation(
@@ -865,6 +868,28 @@ def test_repair_refuses_running_servers_and_prevents_concurrent_launch(
         assert not overhaul_app._maintenance_lock.locked()
 
     asyncio.run(exercise())
+
+
+def test_repair_disables_retired_eos_without_downloading_or_migrating_players(
+    overhaul_app: SevenDays, app_directory: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform = app_directory / "platform.cfg"
+    platform.write_bytes(platform.read_bytes().replace(b"crossplatform=NONE", b"crossplatform=EOS"))
+    player = app_directory / "userdata/UndeadLegacy/Saves/World/Save/Player/EOS_original.ttp"
+    player.parent.mkdir(parents=True)
+    player.write_bytes(b"existing character")
+    download = AsyncMock(side_effect=AssertionError("Platform repair needs no download"))
+    monkeypatch.setattr(installation, "_download_archive", download)
+    messages: list[str] = []
+    asyncio.run(installation.repair_undead_legacy_installation(
+        app_directory, game_version=overhaul_app.cfg.version, cache_directory=app_directory / "cache",
+        report=messages.append, release=_RELEASE,
+    ))
+    assert b"crossplatform=NONE" in platform.read_bytes()
+    assert player.read_bytes() == b"existing character"
+    assert list(player.parent.iterdir()) == [player]
+    assert any("player profile IDs" in message for message in messages)
+    download.assert_not_awaited()
 
 
 @pytest.fixture
@@ -1123,10 +1148,13 @@ def test_ul_client_archive_is_a_complete_windows_game_root_overlay(
         } | {
             "Mods/client-addon/ModInfo.xml", "Config/client.ini",
             "Start Undead Legacy.cmd", "README-Undead-Legacy.txt",
+            "platform.cfg", "README-7D2D-Platforms.txt",
             *(file.path for file in client_release.windows_runtime_files),
         }
         assert archive.read("BepInEx/config/BepInEx.cfg") == (client_pack._RUNTIME_DEFAULTS / "BepInEx/config/BepInEx.cfg").read_bytes()
         assert archive.read("doorstop_config.ini") == (client_pack._RUNTIME_DEFAULTS / "doorstop_config.ini").read_bytes()
+        assert archive.read("platform.cfg") == b"platform=Steam\r\ncrossplatform=NONE\r\n"
+        assert b"player profile IDs" in archive.read("README-7D2D-Platforms.txt")
         guide = archive.read("README-Undead-Legacy.txt").decode()
         assert 'WINEDLLOVERRIDES="winhttp.dll=n,b" %command%' in guide
         assert client_release.version in guide and client_release.steam_branch in guide
@@ -1260,7 +1288,7 @@ def test_bundled_ul_client_configuration_matches_pinned_official_release() -> No
         assert hashlib.sha256(content).hexdigest() == file.sha256
 
 
-def test_vanilla_sevendays_client_layout_is_unchanged(
+def test_vanilla_sevendays_client_pack_includes_platform_configuration_and_guidance(
     tmp_path: Path,
     client_pack_service: NodeClientPackService,
 ) -> None:
@@ -1275,4 +1303,8 @@ def test_vanilla_sevendays_client_layout_is_unchanged(
         name="sevendays_vanilla", instance_key="vanilla", scope="sevendays", directory=tmp_path,
         apps_dir=tmp_path, version=AppVersion(main="2.6"),
     )
-    assert client_pack_service.entries(ClientPackSelection(), app=app, include_kubejs_scripts=False) == ()
+    (tmp_path / "platform.cfg").write_text("platform=Steam\ncrossplatform=NONE\n", encoding="utf-8")
+    entries = client_pack_service.entries(ClientPackSelection(), app=app, include_kubejs_scripts=False)
+    generated = {entry.archive_path.as_posix(): entry.content for entry in entries if isinstance(entry, ArchiveDataEntry)}
+    assert b"crossplatform=NONE" in generated["overrides/platform.cfg"]
+    assert b"player profile IDs" in generated["README-7D2D-Platforms.txt"]

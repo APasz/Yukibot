@@ -1609,11 +1609,16 @@ class App(Generic[ConfigT], ABC):
         *,
         timeout_seconds: float,
         ready_label: str,
+        failure_reason: Callable[[], str | None] | None = None,
     ) -> None:
         deadline = asyncio.get_running_loop().time() + timeout_seconds
-        while not ready_event.is_set():
+        while True:
+            if failure_reason is not None and (reason := failure_reason()) is not None:
+                raise RuntimeError(reason)
             if not self.check_running():
                 raise RuntimeError(f"{self.name} stopped before reporting {ready_label}.")
+            if ready_event.is_set():
+                break
             if asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError(f"{self.name} did not report {ready_label} within {timeout_seconds:.0f}s.")
             await asyncio.sleep(1)
