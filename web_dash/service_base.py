@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, overload
 
 from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity
+from web_api.signin_routes import SignInConfiguration, SignInNode
 
 from mirror_service import MirrorService
 from node_api.app_install_models import NodeAppInstallStatus
@@ -118,7 +119,6 @@ from .types import (
     ModWebModSortOrder,
     ModWebNodeAppSection,
     ModWebNodeLink,
-    ModWebNodeStatus,
     ModWebOverviewPageModel,
     ModWebPageModel,
     ModWebSearchOption,
@@ -621,17 +621,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_known_bot_snapshot_for_node"]
     ) -> Callable[..., config.BotMetadataSnapshot | None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_login_node_status_badge_text"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_login_node_status_badge_tone"]) -> Callable[..., BadgeTone]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_login_node_statuses_async"]
-    ) -> Callable[..., Awaitable[tuple[ModWebNodeStatus, ...]]]: ...
 
     @overload
     def __getattr__(
@@ -1225,6 +1214,18 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["about_configuration"]) -> Callable[[Request], AboutConfiguration]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["signed_in"]) -> Callable[[Request], bool]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["sign_in_configuration"]) -> Callable[[str], SignInConfiguration]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["sign_in_nodes"]) -> Callable[[], tuple[SignInNode, ...]]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["_render_login_dev_error_preview_card"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_app_installer_page"]) -> Callable[..., Awaitable[None]]: ...

@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import identity
+from typing import assert_never
 
 from fastapi import Request
 from web_api.about_routes import AboutConfiguration
-from web_api.browser import BrowserIdentity
+from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
+from web_api.signin_routes import (
+    SignInAdministrator,
+    SignInAdministratorGroup,
+    SignInConfiguration,
+    SignInDevelopmentLevel,
+    SignInNode,
+    SignInNodeState,
+)
 
 # ruff: noqa: F403, F405
 from .status_support import *
 from .browser import browser_deployment
+from .remote_node_monitor import RemoteNodeAvailability
 from .ui_helpers import ModWebUiHelpersMixin
 
 
@@ -344,17 +354,9 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     async def _authorised_page_user(
         self, *, ui: ModWebUi, request: Request, required_level: Power_Level
     ) -> ModWebUser | None:
-        if not self._auth.enabled:
-            self._render_auth_setup_page(ui=ui)
-            return None
-        user: ModWebUser | None = self._auth.current_user(request)
+        user = self._auth.current_user(request) if self._auth.enabled else None
         if user is None:
-            await self._render_login_page(
-                ui=ui,
-                next_path=self._request_path(request),
-                request=request,
-                show_api_actions=self._app_list_api_actions_enabled(request),
-            )
+            ui.navigate.to(sign_in_url(self._request_path(request)))
             return None
         if self._acl is None:
             self._render_error_page(
@@ -407,183 +409,68 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             actions=(
                 _ModWebLinkSpec(
                     label="Try Again",
-                    url=f"/auth/login?{urlencode({'next_path': self.index_path()})}",
+                    url=sign_in_url(self.index_path()),
                 ),
                 _ModWebLinkSpec(label="Home", url=self.index_path()),
             ),
         )
 
-    async def _render_login_page(
-        self,
-        *,
-        ui: ModWebUi,
-        next_path: str,
-        request: Request,
-        show_api_actions: bool,
-    ) -> None:
-        self._apply_theme(ui=ui)
-        node_statuses: tuple[ModWebNodeStatus, ...] = await self._login_node_statuses_async()
-        login_presence_badge_specs: list[_ModWebNodePresenceBadgeSpec] = []
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            with ui.card().classes(self._hero_card_classes()):
-                with ui.column().classes(self._hero_shell_classes()):
-                    with ui.row().classes(self._hero_header_classes()):
-                        with ui.column().classes(self._hero_header_main_classes()):
-                            ui.label("Yukibot Web").classes(self._hero_title_classes())
-                            ui.label(self._login_page_subtitle()).classes(self._hero_support_classes())
-                        with ui.column().classes(self._hero_badges_classes()):
-                            with ui.row().classes(self._hero_badge_row_classes()):
-                                for status in node_statuses:
-                                    badge = self._interactive_badge(
-                                        ui=ui,
-                                        text=self._login_node_status_badge_text(status),
-                                        tone=self._login_node_status_badge_tone(status),
-                                        extra_classes="mod-node-status-badge",
-                                    )
-                                    badge_element_id = getattr(badge, "id", None)
-                                    if not isinstance(badge_element_id, int):
-                                        continue
-                                    login_presence_badge_specs.append(
-                                        _ModWebNodePresenceBadgeSpec(
-                                            node_name=status.node.node_name,
-                                            badge_element_id=badge_element_id,
-                                            text_element_id=None,
-                                            node_label=status.node.label,
-                                            pending_text=self._login_node_status_badge_text(status),
-                                            alive_text=f"{status.node.label}: Alive",
-                                            down_text=f"{status.node.label}: Down",
-                                            presence_stream_url=(
-                                                status.node.presence_stream_url
-                                                if status.node.is_current
-                                                else None
-                                            ),
-                                            presence_health_url=(
-                                                status.node.presence_health_url
-                                                if status.node.is_current
-                                                else None
-                                            ),
-                                            pending_class_name=self._badge_class_name(
-                                                tone=self._login_node_status_badge_tone(status),
-                                                extra_classes="mod-node-status-badge",
-                                            ),
-                                            healthy_class_name=self._badge_class_name(
-                                                tone="black",
-                                                extra_classes="mod-node-status-badge",
-                                            ),
-                                            unhealthy_class_name=self._badge_class_name(
-                                                tone="red",
-                                                extra_classes="mod-node-status-badge",
-                                            ),
-                                        )
-                                    )
-                            self._run_node_presence_badges_javascript(
-                                ui=ui,
-                                badge_specs=tuple(login_presence_badge_specs),
-                                controller_key="modWebLoginNodePresence",
-                            )
-                    login_show_api_actions: bool = show_api_actions
-                    login_persistence = ModWebSessionPersistence.BROWSER_SESSION
+    def signed_in(self, request: Request) -> bool:
+        return self._auth.enabled and self._auth.current_user(request) is not None
 
-                    def _set_login_show_api_actions(enabled: bool) -> None:
-                        nonlocal login_show_api_actions
-                        login_show_api_actions = enabled
-                        _render_login_actions.refresh()
-
-                    def _handle_login_show_api_actions_change(event: ModWebValueContainer) -> None:
-                        _set_login_show_api_actions(bool(_value_as_object(event)))
-
-                    def _handle_login_persistence_change(event: ModWebValueContainer) -> None:
-                        nonlocal login_persistence
-                        login_persistence = ModWebSessionPersistence.from_remembered(bool(_value_as_object(event)))
-                        _render_login_actions.refresh()
-
-                    if self._auth.bypass_enabled:
-                        ui.switch(
-                            "Show API pill on app lists",
-                            value=login_show_api_actions,
-                            on_change=_handle_login_show_api_actions_change,
-                        ).props("color=accent")
-
-                    with ui.column().classes("gap-1"):
-                        ui.checkbox(
-                            "Remember me",
-                            value=False,
-                            on_change=_handle_login_persistence_change,
-                        ).props("color=accent")
-                        ui.label("Keep this device signed in for 30 days. Leave this off on a shared device.").classes(
-                            "text-sm mod-subtitle"
+    def sign_in_configuration(self, next_path: str) -> SignInConfiguration:
+        administrators = self._login_administrators()
+        return SignInConfiguration(
+            mode=(
+                "unavailable" if not self._auth.enabled
+                else "development" if self._auth.bypass_enabled
+                else "discord"
+            ),
+            next_path=safe_next_path(next_path),
+            show_api_actions=self._app_list_api_actions_enabled(next_path),
+            development_levels=tuple(
+                SignInDevelopmentLevel(name=level.name, label=level.name.title())
+                for level in self._auth.bypass_levels
+            ) if self._auth.bypass_enabled else (),
+            administrator_groups=tuple(
+                SignInAdministratorGroup(
+                    label=level.name.title(),
+                    administrators=tuple(
+                        SignInAdministrator(
+                            display_name=administrator.display_name,
+                            avatar_uri=self._login_administrator_avatar_uri(administrator),
                         )
+                        for administrator in administrators if administrator.level is level
+                    ),
+                )
+                for level in self._login_administrator_levels()
+            ) if administrators else (),
+            information_links=tuple(
+                BrowserUtilityLink(label=action.label, href=action.url, new_tab=action.new_tab)
+                for action in self._login_information_actions()
+            ),
+            dev_previews_href="/mod-web/dev/previews" if config.INDEV else None,
+            callback_url=self._auth.redirect_url if not self._auth.enabled else None,
+        )
 
-                    @ui.refreshable
-                    def _render_login_actions() -> None:
-                        with ui.row().classes(self._hero_action_row_classes()):
-                            for action in self._login_actions(
-                                next_path=next_path,
-                                show_api_actions=login_show_api_actions,
-                                persistence=login_persistence,
-                            ):
-                                self._action_link(ui=ui, label=action.label, url=action.url)
-
-                    _render_login_actions()
-                    self._render_login_information(ui=ui)
-            if config.INDEV:
-                self._render_login_dev_error_preview_card(ui=ui)
-
-    def _render_login_information(self, *, ui: ModWebUi) -> None:
-        with ui.element("div").classes("w-full border-t border-white/10 pt-4"):
-            with ui.column().classes("w-full gap-3"):
-                ui.label(
-                    "Discord handles authentication; Yukibot only requests your identity and never "
-                    "receives your password."
-                ).classes("text-sm mod-subtitle")
-                administrators = self._login_administrators()
-                with ui.column().classes("gap-2"):
-                    ui.label("Need access? Contact an administrator.").classes("mod-stat-label")
-                    if administrators:
-                        with ui.column().classes("gap-2"):
-                            for level in self._login_administrator_levels():
-                                level_administrators = tuple(
-                                    administrator for administrator in administrators if administrator.level is level
-                                )
-                                with ui.element("div").classes(
-                                    "grid grid-cols-1 sm:grid-cols-[4rem_minmax(0,1fr)] "
-                                    "items-start gap-1 sm:gap-2 w-full"
-                                ):
-                                    ui.label(level.name.title()).classes("mod-stat-label sm:pt-1")
-                                    if level_administrators:
-                                        with ui.row().classes("gap-2 flex-wrap min-w-0 w-full"):
-                                            for administrator in level_administrators:
-                                                avatar_uri = self._login_administrator_avatar_uri(administrator)
-                                                if avatar_uri is None:
-                                                    self._badge(
-                                                        ui=ui,
-                                                        text=administrator.display_name,
-                                                        tone="grey",
-                                                        extra_classes=(
-                                                            "max-w-full whitespace-normal break-words"
-                                                        ),
-                                                    )
-                                                else:
-                                                    self._badge_avatar(
-                                                        ui=ui,
-                                                        text=administrator.display_name,
-                                                        tone="grey",
-                                                        avatar_uri=avatar_uri,
-                                                        extra_classes="max-w-full",
-                                                    )
-                                    else:
-                                        ui.label("None listed").classes("text-sm mod-subtitle")
-                    else:
-                        ui.label("Administrator contacts are currently unavailable.").classes("text-sm mod-subtitle")
-                with ui.row().classes("gap-2 flex-wrap"):
-                    for action in self._login_information_actions():
-                        self._action_link(
-                            ui=ui,
-                            label=action.label,
-                            url=action.url,
-                            compact=True,
-                            new_tab=action.new_tab,
-                        )
+    def sign_in_nodes(self) -> tuple[SignInNode, ...]:
+        """Expose presence only, reusing the Portal's shared node monitors."""
+        nodes: list[SignInNode] = []
+        for node in self._node_links():
+            state: SignInNodeState = "alive"
+            if not node.is_current:
+                snapshot = self._remote_node_monitor_snapshot(node=node)
+                match snapshot.availability:
+                    case RemoteNodeAvailability.ONLINE:
+                        state = "alive"
+                    case RemoteNodeAvailability.OFFLINE:
+                        state = "down"
+                    case RemoteNodeAvailability.CONNECTING:
+                        state = "checking"
+                    case _:
+                        assert_never(snapshot.availability)
+            nodes.append(SignInNode(name=node.node_name, label=node.label, state=state))
+        return tuple(nodes)
 
     def _login_administrators(self) -> tuple[_ModWebLoginAdministrator, ...]:
         if self._acl is None:
@@ -750,36 +637,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                 notification_type="ongoing",
                 close_button="Dismiss",
                 timeout_milliseconds=0,
-            ),
-        )
-
-    def _login_page_subtitle(self) -> str:
-        if self._auth.bypass_enabled:
-            return "Choose a dev sign-in level to test mod web permissions."
-        return "Sign in with Discord to use mod web actions."
-
-    def _login_actions(
-        self,
-        *,
-        next_path: str,
-        show_api_actions: bool,
-        persistence: ModWebSessionPersistence = ModWebSessionPersistence.BROWSER_SESSION,
-    ) -> tuple[_ModWebLinkSpec, ...]:
-        login_next_path: str = self._app_list_view_url(next_path, show_api_actions=show_api_actions)
-        remember: str = str(persistence is ModWebSessionPersistence.REMEMBERED).lower()
-        if self._auth.bypass_enabled:
-            return tuple[_ModWebLinkSpec, ...](
-                _ModWebLinkSpec(
-                    label=f"Sign in {level.name.title()}",
-                    url="/auth/dev-login?"
-                    + urlencode({"level": level.name, "next_path": login_next_path, "remember": remember}),
-                )
-                for level in self._auth.bypass_levels
-            )
-        return (
-            _ModWebLinkSpec(
-                label="Sign in with Discord",
-                url=f"/auth/login?{urlencode({'next_path': login_next_path, 'remember': remember})}",
             ),
         )
 

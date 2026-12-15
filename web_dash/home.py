@@ -3761,16 +3761,6 @@ class ModWebHomeMixin(ModWebServiceSupport):
             text_label = ui.label(badge_text).classes("mod-home-node-status-badge-text")
         return badge, text_label, tooltip
 
-    @staticmethod
-    def _login_node_status_badge_text(status: ModWebNodeStatus) -> str:
-        return f"{status.node.label}: {'Alive' if status.alive else 'Down'}"
-
-    @staticmethod
-    def _login_node_status_badge_tone(status: ModWebNodeStatus) -> BadgeTone:
-        if not status.alive:
-            return "red"
-        return "black"
-
     def _render_app_card_content(
         self,
         *,

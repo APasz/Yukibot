@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import aboutIllustration from '../../resources/svg/web_dash/about.svg?url';
   import type { components } from './generated/api';
+  import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import { api, errorMessage, requireData } from './lib/api';
 
@@ -34,9 +35,7 @@
   identity={configuration?.identity ?? null}
   deployment={configuration?.deployment ?? null}
   currentPage="/auth/about"
-  signInHref={configuration && !configuration.identity
-    ? '/auth/login?next_path=%2Fauth%2Fabout'
-    : undefined}
+  signInHref={configuration && !configuration.identity ? signInHref('/auth/about') : undefined}
 >
   <div class="about-page">
     <div class="about-heading">

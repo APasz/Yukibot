@@ -191,7 +191,7 @@ def test_page_is_standalone_and_uses_existing_login(client: TestClient) -> None:
     response = client.get("/mod-web/network", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["cache-control"] == "no-store"
-    assert response.headers["location"] == "/auth/login?next_path=%2Fmod-web%2Fnetwork"
+    assert response.headers["location"] == "/auth/signin?next_path=%2Fmod-web%2Fnetwork"
     page = client.get("/mod-web/network", headers={"x-test-user": "one"})
     assert page.status_code == 200
     assert page.headers["cache-control"] == "no-store"

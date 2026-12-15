@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
+from urllib.parse import parse_qsl, unquote
+
+from web_api.browser import SIGN_IN_PATH, safe_next_path
 
 import authority_service
 
@@ -178,7 +181,11 @@ class ModWebModelsMixin(ModWebServiceSupport):
         "/mod-web/aliases",
         "/mod-web/frontend/",
         "/api/about/",
+        "/api/signin/",
     )
+    _SIGN_IN_RETURN_PATHS: frozenset[str] = frozenset({
+        SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/error", "/api/signin/config",
+    })
     _NODE_SCOPED_PATH_PREFIX: str = "/mod-web/nodes/"
     _DEFAULT_APP_COLOR_HEX: str = "#96212B"
     _SCS_APP_COLOR_HEX_BY_SCOPE: dict[str, str] = {
@@ -2247,37 +2254,39 @@ class ModWebModelsMixin(ModWebServiceSupport):
         if request.method not in {"GET", "HEAD"}:
             return None
 
-        if config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL:
-            target_node_name = self._portal_default_node_name()
-            if target_node_name is None:
-                return None
-            target_path = self._remote_portal_path(request.url.path, target_node_name=target_node_name)
-            if target_path is None:
-                return None
-            query: str = request.url.query
-            if query and "?" in target_path:
-                suffix = f"&{query}"
-            elif query:
-                suffix = f"?{query}"
-            else:
-                suffix = ""
-            return RedirectResponse(f"{target_path}{suffix}", status_code=302)
-
-        target_path = self._remote_portal_path(request.url.path, target_node_name=config.MOD_WEB_SERVER.node_name)
+        is_portal = config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL
+        target_node_name = self._portal_default_node_name() if is_portal else config.MOD_WEB_SERVER.node_name
+        if target_node_name is None:
+            return None
+        target_path = self._remote_portal_path(request.url.path, target_node_name=target_node_name)
         if target_path is None:
             return None
-        base_url: str | None = self._portal_base_url()
-        if base_url is None:
-            log.warning("Remote mod web redirect skipped because the portal URL is unknown.")
-            return None
+        base_url = ""
+        if not is_portal:
+            portal_url = self._portal_base_url()
+            if portal_url is None:
+                log.warning("Remote mod web redirect skipped because the portal URL is unknown.")
+                return None
+            base_url = portal_url.rstrip("/")
         query = request.url.query
-        if query and "?" in target_path:
-            suffix = f"&{query}"
-        elif query:
-            suffix = f"?{query}"
-        else:
-            suffix = ""
-        return RedirectResponse(f"{base_url.rstrip('/')}{target_path}{suffix}", status_code=302)
+        if query and not is_portal and request.url.path.rstrip("/") in self._SIGN_IN_RETURN_PATHS:
+            query = self._remote_sign_in_query(query, target_node_name=target_node_name)
+        suffix = ("&" if "?" in target_path else "?") + query if query else ""
+        return RedirectResponse(f"{base_url}{target_path}{suffix}", status_code=302)
+
+    def _remote_sign_in_query(self, query: str, *, target_node_name: str) -> str:
+        """Map decoded local aliases while preserving escapes in unchanged paths."""
+        parameters: list[tuple[str, str]] = []
+        for key, value in parse_qsl(query, keep_blank_values=True):
+            if key == "next_path":
+                destination = urlsplit(safe_next_path(value))
+                decoded_path = unquote(destination.path)
+                target = self._remote_portal_path(decoded_path, target_node_name=target_node_name)
+                if target is not None and target != decoded_path:
+                    destination = destination._replace(path=target)
+                value = urlunsplit(destination)
+            parameters.append((key, value))
+        return urlencode(parameters)
 
     def _remote_portal_path(self, path: str, *, target_node_name: str) -> str | None:
         if path.startswith("/api/node"):
@@ -2285,10 +2294,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         if path.startswith("/_nicegui") or path.startswith("/static"):
             return None
         is_portal_profile: bool = config.ACTIVE_BOT_PROFILE.name is config.BotProfileName.PORTAL
-        if path.startswith("/auth/") and path.rstrip("/") != "/auth/about":
-            if is_portal_profile:
-                return None
-            return f"/auth/login?{urlencode({'next_path': '/'})}"
         if path.startswith(self._NODE_SCOPED_PATH_PREFIX):
             if is_portal_profile:
                 return None

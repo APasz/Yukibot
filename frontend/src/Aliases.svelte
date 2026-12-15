@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
+  import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import AliasField from './lib/AliasField.svelte';
   import { api, ApiError, errorMessage, requireData } from './lib/api';
@@ -390,8 +391,7 @@
         role={notice.tone === 'error' ? 'alert' : 'status'}
       >
         {notice.text}
-        {#if needsLogin}<a
-            href={`/auth/login?next_path=${encodeURIComponent(window.location.pathname + window.location.search)}`}
+        {#if needsLogin}<a href={signInHref(window.location.pathname + window.location.search)}
             >Sign in again</a
           >{/if}
       </div>

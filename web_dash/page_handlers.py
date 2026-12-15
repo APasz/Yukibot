@@ -253,10 +253,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             sections[index] = self._home_section_from_monitor_snapshot(snapshot=snapshot, user=user)
         return tuple(cast(tuple[ModWebNodeAppSection, ...], tuple(sections)))
 
-    async def _login_node_statuses_async(self) -> tuple[ModWebNodeStatus, ...]:
-        nodes = self._node_links()
-        return tuple(await asyncio.gather(*(self._probe_node_status_async(node) for node in nodes)))
-
     async def _probe_node_status_async(
         self,
         node: ModWebNodeLink,

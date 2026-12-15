@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
   import { api, ApiError, errorMessage, requireData } from './lib/api';
@@ -602,8 +603,7 @@
       <div class="notice error" role="alert" tabindex="-1" bind:this={noticeElement}>
         {notice}
         {#if accessError === 'expired'}<a
-            href={`/auth/login?next_path=${encodeURIComponent(window.location.pathname + window.location.search)}`}
-            >Sign in again</a
+            href={signInHref(window.location.pathname + window.location.search)}>Sign in again</a
           >{/if}
       </div>
     {/if}

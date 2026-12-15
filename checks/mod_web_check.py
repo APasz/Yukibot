@@ -3140,48 +3140,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(status.node, node)
         self.assertEqual(status.detail, "timeout")
 
-    def test_login_node_statuses_probe_nodes_concurrently(self) -> None:
-        async def exercise() -> tuple[ModWebNodeStatus, ...]:
-            service = ModWebService()
-            first_node = ModWebNodeLink(
-                node_name="yuki",
-                label="Yuki",
-                url="/",
-                api_base_url="/api/node",
-                api_url="/api/node/apps",
-                is_current=True,
-            )
-            second_node = ModWebNodeLink(
-                node_name="erin",
-                label="Erin",
-                url="/mod-web/nodes/erin",
-                api_base_url="https://erin.example/api/node",
-                api_url="/api/node-proxy/erin/apps",
-                is_current=False,
-            )
-            started_nodes: list[ModWebNodeLink] = []
-            all_started = asyncio.Event()
-
-            async def fake_probe(node: ModWebNodeLink) -> ModWebNodeStatus:
-                started_nodes.append(node)
-                if len(started_nodes) == 2:
-                    all_started.set()
-                await asyncio.wait_for(all_started.wait(), timeout=0.2)
-                return ModWebNodeStatus(node=node, alive=True)
-
-            with (
-                patch.object(ModWebService, "_node_links", return_value=(first_node, second_node)),
-                patch.object(ModWebService, "_probe_node_status_async", side_effect=fake_probe),
-            ):
-                statuses = await service._login_node_statuses_async()
-
-            self.assertEqual(started_nodes, [first_node, second_node])
-            return statuses
-
-        statuses = asyncio.run(exercise())
-
-        self.assertEqual([status.node.node_name for status in statuses], ["yuki", "erin"])
-
     def test_friendly_remote_node_error_text_hides_connection_details(self) -> None:
         try:
             raise RuntimeError("Remote node request failed: url=https://erin.example/api/node/apps") from (
@@ -3474,22 +3432,6 @@ class ModWebTests(unittest.TestCase):
             NodeAppMutationAction.UPDATE_DETAILS,
         )
         self.assertFalse(remote_mutation.call_args.kwargs["mutation"].rcon_requires_online_players)
-
-    def test_login_node_status_badge_marks_current_node_alive(self) -> None:
-        status = ModWebNodeStatus(
-            node=ModWebNodeLink(
-                node_name="yuki",
-                label="Yuki",
-                url="/",
-                api_base_url="/api/node",
-                api_url="/api/node/apps",
-                is_current=True,
-            ),
-            alive=True,
-        )
-
-        self.assertEqual(ModWebService._login_node_status_badge_text(status), "Yuki: Alive")
-        self.assertEqual(ModWebService._login_node_status_badge_tone(status), "black")
 
     def test_build_system_title_stats_formats_cpu_ram_and_storage(self) -> None:
         title_stats: tuple[ModWebTitleStat, ...] = ModWebService._build_system_title_stats(
@@ -8951,7 +8893,7 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(
             page_config.actions,
             (
-                _ModWebLinkSpec(label="Try Again", url="/auth/login?next_path=%2F"),
+                _ModWebLinkSpec(label="Try Again", url="/auth/signin?next_path=%2F"),
                 _ModWebLinkSpec(label="Home", url="/"),
             ),
         )

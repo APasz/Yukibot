@@ -3,6 +3,10 @@ import { resolvePage } from './pages';
 
 describe('standalone page routing', () => {
   it.each([
+    ['/auth/signin', '', 'signin'],
+    ['/auth/signin/', '?page=aliases', 'signin'],
+    ['/auth/error', '?detail=Cancelled', 'signin'],
+    ['/mod-web/frontend/', '?page=signin', 'signin'],
     ['/auth/about', '?page=aliases', 'about'],
     ['/auth/about/', '', 'about'],
     ['/aliases', '?page=about', 'aliases'],

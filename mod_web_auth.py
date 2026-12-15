@@ -4,6 +4,7 @@ import enum
 import hashlib
 import logging
 import secrets
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -23,6 +24,7 @@ from _async_utils import run_blocking
 from _audit import audit_log
 from _security import Access_Control, Power_Level
 from cache_safety import prepare_private_cache_directory
+from web_api.browser import BROWSER_NO_STORE_HEADERS, browser_log_url, safe_next_path
 
 log: Logger = logging.getLogger(__name__)
 
@@ -59,7 +61,16 @@ _DEV_BYPASS_DISPLAY_NAMES: dict[Power_Level, str] = {
 
 
 class ModWebAuthError(ValueError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        next_path: str | None = None,
+        persistence: ModWebSessionPersistence | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.next_path = next_path
+        self.persistence = persistence
 
 
 class ModWebSessionPersistence(enum.StrEnum):
@@ -112,6 +123,7 @@ class ModWebAuthService:
         cache_directory: Path | None = self._config.session_cache_directory
         self._cache = Cache(directory=prepare_private_cache_directory(cache_directory))
         self._session_memory_cache: OrderedDict[str, ModWebSession] = OrderedDict()
+        self._session_lock = threading.RLock()
 
     @property
     def enabled(self) -> bool:
@@ -160,7 +172,7 @@ class ModWebAuthService:
         state = secrets.token_urlsafe(32)
         pending = PendingOAuthState(
             state=state,
-            next_path=self._safe_next_path(next_path),
+            next_path=safe_next_path(next_path),
             persistence=persistence,
             expires_at=self._now() + _OAUTH_STATE_TTL_SECONDS,
         )
@@ -169,12 +181,12 @@ class ModWebAuthService:
         authorize_url = self._authorize_url(state)
         log.info(
             "Mod web login redirect created: redirect_uri=%s next_path=%s persistence=%s secure_cookies=%s",
-            self._config.redirect_url,
-            pending.next_path,
+            browser_log_url(self._config.redirect_url),
+            browser_log_url(pending.next_path),
             pending.persistence.value,
             self._secure_cookies(),
         )
-        response = RedirectResponse(authorize_url)
+        response = RedirectResponse(authorize_url, headers=BROWSER_NO_STORE_HEADERS)
         response.set_cookie(
             _OAUTH_STATE_COOKIE_NAME,
             state,
@@ -185,22 +197,33 @@ class ModWebAuthService:
         )
         return response
 
-    async def callback_response(self, *, request: Request, code: str | None, state: str | None) -> RedirectResponse:
+    async def callback_response(
+        self, *, request: Request, code: str | None, state: str | None, error: str | None = None
+    ) -> RedirectResponse:
         self._require_configured()
-        if not code:
-            raise ModWebAuthError("Discord OAuth callback did not include a code.")
         log.info(
-            "Mod web OAuth callback received: path=%s query=%s redirect_uri=%s",
+            "Mod web OAuth callback received: path=%s redirect_uri=%s",
             request.url.path,
-            request.url.query,
-            self._config.redirect_url,
+            browser_log_url(self._config.redirect_url),
         )
-        pending = self._consume_state(request=request, state=state)
-        token = await run_blocking(self._exchange_code, code)
-        user = await run_blocking(self._fetch_user, token)
+        pending = await run_blocking(self._consume_state, request=request, state=state)
+        try:
+            if error == "access_denied":
+                raise ModWebAuthError("Discord sign-in was cancelled.")
+            if error is not None:
+                raise ModWebAuthError("Discord did not complete the sign-in request.")
+            if not code:
+                raise ModWebAuthError("Discord OAuth callback did not include a code.")
+            token = await run_blocking(self._exchange_code, code)
+            user = await run_blocking(self._fetch_user, token)
+        except ModWebAuthError as failure:
+            raise ModWebAuthError(
+                str(failure), next_path=pending.next_path, persistence=pending.persistence
+            ) from failure
 
-        response = RedirectResponse(pending.next_path)
-        self._set_session_cookie(response, self._create_session(user, persistence=pending.persistence))
+        response = RedirectResponse(pending.next_path, headers=BROWSER_NO_STORE_HEADERS)
+        session = await run_blocking(self._create_session, user, persistence=pending.persistence)
+        self._set_session_cookie(response, session)
         response.delete_cookie(_OAUTH_STATE_COOKIE_NAME)
         response.delete_cookie(_BYPASS_SUPPRESS_COOKIE_NAME)
         log.info("Mod web login accepted: user_id=%s username=%s", user.discord_id, user.username)
@@ -214,7 +237,7 @@ class ModWebAuthService:
         return response
 
     def logout_response(self) -> RedirectResponse:
-        response = RedirectResponse("/")
+        response = RedirectResponse("/", headers=BROWSER_NO_STORE_HEADERS)
         response.delete_cookie(_SESSION_COOKIE_NAME)
         response.delete_cookie(_OAUTH_STATE_COOKIE_NAME)
         response.delete_cookie(_BYPASS_SUPPRESS_COOKIE_NAME)
@@ -224,40 +247,44 @@ class ModWebAuthService:
         session_id = request.cookies.get(_SESSION_COOKIE_NAME)
         if not session_id:
             return
-        self._session_memory_cache.pop(session_id, None)
-        self._cache.delete(self._session_cache_key(session_id), retry=True)
+        with self._session_lock:
+            self._cache.delete(self._session_cache_key(session_id), retry=True)
+            self._session_memory_cache.pop(session_id, None)
 
     def current_session(self, request: Request) -> ModWebSession | None:
+        """Order cold reads with logout so revoked sessions cannot be cached again."""
         session_id = request.cookies.get(_SESSION_COOKIE_NAME)
         if not session_id:
             return None
-        now = self._now()
-        cached_session = self._session_memory_cache.get(session_id)
-        if cached_session is not None:
-            if cached_session.expires_at > now:
-                self._session_memory_cache.move_to_end(session_id)
-                return cached_session
-            self._session_memory_cache.pop(session_id, None)
-        cache_key = self._session_cache_key(session_id)
-        raw: object = cast(object, self._cache.get(cache_key, retry=True))
-        if raw is None:
-            return None
-        session = self._session_from_cache_payload(raw, session_id=session_id)
-        if session.expires_at <= now:
-            self._cache.delete(cache_key, retry=True)
-            return None
-        self._remember_session(session)
-        return session
+        with self._session_lock:
+            now = self._now()
+            cached_session = self._session_memory_cache.get(session_id)
+            if cached_session is not None:
+                if cached_session.expires_at > now:
+                    self._session_memory_cache.move_to_end(session_id)
+                    return cached_session
+                self._session_memory_cache.pop(session_id, None)
+            cache_key = self._session_cache_key(session_id)
+            raw: object = cast(object, self._cache.get(cache_key, retry=True))
+            if raw is None:
+                return None
+            session = self._session_from_cache_payload(raw, session_id=session_id)
+            if session.expires_at <= self._now():
+                self._cache.delete(cache_key, retry=True)
+                return None
+            self._remember_session(session)
+            return session
 
     def current_user(self, request: Request) -> ModWebUser | None:
         session = self.current_session(request)
         return session.user if session is not None else None
 
     def _remember_session(self, session: ModWebSession) -> None:
-        self._session_memory_cache[session.session_id] = session
-        self._session_memory_cache.move_to_end(session.session_id)
-        while len(self._session_memory_cache) > _SESSION_MEMORY_CACHE_LIMIT:
-            self._session_memory_cache.popitem(last=False)
+        with self._session_lock:
+            self._session_memory_cache[session.session_id] = session
+            self._session_memory_cache.move_to_end(session.session_id)
+            while len(self._session_memory_cache) > _SESSION_MEMORY_CACHE_LIMIT:
+                self._session_memory_cache.popitem(last=False)
 
     def dev_login_response(
         self,
@@ -269,7 +296,7 @@ class ModWebAuthService:
         if not self.bypass_enabled:
             raise ModWebAuthError("Dev bypass login is not enabled.")
         user = self.dev_bypass_user(level)
-        response = RedirectResponse(self._safe_next_path(next_path))
+        response = RedirectResponse(safe_next_path(next_path), headers=BROWSER_NO_STORE_HEADERS)
         self._set_session_cookie(response, self._create_session(user, persistence=persistence))
         response.delete_cookie(_BYPASS_SUPPRESS_COOKIE_NAME)
         audit_log(
@@ -382,15 +409,16 @@ class ModWebAuthService:
             created_at=now,
             expires_at=now + persistence.ttl_seconds,
         )
-        stored = self._cache.set(
-            self._session_cache_key(session.session_id),
-            self._session_cache_payload(session),
-            expire=persistence.ttl_seconds,
-            retry=True,
-        )
-        if not stored:
-            raise RuntimeError("Failed to persist the mod web session.")
-        self._remember_session(session)
+        with self._session_lock:
+            stored = self._cache.set(
+                self._session_cache_key(session.session_id),
+                self._session_cache_payload(session),
+                expire=persistence.ttl_seconds,
+                retry=True,
+            )
+            if not stored:
+                raise RuntimeError("Failed to persist the mod web session.")
+            self._remember_session(session)
         return session
 
     def _set_session_cookie(self, response: Response, session: ModWebSession) -> None:
@@ -413,8 +441,9 @@ class ModWebAuthService:
         )
 
     def close(self) -> None:
-        self._session_memory_cache.clear()
-        self._cache.close()
+        with self._session_lock:
+            self._session_memory_cache.clear()
+            self._cache.close()
 
     def _store_pending_state(self, pending: PendingOAuthState) -> None:
         stored = self._cache.set(
@@ -471,7 +500,7 @@ class ModWebAuthService:
         cls._validate_cache_payload_version(payload, kind="OAuth state")
         return PendingOAuthState(
             state=state,
-            next_path=cls._safe_next_path(cls._cache_payload_string(payload, "next_path", kind="OAuth state")),
+            next_path=safe_next_path(cls._cache_payload_string(payload, "next_path", kind="OAuth state")),
             persistence=cls._cache_payload_persistence(payload, kind="OAuth state"),
             expires_at=cls._cache_payload_int(payload, "expires_at", kind="OAuth state"),
         )
@@ -541,12 +570,6 @@ class ModWebAuthService:
     @staticmethod
     def _bypass_suppressed(request: Request) -> bool:
         return request.cookies.get(_BYPASS_SUPPRESS_COOKIE_NAME) == "1"
-
-    @staticmethod
-    def _safe_next_path(next_path: str) -> str:
-        if next_path.startswith("/") and not next_path.startswith("//"):
-            return next_path
-        return "/"
 
     @staticmethod
     def _now() -> int:

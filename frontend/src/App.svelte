@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import Timeline from './lib/Timeline.svelte';
   import ProbeSummary from './lib/ProbeSummary.svelte';
@@ -453,7 +454,7 @@
       role={notice.tone === 'error' ? 'alert' : 'status'}
     >
       {notice.text}{#if needsLogin}
-        <a href="/auth/login?next_path=%2Fmod-web%2Fnetwork">Sign in again</a>{/if}
+        <a href={signInHref('/mod-web/network')}>Sign in again</a>{/if}
     </div>{/if}
 
   {#if loading}<div class="panel empty-state">Loading…</div>

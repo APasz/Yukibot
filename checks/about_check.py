@@ -235,7 +235,7 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             else:
                 expect(page.get_by_label("Utilities", exact=True)).to_have_count(0)
                 expect(page.get_by_role("link", name="Sign in", exact=True)).to_have_attribute(
-                    "href", "/auth/login?next_path=%2Fauth%2Fabout"
+                    "href", "/auth/signin?next_path=%2Fauth%2Fabout"
                 )
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             assert page.locator(".build-footer").evaluate(

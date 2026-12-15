@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, ConfigDict, Field
+from re import Pattern
 from typing import Literal
+
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import http_exception_handler
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.routing import compile_path
 from starlette.types import Receive, Scope, Send
 
 from computercraft_mirror import COMPUTERCRAFT_MIRROR_INSTALLER
+from _async_utils import run_blocking
 from mirror_models import MirrorError, MirrorRevisionUnavailable
 from font_assets import font_assets
 from mod_web_theme import MOD_WEB_THEME_STYLESHEET
@@ -21,8 +26,9 @@ from web_api.network_bandwidth import (
 from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
-from web_api.browser import BrowserBodyLimitMiddleware
+from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
 from web_api.network_routes import create_network_router
+from web_api.signin_routes import create_signin_router
 
 from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
@@ -185,12 +191,21 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
         return (target.path or "/") == request_path and target.query == normalized_request_query
 
     def _register_routes(self, *, nicegui_app: ModWebFastApiApp, ui: ModWebRouteUi) -> None:
+        protected_pages: list[Pattern[str]] = []
+
+        def protected_page(path: str, *, app_page: bool = False) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]:
+            protected_pages.append(compile_path(path)[0])
+            return self._app_page_route(ui=ui, path=path) if app_page else ui.page(path)
+
         nicegui_app.add_middleware(_ModWebGZipMiddleware, minimum_size=500, compresslevel=6)
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
         nicegui_app.include_router(create_about_router(self.about_configuration))
+        nicegui_app.include_router(create_signin_router(
+            self.signed_in, self.sign_in_configuration, self.sign_in_nodes
+        ))
         nicegui_app.include_router(
             create_bandwidth_transfer_router(
                 self._node_api.bandwidth, prefix=PORTAL_BANDWIDTH_PREFIX
@@ -205,8 +220,10 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
         ) -> StarletteResponse | RedirectResponse:
             redirect = self._remote_portal_redirect(request)
             if redirect is not None:
-                redirect_target = redirect.headers.get("location", "")
-                if self._is_self_redirect_target(request=request, location=redirect_target):
+                redirect_location = redirect.headers.get("location", "")
+                redirect_target = browser_log_url(redirect_location)
+                redirect.headers.update(BROWSER_NO_STORE_HEADERS)
+                if self._is_self_redirect_target(request=request, location=redirect_location):
                     traffic_log.warning(
                         "Remote mod web redirect loop avoided: method=%s path=%s target=%s",
                         request.method,
@@ -228,6 +245,15 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                     redirect_target,
                 )
                 return redirect
+
+            if (
+                request.method in {"GET", "HEAD"}
+                and any(pattern.fullmatch(request.url.path) for pattern in protected_pages)
+                and not await run_blocking(self.signed_in, request)
+            ):
+                return RedirectResponse(
+                    sign_in_url(self._request_path(request)), status_code=303, headers=BROWSER_NO_STORE_HEADERS
+                )
 
             response = await call_next(request)
             path = request.url.path
@@ -259,6 +285,8 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                     exception=exception,
                 )
             if previous_404_handler is None:
+                if isinstance(exception, StarletteHTTPException):
+                    return await http_exception_handler(request, exception)
                 raise exception
             return await self._resolve_exception_handler_result(previous_404_handler(request, exception))
 
@@ -421,16 +449,27 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                 headers={"Cache-Control": "public, max-age=31536000, immutable"},
             )
 
+        def login_destination(next_path: str | None, show_api_actions: bool | None) -> str:
+            destination = safe_next_path(next_path)
+            if self._auth.bypass_enabled and show_api_actions is not None:
+                destination = self._app_list_view_url(destination, show_api_actions=show_api_actions)
+            return destination
+
         @nicegui_app.get("/auth/login")
-        def _login(request: Request, next_path: str | None = None, remember: bool = False) -> RedirectResponse:
-            del request
+        def _login(
+            next_path: str | None = None, remember: bool = False, show_api_actions: bool | None = None
+        ) -> RedirectResponse:
+            if not self._auth.enabled:
+                return RedirectResponse(sign_in_url(next_path or "/"), status_code=303, headers=BROWSER_NO_STORE_HEADERS)
             return self._auth.login_redirect(
-                next_path=next_path or self.index_path(),
+                next_path=login_destination(next_path, show_api_actions),
                 persistence=ModWebSessionPersistence.from_remembered(remember),
             )
 
         @nicegui_app.get("/auth/dev-login")
-        def _dev_login(level: str, next_path: str | None = None, remember: bool = False) -> RedirectResponse:
+        def _dev_login(
+            level: str, next_path: str | None = None, remember: bool = False, show_api_actions: bool | None = None
+        ) -> RedirectResponse:
             if not self._auth.bypass_enabled:
                 raise _http_exception(404, "Dev login is not available.")
             dev_level = Access_Control.parse_level(level)
@@ -438,7 +477,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                 raise _http_exception(400, f"Unknown dev login level: {level}")
             return self._auth.dev_login_response(
                 level=dev_level,
-                next_path=next_path or self.index_path(),
+                next_path=login_destination(next_path, show_api_actions),
                 persistence=ModWebSessionPersistence.from_remembered(remember),
             )
 
@@ -450,23 +489,16 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
             error: str | None = None,
         ) -> RedirectResponse:
             try:
-                if error == "access_denied":
-                    raise ModWebAuthError("Discord sign-in was cancelled.")
-                if error is not None:
-                    raise ModWebAuthError("Discord did not complete the sign-in request.")
-                return await self._auth.callback_response(request=request, code=code, state=state)
+                return await self._auth.callback_response(request=request, code=code, state=state, error=error)
             except ModWebAuthError as xcp:
                 log.warning("Mod web Discord OAuth callback rejected: %s", xcp)
-                error_url = f"/auth/error?{urlencode({'detail': str(xcp)[:500]})}"
-                return RedirectResponse(error_url, status_code=303)
-
-        @ui.page("/auth/error")
-        async def _oauth_failure(request: Request) -> None:
-            detail = request.query_params.get("detail")
-            self._render_oauth_failure_page(
-                ui=ui,
-                detail=detail if isinstance(detail, str) and detail else "Discord sign-in did not complete.",
-            )
+                retry = {"detail": str(xcp)[:500]}
+                if xcp.next_path is not None:
+                    retry["next_path"] = xcp.next_path
+                if xcp.persistence is not None:
+                    retry["remember"] = str(xcp.persistence is ModWebSessionPersistence.REMEMBERED).lower()
+                error_url = f"/auth/error?{urlencode(retry)}"
+                return RedirectResponse(error_url, status_code=303, headers=BROWSER_NO_STORE_HEADERS)
 
         @nicegui_app.get("/auth/logout")
         def _logout(request: Request) -> RedirectResponse:
@@ -498,6 +530,14 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
         def _require_dev_preview_enabled() -> None:
             if not config.INDEV:
                 raise _http_exception(404, "Dev error previews are not available.")
+
+        @ui.page("/mod-web/dev/previews")
+        async def _dev_previews() -> None:
+            _require_dev_preview_enabled()
+            self._apply_theme(ui=ui)
+            with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
+                self._render_login_dev_error_preview_card(ui=ui)
+                self._action_link(ui=ui, label="Back to Sign In", url=sign_in_url(), compact=True)
 
         def _dev_preview_user() -> ModWebUser:
             return ModWebUser(
@@ -532,7 +572,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                                     label,
                                     on_click=_notify_action(message, tone),
                                 ).classes("mod-list-button")
-                        self._action_link(ui=ui, label="Back to Sign In", url=self.index_path(), compact=True)
+                        self._action_link(ui=ui, label="Back to Sign In", url=sign_in_url(), compact=True)
 
         @ui.page("/mod-web/dev/error/access-denied")
         async def _dev_access_denied(request: Request) -> None:
@@ -1178,7 +1218,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                     headers={"Cache-Control": cache_control},
                 )
 
-        @ui.page("/")
+        @protected_page("/")
         async def _home_page(request: Request) -> None:
             traffic_log.info("Rendering mod web home page")
             user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
@@ -1190,7 +1230,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                     show_api_actions=self._app_list_api_actions_enabled(request),
                 )
 
-        @ui.page("/mod-web")
+        @protected_page("/mod-web")
         async def _mod_web_home_page(request: Request) -> None:
             traffic_log.info("Rendering mod web home page: path=/mod-web")
             user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
@@ -1204,59 +1244,59 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
 
         if config.mirror_hosting_enabled():
 
-            @ui.page("/mod-web/mirrors")
+            @protected_page("/mod-web/mirrors")
             async def _mirrors_page(request: Request) -> None:
                 traffic_log.info("Rendering mirror dashboard")
                 user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.user)
                 if user is not None:
                     await self._render_mirrors_page(ui=ui, user=user)
 
-        @self._app_page_route(ui=ui, path="/apps/{app_name}")
+        @protected_page(app_page=True, path="/apps/{app_name}")
         async def _app_alias_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering app alias page: app=%s", app_name)
             await self._render_mods_page(ui=ui, app_name=app_name, request=request)
 
-        @self._app_page_route(ui=ui, path="/app/{app_name}")
+        @protected_page(app_page=True, path="/app/{app_name}")
         async def _single_app_alias_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering app alias page: app=%s", app_name)
             await self._render_mods_page(ui=ui, app_name=app_name, request=request)
 
-        @self._app_page_route(ui=ui, path="/mods/{app_name}")
+        @protected_page(app_page=True, path="/mods/{app_name}")
         async def _mods_alias_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mods alias page: app=%s", app_name)
             await self._render_mods_page(ui=ui, app_name=app_name, request=request)
 
-        @self._app_page_route(ui=ui, path="/mod-web/apps/{app_name}")
+        @protected_page(app_page=True, path="/mod-web/apps/{app_name}")
         async def _mod_web_apps_alias_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web apps alias page: app=%s", app_name)
             await self._render_mods_page(ui=ui, app_name=app_name, request=request)
 
-        @ui.page("/chat/{app_name}")
+        @protected_page("/chat/{app_name}")
         async def _chat_alias_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering chat alias page: app=%s", app_name)
             await self._render_chat_page(ui=ui, app_name=app_name, request=request)
 
-        @ui.page("/mod-web/chat/{app_name}")
+        @protected_page("/mod-web/chat/{app_name}")
         async def _mod_web_chat_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web chat page: app=%s", app_name)
             await self._render_chat_page(ui=ui, app_name=app_name, request=request)
 
-        @self._app_page_route(ui=ui, path=_MOD_WEB_PAGE_PATH)
+        @protected_page(app_page=True, path=_MOD_WEB_PAGE_PATH)
         async def _mods_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web mods page: app=%s", app_name)
             await self._render_mods_page(ui=ui, app_name=app_name, request=request)
 
-        @ui.page("/mod-web/nodes/{node_name}/system")
+        @protected_page("/mod-web/nodes/{node_name}/system")
         async def _node_system_page(node_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web node system page: node=%s", node_name)
             await self._render_node_system_page(ui=ui, node_name=node_name, request=request)
 
-        @self._app_page_route(ui=ui, path="/mod-web/nodes/{node_name}/mods/{app_name}")
+        @protected_page(app_page=True, path="/mod-web/nodes/{node_name}/mods/{app_name}")
         async def _node_mods_page(node_name: str, app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web node mods page: node=%s app=%s", node_name, app_name)
             await self._render_node_mods_page(ui=ui, node_name=node_name, app_name=app_name, request=request)
 
-        @ui.page("/mod-web/nodes/{node_name}/chat/{app_name}")
+        @protected_page("/mod-web/nodes/{node_name}/chat/{app_name}")
         async def _node_chat_page(node_name: str, app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web node chat page: node=%s app=%s", node_name, app_name)
             await self._render_remote_chat_page(ui=ui, node_name=node_name, app_name=app_name, request=request)

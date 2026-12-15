@@ -1,10 +1,11 @@
 """Shared contracts and page responses for standalone browser pages."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from html import escape
 from pathlib import Path
-from typing import Annotated
-from urllib.parse import urlencode
+from posixpath import normpath
+from typing import Annotated, Final
+from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -16,6 +17,38 @@ from mod_web_theme import BadgeTone
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
+SIGN_IN_PATH = "/auth/signin"
+BROWSER_NO_STORE_HEADERS: Final[Mapping[str, str]] = {"Cache-Control": "no-store"}
+_AUTH_ACTION_PATHS = frozenset({
+    SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/logout", "/auth/error", "/auth/discord/callback",
+})
+
+
+def safe_next_path(next_path: str | None) -> str:
+    """Keep browser return destinations local and outside authentication actions."""
+    if not next_path:
+        return "/"
+    decoded = unquote(next_path)
+    if (
+        not next_path.startswith("/")
+        or decoded.startswith("//")
+        or any(character == "\\" or ord(character) < 32 or ord(character) == 127 for character in decoded)
+        or normpath(urlsplit(decoded).path) in _AUTH_ACTION_PATHS
+    ):
+        return "/"
+    return next_path
+
+
+def sign_in_url(next_path: str = "/", *, remember: bool = False) -> str:
+    query = {"next_path": safe_next_path(next_path)}
+    if remember:
+        query["remember"] = "true"
+    return f"{SIGN_IN_PATH}?{urlencode(query)}"
+
+
+def browser_log_url(url: str) -> str:
+    """Exclude query parameters and fragments that can contain browser credentials."""
+    return urlsplit(url)._replace(query="", fragment="").geturl()
 
 
 class BrowserBodyLimitMiddleware:
@@ -91,7 +124,7 @@ class BrowserIdentity(BaseModel):
 
 
 async def no_browser_cache(response: Response) -> None:
-    response.headers["Cache-Control"] = "no-store"
+    response.headers.update(BROWSER_NO_STORE_HEADERS)
 
 
 def frontend_page(
@@ -101,7 +134,7 @@ def frontend_page(
     title: str,
     frontend_root: Path = FRONTEND_ROOT,
 ) -> HTMLResponse | FileResponse | RedirectResponse:
-    headers = {"Cache-Control": "no-store"}
+    headers = BROWSER_NO_STORE_HEADERS
     try:
         if authorize is not None:
             authorize(request)
@@ -111,7 +144,7 @@ def frontend_page(
             if request.url.query:
                 next_path += f"?{request.url.query}"
             return RedirectResponse(
-                f"/auth/login?{urlencode({'next_path': next_path})}", status_code=303, headers=headers
+                sign_in_url(next_path), status_code=303, headers=headers
             )
         return HTMLResponse(
             f"<h1>{escape(title)} unavailable</h1><p>{escape(str(error.detail))}</p>",

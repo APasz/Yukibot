@@ -778,6 +778,74 @@
         }
       }
     },
+    "/api/signin/config": {
+      "get": {
+        "tags": [
+          "sign-in"
+        ],
+        "summary": "Config",
+        "operationId": "sign_in_configuration",
+        "parameters": [
+          {
+            "name": "next_path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "/",
+              "title": "Next Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInConfiguration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signin/nodes": {
+      "get": {
+        "tags": [
+          "sign-in"
+        ],
+        "summary": "Node Statuses",
+        "operationId": "sign_in_nodes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SignInNode"
+                  },
+                  "type": "array",
+                  "title": "Response Sign In Nodes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts/map/manifest": {
       "get": {
         "summary": "Contract Only",
@@ -3649,6 +3717,178 @@
           "snapshot"
         ],
         "title": "RecordedContext"
+      },
+      "SignInAdministrator": {
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "avatar_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Uri"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_name"
+        ],
+        "title": "SignInAdministrator"
+      },
+      "SignInAdministratorGroup": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "administrators": {
+            "items": {
+              "$ref": "#/components/schemas/SignInAdministrator"
+            },
+            "type": "array",
+            "title": "Administrators"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "administrators"
+        ],
+        "title": "SignInAdministratorGroup"
+      },
+      "SignInConfiguration": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "discord",
+              "development",
+              "unavailable"
+            ],
+            "title": "Mode"
+          },
+          "next_path": {
+            "type": "string",
+            "title": "Next Path"
+          },
+          "show_api_actions": {
+            "type": "boolean",
+            "title": "Show Api Actions",
+            "default": false
+          },
+          "development_levels": {
+            "items": {
+              "$ref": "#/components/schemas/SignInDevelopmentLevel"
+            },
+            "type": "array",
+            "title": "Development Levels",
+            "default": []
+          },
+          "administrator_groups": {
+            "items": {
+              "$ref": "#/components/schemas/SignInAdministratorGroup"
+            },
+            "type": "array",
+            "title": "Administrator Groups",
+            "default": []
+          },
+          "information_links": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserUtilityLink"
+            },
+            "type": "array",
+            "title": "Information Links"
+          },
+          "dev_previews_href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dev Previews Href"
+          },
+          "callback_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Callback Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "next_path",
+          "information_links"
+        ],
+        "title": "SignInConfiguration"
+      },
+      "SignInDevelopmentLevel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label"
+        ],
+        "title": "SignInDevelopmentLevel"
+      },
+      "SignInNode": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SignInNodeState"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "state"
+        ],
+        "title": "SignInNode"
+      },
+      "SignInNodeState": {
+        "type": "string",
+        "enum": [
+          "alive",
+          "down",
+          "checking"
+        ]
       },
       "SuccessfulProbe": {
         "properties": {

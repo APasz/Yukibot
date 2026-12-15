@@ -60,7 +60,7 @@ uv run python main.py
 
 ### Svelte frontend
 
-Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), and App Installer (`/app-installer`, also `/mod-web/app-installer`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics, Aliases and App Installer use the existing Discord session and ACL; About remains public, with account navigation for signed-in users.
+Sign-in (`/auth/signin`), Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), and App Installer (`/app-installer`, also `/mod-web/app-installer`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics, Aliases and App Installer use the existing Discord session and ACL; Sign-in and About remain public.
 
 Build the browser assets with Node.js 22 and pnpm:
 
@@ -71,9 +71,21 @@ pnpm --dir frontend build
 
 The build regenerates TypeScript API types and the browser-draft validation schema from `web_api`'s Python contracts. `rupdater.py` checks for pnpm, Node.js, and uv, then installs locked frontend dependencies and builds locally before any deployment. Releases build before committing so their revision includes the generated assets; regular and `--all-tracked` updates also transfer the complete compiled frontend. Build failures stop before committing or contacting a remote. `--check` and `--dry` use existing assets without building. Production serves the static assets and does not need Node.js or pnpm. Missing builds produce a clear 503 page without preventing the rest of the dashboard from starting.
 
-For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases`, `?page=about` or `?page=installer` to develop those pages. About also works while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
+For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases`, `?page=about`, `?page=installer` or `?page=signin` to develop those pages. About and Sign-in also work while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
 
 The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`; account navigation, tabs and expandable panels are reusable components. The header keeps the user's avatar, display name, access badge and authorized utilities. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
+
+#### Sign-in
+
+Signed-out protected pages redirect to `/auth/signin` before creating a NiceGUI client. Sign-in links and expired-session actions use the same page so the browser-session and **Remember me** choices are consistently available. Signed-in visitors return directly to their requested local destination, including its query parameters. Remote-node sign-ins preserve the node that owns the requested app. Failed or cancelled OAuth attempts retain their validated destination and persistence choice for retry. Python continues to own OAuth state, token exchange, session cookies and access checks; authentication destinations reject external URLs and loops through authentication actions.
+
+Node badges load independently of sign-in controls and reuse Portal-owned node monitors. Hidden tabs cancel in-flight status requests and refresh immediately when visible again; temporary failures back off and leave sign-in usable. Administrator contacts, About/GitHub/build links and development sign-in levels remain available. `/auth/error` uses the Svelte page for OAuth failures; missing OAuth configuration shows setup details. In `INDEV`, notification and error previews have their own NiceGUI page at `/mod-web/dev/previews`.
+
+The compiled-page Chromium checks use temporary local servers and test responsive layouts, native form submissions, persistent sessions, signed-in redirects, failed and delayed requests, hidden tabs and safe error text:
+
+```bash
+BOT_PROFILE=yuki YUKIBOT_SIGNIN_BROWSER=1 uv run pytest checks/signin_browser_check.py -q
+```
 
 #### Aliases
 

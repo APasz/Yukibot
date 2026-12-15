@@ -4,13 +4,13 @@ import './style.css';
 
 const target = document.getElementById('app');
 if (!target) throw new Error('The application root is missing.');
-const page = resolvePage(window.location.pathname, window.location.search);
+const pageLoaders = {
+  about: () => import('./About.svelte'),
+  aliases: () => import('./Aliases.svelte'),
+  installer: () => import('./AppInstaller.svelte'),
+  network: () => import('./App.svelte'),
+  signin: () => import('./Signin.svelte'),
+};
 const { default: Page } =
-  page === 'about'
-    ? await import('./About.svelte')
-    : page === 'aliases'
-      ? await import('./Aliases.svelte')
-      : page === 'installer'
-        ? await import('./AppInstaller.svelte')
-        : await import('./App.svelte');
+  await pageLoaders[resolvePage(window.location.pathname, window.location.search)]();
 mount(Page, { target });

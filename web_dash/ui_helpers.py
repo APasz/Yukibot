@@ -1357,21 +1357,21 @@ class ModWebUiHelpersMixin(ModWebServiceSupport):
         return self._tooltip_lines_html((fallback_text,))
 
     @staticmethod
-    def _app_list_api_actions_enabled(request: Request) -> bool:
-        value = request.query_params.get(_APP_LIST_API_QUERY_PARAM)
+    def _app_list_api_actions_enabled(request: Request | str) -> bool:
+        query = (
+            dict(parse_qsl(urlsplit(request).query, keep_blank_values=True))
+            if isinstance(request, str) else request.query_params
+        )
+        value = query.get(_APP_LIST_API_QUERY_PARAM)
         if value is None:
             return False
         return value.strip().casefold() in {"1", "true", "yes", "on"}
 
-    @staticmethod
-    def _app_list_view_url(url: str, *, show_api_actions: bool) -> str:
-        parts = urlsplit(url)
-        query_items = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)]
-        query_by_key: dict[str, str] = {key: value for key, value in query_items if key != _APP_LIST_API_QUERY_PARAM}
-        if show_api_actions:
-            query_by_key[_APP_LIST_API_QUERY_PARAM] = "1"
-        query = urlencode(query_by_key)
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    @classmethod
+    def _app_list_view_url(cls, url: str, *, show_api_actions: bool) -> str:
+        return cls._request_url_with_query_values(
+            url, param_name=_APP_LIST_API_QUERY_PARAM, values=("1",) if show_api_actions else ()
+        )
 
     @staticmethod
     def _request_url_with_query_values(url: str, *, param_name: str, values: tuple[str, ...]) -> str:

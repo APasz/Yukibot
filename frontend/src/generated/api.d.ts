@@ -312,6 +312,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/signin/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Config */
+        get: operations["sign_in_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/signin/nodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Node Statuses */
+        get: operations["sign_in_nodes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/contracts/map/manifest": {
         parameters: {
             query?: never;
@@ -1320,6 +1354,68 @@ export interface components {
             /** Error */
             error?: "unavailable" | null;
         };
+        /** SignInAdministrator */
+        SignInAdministrator: {
+            /** Display Name */
+            display_name: string;
+            /** Avatar Uri */
+            avatar_uri?: string | null;
+        };
+        /** SignInAdministratorGroup */
+        SignInAdministratorGroup: {
+            /** Label */
+            label: string;
+            /** Administrators */
+            administrators: components["schemas"]["SignInAdministrator"][];
+        };
+        /** SignInConfiguration */
+        SignInConfiguration: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "discord" | "development" | "unavailable";
+            /** Next Path */
+            next_path: string;
+            /**
+             * Show Api Actions
+             * @default false
+             */
+            show_api_actions: boolean;
+            /**
+             * Development Levels
+             * @default []
+             */
+            development_levels: components["schemas"]["SignInDevelopmentLevel"][];
+            /**
+             * Administrator Groups
+             * @default []
+             */
+            administrator_groups: components["schemas"]["SignInAdministratorGroup"][];
+            /** Information Links */
+            information_links: components["schemas"]["BrowserUtilityLink"][];
+            /** Dev Previews Href */
+            dev_previews_href?: string | null;
+            /** Callback Url */
+            callback_url?: string | null;
+        };
+        /** SignInDevelopmentLevel */
+        SignInDevelopmentLevel: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+        };
+        /** SignInNode */
+        SignInNode: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            state: components["schemas"]["SignInNodeState"];
+        };
+        /** @enum {string} */
+        SignInNodeState: "alive" | "down" | "checking";
         /** SuccessfulProbe */
         SuccessfulProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -1909,6 +2005,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sign_in_configuration: {
+        parameters: {
+            query?: {
+                next_path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInConfiguration"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sign_in_nodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInNode"][];
                 };
             };
         };
