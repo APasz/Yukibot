@@ -140,9 +140,6 @@
 
     <section class="page-hero signin-panel" aria-labelledby="signin-title" aria-busy={loading}>
       <div class="signin-heading">
-        <span class="eyebrow">
-          {configuration?.mode === 'development' ? 'Development access' : 'Dashboard access'}
-        </span>
         <h1 id="signin-title">
           {configuration?.mode === 'unavailable' ? 'Login Unavailable' : 'Yukibot Login'}
         </h1>
