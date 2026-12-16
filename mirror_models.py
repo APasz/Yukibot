@@ -22,6 +22,14 @@ class MirrorError(RuntimeError):
     """Raised when a mirror configuration, source, or snapshot is invalid."""
 
 
+class MirrorConflict(MirrorError):
+    """A mirror ID is taken or another mutation is already running."""
+
+
+class MirrorNotFound(MirrorError):
+    """The requested mirror does not exist."""
+
+
 class MirrorRevisionUnavailable(MirrorError):
     """Raised when a requested immutable mirror snapshot is no longer retained."""
 
@@ -179,11 +187,9 @@ class UploadArchiveSource:
 
     def __post_init__(self) -> None:
         archive_sha256 = self.archive_sha256.strip().casefold()
-        original_filename = Path(self.original_filename).name.strip()
+        original_filename = normalise_archive_filename(self.original_filename)
         if _SHA256_PATTERN.fullmatch(archive_sha256) is None:
             raise MirrorError("Upload archive SHA-256 must be a lowercase 64-character hexadecimal digest.")
-        if not original_filename or Path(original_filename).suffix.casefold() != ".zip":
-            raise MirrorError("Mirror uploads must be ZIP archives.")
         object.__setattr__(self, "archive_sha256", archive_sha256)
         object.__setattr__(self, "original_filename", original_filename)
 
@@ -228,9 +234,7 @@ class MirrorProject:
 
     def __post_init__(self) -> None:
         project_id = normalise_project_id(self.project_id)
-        display_name = self.display_name.strip()
-        if not display_name or len(display_name) > 80:
-            raise MirrorError("Mirror display names must contain between 1 and 80 characters.")
+        display_name = normalise_display_name(self.display_name)
         if self.owner_user_id <= 0:
             raise MirrorError("Mirror owners must have a positive Discord user ID.")
         published_revision = normalise_published_revision(self.published_revision)
@@ -325,6 +329,20 @@ def normalise_project_id(value: str) -> str:
     if _PROJECT_ID_PATTERN.fullmatch(project_id) is None:
         raise MirrorError("Mirror IDs must use lowercase letters, numbers, and hyphens, beginning with a letter.")
     return project_id
+
+
+def normalise_display_name(value: str) -> str:
+    name = value.strip()
+    if not name or len(name) > 80:
+        raise MirrorError("Mirror display names must contain between 1 and 80 characters.")
+    return name
+
+
+def normalise_archive_filename(value: str) -> str:
+    name = Path(value.replace("\\", "/")).name.strip()
+    if not name or Path(name).suffix.casefold() != ".zip":
+        raise MirrorError("Mirror uploads must be ZIP archives.")
+    return name
 
 
 def suggest_project_id(repository: str) -> str:

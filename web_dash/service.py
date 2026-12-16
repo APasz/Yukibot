@@ -23,7 +23,6 @@ from .links import (
     mod_web_node_app_path,
     mod_web_node_chat_path,
 )
-from .mirrors import ModWebMirrorsMixin
 from .mod_browser import ModBrowser
 from .mod_info import ModInfoDialog
 from .mod_page_context import ModPageContext
@@ -87,7 +86,6 @@ from .ui_helpers import ModWebUiHelpersMixin
 
 class ModWebService(
     ModWebRoutesMixin,
-    ModWebMirrorsMixin,
     ModWebPageHandlersMixin,
     ModWebStreamsMixin,
     ModWebChatMixin,

@@ -17,6 +17,7 @@ from web_api.network_models import NetworkReportInput  # noqa: E402
 from web_api.aliases_routes import create_aliases_router  # noqa: E402
 from web_api.about_routes import create_about_router  # noqa: E402
 from web_api.app_installer_routes import create_app_installer_router  # noqa: E402
+from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
 from web_api.signin_routes import create_signin_router  # noqa: E402
 from map_annotations import (  # noqa: E402
@@ -34,6 +35,7 @@ def main() -> None:
     application.include_router(create_aliases_router())
     application.include_router(create_about_router())
     application.include_router(create_app_installer_router())
+    application.include_router(create_mirrors_router())
     application.include_router(create_signin_router())
 
     def contract_only() -> None:

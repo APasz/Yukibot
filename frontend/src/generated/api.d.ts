@@ -312,6 +312,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mirrors/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["mirrors_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inspect */
+        post: operations["inspect_mirror"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** References */
+        post: operations["mirror_references"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/git": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Git */
+        post: operations["create_git_mirror"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload
+         * @description Stream the archive directly; metadata travels in bounded query fields.
+         */
+        post: operations["upload_mirror"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/projects/{project_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Action */
+        post: operations["mirror_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/projects/{project_id}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Branches */
+        get: operations["mirror_branches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/projects/{project_id}/branch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Track Branch */
+        put: operations["track_mirror_branch"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mirrors/projects/{project_id}/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Setup */
+        get: operations["mirror_setup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/signin/config": {
         parameters: {
             query?: never;
@@ -640,6 +796,55 @@ export interface components {
             /** Http Status */
             http_status?: number | null;
         };
+        /** GitMirrorRequest */
+        GitMirrorRequest: {
+            /** Project Id */
+            project_id: string;
+            /** Display Name */
+            display_name: string;
+            /**
+             * Publish Root
+             * @default
+             */
+            publish_root: string;
+            source: components["schemas"]["GitMirrorSource"];
+        };
+        /** GitMirrorSource */
+        GitMirrorSource: {
+            host: components["schemas"]["MirrorGitHost"];
+            /** Repository */
+            repository: string;
+            tracking_mode: components["schemas"]["MirrorTrackingMode"];
+            /** Ref */
+            ref: string;
+        };
+        /**
+         * GitReferenceOption
+         * @description A branch or immutable commit returned by a supported Git provider.
+         */
+        GitReferenceOption: {
+            tracking_mode: components["schemas"]["MirrorTrackingMode"];
+            /** Ref */
+            ref: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+        };
+        /**
+         * GitRepositoryInspection
+         * @description Provider metadata used to prefill the mirror configuration form.
+         */
+        GitRepositoryInspection: {
+            source: components["schemas"]["GitMirrorSource"];
+            /** Display Name */
+            display_name: string;
+            /** Suggested Project Id */
+            suggested_project_id: string;
+            /** Default Branch */
+            default_branch: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -869,6 +1074,107 @@ export interface components {
             def: number;
             /** Extra */
             extra: number;
+        };
+        /** MirrorAction */
+        MirrorAction: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "sync" | "pin" | "disable";
+        };
+        /** MirrorBranchRequest */
+        MirrorBranchRequest: {
+            /** Branch */
+            branch: string;
+        };
+        /**
+         * MirrorGitHost
+         * @enum {string}
+         */
+        MirrorGitHost: "github" | "gitlab";
+        /** MirrorInspectionRequest */
+        MirrorInspectionRequest: {
+            /** Repository Url */
+            repository_url: string;
+        };
+        /** MirrorMutationResult */
+        MirrorMutationResult: {
+            project: components["schemas"]["MirrorView"];
+            /** Error */
+            error?: string | null;
+        };
+        /** MirrorReferences */
+        MirrorReferences: {
+            inspection: components["schemas"]["GitRepositoryInspection"];
+            /** Options */
+            options: components["schemas"]["GitReferenceOption"][];
+        };
+        /** MirrorReferencesRequest */
+        MirrorReferencesRequest: {
+            host: components["schemas"]["MirrorGitHost"];
+            /** Repository */
+            repository: string;
+            tracking_mode: components["schemas"]["MirrorTrackingMode"];
+        };
+        /** MirrorSetup */
+        MirrorSetup: {
+            /** Has Startup */
+            has_startup: boolean;
+            /** Automatic Command */
+            automatic_command: string;
+            /** Manual Command */
+            manual_command: string;
+            /** Startup Snippet */
+            startup_snippet: string;
+            /** State Root */
+            state_root: string;
+        };
+        /**
+         * MirrorSyncState
+         * @enum {string}
+         */
+        MirrorSyncState: "unpublished" | "publishing" | "published" | "failed" | "disabled";
+        /**
+         * MirrorTrackingMode
+         * @enum {string}
+         */
+        MirrorTrackingMode: "branch" | "pinned_commit";
+        /** MirrorView */
+        MirrorView: {
+            /** Project Id */
+            project_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Owner User Id */
+            owner_user_id: string;
+            /** Source */
+            source: components["schemas"]["GitMirrorSource"] | components["schemas"]["UploadArchiveSource"];
+            /** Publish Root */
+            publish_root: string;
+            sync_state: components["schemas"]["MirrorSyncState"];
+            /** Status Detail */
+            status_detail: string | null;
+            /** Published Revision */
+            published_revision: string | null;
+            /** Published At */
+            published_at: string | null;
+            /** Last Checked At */
+            last_checked_at: string | null;
+            /** Next Check At */
+            next_check_at: string | null;
+            /** Base Url */
+            base_url: string;
+            /** Snapshot Available */
+            snapshot_available: boolean;
+        };
+        /** MirrorsConfiguration */
+        MirrorsConfiguration: {
+            identity: components["schemas"]["BrowserIdentity"];
+            /** Archive Max Bytes */
+            archive_max_bytes: number;
+            /** Projects */
+            projects: components["schemas"]["MirrorView"][];
         };
         /** NetworkAppContext */
         NetworkAppContext: {
@@ -1435,6 +1741,13 @@ export interface components {
             /** Rtt Ms */
             rtt_ms: number;
         };
+        /** UploadArchiveSource */
+        UploadArchiveSource: {
+            /** Archive Sha256 */
+            archive_sha256: string;
+            /** Original Filename */
+            original_filename: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -1998,6 +2311,295 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstallJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mirrors_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorsConfiguration"];
+                };
+            };
+        };
+    };
+    inspect_mirror: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MirrorInspectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorReferences"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mirror_references: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MirrorReferencesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitReferenceOption"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_git_mirror: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitMirrorRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorMutationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_mirror: {
+        parameters: {
+            query: {
+                project_id: string;
+                display_name: string;
+                publish_root?: string;
+                filename: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/zip": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorMutationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mirror_action: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MirrorAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorMutationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mirror_branches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorReferences"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    track_mirror_branch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MirrorBranchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorMutationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mirror_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MirrorSetup"];
                 };
             };
             /** @description Validation Error */

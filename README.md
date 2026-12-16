@@ -60,7 +60,7 @@ uv run python main.py
 
 ### Svelte frontend
 
-Sign-in (`/auth/signin`), Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), and App Installer (`/app-installer`, also `/mod-web/app-installer`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics, Aliases and App Installer use the existing Discord session and ACL; Sign-in and About remain public.
+Sign-in (`/auth/signin`), Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), App Installer (`/app-installer`, also `/mod-web/app-installer`), and Update Mirrors (`/mod-web/mirrors`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics, Aliases, App Installer and Mirrors use the existing Discord session and ACL; Sign-in and About remain public.
 
 Build the browser assets with Node.js 22 and pnpm:
 
@@ -71,7 +71,7 @@ pnpm --dir frontend build
 
 The build regenerates TypeScript API types and the browser-draft validation schema from `web_api`'s Python contracts. `rupdater.py` checks for pnpm, Node.js, and uv, then installs locked frontend dependencies and builds locally before any deployment. Releases build before committing so their revision includes the generated assets; regular and `--all-tracked` updates also transfer the complete compiled frontend. Build failures stop before committing or contacting a remote. `--check` and `--dry` use existing assets without building. Production serves the static assets and does not need Node.js or pnpm. Missing builds produce a clear 503 page without preventing the rest of the dashboard from starting.
 
-For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases`, `?page=about`, `?page=installer` or `?page=signin` to develop those pages. About and Sign-in also work while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
+For frontend development, sign in to the local Portal first, then run `pnpm --dir frontend dev` and open `http://127.0.0.1:5173/mod-web/frontend/`. Add `?page=aliases`, `?page=about`, `?page=installer`, `?page=mirrors` or `?page=signin` to develop those pages. About and Sign-in also work while signed out. Set `YUKIBOT_BACKEND_URL` when the local Portal is not on `http://127.0.0.1:3180`.
 
 The shared Svelte shell uses a 1,280px content cap with responsive gutters. Layout, panel spacing and control heights are defined in `frontend/src/style.css`; account navigation, tabs and expandable panels are reusable components. The header keeps the user's avatar, display name, access badge and authorized utilities. Utilities awaiting migration open their existing dashboard dialogs in a new tab so they do not interrupt a recording.
 
@@ -113,6 +113,21 @@ With Vite running, check mobile, tablet and desktop layouts, reload recovery, ca
 
 ```bash
 BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/app_installer_frontend_check.py checks/app_installer_browser_check.py -q
+```
+
+#### Update Mirrors
+
+The Portal-only mirrors page requires User access. Owners see and manage their own mirrors; Admins can manage all mirrors. Linking a repository fetches its default branch and available branches or recent commits before creation. Switching a pinned mirror to **Track branch…** opens a branch picker preselected to the repository's current default branch. Tracking changes take effect on the next manual or scheduled sync.
+
+Creation, sync, pinning and disabling update the project cards without reloading the page. A failed first sync leaves the saved mirror visible with **Sync now** available for retry. Failed catalogue writes roll back the in-memory changes and leave the previous snapshot available; old snapshots are pruned only after publication commits. Disabling requires confirmation and stops public downloads and scheduled checks; disabled mirrors have no re-enable action. ComputerCraft setup retains automatic and manual commands and detects whether the published snapshot has a top-level `startup.lua`.
+
+ZIP uploads require an explicit **Publish ZIP** action and stream to temporary storage with the service's archive limit (32 MiB by default). The API checks access before receiving the archive and bounds chunked transfers too. Archive paths share the portable path and layout validation used by other uploads, including Windows drive/device names and conflicting directories. Overlapping mutations on one mirror fail promptly; temporary upload files remain available until publication finishes, including after a disconnected request. Background status refresh pauses in hidden tabs, refreshes on return and backs off after temporary failures. Refresh errors identify stale status and clear after recovery; retries resume normal polling. Git source-mode switches retain the selected references, and changing repository clears the reference cache.
+
+Run the API checks and opt-in compiled-page Chromium checks with temporary mirror storage:
+
+```bash
+BOT_PROFILE=yuki uv run pytest checks/mirrors_check.py checks/mirror_service_check.py -q
+BOT_PROFILE=yuki YUKIBOT_MIRRORS_BROWSER=1 uv run pytest checks/mirrors_browser_check.py -q
 ```
 
 #### About

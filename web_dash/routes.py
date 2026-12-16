@@ -26,11 +26,13 @@ from web_api.network_bandwidth import (
 from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
+from web_api.mirrors_routes import create_mirrors_router
 from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
 from web_api.network_routes import create_network_router
 from web_api.signin_routes import create_signin_router
 
 from .app_installer import ModWebAppInstallerMixin
+from .mirrors import ModWebMirrorsMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .constants import (
     _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
@@ -124,7 +126,7 @@ class _ModWebGZipMiddleware(GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
-class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppInstallerMixin):
+class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppInstallerMixin, ModWebMirrorsMixin):
     @staticmethod
     def _app_page_route(
         *,
@@ -202,6 +204,8 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
+        if config.mirror_hosting_enabled():
+            nicegui_app.include_router(create_mirrors_router(self))
         nicegui_app.include_router(create_about_router(self.about_configuration))
         nicegui_app.include_router(create_signin_router(
             self.signed_in, self.sign_in_configuration, self.sign_in_nodes
@@ -1241,15 +1245,6 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                     request=request,
                     show_api_actions=self._app_list_api_actions_enabled(request),
                 )
-
-        if config.mirror_hosting_enabled():
-
-            @protected_page("/mod-web/mirrors")
-            async def _mirrors_page(request: Request) -> None:
-                traffic_log.info("Rendering mirror dashboard")
-                user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.user)
-                if user is not None:
-                    await self._render_mirrors_page(ui=ui, user=user)
 
         @protected_page(app_page=True, path="/apps/{app_name}")
         async def _app_alias_page(app_name: str, request: Request) -> None:

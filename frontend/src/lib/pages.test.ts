@@ -14,6 +14,8 @@ describe('standalone page routing', () => {
     ['/mod-web/aliases/', '', 'aliases'],
     ['/app-installer', '?page=about', 'installer'],
     ['/mod-web/app-installer/', '', 'installer'],
+    ['/mod-web/mirrors/', '?page=about', 'mirrors'],
+    ['/mod-web/frontend/', '?page=mirrors', 'mirrors'],
     ['/mod-web/network', '?page=about', 'network'],
     ['/mod-web/frontend/', '?page=about', 'about'],
     ['/mod-web/frontend', '?page=aliases', 'aliases'],

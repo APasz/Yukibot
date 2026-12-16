@@ -10,11 +10,11 @@ import os
 import shutil
 import stat
 import tempfile
-import urllib.parse
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Final
 
+from archive_safety import validate_archive_member_layout, validated_archive_member_path
 from mirror_models import (
     GitMirrorSource,
     MirrorArchiveLimits,
@@ -34,6 +34,7 @@ _MANIFEST_SCHEMA_VERSION: Final[int] = 1
 class SnapshotPublication:
     file_count: int
     extracted_bytes: int
+    created: bool
 
 
 class MirrorSnapshotStore:
@@ -77,8 +78,8 @@ class MirrorSnapshotStore:
                 json.dumps(manifest, sort_keys=True, indent=4) + "\n",
                 encoding="utf-8",
             )
-            self._publish_snapshot(project_id=project.project_id, revision=revision, temporary_root=temporary_root)
-        return SnapshotPublication(file_count=file_count, extracted_bytes=extracted_bytes)
+            created = self._publish_snapshot(project_id=project.project_id, revision=revision, temporary_root=temporary_root)
+        return SnapshotPublication(file_count=file_count, extracted_bytes=extracted_bytes, created=created)
 
     def manifest_path(self, project: MirrorProject) -> Path | None:
         if not project.is_snapshot_available or project.published_revision is None:
@@ -119,6 +120,12 @@ class MirrorSnapshotStore:
                     f"Mirror source exceeds the {self._archive_limits.archive_member_count} archive-member limit."
                 )
             archive_members = tuple((info, self._safe_zip_member_path(info)) for info in archive_infos)
+            try:
+                validate_archive_member_layout(
+                    ((path, info.is_dir()) for info, path in archive_members), archive_label="Mirror archive",
+                )
+            except ValueError as xcp:
+                raise MirrorError(str(xcp)) from xcp
             entries = tuple((info, path) for info, path in archive_members if not info.is_dir())
             if not entries:
                 raise MirrorError("Mirror source archive does not contain any files.")
@@ -131,8 +138,6 @@ class MirrorSnapshotStore:
                 )
             source_root = self._git_archive_root(entries) if isinstance(project.source, GitMirrorSource) else None
             publish_root = PurePosixPath(project.publish_root) if project.publish_root else None
-            output_paths: set[str] = set()
-            output_path_keys: set[str] = set()
             file_count = 0
             extracted_bytes = 0
             for info, archive_path in entries:
@@ -143,15 +148,11 @@ class MirrorSnapshotStore:
                 if target_relative_path is None:
                     continue
                 target_relative_text = target_relative_path.as_posix()
-                if target_relative_text in output_paths or target_relative_text.casefold() in output_path_keys:
-                    raise MirrorError(f"Mirror source contains duplicate output path: {target_relative_text}")
                 if info.file_size > self._archive_limits.file_bytes:
                     raise MirrorError(
                         "Mirror file exceeds the "
                         f"{format_byte_count(self._archive_limits.file_bytes)} size limit: {target_relative_text}"
                     )
-                output_paths.add(target_relative_text)
-                output_path_keys.add(target_relative_text.casefold())
                 target_path = output_root / target_relative_text
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 written_bytes = 0
@@ -177,7 +178,7 @@ class MirrorSnapshotStore:
                 raise MirrorError(f"Publish root does not contain files: {project.publish_root or '/'}")
             return (file_count, extracted_bytes)
 
-    def _publish_snapshot(self, *, project_id: str, revision: str, temporary_root: Path) -> None:
+    def _publish_snapshot(self, *, project_id: str, revision: str, temporary_root: Path) -> bool:
         normalised_revision = normalise_published_revision(revision)
         if normalised_revision is None:
             raise MirrorError("Published snapshots must have a revision.")
@@ -190,9 +191,26 @@ class MirrorSnapshotStore:
         try:
             if not destination.exists():
                 os.replace(next_path, destination)
+                return True
+            return False
         finally:
             self._remove_tree_if_present(next_path)
+
+    def prune_revisions(self, *, project_id: str, current_revision: str) -> None:
+        """Retain publication order, including republished revisions, after the catalogue commits."""
+        normalised_revision = normalise_published_revision(current_revision)
+        if normalised_revision is None:
+            raise MirrorError("Published snapshots must have a revision.")
+        current_path = self._snapshot_revisions_root(project_id) / normalised_revision
+        os.utime(current_path, None)
         self._prune_snapshot_revisions(project_id=project_id, current_revision=normalised_revision)
+
+    def discard_revision(self, *, project_id: str, revision: str) -> None:
+        """Remove a newly created snapshot whose catalogue commit failed."""
+        normalised_revision = normalise_published_revision(revision)
+        if normalised_revision is None:
+            raise MirrorError("Snapshots must have a revision.")
+        self._remove_tree_if_present(self._snapshot_revisions_root(project_id) / normalised_revision)
 
     def _snapshot_path(self, *, project: MirrorProject, revision: str) -> Path:
         normalised_revision = normalise_published_revision(revision)
@@ -245,6 +263,10 @@ class MirrorSnapshotStore:
         parts = raw_path.split("/")
         if any(part in {"", ".", ".."} for part in parts):
             raise MirrorError(f"Refusing unsafe archive member: {info.filename}")
+        try:
+            path = validated_archive_member_path(raw_path, archive_label="Mirror archive")
+        except ValueError as xcp:
+            raise MirrorError(str(xcp)) from xcp
         mode = info.external_attr >> 16
         if stat.S_ISLNK(mode):
             raise MirrorError(f"Refusing symlinked archive member: {info.filename}")
@@ -252,7 +274,7 @@ class MirrorSnapshotStore:
         expected_type = stat.S_IFDIR if info.is_dir() else stat.S_IFREG
         if file_type not in {0, expected_type}:
             raise MirrorError(f"Refusing non-regular archive member: {info.filename}")
-        return PurePosixPath(*parts)
+        return path
 
     @staticmethod
     def _git_archive_root(entries: tuple[tuple[zipfile.ZipInfo, PurePosixPath], ...]) -> str:
@@ -284,12 +306,11 @@ class MirrorSnapshotStore:
 
     @staticmethod
     def _safe_relative_path(value: str) -> str:
-        decoded = urllib.parse.unquote(value)
-        if "\\" in decoded or "\x00" in decoded:
-            raise MirrorError("Mirror file path is invalid.")
-        path = PurePosixPath(decoded)
-        if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
-            raise MirrorError("Mirror file path is invalid.")
+        try:
+            # FastAPI has already decoded the route; percent sequences can be literal filenames.
+            path = validated_archive_member_path(value, archive_label="Mirror file")
+        except ValueError as xcp:
+            raise MirrorError(str(xcp)) from xcp
         return path.as_posix()
 
     def _scan_files(self, root: Path) -> tuple[MirrorFileRecord, ...]:

@@ -1,0 +1,459 @@
+"""Opt-in compiled Mirrors page checks against the real service and temporary storage."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import uvicorn
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from playwright.sync_api import Route, expect, sync_playwright
+
+from checks.mirrors_check import MirrorsFixture, PAYLOAD, USER, archive_bytes
+from checks.mirrors_check import mirrors as mirrors
+from mirror_models import MirrorError
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_MIRRORS_BROWSER"),
+    reason="Opt-in Chromium mirrors check",
+)
+
+
+@pytest.fixture
+def browser_server(mirrors: MirrorsFixture) -> Iterator[tuple[str, MirrorsFixture]]:
+    client, _, store = mirrors
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    assets = store._storage_root.parent / "frontend"
+    shutil.copy2(dist / "index.html", assets / "index.html")
+    assert isinstance(client.app, FastAPI)
+    client.app.mount("/mod-web/frontend/assets", StaticFiles(directory=dist / "assets"))
+    server = uvicorn.Server(
+        uvicorn.Config(client.app, host="127.0.0.1", port=0, log_level="error")
+    )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        base_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        thread = threading.Thread(
+            target=server.run, kwargs={"sockets": [sock]}, daemon=True
+        )
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Mirrors browser test server did not start.")
+                time.sleep(0.01)
+            yield base_url, mirrors
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+            if thread.is_alive():
+                raise RuntimeError("Mirrors browser test server did not stop.")
+
+
+@pytest.mark.parametrize("width", [320, 768, 1440])
+def test_git_upload_recovery_branch_setup_and_disable(
+    browser_server: tuple[str, MirrorsFixture], width: int, tmp_path: Path
+) -> None:
+    base_url, (_, _, store) = browser_server
+    directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+    directory.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(
+                viewport={"width": width, "height": 1000},
+                extra_http_headers={"x-test-level": "user"},
+                timezone_id="Australia/Melbourne",
+            )
+            errors: list[str] = []
+            requests: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", lambda request: requests.append(request.url))
+            page.goto(base_url + "/mod-web/mirrors")
+            expect(page.get_by_role("heading", name="No mirrors yet")).to_be_visible()
+            expect(page).to_have_title("Update Mirrors · Yukibot")
+            page.get_by_role("button", name="Link Git repository").click()
+            page.get_by_label("Repository URL").fill(
+                "https://github.com/example/project"
+            )
+            page.get_by_role("button", name="Fetch repository").click()
+            expect(page.get_by_label("Mirror ID", exact=True)).to_have_value("project")
+            expect(page.get_by_label("Branch or commit")).to_have_value("main")
+            page.get_by_label("Source mode").select_option("pinned_commit")
+            expect(page.get_by_label("Branch or commit")).to_have_value("a" * 40)
+            page.get_by_label("Source mode").select_option("branch")
+            expect(page.get_by_label("Branch or commit")).to_have_value("main")
+            page.get_by_label("Mirror ID", exact=True).fill("example")
+            page.get_by_label("Display name").fill("<script>Example</script>")
+            page.screenshot(path=str(directory / f"mirrors-configure-{width}.png"))
+            with patch.object(
+                store._git_client,
+                "download_archive",
+                side_effect=MirrorError("Provider unavailable."),
+            ):
+                page.get_by_role("button", name="Create mirror").click()
+                expect(page.get_by_role("dialog")).to_have_count(0)
+                expect(page.get_by_role("alert")).to_contain_text(
+                    "Mirror saved. Sync failed"
+                )
+            card = page.get_by_role("article", name="<script>Example</script>")
+            expect(card).to_be_visible()
+            card.get_by_role("button", name="Sync now").click()
+            expect(card.get_by_role("status")).to_have_text("published")
+            card.get_by_role("button", name="Pin current").click()
+            expect(card.get_by_role("button", name="Track branch…")).to_be_visible()
+            card.get_by_role("button", name="Track branch…").click()
+            expect(
+                page.get_by_role("combobox", name="Branch", exact=True)
+            ).to_have_value("main")
+            page.get_by_role("combobox", name="Branch", exact=True).select_option(
+                "develop"
+            )
+            page.get_by_role("button", name="Track selected branch").click()
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            expect(card.get_by_text("Tracking develop", exact=True)).to_be_visible()
+            card.get_by_role("button", name="ComputerCraft setup").click()
+            expect(
+                page.get_by_role("button", name="Copy recommended command")
+            ).to_be_visible()
+            expect(page.get_by_role("dialog")).to_contain_text("--enable-startup")
+            expect(
+                page.get_by_role("button", name="Copy manual command")
+            ).not_to_be_visible()
+            page.screenshot(path=str(directory / f"mirrors-automatic-{width}.png"))
+            page.get_by_text("Use an existing startup.lua", exact=True).click()
+            expect(
+                page.get_by_role("button", name="Copy startup snippet")
+            ).to_be_visible()
+            page.get_by_text("Install without automatic updates", exact=True).click()
+            page.get_by_role(
+                "button", name="Copy manual command"
+            ).scroll_into_view_if_needed()
+            expect(page.get_by_role("button", name="Close dialog")).to_be_in_viewport()
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            expect(
+                card.get_by_role("button", name="ComputerCraft setup")
+            ).to_be_focused()
+            for timestamp in card.locator("time").all():
+                assert "UTC:" in timestamp.get_attribute("title")
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth"
+            )
+
+            page.get_by_role("button", name="Upload ZIP", exact=True).click()
+            page.get_by_label("Mirror ID", exact=True).fill("zip")
+            page.get_by_label("Display name").fill("ZIP mirror")
+            page.get_by_label("ZIP archive").set_input_files(
+                {
+                    "name": "release.zip",
+                    "mimeType": "application/zip",
+                    "buffer": archive_bytes({"readme.txt": "hello"}),
+                }
+            )
+            page.get_by_role("button", name="Publish ZIP").click()
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            uploaded = page.get_by_role("article", name="ZIP mirror")
+            expect(
+                uploaded.get_by_text("Uploaded ZIP · release.zip", exact=True)
+            ).to_be_visible()
+            uploaded.get_by_role("button", name="ComputerCraft setup").click()
+            expect(page.get_by_role("dialog")).to_contain_text(
+                "no top-level startup.lua"
+            )
+            expect(
+                page.get_by_role("button", name="Copy recommended command")
+            ).to_have_count(0)
+            expect(
+                page.get_by_role("button", name="Copy manual command")
+            ).to_be_visible()
+            expect(
+                page.get_by_text("Startup layout and storage", exact=True)
+            ).to_be_visible()
+            assert page.get_by_role("dialog").evaluate(
+                "dialog => dialog.scrollWidth <= dialog.clientWidth"
+            )
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth"
+            )
+            page.screenshot(
+                path=str(directory / f"mirrors-setup-{width}.png"), full_page=False
+            )
+            page.get_by_role("button", name="Close dialog").click()
+            uploaded.get_by_role("button", name="Disable", exact=True).click()
+            page.get_by_role("button", name="Disable mirror", exact=True).click()
+            expect(uploaded.get_by_role("status")).to_have_text("disabled")
+            expect(uploaded.get_by_role("button", name="Sync now")).to_have_count(0)
+            expect(
+                uploaded.get_by_role("button", name="ComputerCraft setup")
+            ).to_have_count(0)
+            page.reload()
+            expect(
+                page.get_by_role("article", name="ZIP mirror").get_by_role("status")
+            ).to_have_text("disabled")
+            page.screenshot(
+                path=str(directory / f"mirrors-{width}.png"), full_page=True
+            )
+            assert not errors
+            assert not any(
+                "_nicegui" in request or "socket.io" in request for request in requests
+            )
+        finally:
+            browser.close()
+
+
+def test_closed_dialog_ignores_delayed_response_and_polling_pauses(
+    browser_server: tuple[str, MirrorsFixture],
+) -> None:
+    base_url, (_, _, _) = browser_server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(extra_http_headers={"x-test-level": "user"})
+            deferred: list[Route] = []
+            configs: list[str] = []
+            page.route(
+                "**/api/mirrors/config",
+                lambda route: (configs.append(route.request.url), route.continue_()),
+            )
+            page.route("**/api/mirrors/inspect", lambda route: deferred.append(route))
+            page.clock.install()
+            page.goto(base_url + "/mod-web/mirrors")
+            expect(page.get_by_role("heading", name="No mirrors yet")).to_be_visible()
+            page.get_by_role("button", name="Link Git repository").click()
+            page.get_by_label("Repository URL").fill(
+                "https://github.com/example/project"
+            )
+            page.get_by_role("button", name="Fetch repository").click()
+            expect(
+                page.get_by_role("button", name="Fetching repository…")
+            ).to_be_visible()
+            page.get_by_role("button", name="Close dialog").click()
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            page.get_by_role("button", name="Upload ZIP", exact=True).click()
+            assert len(deferred) == 1
+            deferred[0].fulfill(
+                status=401, json={"detail": "Stale authentication error"}
+            )
+            expect(page.get_by_role("dialog")).to_contain_text("Upload ZIP")
+            expect(page.get_by_role("alert")).to_have_count(0)
+            page.keyboard.press("Escape")
+            page.evaluate(
+                "Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))"
+            )
+            count = len(configs)
+            page.clock.fast_forward(60000)
+            assert len(configs) == count
+            page.evaluate(
+                "Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange'))"
+            )
+            expect(
+                page.get_by_role("button", name="Upload ZIP", exact=True)
+            ).to_be_enabled()
+            page.wait_for_timeout(100)
+            assert len(configs) > count
+            page.route(
+                "**/api/mirrors/config",
+                lambda route: route.fulfill(
+                    status=403, json={"detail": "Access revoked."}
+                ),
+            )
+            page.clock.fast_forward(31000)
+            expect(page.get_by_role("alert")).to_contain_text("Access revoked.")
+            expect(
+                page.get_by_role("button", name="Upload ZIP", exact=True)
+            ).to_be_disabled()
+        finally:
+            browser.close()
+
+
+def test_finishing_sync_keeps_another_mirrors_confirmation_open(
+    browser_server: tuple[str, MirrorsFixture],
+) -> None:
+    base_url, (client, service, store) = browser_server
+    for project_id, name in (("example", "Example"), ("other", "Other")):
+        response = client.post(
+            "/api/mirrors/git",
+            json={**PAYLOAD, "project_id": project_id, "display_name": name},
+            headers=USER,
+        )
+        assert response.status_code == 200
+    project = store.get_project("example")
+    assert project is not None
+    result = {
+        "project": service._mirror_view(project).model_dump(mode="json"),
+        "error": None,
+    }
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(extra_http_headers=USER)
+            deferred: list[Route] = []
+            page.route(
+                "**/api/mirrors/projects/example/actions",
+                lambda route: deferred.append(route),
+            )
+            page.goto(base_url + "/mod-web/mirrors")
+            page.get_by_role("article", name="Example", exact=True).get_by_role(
+                "button", name="Sync now"
+            ).click()
+            page.get_by_role("article", name="Other", exact=True).get_by_role(
+                "button", name="Disable", exact=True
+            ).click()
+            expect(page.get_by_role("dialog")).to_contain_text("checks for Other?")
+            assert len(deferred) == 1
+            deferred[0].fulfill(json=result)
+            expect(
+                page.get_by_role("status").filter(has_text="Mirror published.")
+            ).to_be_visible()
+            expect(page.get_by_role("dialog")).to_contain_text("checks for Other?")
+        finally:
+            browser.close()
+
+
+def test_initial_load_recovers_without_stale_error_and_manual_retry_resumes_polling(
+    browser_server: tuple[str, MirrorsFixture],
+) -> None:
+    base_url, _ = browser_server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(extra_http_headers=USER)
+            calls = 0
+
+            def configuration(route: Route) -> None:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    route.fulfill(status=503, json={"detail": "Temporary outage."})
+                else:
+                    route.continue_()
+
+            page.route("**/api/mirrors/config", configuration)
+            page.clock.install()
+            page.goto(base_url + "/mod-web/mirrors")
+            expect(page.get_by_role("alert")).to_contain_text("Temporary outage.")
+            page.get_by_role("button", name="Retry loading mirrors").click()
+            expect(page.get_by_role("heading", name="No mirrors yet")).to_be_visible()
+            expect(page.get_by_role("alert")).to_have_count(0)
+            count = calls
+            page.clock.fast_forward(31000)
+            expect(
+                page.get_by_role("button", name="Upload ZIP", exact=True)
+            ).to_be_enabled()
+            page.wait_for_timeout(100)
+            assert calls > count
+        finally:
+            browser.close()
+
+
+def test_stale_configuration_cannot_restore_revoked_access(
+    browser_server: tuple[str, MirrorsFixture],
+) -> None:
+    base_url, (client, _, _) = browser_server
+    response = client.post("/api/mirrors/git", json=PAYLOAD, headers=USER)
+    assert response.status_code == 200
+    saved = client.get("/api/mirrors/config", headers=USER).json()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(extra_http_headers=USER)
+            page.clock.install()
+            page.goto(base_url + "/mod-web/mirrors")
+            card = page.get_by_role("article", name="Example", exact=True)
+            deferred_action: list[Route] = []
+            deferred_config: list[Route] = []
+            page.route(
+                "**/api/mirrors/projects/example/actions",
+                lambda route: deferred_action.append(route),
+            )
+            card.get_by_role("button", name="Sync now").click()
+            page.route(
+                "**/api/mirrors/config", lambda route: deferred_config.append(route)
+            )
+            page.clock.fast_forward(31000)
+            expect(card.get_by_role("status")).to_have_text("Working…")
+            page.wait_for_timeout(100)
+            assert len(deferred_action) == len(deferred_config) == 1
+            deferred_action[0].fulfill(status=403, json={"detail": "Access revoked."})
+            expect(page.get_by_role("alert")).to_contain_text("Access revoked.")
+            expect(
+                page.get_by_role("button", name="Upload ZIP", exact=True)
+            ).to_be_disabled()
+            deferred_config[0].fulfill(json=saved)
+            page.wait_for_timeout(100)
+            expect(
+                page.get_by_role("button", name="Upload ZIP", exact=True)
+            ).to_be_disabled()
+        finally:
+            browser.close()
+
+
+def test_source_mode_switch_preserves_selected_branch_and_commit(
+    browser_server: tuple[str, MirrorsFixture],
+) -> None:
+    base_url, (_, _, store) = browser_server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(extra_http_headers=USER)
+            page.goto(base_url + "/mod-web/mirrors")
+            page.get_by_role("button", name="Link Git repository").click()
+            page.get_by_label("Repository URL").fill(
+                "https://github.com/example/project"
+            )
+            page.get_by_role("button", name="Fetch repository").click()
+            reference = page.get_by_role(
+                "combobox", name="Branch or commit", exact=True
+            )
+            expect(reference).to_have_value("main")
+            reference.select_option("develop")
+            page.get_by_label("Source mode").select_option("pinned_commit")
+            expect(reference).to_have_value("a" * 40)
+            page.get_by_label("Source mode").select_option("branch")
+            expect(reference).to_have_value("develop")
+            page.get_by_role("button", name="Change URL").click()
+            page.get_by_label("Repository URL").fill("https://github.com/example/other")
+            with (
+                patch.object(
+                    store._git_client,
+                    "fetch_repository_metadata",
+                    return_value={"name": "Other", "default_branch": "main"},
+                ),
+                patch.object(
+                    store._git_client,
+                    "fetch_json_list",
+                    side_effect=lambda url: (
+                        ({"name": "main"},)
+                        if "/branches?" in url
+                        else ({"sha": "b" * 40, "commit": {"message": "Other commit"}},)
+                    ),
+                ),
+            ):
+                page.get_by_role("button", name="Fetch repository").click()
+                expect(reference).to_have_value("main")
+                page.get_by_label("Source mode").select_option("pinned_commit")
+                expect(reference).to_have_value("b" * 40)
+        finally:
+            browser.close()

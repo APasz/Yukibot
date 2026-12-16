@@ -778,6 +778,425 @@
         }
       }
     },
+    "/api/mirrors/config": {
+      "get": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Configuration",
+        "operationId": "mirrors_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorsConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/inspect": {
+      "post": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Inspect",
+        "operationId": "inspect_mirror",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorInspectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorReferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/references": {
+      "post": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "References",
+        "operationId": "mirror_references",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorReferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GitReferenceOption"
+                  },
+                  "type": "array",
+                  "title": "Response Mirror References"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/git": {
+      "post": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Create Git",
+        "operationId": "create_git_mirror",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitMirrorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorMutationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/upload": {
+      "post": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Upload",
+        "description": "Stream the archive directly; metadata travels in bounded query fields.",
+        "operationId": "upload_mirror",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "display_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Display Name"
+            }
+          },
+          {
+            "name": "publish_root",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Publish Root"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 255,
+              "title": "Filename"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorMutationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/zip": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/projects/{project_id}/actions": {
+      "post": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Action",
+        "operationId": "mirror_action",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorMutationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/projects/{project_id}/branches": {
+      "get": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Branches",
+        "operationId": "mirror_branches",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorReferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/projects/{project_id}/branch": {
+      "put": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Track Branch",
+        "operationId": "track_mirror_branch",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorBranchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorMutationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirrors/projects/{project_id}/setup": {
+      "get": {
+        "tags": [
+          "mirrors"
+        ],
+        "summary": "Setup",
+        "operationId": "mirror_setup",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorSetup"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/signin/config": {
       "get": {
         "tags": [
@@ -1545,6 +1964,114 @@
         ],
         "title": "FailedProbe"
       },
+      "GitMirrorRequest": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "publish_root": {
+            "type": "string",
+            "title": "Publish Root",
+            "default": ""
+          },
+          "source": {
+            "$ref": "#/components/schemas/GitMirrorSource"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "display_name",
+          "source"
+        ],
+        "title": "GitMirrorRequest"
+      },
+      "GitMirrorSource": {
+        "properties": {
+          "host": {
+            "$ref": "#/components/schemas/MirrorGitHost"
+          },
+          "repository": {
+            "type": "string",
+            "title": "Repository"
+          },
+          "tracking_mode": {
+            "$ref": "#/components/schemas/MirrorTrackingMode"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "host",
+          "repository",
+          "tracking_mode",
+          "ref"
+        ],
+        "title": "GitMirrorSource"
+      },
+      "GitReferenceOption": {
+        "properties": {
+          "tracking_mode": {
+            "$ref": "#/components/schemas/MirrorTrackingMode"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tracking_mode",
+          "ref"
+        ],
+        "title": "GitReferenceOption",
+        "description": "A branch or immutable commit returned by a supported Git provider."
+      },
+      "GitRepositoryInspection": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/GitMirrorSource"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "suggested_project_id": {
+            "type": "string",
+            "title": "Suggested Project Id"
+          },
+          "default_branch": {
+            "type": "string",
+            "title": "Default Branch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "display_name",
+          "suggested_project_id",
+          "default_branch"
+        ],
+        "title": "GitRepositoryInspection",
+        "description": "Provider metadata used to prefill the mirror configuration form."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2215,6 +2742,326 @@
           "extra"
         ],
         "title": "MapZoomSettings"
+      },
+      "MirrorAction": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "sync",
+              "pin",
+              "disable"
+            ],
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "MirrorAction"
+      },
+      "MirrorBranchRequest": {
+        "properties": {
+          "branch": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Branch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "branch"
+        ],
+        "title": "MirrorBranchRequest"
+      },
+      "MirrorGitHost": {
+        "type": "string",
+        "enum": [
+          "github",
+          "gitlab"
+        ],
+        "title": "MirrorGitHost"
+      },
+      "MirrorInspectionRequest": {
+        "properties": {
+          "repository_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Repository Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "repository_url"
+        ],
+        "title": "MirrorInspectionRequest"
+      },
+      "MirrorMutationResult": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/MirrorView"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project"
+        ],
+        "title": "MirrorMutationResult"
+      },
+      "MirrorReferences": {
+        "properties": {
+          "inspection": {
+            "$ref": "#/components/schemas/GitRepositoryInspection"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/GitReferenceOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "inspection",
+          "options"
+        ],
+        "title": "MirrorReferences"
+      },
+      "MirrorReferencesRequest": {
+        "properties": {
+          "host": {
+            "$ref": "#/components/schemas/MirrorGitHost"
+          },
+          "repository": {
+            "type": "string",
+            "title": "Repository"
+          },
+          "tracking_mode": {
+            "$ref": "#/components/schemas/MirrorTrackingMode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "host",
+          "repository",
+          "tracking_mode"
+        ],
+        "title": "MirrorReferencesRequest"
+      },
+      "MirrorSetup": {
+        "properties": {
+          "has_startup": {
+            "type": "boolean",
+            "title": "Has Startup"
+          },
+          "automatic_command": {
+            "type": "string",
+            "title": "Automatic Command"
+          },
+          "manual_command": {
+            "type": "string",
+            "title": "Manual Command"
+          },
+          "startup_snippet": {
+            "type": "string",
+            "title": "Startup Snippet"
+          },
+          "state_root": {
+            "type": "string",
+            "title": "State Root"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "has_startup",
+          "automatic_command",
+          "manual_command",
+          "startup_snippet",
+          "state_root"
+        ],
+        "title": "MirrorSetup"
+      },
+      "MirrorSyncState": {
+        "type": "string",
+        "enum": [
+          "unpublished",
+          "publishing",
+          "published",
+          "failed",
+          "disabled"
+        ],
+        "title": "MirrorSyncState"
+      },
+      "MirrorTrackingMode": {
+        "type": "string",
+        "enum": [
+          "branch",
+          "pinned_commit"
+        ],
+        "title": "MirrorTrackingMode"
+      },
+      "MirrorView": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "owner_user_id": {
+            "type": "string",
+            "title": "Owner User Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitMirrorSource"
+              },
+              {
+                "$ref": "#/components/schemas/UploadArchiveSource"
+              }
+            ],
+            "title": "Source"
+          },
+          "publish_root": {
+            "type": "string",
+            "title": "Publish Root"
+          },
+          "sync_state": {
+            "$ref": "#/components/schemas/MirrorSyncState"
+          },
+          "status_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Detail"
+          },
+          "published_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Revision"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "next_check_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "snapshot_available": {
+            "type": "boolean",
+            "title": "Snapshot Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "display_name",
+          "owner_user_id",
+          "source",
+          "publish_root",
+          "sync_state",
+          "status_detail",
+          "published_revision",
+          "published_at",
+          "last_checked_at",
+          "next_check_at",
+          "base_url",
+          "snapshot_available"
+        ],
+        "title": "MirrorView"
+      },
+      "MirrorsConfiguration": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "archive_max_bytes": {
+            "type": "integer",
+            "title": "Archive Max Bytes"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorView"
+            },
+            "type": "array",
+            "title": "Projects"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "archive_max_bytes",
+          "projects"
+        ],
+        "title": "MirrorsConfiguration"
       },
       "NetworkAppContext": {
         "properties": {
@@ -3940,6 +4787,25 @@
           "rtt_ms"
         ],
         "title": "SuccessfulProbe"
+      },
+      "UploadArchiveSource": {
+        "properties": {
+          "archive_sha256": {
+            "type": "string",
+            "title": "Archive Sha256"
+          },
+          "original_filename": {
+            "type": "string",
+            "title": "Original Filename"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "archive_sha256",
+          "original_filename"
+        ],
+        "title": "UploadArchiveSource"
       },
       "ValidationError": {
         "properties": {

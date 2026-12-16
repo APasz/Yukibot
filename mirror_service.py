@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import logging
 import os
 import tempfile
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +30,8 @@ from mirror_models import (
     MirrorAutoSyncOutcome,
     MirrorAutoSyncResult,
     MirrorError,
+    MirrorConflict,
+    MirrorNotFound,
     MirrorGitHost,
     MirrorProject,
     MirrorSyncState,
@@ -43,13 +48,14 @@ from mirror_models import (
     timestamp_as_utc_datetime,
     timestamp_from_datetime,
 )
-from mirror_snapshot import MirrorSnapshotStore
+from mirror_snapshot import MirrorSnapshotStore, SnapshotPublication
 
 __all__ = ("MirrorService",)
 
 _SCHEMA_VERSION: Final[int] = 1
 _AUTO_SYNC_INTERVAL: Final[timedelta] = timedelta(days=1)
 _AUTO_SYNC_INTERVAL_SECONDS: Final[int] = int(_AUTO_SYNC_INTERVAL.total_seconds())
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +102,10 @@ class MirrorService:
                 if can_manage_all or project.owner_user_id == actor_user_id
             )
         return tuple(sorted(projects, key=lambda project: (project.display_name.casefold(), project.project_id)))
+
+    @property
+    def archive_limits(self) -> MirrorArchiveLimits:
+        return self._archive_limits
 
     def get_project(self, project_id: str) -> MirrorProject | None:
         with self._lock:
@@ -147,9 +157,8 @@ class MirrorService:
             )
         with self._lock:
             if project.project_id in self._projects:
-                raise MirrorError(f"A mirror with ID {project.project_id!r} already exists.")
-            self._projects[project.project_id] = project
-            self._save_projects_locked()
+                raise MirrorConflict(f"A mirror with ID {project.project_id!r} already exists.")
+            self._commit_projects_locked((project,))
         return project
 
     def inspect_git_repository_url(self, repository_url: str) -> GitRepositoryInspection:
@@ -206,37 +215,34 @@ class MirrorService:
         owner_user_id: int,
         archive_path: Path,
         publish_root: str = "",
+        original_filename: str | None = None,
     ) -> MirrorProject:
         if archive_path.suffix.casefold() != ".zip":
             raise MirrorError("Mirror uploads must be ZIP archives.")
         normalised_id = normalise_project_id(project_id)
         with self._lock:
             if normalised_id in self._projects:
-                raise MirrorError(f"A mirror with ID {normalised_id!r} already exists.")
+                raise MirrorConflict(f"A mirror with ID {normalised_id!r} already exists.")
             archive_sha256 = self._copy_upload_archive(project_id=normalised_id, archive_path=archive_path)
-            project = MirrorProject(
-                project_id=normalised_id,
-                display_name=display_name,
-                owner_user_id=owner_user_id,
-                source=UploadArchiveSource(archive_sha256=archive_sha256, original_filename=archive_path.name),
-                publish_root=publish_root,
-            )
             try:
-                self._projects[project.project_id] = project
-                self._save_projects_locked()
+                project = MirrorProject(
+                    project_id=normalised_id,
+                    display_name=display_name,
+                    owner_user_id=owner_user_id,
+                    source=UploadArchiveSource(
+                        archive_sha256=archive_sha256,
+                        original_filename=archive_path.name if original_filename is None else original_filename,
+                    ),
+                    publish_root=publish_root,
+                )
+                self._commit_projects_locked((project,))
             except Exception:
-                self._upload_archive_path(project.project_id).unlink(missing_ok=True)
+                self._upload_archive_path(normalised_id).unlink(missing_ok=True)
                 raise
         return project
 
     def refresh_project(self, *, project_id: str, actor_user_id: int, can_manage_all: bool) -> MirrorProject:
-        project_id = normalise_project_id(project_id)
-        with self._refresh_lock(project_id):
-            project = self._require_project_manager(
-                project_id=project_id,
-                actor_user_id=actor_user_id,
-                can_manage_all=can_manage_all,
-            )
+        with self._project_mutation(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all) as project:
             refreshed, _ = self._refresh_project_locked(project=project, automatic=False)
             return refreshed
 
@@ -258,13 +264,7 @@ class MirrorService:
         return MirrorAutoSyncResult(project_id=refreshed.project_id, outcome=outcome, project=refreshed)
 
     def pin_current_revision(self, *, project_id: str, actor_user_id: int, can_manage_all: bool) -> MirrorProject:
-        project_id = normalise_project_id(project_id)
-        with self._refresh_lock(project_id):
-            project = self._require_project_manager(
-                project_id=project_id,
-                actor_user_id=actor_user_id,
-                can_manage_all=can_manage_all,
-            )
+        with self._project_mutation(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all) as project:
             if not isinstance(project.source, GitMirrorSource):
                 raise MirrorError("Only Git mirrors can pin a revision.")
             revision = project.published_revision
@@ -277,45 +277,35 @@ class MirrorService:
                     tracking_mode=MirrorTrackingMode.PINNED_COMMIT,
                     ref=revision,
                 ),
-                status_detail=f"Pinned to {revision[:12]}.",
+                status_detail="Daily checks stopped.",
             )
             self._replace_project(updated_project)
             return updated_project
 
-    def track_master(self, *, project_id: str, actor_user_id: int, can_manage_all: bool) -> MirrorProject:
-        project_id = normalise_project_id(project_id)
-        with self._refresh_lock(project_id):
-            project = self._require_project_manager(
-                project_id=project_id,
-                actor_user_id=actor_user_id,
-                can_manage_all=can_manage_all,
-            )
+    def track_branch(self, *, project_id: str, actor_user_id: int, can_manage_all: bool, branch: str) -> MirrorProject:
+        with self._project_mutation(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all) as project:
             if not isinstance(project.source, GitMirrorSource):
                 raise MirrorError("Only Git mirrors can track a branch.")
+            branch = normalise_git_reference(branch, tracking_mode=MirrorTrackingMode.BRANCH)
+            self._git_client.resolve_revision(host=project.source.host, repository=project.source.repository, ref=branch)
             updated_project = dataclasses.replace(
                 project,
                 source=dataclasses.replace(
                     project.source,
                     tracking_mode=MirrorTrackingMode.BRANCH,
-                    ref="master",
+                    ref=branch,
                 ),
-                status_detail="Tracking master. Refresh to publish its current commit.",
+                status_detail="Sync now to publish this branch.",
             )
             self._replace_project(updated_project)
             return updated_project
 
     def disable_project(self, *, project_id: str, actor_user_id: int, can_manage_all: bool) -> MirrorProject:
-        project_id = normalise_project_id(project_id)
-        with self._refresh_lock(project_id):
-            project = self._require_project_manager(
-                project_id=project_id,
-                actor_user_id=actor_user_id,
-                can_manage_all=can_manage_all,
-            )
+        with self._project_mutation(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all) as project:
             updated_project = dataclasses.replace(
                 project,
                 sync_state=MirrorSyncState.DISABLED,
-                status_detail="Disabled by its owner.",
+                status_detail="Downloads and daily checks stopped.",
             )
             self._replace_project(updated_project)
             return updated_project
@@ -347,59 +337,79 @@ class MirrorService:
                 status_detail="Checking tracked branch…" if automatic else "Fetching source…",
             )
         )
+        publication: SnapshotPublication | None = None
+        source_refresh: _SourceRefresh | None = None
         try:
-            source_refresh = self._refresh_source(project=project, automatic=automatic)
-            if source_refresh.archive_bytes is None:
-                source = project.source
-                if not isinstance(source, GitMirrorSource):
-                    raise AssertionError("Only Git mirrors can report an unchanged branch revision.")
+            try:
+                source_refresh = self._refresh_source(project=project, automatic=automatic)
                 completed_at = _utc_now_datetime()
+                if source_refresh.archive_bytes is None:
+                    source = project.source
+                    if not isinstance(source, GitMirrorSource):
+                        raise AssertionError("Only Git mirrors can report an unchanged branch revision.")
+                    detail = f"Checked {source.ref}; revision {source_refresh.revision[:12]} is already published."
+                    outcome = MirrorAutoSyncOutcome.UNCHANGED
+                else:
+                    publication = self._snapshots.publish(
+                        project=project,
+                        archive_bytes=source_refresh.archive_bytes,
+                        revision=source_refresh.revision,
+                        generated_at=_utc_now(),
+                    )
+                    completed_at = _utc_now_datetime()
+                    detail = ("Automatically published" if automatic else "Published") + (
+                        f" {publication.file_count} {'file' if publication.file_count == 1 else 'files'}"
+                        f" ({format_byte_count(publication.extracted_bytes)})."
+                    )
+                    outcome = MirrorAutoSyncOutcome.PUBLISHED if automatic else None
                 scheduled_times = self._scheduled_check_times(project=project, completed_at=completed_at)
-                unchanged_project = dataclasses.replace(
+                updated_project = dataclasses.replace(
                     project,
                     sync_state=MirrorSyncState.PUBLISHED,
-                    status_detail=f"Checked {source.ref}; revision {source_refresh.revision[:12]} is already published.",
+                    status_detail=detail,
+                    published_revision=source_refresh.revision,
+                    published_at=timestamp_from_datetime(completed_at) if source_refresh.archive_bytes is not None else project.published_at,
                     last_checked_at=scheduled_times.last_checked_at,
                     next_check_at=scheduled_times.next_check_at,
                 )
-                self._replace_project(unchanged_project)
-                return (unchanged_project, MirrorAutoSyncOutcome.UNCHANGED)
-            publication = self._snapshots.publish(
-                project=project,
-                archive_bytes=source_refresh.archive_bytes,
-                revision=source_refresh.revision,
-                generated_at=_utc_now(),
-            )
-        except Exception as xcp:
-            completed_at = _utc_now_datetime()
-            scheduled_times = self._scheduled_check_times(project=project, completed_at=completed_at)
-            failed_project = dataclasses.replace(
-                project,
-                sync_state=MirrorSyncState.FAILED,
-                status_detail=self._failure_detail(automatic=automatic, exception=xcp),
-                last_checked_at=scheduled_times.last_checked_at,
-                next_check_at=scheduled_times.next_check_at,
-            )
-            self._replace_project(failed_project)
-            if automatic:
-                return (failed_project, MirrorAutoSyncOutcome.FAILED)
-            if isinstance(xcp, MirrorError):
-                raise
-            raise MirrorError(f"Mirror refresh failed: {xcp}") from xcp
-        completed_at = _utc_now_datetime()
-        scheduled_times = self._scheduled_check_times(project=project, completed_at=completed_at)
-        updated_project = dataclasses.replace(
-            project,
-            sync_state=MirrorSyncState.PUBLISHED,
-            status_detail=("Automatically published" if automatic else "Published")
-            + f" {publication.file_count} files ({format_byte_count(publication.extracted_bytes)}).",
-            published_revision=source_refresh.revision,
-            published_at=timestamp_from_datetime(completed_at),
-            last_checked_at=scheduled_times.last_checked_at,
-            next_check_at=scheduled_times.next_check_at,
-        )
-        self._replace_project(updated_project)
-        return (updated_project, MirrorAutoSyncOutcome.PUBLISHED if automatic else None)
+                self._replace_project(updated_project)
+            except Exception as xcp:
+                if (
+                    publication is not None
+                    and publication.created
+                    and source_refresh is not None
+                    and source_refresh.revision != project.published_revision
+                ):
+                    try:
+                        self._snapshots.discard_revision(project_id=project.project_id, revision=source_refresh.revision)
+                    except OSError:
+                        log.exception("Could not discard uncommitted mirror snapshot: project=%s", project.project_id)
+                completed_at = _utc_now_datetime()
+                scheduled_times = self._scheduled_check_times(project=project, completed_at=completed_at)
+                failed_project = dataclasses.replace(
+                    project,
+                    sync_state=MirrorSyncState.FAILED,
+                    status_detail=self._failure_detail(automatic=automatic, exception=xcp),
+                    last_checked_at=scheduled_times.last_checked_at,
+                    next_check_at=scheduled_times.next_check_at,
+                )
+                self._replace_project(failed_project)
+                if automatic:
+                    return (failed_project, MirrorAutoSyncOutcome.FAILED)
+                if isinstance(xcp, MirrorError):
+                    raise
+                raise MirrorError(f"Mirror refresh failed: {xcp}") from xcp
+            if source_refresh.archive_bytes is not None:
+                try:
+                    self._snapshots.prune_revisions(project_id=project.project_id, current_revision=source_refresh.revision)
+                except OSError:
+                    log.exception("Could not prune retained mirror snapshots: project=%s", project.project_id)
+            return (updated_project, outcome)
+        finally:
+            with self._lock:
+                # A failed terminal write must not leave an idle mirror marked as publishing.
+                if self._projects[project.project_id].sync_state is MirrorSyncState.PUBLISHING:
+                    self._projects[project.project_id] = project
 
     def _refresh_source(self, *, project: MirrorProject, automatic: bool) -> _SourceRefresh:
         source = project.source
@@ -437,17 +447,16 @@ class MirrorService:
 
     def _assign_initial_auto_sync_times(self, *, now: datetime) -> None:
         with self._lock:
-            updates = {
-                project_id: dataclasses.replace(
+            updates = tuple(
+                dataclasses.replace(
                     project,
                     next_check_at=timestamp_from_datetime(self._initial_auto_sync_time(project=project, now=now)),
                 )
-                for project_id, project in self._projects.items()
+                for project in self._projects.values()
                 if project.is_auto_sync_eligible and project.next_check_at is None
-            }
+            )
             if updates:
-                self._projects.update(updates)
-                self._save_projects_locked()
+                self._commit_projects_locked(updates)
 
     def _next_due_auto_sync_project(self, *, now: datetime) -> MirrorProject | None:
         with self._lock:
@@ -462,9 +471,28 @@ class MirrorService:
 
     def _refresh_lock(self, project_id: str) -> threading.Lock:
         with self._lock:
-            return self._refresh_locks.setdefault(project_id, threading.Lock())
+            lock = self._refresh_locks.get(project_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._refresh_locks[project_id] = lock
+            return lock
 
-    def _require_project_manager(
+    @contextmanager
+    def _project_mutation(self, *, project_id: str, actor_user_id: int, can_manage_all: bool) -> Generator[MirrorProject]:
+        project_id = normalise_project_id(project_id)
+        self.require_project_manager(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all)
+        lock = self._refresh_lock(project_id)
+        if not lock.acquire(blocking=False):
+            raise MirrorConflict("This mirror is busy. Wait for its current action to finish.")
+        try:
+            project = self.require_project_manager(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all)
+            if project.sync_state is MirrorSyncState.DISABLED:
+                raise MirrorConflict("This mirror is disabled.")
+            yield project
+        finally:
+            lock.release()
+
+    def require_project_manager(
         self,
         *,
         project_id: str,
@@ -473,15 +501,29 @@ class MirrorService:
     ) -> MirrorProject:
         project = self.get_project(project_id)
         if project is None:
-            raise MirrorError(f"Unknown mirror project: {project_id}")
+            raise MirrorNotFound(f"Unknown mirror project: {project_id}")
         if not can_manage_all and project.owner_user_id != actor_user_id:
             raise PermissionError("You do not own this mirror project.")
         return project
 
     def _replace_project(self, project: MirrorProject) -> None:
         with self._lock:
+            self._commit_projects_locked((project,))
+
+    def _commit_projects_locked(self, projects: tuple[MirrorProject, ...]) -> None:
+        """Publish catalogue changes to readers only when persistence succeeds."""
+        previous_projects = tuple(self._projects.get(project.project_id) for project in projects)
+        for project in projects:
             self._projects[project.project_id] = project
+        try:
             self._save_projects_locked()
+        except Exception:
+            for project, previous in zip(projects, previous_projects, strict=True):
+                if previous is None:
+                    self._projects.pop(project.project_id, None)
+                else:
+                    self._projects[project.project_id] = previous
+            raise
 
     def _load_projects(self) -> dict[str, MirrorProject]:
         if not self._index_path.exists():
@@ -503,18 +545,17 @@ class MirrorService:
 
     def _recover_interrupted_syncs(self) -> None:
         with self._lock:
-            recovered_projects = {
-                project_id: dataclasses.replace(
+            recovered_projects = tuple(
+                dataclasses.replace(
                     project,
                     sync_state=MirrorSyncState.FAILED,
                     status_detail="Previous mirror sync was interrupted; retry the mirror to publish a new snapshot.",
                 )
-                for project_id, project in self._projects.items()
+                for project in self._projects.values()
                 if project.sync_state is MirrorSyncState.PUBLISHING
-            }
+            )
             if recovered_projects:
-                self._projects.update(recovered_projects)
-                self._save_projects_locked()
+                self._commit_projects_locked(recovered_projects)
 
     def _save_projects_locked(self) -> None:
         write_json_object(

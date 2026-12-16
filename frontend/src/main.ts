@@ -8,6 +8,7 @@ const pageLoaders = {
   about: () => import('./About.svelte'),
   aliases: () => import('./Aliases.svelte'),
   installer: () => import('./AppInstaller.svelte'),
+  mirrors: () => import('./Mirrors.svelte'),
   network: () => import('./App.svelte'),
   signin: () => import('./Signin.svelte'),
 };

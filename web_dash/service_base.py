@@ -419,9 +419,6 @@ class ModWebServiceSupport:
     ) -> Callable[..., Awaitable[ModWebUser | None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_mirrors_page"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_mirror_service"]) -> Callable[..., MirrorService]: ...
 
     @overload
