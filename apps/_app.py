@@ -8,7 +8,7 @@ import os
 import signal
 import subprocess
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Coroutine, Mapping, Sequence
+from collections.abc import AsyncGenerator, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -61,7 +61,7 @@ from apps._platform import AppPlatform, LINUX_X86_64
 from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files, resolve_app_save_path
 from apps._settings import App_Settings, Settings_Manager
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
-from apps._updater import AppUpdateInfo, AppUpdateStatus, Update_Manager
+from apps._updater import AppUpdateInfo, AppUpdateStatus, SteamCmd_Update_Manager, Update_Manager
 from config import Activity_Manager
 from identity import Name_Cache
 from relay_notices import PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource, render_pack_text
@@ -710,6 +710,14 @@ class App(Generic[ConfigT], ABC):
 
     def detect_installed_version(self) -> AppVersion | None:
         return None
+
+    def create_steam_updater(self) -> SteamCmd_Update_Manager:
+        return SteamCmd_Update_Manager(self)
+
+    @contextlib.asynccontextmanager
+    async def instance_deletion_guard(self) -> AsyncGenerator[None]:
+        """Allow apps to exclude maintenance for the complete deletion operation."""
+        yield
 
     @property
     def version_source(self) -> AppVersionSource:

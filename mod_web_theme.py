@@ -5231,6 +5231,91 @@ class ModWebTheme:
                 .mod-app-details-field {{
                     width: 100%;
                 }}
+                .q-dialog__inner:has(> .mod-profile-dialog) {{
+                    padding: 1rem;
+                }}
+                .mod-profile-dialog {{
+                    width: 62rem;
+                    max-width: calc(100vw - 2rem) !important;
+                    max-height: calc(100dvh - 2rem) !important;
+                    padding: 0;
+                    gap: 0;
+                    overflow: hidden !important;
+                }}
+                .mod-profile-header,
+                .mod-profile-footer {{
+                    flex: 0 0 auto;
+                    width: 100%;
+                    padding: 0.85rem 1rem;
+                    gap: 0.45rem;
+                }}
+                .mod-profile-footer {{
+                    border-top: 1px solid var(--mod-border);
+                    flex-direction: row;
+                    flex-wrap: wrap;
+                    align-items: center;
+                }}
+                .mod-profile-feedback {{
+                    flex: 1 1 18rem;
+                    min-width: 0;
+                }}
+                .mod-profile-body {{
+                    width: 100%;
+                    min-height: 0;
+                    padding: 0 1rem 1rem;
+                    gap: 0.75rem;
+                    overflow: auto;
+                    overscroll-behavior: contain;
+                }}
+                .mod-profile-filters,
+                .mod-profile-row {{
+                    width: 100%;
+                    display: grid;
+                    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                    align-items: center;
+                    gap: 0.65rem;
+                }}
+                .mod-profile-filters .mod-config-select {{
+                    min-width: 0;
+                }}
+                .mod-profile-row {{
+                    padding: 0.7rem;
+                    border: 1px solid var(--mod-border);
+                    background: var(--mod-bg);
+                }}
+                .mod-profile-row-wide {{
+                    grid-column: 1 / -1;
+                }}
+                .mod-profile-row .q-checkbox__label {{
+                    min-width: 0;
+                    overflow-wrap: anywhere;
+                }}
+                .mod-profile-warning {{
+                    color: var(--mod-warning-text);
+                }}
+                .mod-profile-empty {{
+                    width: 100%;
+                    padding: 0.75rem 0;
+                }}
+                .mod-profile-actions {{
+                    max-width: 100%;
+                    margin-left: auto;
+                    justify-content: flex-end;
+                    gap: 0.5rem;
+                }}
+                @media (max-width: 640px) {{
+                    .mod-profile-filters,
+                    .mod-profile-row {{
+                        grid-template-columns: minmax(0, 1fr);
+                    }}
+                    .mod-profile-actions .mod-list-button {{
+                        flex: 1 1 auto;
+                        min-width: 0;
+                    }}
+                    .mod-profile-actions {{
+                        width: 100%;
+                    }}
+                }}
                 .mod-update-log-details {{
                     width: 100%;
                 }}

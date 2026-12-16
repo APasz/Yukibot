@@ -7,14 +7,17 @@ from pathlib import Path
 import platform
 
 
-def run(game_directory: Path, *, without_harmony: bool = False) -> int:
+def run(
+    game_directory: Path, *, without_harmony: bool = False, executable: Path | None = None,
+    arguments: tuple[str, ...] = (),
+) -> int:
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("This Unity Mono test launcher requires Linux x86_64.")
     root = game_directory.resolve()
     mono_root = root / "7DaysToDieServer_Data/MonoBleedingEdge"
     native = mono_root / "x86_64"
     managed = root / "7DaysToDieServer_Data/Managed"
-    executable = Path(__file__).resolve().parent / "bin/Release/net48/RuntimeChecks.exe"
+    executable = (executable or Path(__file__).resolve().parent / "bin/Release/net48/RuntimeChecks.exe").resolve()
     for path in (executable, managed / "mscorlib.dll", native / "libmonobdwgc-2.0.so"):
         if not path.is_file():
             raise FileNotFoundError(f"Build the runtime checks and supply an installed server: {path}")
@@ -43,7 +46,7 @@ def run(game_directory: Path, *, without_harmony: bool = False) -> int:
 
     mono.mono_jit_init_version.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     mono.mono_jit_init_version.restype = ctypes.c_void_p
-    domain = mono.mono_jit_init_version(b"YukibotBagTimerChecks", b"v4.0.30319")
+    domain = mono.mono_jit_init_version(b"YukibotRuntimeChecks", b"v4.0.30319")
     if not domain:
         raise RuntimeError("Unity Mono could not create the test domain.")
     mono.mono_domain_assembly_open.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
@@ -53,16 +56,21 @@ def run(game_directory: Path, *, without_harmony: bool = False) -> int:
         raise RuntimeError("Unity Mono could not load the runtime checks.")
     mono.mono_jit_exec.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]
     mono.mono_jit_exec.restype = ctypes.c_int
-    arguments = [os.fsencode(executable)]
+    native_values = [os.fsencode(executable), *(os.fsencode(argument) for argument in arguments)]
     if without_harmony:
-        arguments.append(b"--defaults-without-harmony")
-    native_arguments = (ctypes.c_char_p * len(arguments))(*arguments)
-    return int(mono.mono_jit_exec(domain, assembly, len(arguments), native_arguments))
+        native_values.append(b"--defaults-without-harmony")
+    native_arguments = (ctypes.c_char_p * len(native_values))(*native_values)
+    return int(mono.mono_jit_exec(domain, assembly, len(native_values), native_arguments))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game_directory", type=Path)
     parser.add_argument("--without-harmony", action="store_true", help="Check that defaults work without loading Harmony.")
+    parser.add_argument("--executable", type=Path, help="Run another compiled 7D2D runtime harness.")
+    parser.add_argument("--argument", action="append", default=[], help="Pass an argument to the runtime harness.")
     arguments = parser.parse_args()
-    raise SystemExit(run(arguments.game_directory, without_harmony=arguments.without_harmony))
+    raise SystemExit(run(
+        arguments.game_directory, without_harmony=arguments.without_harmony,
+        executable=arguments.executable, arguments=tuple(arguments.argument),
+    ))

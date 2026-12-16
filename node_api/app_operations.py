@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from functools import partial
 from typing import Protocol, cast
 
@@ -18,6 +18,10 @@ from apps._console import (
     execute_console_action,
 )
 from apps._settings import Setting, Settings_Manager, SettingsSnapshot
+from apps.sevendays import SevenDays
+from apps.sevendays.profiles import (
+    ProfileInventory, ProfileMigrationExecution, ProfileMigrationPreview, ProfileMigrationRequest, ProfileMigrationResult,
+)
 from .console import (
     NodeConsoleActionEntry,
     NodeConsoleActionExecutionResult,
@@ -54,6 +58,7 @@ class NodeAppOperationsService:
         runtime_http_exception: RuntimeHttpExceptionFactory,
         runtime_loop: Callable[[], asyncio.AbstractEventLoop | None],
         traffic_log: logging.Logger,
+        invalidate_app_state: Callable[[str], None] | None = None,
     ) -> None:
         self._node_name = node_name
         self._require_acl = require_acl
@@ -61,6 +66,48 @@ class NodeAppOperationsService:
         self._runtime_http_exception = runtime_http_exception
         self._runtime_loop = runtime_loop
         self._traffic_log = traffic_log
+        self._invalidate_app_state = invalidate_app_state
+
+    async def _run_profile_operation[T](
+        self, *, app: App, actor_user_id: int, operation: Callable[[SevenDays], Coroutine[object, object, T]],
+    ) -> T:
+        if not isinstance(app, SevenDays):
+            raise self._http_exception(409, "Player profile migration is only available for 7 Days to Die.")
+        level = max(app.save_file_write_level, app.config_file_write_level_for_root("platform"))
+        await self._require_acl().perm_check(actor_user_id, level)
+        try:
+            return await run_on_loop(self._runtime_loop(), lambda: operation(app))
+        except (ValueError, OSError) as error:
+            raise self._http_exception(400, str(error)) from error
+        except RuntimeError as error:
+            raise self._http_exception(409, str(error)) from error
+
+    async def player_profiles(self, *, app: App, actor_user_id: int) -> ProfileInventory:
+        return await self._run_profile_operation(
+            app=app, actor_user_id=actor_user_id, operation=lambda server: server.player_profiles(),
+        )
+
+    async def preview_player_profiles(
+        self, *, app: App, actor_user_id: int, migration: ProfileMigrationRequest,
+    ) -> ProfileMigrationPreview:
+        return await self._run_profile_operation(
+            app=app, actor_user_id=actor_user_id,
+            operation=lambda server: server.preview_player_profile_migration(migration),
+        )
+
+    async def migrate_player_profiles(
+        self, *, app: App, actor_user_id: int, execution: ProfileMigrationExecution,
+    ) -> ProfileMigrationResult:
+        result = await self._run_profile_operation(
+            app=app, actor_user_id=actor_user_id, operation=lambda server: server.migrate_player_profiles(execution),
+        )
+        if self._invalidate_app_state is not None:
+            self._invalidate_app_state(app.name)
+        self._traffic_log.info(
+            "Player profiles migrated: node=%s app=%s actor=%s profiles=%s saves=%s backup=%s",
+            self._node_name(), app.name, actor_user_id, result.profile_count, result.save_count, result.backup_path,
+        )
+        return result
 
     def build_setting_list(self, *, app: App, actor_user_id: int) -> NodeSettingList:
         settings = self._settings_for_app(app)

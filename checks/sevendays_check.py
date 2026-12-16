@@ -9,7 +9,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Lock
 from types import SimpleNamespace
 from typing import Any, Never, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -831,6 +831,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 encoding="utf-8",
             )
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: False
 
@@ -861,6 +862,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 encoding="utf-8",
             )
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: False
 
@@ -1021,6 +1023,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("AlphaWorld/main.ttw", "save-data")
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: True
 
@@ -1050,6 +1053,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 archive.writestr("Wizefoco Mountains/woabewbies/main.ttw", "main")
                 archive.writestr("Wizefoco Mountains/woabewbies/Region/r.0.0.7rg", "region")
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: False
 
@@ -1080,6 +1084,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("ImportedSave/main.ttw", "save-data")
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: False
 
@@ -1114,6 +1119,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 archive.writestr("Saves/Wizefoco Mountains/woabewbies/main.ttw", "save-data")
                 archive.writestr("GeneratedWorlds/Wizefoco Mountains/GenerationInfo.txt", "world-data")
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: False
 
@@ -1187,6 +1193,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("GeneratedWorlds/Wizefoco Mountains/GenerationInfo.txt", "world-data")
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: False
 
@@ -1226,6 +1233,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("ImportedSave/main.ttw", "replacement")
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app.directory = app_dir
             app.check_running = lambda: False
 
@@ -1299,6 +1307,7 @@ class SevenDaysConsoleActionTests(unittest.IsolatedAsyncioTestCase):
 
     def _console_app(self, *, version: AppVersion | None = None) -> SevenDays:
         app = cast(SevenDays, object.__new__(SevenDays))
+        app._profile_storage_lock = Lock()
         app.name = "sevendays_test"
         app.friendly = "7D2D Test"
         app.cfg = SimpleNamespace(version=version)
@@ -2871,6 +2880,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_start_waits_for_ready_signal_before_marking_app_running(self) -> None:
         app = cast(Any, object.__new__(SevenDays))
+        app._profile_storage_lock = Lock()
         app._maintenance_lock = asyncio.Lock()
         app.name = "sevendays_demo"
         app.directory = Path("/tmp/sevendays_demo")
@@ -2948,6 +2958,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             older_runtime_log.write_text("old\n", encoding="utf-8")
             runtime_log = log_dir / "output_log__2026-06-17__03-27-35.txt"
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app._maintenance_lock = asyncio.Lock()
             app.name = "sevendays_demo"
             app.directory = root
@@ -3005,6 +3016,7 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
             root = Path(tmp)
             runtime_log = root / "output_log__2026-06-27__06-40-00.txt"
             app = cast(Any, object.__new__(SevenDays))
+            app._profile_storage_lock = Lock()
             app._maintenance_lock = asyncio.Lock()
             app.name = "sevendays_demo"
             app.directory = root

@@ -109,6 +109,8 @@ class NodeStorageService:
             raise self._http_exception(404, str(xcp)) from xcp
         except ValueError as xcp:
             raise self._http_exception(400, str(xcp)) from xcp
+        except RuntimeError as xcp:
+            raise self._runtime_http_exception(app=app, action="Config write", error=xcp) from xcp
         self._traffic_log.info(
             "Node API wrote config file: node=%s app=%s config=%s",
             self._node_name(),

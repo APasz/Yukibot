@@ -65,6 +65,7 @@ class AppPropertiesSection:
         can_delete_instance: bool,
         can_manage_steam_game_server_login_token: bool,
         card_classes: str,
+        render_utilities: Callable[[], None] | None = None,
     ) -> None:
         self._ui = ui
         self._model = model
@@ -77,6 +78,7 @@ class AppPropertiesSection:
         self._can_delete_instance = can_delete_instance
         self._can_manage_steam_game_server_login_token = can_manage_steam_game_server_login_token
         self._card_classes = card_classes
+        self._render_utilities = render_utilities
         self._pending_buttons: set[Button] = set()
         self._friendly_name_input: Input | None = None
         self._title_font_select: Select | None = None
@@ -468,6 +470,8 @@ class AppPropertiesSection:
                         self._render_activity_providers()
                 if self._can_manage_app_state:
                     self._render_instance_state()
+                if self._render_utilities is not None:
+                    self._render_utilities()
                 if self._can_edit_app_details:
                     with self._ui.row().classes("w-full justify-end gap-2 mod-app-details-actions"):
                         self._save_properties_button = self._ui.button(

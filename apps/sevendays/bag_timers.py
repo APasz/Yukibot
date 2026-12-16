@@ -12,7 +12,7 @@ from pydantic import AfterValidator, Field, TypeAdapter
 
 from apps._config import AppVersion
 from apps._settings import ChoiceOption, ChoiceSpec, IntSettingSpec, Setting
-from apps.sevendays.managed_mods import ManagedModDefinition, has_mod_identity, write_managed_mod_files
+from apps.sevendays.managed_mods import ManagedModDefinition, require_harmony, write_managed_mod_files
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
 
 USE_GAME_DEFAULT = -1
@@ -172,26 +172,11 @@ def load_bag_timers(directory: Path) -> dict[BagTimerKey, int]:
     return {} if contents is None else _TIMERS.validate_json(contents)
 
 
-def _require_item_drop_dependencies(directory: Path) -> None:
-    harmony = directory / "Mods/0_TFP_Harmony"
-    message = "Item Drop Timer requires the game's enabled 0_TFP_Harmony mod. Restore it or choose Use default."
-    if not all((harmony / name).is_file() for name in ("ModInfo.xml", "0Harmony.dll", "TfpHarmony.dll")):
-        raise ValueError(message)
-    if any((harmony / name).exists() for name in ("ModInfo.xml.disabled", "ModInfo.xml.client")):
-        raise ValueError(message)
-    try:
-        valid_identity = has_mod_identity(harmony / "ModInfo.xml", "TFP_Harmony")
-    except ET.ParseError as error:
-        raise ValueError(message) from error
-    if not valid_identity:
-        raise ValueError(message)
-
-
 def bag_timer_files(directory: Path, timers: Mapping[BagTimerKey, int]) -> dict[Path, bytes]:
     """Validate and return changed files for the settings save transaction."""
     validated = _TIMERS.validate_python(dict(timers))
     if BagTimerKey.ITEM_DROP in validated:
-        _require_item_drop_dependencies(directory)
+        require_harmony(directory, feature="Item Drop Timer")
     if not validated and not BAG_TIMER_MOD.has_files(directory):
         return {}
 

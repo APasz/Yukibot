@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Lock
 from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -484,6 +484,7 @@ def test_start_blocks_settings_io_until_cancelled_worker_finishes(
     timer_root: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = object.__new__(SevenDays)
+    app._profile_storage_lock = Lock()
     app.directory = timer_root
     app._maintenance_lock = asyncio.Lock()
     app._overhaul_installation = None
@@ -539,6 +540,7 @@ def test_cancelled_start_finishes_cleanup_before_releasing_settings(
     timer_root: Path, monkeypatch: pytest.MonkeyPatch, phase: Literal["launch", "runtime_log"],
 ) -> None:
     app = object.__new__(SevenDays)
+    app._profile_storage_lock = Lock()
     app.directory = timer_root
     app.cfg = _manager(SevenDays_Settings(timer_root / "serverconfig.xml")).config
     app.name = app.cfg.name

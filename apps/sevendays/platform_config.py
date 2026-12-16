@@ -16,11 +16,12 @@ from _file import atomic_write_files
 from apps._config import AppVersion, SteamUpdateBranch
 from apps._config_files import MAX_CONFIG_FILE_BYTES
 from apps._installation_models import AppInstanceCreateRequest
-from apps._updater import SteamCmd_Update_Manager, find_steam_app_manifest, read_steam_app_manifest
+from apps._updater import SteamCmd_Update_Manager, UpdateManagerApp, find_steam_app_manifest, read_steam_app_manifest
 
 
 log = logging.getLogger(__name__)
 STEAM_APP_ID: Final[int] = 294420
+SEVENDAYS_BUSY_MESSAGE = "7D2D startup or maintenance is already in progress."
 PLATFORM_CONFIG_NAME = "platform.cfg"
 PLATFORM_PROFILE_NOTICE = (
     "Changing crossplatform can change player profile IDs between EOS and Steam. "
@@ -35,6 +36,10 @@ EOS_RETIREMENT_URL = (
 _RELEASE_VERSION_RE = re.compile(r"[vV]?\s*(?P<major>\d+)\.\d+(?:\.\d+)*(?:\s*\([bB]\d+\))?")
 _ALPHA_VERSION_RE = re.compile(r"(?:alpha|[aA])\s*\d+(?:\.\d+)*(?:[ _-].*)?", re.IGNORECASE)
 _PROPERTY_KEY_RE = re.compile(r"[a-z][a-z0-9_]*")
+
+
+class UnknownSevenDaysVersion(ValueError):
+    """The installed game version cannot establish EOS compatibility."""
 
 
 class CrossPlatform(StrEnum):
@@ -139,13 +144,15 @@ def requires_disabled_crossplatform(
         # Both moving channels have passed the EOS retirement's 3.0 boundary.
         if branch_id is not None and candidate in {"public", "latest_experimental"}:
             return False
-    raise ValueError("Cannot determine 7D2D EOS compatibility without a recognised game version or Steam branch.")
+    raise UnknownSevenDaysVersion("Cannot determine 7D2D EOS compatibility without a recognised game version or Steam branch.")
 
 
 def load_platform_config(directory: Path) -> SevenDaysPlatformConfig:
     pointer = directory / PLATFORM_CONFIG_NAME
     if pointer.is_symlink():
         raise ValueError("platform.cfg must not be a symbolic link.")
+    if pointer.exists() and not pointer.is_file():
+        raise ValueError("platform.cfg must be a regular file.")
     with pointer.open("rb") as source:
         content = source.read(MAX_CONFIG_FILE_BYTES + 1)
     if len(content) > MAX_CONFIG_FILE_BYTES:
@@ -184,10 +191,20 @@ class SevenDaysSteamUpdater(SteamCmd_Update_Manager):
 
     _post_update_version: AppVersion | None = None
 
+    def __init__(self, app: UpdateManagerApp, *, maintenance_lock: asyncio.Lock) -> None:
+        super().__init__(app)
+        self._maintenance_lock = maintenance_lock
+
     def _detect_installed_version(self) -> AppVersion | None:
         return self._post_update_version or super()._detect_installed_version()
 
     async def _run_steamcmd(self, *, branch: SteamUpdateBranch, validate: bool) -> bool:
+        if self._maintenance_lock.locked():
+            raise RuntimeError(SEVENDAYS_BUSY_MESSAGE)
+        async with self._maintenance_lock:
+            return await self._run_platform_steamcmd(branch=branch, validate=validate)
+
+    async def _run_platform_steamcmd(self, *, branch: SteamUpdateBranch, validate: bool) -> bool:
         requires_disabled_crossplatform(None, branch_id=branch.branch_id)
         self._post_update_version = None
         previous_manifest = await run_blocking(self._read_installed_manifest)

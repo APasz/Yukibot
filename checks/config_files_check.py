@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from threading import Lock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -311,6 +312,7 @@ class ConfigFileTests(unittest.TestCase):
     def test_sevendays_server_config_rejects_invalid_game_names_before_writing(self) -> None:
         with TemporaryDirectory() as temp_dir:
             app = object.__new__(SevenDays)
+            app._profile_storage_lock = Lock()
             app.directory = Path(temp_dir)
             app.settings = None
             pointer = app.directory / "serverconfig.xml"
@@ -355,6 +357,7 @@ class ConfigFileTests(unittest.TestCase):
     def test_sevendays_game_name_validation_is_limited_to_server_config(self) -> None:
         with TemporaryDirectory() as temp_dir:
             app = object.__new__(SevenDays)
+            app._profile_storage_lock = Lock()
             app.directory = Path(temp_dir)
             app.settings = None
             pointer = app.directory / "Data" / "Config" / "rwgmixer.xml"

@@ -120,7 +120,7 @@ class UpdaterTests(unittest.TestCase):
                     return False
 
                 with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
-                    updater = SevenDaysSteamUpdater(app)
+                    updater = SevenDaysSteamUpdater(app, maintenance_lock=asyncio.Lock())
                 with patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=replace_config):
                     task = asyncio.create_task(updater.verify_selected())
                     async with asyncio.timeout(2):
@@ -163,7 +163,7 @@ class UpdaterTests(unittest.TestCase):
                         stopped.set()
 
                 with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
-                    updater = SevenDaysSteamUpdater(app)
+                    updater = SevenDaysSteamUpdater(app, maintenance_lock=asyncio.Lock())
                 with (
                     patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=AsyncMock(return_value=True)),
                     patch("apps.sevendays.platform_config.configure_platform_file", new=blocked_write),
@@ -202,7 +202,7 @@ class UpdaterTests(unittest.TestCase):
                     return True
 
                 with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
-                    updater = SevenDaysSteamUpdater(app)
+                    updater = SevenDaysSteamUpdater(app, maintenance_lock=asyncio.Lock())
                 with patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=replace_config):
                     completed = await updater._run_steamcmd(branch=SteamUpdateBranch(branch_id=branch_id), validate=verify)
                 self.assertTrue(completed)
@@ -235,7 +235,7 @@ class UpdaterTests(unittest.TestCase):
                     return True
 
                 with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
-                    updater = SevenDaysSteamUpdater(app)
+                    updater = SevenDaysSteamUpdater(app, maintenance_lock=asyncio.Lock())
                 with (
                     patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=install),
                     patch.object(app, "detect_installed_version", return_value=old_version),
@@ -253,11 +253,28 @@ class UpdaterTests(unittest.TestCase):
             with TemporaryDirectory() as temporary:
                 app = _FakeApp(Path(temporary))
                 with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
-                    updater = SevenDaysSteamUpdater(app)
+                    updater = SevenDaysSteamUpdater(app, maintenance_lock=asyncio.Lock())
                 with patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=AsyncMock()) as install:
                     with self.assertRaisesRegex(ValueError, "Cannot determine"):
                         await updater._run_steamcmd(branch=SteamUpdateBranch(branch_id="custom"), validate=False)
                     install.assert_not_awaited()
+        asyncio.run(exercise())
+
+    def test_sevendays_update_rejects_profile_maintenance_before_changing_files(self) -> None:
+        async def exercise() -> None:
+            with TemporaryDirectory() as temporary:
+                app = _FakeApp(Path(temporary))
+                maintenance = asyncio.Lock()
+                with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                    updater = SevenDaysSteamUpdater(app, maintenance_lock=maintenance)
+                async with maintenance:
+                    with patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=AsyncMock()) as install:
+                        with self.assertRaisesRegex(RuntimeError, "maintenance"):
+                            await updater.verify_selected()
+                        install.assert_not_awaited()
+                    self.assertTrue(maintenance.locked())
+                self.assertEqual(updater.status().state, AppUpdateState.FAILED)
+                self.assertFalse(updater._operation_running)
         asyncio.run(exercise())
 
     def test_steamcmd_output_formats_the_reported_download(self) -> None:

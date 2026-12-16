@@ -15,6 +15,22 @@ def has_mod_identity(pointer: Path, name: str) -> bool:
     return metadata.tag == "xml" and len(names) == 1 and names[0].get("value") == name
 
 
+def require_harmony(directory: Path, *, feature: str) -> None:
+    """Require the game's enabled, correctly identified Harmony loader."""
+    harmony = directory / "Mods/0_TFP_Harmony"
+    message = f"{feature} requires the game's enabled 0_TFP_Harmony mod. Restore it before continuing."
+    if not all((harmony / name).is_file() for name in ("ModInfo.xml", "0Harmony.dll", "TfpHarmony.dll")):
+        raise ValueError(message)
+    if any((harmony / name).exists() for name in ("ModInfo.xml.disabled", "ModInfo.xml.client")):
+        raise ValueError(message)
+    try:
+        valid_identity = has_mod_identity(harmony / "ModInfo.xml", "TFP_Harmony")
+    except ET.ParseError as error:
+        raise ValueError(message) from error
+    if not valid_identity:
+        raise ValueError(message)
+
+
 @dataclass(frozen=True, slots=True)
 class ManagedModDefinition:
     directory_name: str
@@ -81,7 +97,7 @@ class ManagedModDefinition:
         elif info.parent.exists() and any(path.is_file() or path.is_symlink() for path in info.parent.rglob("*")):
             raise ValueError(f"The managed mod folder contains unrecognised files: {info.parent}")
         if any((info.parent / filename).exists() for filename in ("ModInfo.xml.disabled", "ModInfo.xml.client")):
-            raise ValueError(f"{self.label} must remain server-enabled. Change its settings in Settings.")
+            raise ValueError(f"{self.label} must remain server-enabled.")
 
         metadata = ET.Element("xml")
         for name, value in (

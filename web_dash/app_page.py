@@ -2710,6 +2710,7 @@ class ModWebAppPageMixin(
             can_delete_instance=can_delete_instance,
             can_manage_steam_game_server_login_token=can_manage_steam_game_server_login_token,
             card_classes=self._flat_tab_card_classes(),
+            render_utilities=lambda: self._render_profile_migration_button(ui=ui, model=model, user=user),
         )
         section.render()
         return section.apply_runtime_model if can_manage_app_state else None

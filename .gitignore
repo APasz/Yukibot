@@ -26,6 +26,8 @@ _bridge2.py
 .gitignore
 !apps/sevendays/bag_timer_mod/.gitignore
 !checks/sevendays_bag_timer_runtime/.gitignore
+!apps/sevendays/profile_mod/.gitignore
+!checks/sevendays_profile_runtime/.gitignore
 _ts_bridge.py
 se_ticks
 wagons.json

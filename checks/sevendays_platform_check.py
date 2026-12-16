@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
+from threading import Lock
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
@@ -88,6 +90,7 @@ def test_invalid_platform_config_is_rejected_without_changing_the_file(tmp_path:
 
 def test_configs_exposes_profile_notice_and_prevents_reenabling_retired_eos(tmp_path: Path) -> None:
     app = object.__new__(SevenDays)
+    app._profile_storage_lock = Lock()
     app.directory = tmp_path
     app.settings = None
     app.cfg = App_Config(name="sevendays_test", instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path, version=AppVersion(main="2.6"))
@@ -143,6 +146,7 @@ def test_install_hook_enforces_policy_before_registration(tmp_path: Path) -> Non
 
 def test_startup_rejects_existing_incompatible_config_without_launch_or_migration(tmp_path: Path) -> None:
     app = cast(Any, object.__new__(SevenDays))
+    app._profile_storage_lock = Lock()
     app.directory = tmp_path
     app.name = "sevendays_test"
     app.cfg = App_Config(name=app.name, instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path, version=AppVersion(main="2.6"))
@@ -158,6 +162,7 @@ def test_startup_rejects_existing_incompatible_config_without_launch_or_migratio
 
 def _matcher(content: str) -> tuple[Any, Matchers]:
     app = cast(Any, object.__new__(SevenDays))
+    app._profile_storage_lock = Lock()
     app.name = "sevendays_test"
     app._tail_matchers = set()
     app._console_response_matchers = set()
@@ -205,6 +210,17 @@ def test_registration_failure_after_world_loading_does_not_report_started() -> N
     asyncio.run(exercise())
 
 
+def test_ownership_migration_failure_prevents_readiness() -> None:
+    async def exercise() -> None:
+        app, matcher = _matcher("platform=Steam\ncrossplatform=NONE\n")
+        await matcher.match_ready("ERR [Yukibot Profiles] FATAL: Unsupported ownership readers")
+        await matcher.match_ready("INF StartGame done")
+        await matcher.match_ready("INF [Steamworks.NET] GameServer.LogOn successful")
+        assert not app._server_ready.is_set()
+        assert "profile ownership migration failed" in app._startup_error
+    asyncio.run(exercise())
+
+
 def test_vanilla_pack_keeps_mod_layout_and_includes_current_client_backend(tmp_path: Path) -> None:
     mod = tmp_path / "mod"
     mod.mkdir()
@@ -246,6 +262,13 @@ def test_oversized_platform_file_is_rejected_before_parsing(tmp_path: Path) -> N
     assert pointer.read_bytes() == original
 
 
+def test_platform_reader_rejects_special_files_before_opening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    os.mkfifo(tmp_path / "platform.cfg")
+    monkeypatch.setattr(Path, "open", lambda *_args, **_kwargs: pytest.fail("Attempted to open a special file"))
+    with pytest.raises(ValueError, match="regular file"):
+        load_platform_config(tmp_path)
+
+
 @pytest.mark.parametrize(("mounted", "requested", "stale_version", "legacy"), [
     ("v2.6", "public", "3.5", True), ("v3.5.0", "v2.6", "2.6", False),
     ("alpha21.2", "public", "3.5", True), (None, "v2.6", "2.6", True),
@@ -282,6 +305,7 @@ def test_installed_mounted_branch_controls_config_validation_and_client_exports(
 @pytest.mark.parametrize("message", [
     "INF Chat: StartGame done", "INF Chat: [Steamworks.NET] GameServer.LogOn successful",
     "INF Chat: [EOS] Server registered, session: fake", "INF Chat: [EOS] Failed registering session on backend: fake",
+    "INF Chat: [Yukibot Profiles] FATAL: fake",
 ])
 def test_chat_messages_cannot_supply_startup_signals(message: str) -> None:
     async def exercise() -> None:

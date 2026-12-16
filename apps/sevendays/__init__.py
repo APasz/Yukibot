@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -10,13 +11,13 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from re import Pattern
-from threading import Event
+from threading import Event, Lock
 from types import MappingProxyType
 from typing import Any, Final, cast
 from urllib.parse import quote, unquote, urlsplit
@@ -56,7 +57,7 @@ from apps._config import (
     SteamUpdatePreset,
     known_mod_page_provider_for_url,
 )
-from apps._config_files import AppConfigFileKind, AppConfigFileRoot
+from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfigFileRoot
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod
@@ -119,12 +120,26 @@ from apps.sevendays.platform_config import (
     PLATFORM_CONFIG_NAME,
     PLATFORM_PROFILE_NOTICE,
     STEAM_APP_ID,
+    SEVENDAYS_BUSY_MESSAGE as _SEVENDAYS_BUSY_MESSAGE,
     CrossPlatform,
     NativePlatform,
     SevenDaysPlatformConfig,
     SevenDaysSteamUpdater,
     load_platform_config,
     prepare_sevendays_platform_config,
+)
+from apps.sevendays.profiles import (
+    PROFILE_MIGRATION_MOD,
+    ProfileInventory,
+    ProfileMigrationExecution,
+    ProfileMigrationPreview,
+    ProfileMigrationRequest,
+    ProfileMigrationResult,
+    execute_profile_migration,
+    preview_profile_migration,
+    profile_inventory,
+    recover_profile_migrations,
+    sync_profile_migration_mod,
 )
 from apps.sevendays.spawn_abundance import (
     DEFAULT_ABUNDANCE,
@@ -322,7 +337,6 @@ _SEVENDAYS_PLAYER_CAPACITY_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX
     + r"(?:Max players\s*:\s*|GamePref\.ServerMaxPlayerCount\s*=\s*)(?P<capacity>\d+)\s*$",
 )
-_SEVENDAYS_BUSY_MESSAGE = "7D2D startup or maintenance is already in progress."
 _MAX_BLOOD_MOON_DAY: Final[int] = 2**31 - 1
 _SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS: Final[float] = 5.0
 _SEVENDAYS_ACTIVITY_SNAPSHOT_MAX_AGE_SECONDS: Final[float] = 3 * _SEVENDAYS_ACTIVITY_POLL_INTERVAL_SECONDS
@@ -1500,8 +1514,7 @@ _SEVENDAYS_ADMIN_ADD_PARAMETER = ConsoleActionParameter[SevenDaysAdminAddRequest
 
 async def _console_check_undead_legacy(app_obj: object, value: object | None) -> ConsoleActionResult:
     app = cast(SevenDays, app_obj)
-    if app._maintenance_lock.locked():
-        raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
+    app._require_maintenance_idle()
     async with app._maintenance_lock:
         issues = await run_blocking(
             inspect_undead_legacy_installation,
@@ -1523,8 +1536,7 @@ async def _console_repair_undead_legacy(app_obj: object, value: object | None) -
     app = cast(SevenDays, app_obj)
     if app.check_running():
         raise RuntimeError("Stop the server before repairing Undead Legacy.")
-    if app._maintenance_lock.locked():
-        raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
+    app._require_maintenance_idle()
     async with app._maintenance_lock:
         messages: list[str] = []
         await repair_undead_legacy_installation(
@@ -1655,7 +1667,7 @@ _SEVENDAYS_MOD_INFO_FILENAMES: Mapping[ModPlacement, str] = {
 
 
 _SEVENDAYS_MANAGED_MODS = {
-    definition.directory_name: definition for definition in (BAG_TIMER_MOD, SPAWN_ABUNDANCE_MOD)
+    definition.directory_name: definition for definition in (BAG_TIMER_MOD, SPAWN_ABUNDANCE_MOD, PROFILE_MIGRATION_MOD)
 }
 _SEVENDAYS_MANAGED_SETTING_KEYS = BAG_TIMER_KEYS | SPAWN_ABUNDANCE_KEYS
 
@@ -1806,7 +1818,8 @@ class Mod_7D2D(Mod):
     @property
     def file_mutation_error(self) -> str | None:
         if self.name in _SEVENDAYS_MANAGED_MODS:
-            return "This mod is managed in Settings."
+            tab = "Properties" if self.name == PROFILE_MIGRATION_MOD.directory_name else "Settings"
+            return f"This mod is managed in {tab}."
         if self._managed_overhaul_component:
             return "Undead Legacy components are managed by the instance and cannot be replaced, removed, or disabled as add-on mods."
         return None
@@ -2959,6 +2972,7 @@ class SevenDays_Settings(App_Settings):
 
 
 class SevenDays(App[App_Config]):
+    _profile_migration_active: bool = False
     chat_relay_outbound = True
     relay_notice_player_session_supported = True
     relay_notice_player_death_supported = True
@@ -3008,6 +3022,7 @@ class SevenDays(App[App_Config]):
         overhaul = load_undead_legacy_installation(cfg.directory)
         self._overhaul_installation = overhaul
         self._maintenance_lock = asyncio.Lock()
+        self._profile_storage_lock = Lock()
         self._rendered_map_cache = SevenDaysMapCache()
         self.manage_embed_color = 0xB91C1C if overhaul is None else 0x73E9B2
         self.proc_name = "7DaysToDie"
@@ -3024,7 +3039,7 @@ class SevenDays(App[App_Config]):
         super().__init__(bot, am, cfg, settings, Mod_7D2D)
         self.act_err_threshold = 100
         if cfg.steam_update is not None and overhaul is None:
-            self.updater = SevenDaysSteamUpdater(self)
+            self.updater = self.create_steam_updater()
         self.apply_version(
             self.detect_installed_version(),
             persist=False,
@@ -3058,6 +3073,15 @@ class SevenDays(App[App_Config]):
             return None
         return detect_sevendays_version(directory=self.cfg.directory, server_log=self.cfg.server_log_file)
 
+    def create_steam_updater(self) -> SevenDaysSteamUpdater:
+        return SevenDaysSteamUpdater(self, maintenance_lock=self._maintenance_lock)
+
+    @contextlib.asynccontextmanager
+    async def instance_deletion_guard(self) -> AsyncGenerator[None]:
+        self._require_maintenance_idle()
+        async with self._maintenance_lock:
+            yield
+
     @property
     def undead_legacy_installation(self) -> UndeadLegacyInstallation | None:
         return self._overhaul_installation
@@ -3076,6 +3100,11 @@ class SevenDays(App[App_Config]):
     def _is_update_running(self) -> bool:
         status = self.update_status
         return status is not None and status.running
+
+    def _require_maintenance_idle(self) -> None:
+        # Steam's file lock ends before its final version detection and persistence.
+        if self._maintenance_lock.locked() or self._is_update_running():
+            raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
 
     def _load_serverconfig_snapshot(self) -> _SevenDaysServerConfigSnapshot:
         """Retain valid config data while SteamCMD temporarily replaces the file."""
@@ -3162,7 +3191,12 @@ class SevenDays(App[App_Config]):
         )
 
     def _validate_platform_config_content(self, content: str) -> None:
+        self._require_profile_migration_idle()
         self._validate_platform_config(SevenDaysPlatformConfig.parse(content))
+
+    def write_config_file(self, file_id: str, content: str) -> AppConfigFileContent:
+        self._require_profile_migration_idle()
+        return self._with_profile_storage(super().write_config_file, file_id, content)
 
     def _validate_platform_config(self, parsed: SevenDaysPlatformConfig) -> None:
         version = self.cfg.version
@@ -3180,6 +3214,72 @@ class SevenDays(App[App_Config]):
     async def _prepare_startup_platform_config(self) -> None:
         parsed = await run_blocking(self._read_startup_platform_config)
         self._matchers.reset_startup(parsed)
+
+    def _require_profile_migration_idle(self) -> None:
+        if self._profile_migration_active:
+            raise RuntimeError("Player profile migration is in progress.")
+
+    def _with_profile_storage[T, **P](self, operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+        """Exclude config/save writes across the web, runtime and worker threads."""
+        if not self._profile_storage_lock.acquire(blocking=False):
+            raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            self._profile_storage_lock.release()
+
+    def _profile_inventory(self) -> ProfileInventory:
+        saves_root = self._save_container_path()
+        if saves_root is None:
+            raise ValueError("Profile migration requires a configured save directory.")
+        recover_profile_migrations(self.directory, saves_root)
+        steam_update = self.cfg.steam_update
+        return profile_inventory(
+            self.directory, saves_root, self._discovered_save_directory_paths(), active_save=self._save_directory_path(),
+            version=self.cfg.version, branch_id=steam_update.selected_branch if steam_update is not None else None,
+            logs=_candidate_sevendays_logs(directory=self.directory, server_log=self.server_log),
+        )
+
+    async def player_profiles(self) -> ProfileInventory:
+        async with self._profile_maintenance():
+            return await run_blocking_cancellable(Event(), self._with_profile_storage, self._profile_inventory)
+
+    @contextlib.asynccontextmanager
+    async def _profile_maintenance(self) -> AsyncGenerator[None]:
+        self._require_maintenance_idle()
+        if self.check_running():
+            raise RuntimeError("Stop the server before reviewing or migrating player profiles.")
+        async with self._maintenance_lock:
+            self._profile_migration_active = True
+            try:
+                yield
+            finally:
+                self._profile_migration_active = False
+
+    def _preview_profile_migration(self, request: ProfileMigrationRequest) -> ProfileMigrationPreview:
+        inventory = self._profile_inventory()
+        saves_root = self._save_container_path()
+        if saves_root is None:
+            raise ValueError("Profile migration requires a configured save directory.")
+        return preview_profile_migration(self.directory, saves_root, inventory, request)
+
+    async def preview_player_profile_migration(self, request: ProfileMigrationRequest) -> ProfileMigrationPreview:
+        async with self._profile_maintenance():
+            return await run_blocking_cancellable(Event(), self._with_profile_storage, self._preview_profile_migration, request)
+
+    def _execute_profile_migration(self, request: ProfileMigrationExecution) -> ProfileMigrationResult:
+        inventory = self._profile_inventory()
+        saves_root = self._save_container_path()
+        if saves_root is None:
+            raise ValueError("Profile migration requires a configured save directory.")
+        return execute_profile_migration(self.directory, saves_root, inventory, request)
+
+    async def migrate_player_profiles(self, request: ProfileMigrationExecution) -> ProfileMigrationResult:
+        async with self._profile_maintenance():
+            try:
+                return await run_blocking_cancellable(Event(), self._with_profile_storage, self._execute_profile_migration, request)
+            finally:
+                self.invalidate_client_pack_content()
 
     @property
     def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
@@ -3217,6 +3317,10 @@ class SevenDays(App[App_Config]):
         return bool(self.save_file_roots)
 
     def upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
+        self._require_profile_migration_idle()
+        return self._with_profile_storage(self._upload_save_file, root_id=root_id, upload_name=upload_name, source_path=source_path)
+
+    def _upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
         if self.check_running():
             raise ValueError("Stop the server before uploading 7 Days to Die saves.")
         serverconfig_path = self.directory / "serverconfig.xml"
@@ -3376,6 +3480,10 @@ class SevenDays(App[App_Config]):
         return self._save_root_for_path(saves_root=saves_root, save_path=saves_root / game_world / game_name)
 
     def delete_save_file(self, *, file_id: str) -> AppSaveEntry:
+        self._require_profile_migration_idle()
+        return self._with_profile_storage(self._delete_save_file, file_id=file_id)
+
+    def _delete_save_file(self, *, file_id: str) -> AppSaveEntry:
         if self.check_running():
             raise ValueError("Stop the server before deleting 7 Days to Die saves.")
         try:
@@ -3557,13 +3665,20 @@ class SevenDays(App[App_Config]):
         await self._cleanup_runtime_component("Telnet", self._relay.teardown)
 
     async def start(self) -> bool:
-        if self._maintenance_lock.locked():
-            raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
+        self._require_maintenance_idle()
         async with self._maintenance_lock:
             return await self._start()
 
     async def _start(self) -> bool:
         log.info(f"{__name__}.start")
+        if (self.directory / "serverconfig.xml").is_file():
+            saves_root = self._save_container_path()
+            if saves_root is not None:
+                self._profile_migration_active = True
+                try:
+                    await run_blocking_cancellable(Event(), self._with_profile_storage, sync_profile_migration_mod, self.directory, saves_root)
+                finally:
+                    self._profile_migration_active = False
         await self._prepare_startup_platform_config()
         await run_blocking_cancellable(Event(), sync_bag_timer_mod, self.directory)
         await run_blocking_cancellable(Event(), sync_spawn_abundance_mod, self.directory)
@@ -3824,6 +3939,9 @@ class Matchers:
         if self._required_platforms is None or self.app._server_ready.is_set():
             return
         message = _SEVENDAYS_STARTUP_LINE_PREFIX_RE.sub("", line.strip(), count=1)
+        if message.startswith("[Yukibot Profiles] FATAL:"):
+            self.app._startup_error = f"7D2D profile ownership migration failed: {line}"
+            return
         for platform in self._required_platforms:
             if _SEVENDAYS_PLATFORM_STARTUP_ERROR_PATTERNS[platform].fullmatch(message):
                 self.app._startup_error = f"7D2D platform registration failed: {line}"

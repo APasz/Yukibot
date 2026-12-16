@@ -122,6 +122,7 @@ from .settings import (
     NodeSettingsActionResult,
 )
 from .settings_routes import register_settings_routes
+from .profile_routes import register_profile_routes
 from .storage_routes import register_storage_routes
 from .system_routes import register_system_routes
 from .upload import NodeApiRequestBodyLimitMiddleware
@@ -322,6 +323,7 @@ class NodeApiService:
             runtime_http_exception=self._runtime_http_exception,
             runtime_loop=lambda: self._manager.runtime_loop if self._manager is not None else None,
             traffic_log=traffic_log,
+            invalidate_app_state=lambda app_name: self._invalidate_state_caches(app_name=app_name),
         )
         self.realtime = NodeRealtimeService(
             node_name=lambda: self.node_name,
@@ -774,6 +776,11 @@ class NodeApiService:
             operations=self._app_operations,
             api_prefix=_NODE_API_PREFIX,
             traffic_log=traffic_log,
+        )
+
+        register_profile_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app,
+            operations=self._app_operations, api_prefix=_NODE_API_PREFIX,
         )
 
         register_console_routes(

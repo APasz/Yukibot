@@ -3,9 +3,10 @@
 import asyncio
 import xml.etree.ElementTree as ET
 from decimal import Decimal
+from threading import Lock
 from pathlib import Path
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -477,8 +478,10 @@ def test_launch_regenerates_files_and_skips_unchanged_writes(ul_root: Path) -> N
 def test_start_rejects_bad_spawn_configuration_before_launch(ul_root: Path) -> None:
     (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text('{"abundance":{"ChuckAbundance":-1}}')
     app = object.__new__(SevenDays)
+    app._profile_storage_lock = Lock()
     app.directory = ul_root
     app._maintenance_lock = asyncio.Lock()
+    app._prepare_startup_platform_config = AsyncMock()
     with pytest.raises(ValidationError):
         asyncio.run(app.start())
     assert not app._maintenance_lock.locked()

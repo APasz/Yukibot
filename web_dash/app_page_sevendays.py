@@ -1,5 +1,15 @@
 from __future__ import annotations
 
+from urllib.parse import quote
+
+from pydantic import BaseModel
+
+from apps.sevendays.profiles import (
+    ProfileInventory, ProfileMigrationExecution, ProfileMigrationPreview, ProfileMigrationRequest, ProfileMigrationResult,
+)
+from node_auth import NodeApiScope
+from .constants import _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS
+from .profile_migration import ProfileMigrationDialog
 from .nicegui_protocols import ModWebUi
 from .runtime_imports import ModWebUser, escape
 from .service_base import ModWebServiceSupport
@@ -13,6 +23,45 @@ from .types import (
 
 
 class ModWebAppPageSevenDaysMixin(ModWebServiceSupport):
+    def _render_profile_migration_button(self, *, ui: ModWebUi, model: ModWebBasePageModel, user: ModWebUser) -> None:
+        if model.app_scope != "sevendays":
+            return
+        node = self._remote_node_link(model.node_name)
+        path = f"/apps/{quote(model.app_name, safe='')}/sevendays/profiles"
+
+        async def request_profiles[T: BaseModel](response: type[T], suffix: str = "", body: BaseModel | None = None) -> T:
+            payload = await self._remote_json_async(
+                node=node, app_name=model.app_name, path=path + suffix,
+                scopes=(NodeApiScope.SAVES_WRITE, NodeApiScope.CONFIGS_WRITE), user=user,
+                method="GET" if body is None else "POST",
+                json_payload=body.model_dump(mode="json") if body is not None else None,
+                timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
+            )
+            return response.model_validate(payload)
+
+        async def load() -> ProfileInventory:
+            return await request_profiles(ProfileInventory)
+
+        async def preview(request: ProfileMigrationRequest) -> ProfileMigrationPreview:
+            return await request_profiles(ProfileMigrationPreview, "/preview", request)
+
+        async def migrate(request: ProfileMigrationExecution) -> ProfileMigrationResult:
+            return await request_profiles(ProfileMigrationResult, "/migrate", request)
+
+        dialog = ProfileMigrationDialog(ui=ui, load=load, preview=preview, migrate=migrate)
+
+        async def open_dialog() -> None:
+            await self._run_with_loading_button(button=button, action=dialog.open)
+
+        required_level = max(model.save_write_level, model.config_write_level)
+        with ui.column().classes("mod-app-details-subsection"):
+            ui.label("Player Profiles").classes("mod-stat-label")
+            ui.label("Migrate EOS/Steam profiles and ownership. Stop the server first.").classes("mod-subtitle text-sm")
+            button = ui.button("Migrate Player Profiles", color=None, on_click=open_dialog).classes("mod-list-button secondary")
+            if not self._user_has_level(user, required_level):
+                button.disable()
+                ui.label(f"{required_level.name.title()} access is required.").classes("mod-subtitle text-xs")
+
     @staticmethod
     def _sevendays_sandbox_options_tab_badges(
         *,

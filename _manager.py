@@ -1046,9 +1046,7 @@ class App_Manager(metaclass=config.Singleton):
             next_steam_update=next_steam_update,
         ):
             return
-        from apps._updater import SteamCmd_Update_Manager
-
-        app.updater = SteamCmd_Update_Manager(app)
+        app.updater = app.create_steam_updater()
 
     def set_app_friendly_name(self, name: str | ManagedApp, friendly_name: str) -> str:
         app = name if isinstance(name, App) else self.get(name)
@@ -1249,6 +1247,10 @@ class App_Manager(metaclass=config.Singleton):
         """Permanently remove a managed app's installation and instance configuration."""
 
         app = name if isinstance(name, App) else self.get(name)
+        async with app.instance_deletion_guard():
+            await self._delete_instance(app)
+
+    async def _delete_instance(self, app: ManagedApp) -> None:
         with self._instance_change(app.name):
             apps = self._apps_mapping()
             if apps.get(app.name) is not app:

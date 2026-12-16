@@ -4599,8 +4599,10 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
 
             os.chdir(temp_path)
             try:
-                manager.update_app_details(app, _details(selected_branch="alpha_21"))
-                manager.update_app_details(app, _details(selected_branch="alpha_22"))
+                with patch.object(app, "create_steam_updater", wraps=app.create_steam_updater) as create_updater:
+                    manager.update_app_details(app, _details(selected_branch="alpha_21"))
+                    manager.update_app_details(app, _details(selected_branch="alpha_22"))
+                self.assertEqual(create_updater.call_count, 2)
             finally:
                 os.chdir(original_cwd)
 
