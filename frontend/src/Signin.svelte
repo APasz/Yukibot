@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { components } from './generated/api';
   import AppShell from './lib/AppShell.svelte';
+  import Icon, { type IconName } from './lib/Icon.svelte';
   import { api, requireData } from './lib/api';
   import { pause, waitForVisible } from './lib/async';
   import { signInHref } from './lib/signin';
@@ -11,11 +12,13 @@
   const REQUEST_TIMEOUT_MS = 10_000;
   const NODE_REFRESH_MS = 15_000;
   const NODE_BACKOFF_LIMIT_MS = 60_000;
-  const nodeLabels: Readonly<Record<Node['state'], string>> = {
-    alive: 'Alive',
-    down: 'Down',
-    checking: 'Checking…',
+  const nodePresentation: Readonly<Record<Node['state'], { label: string; icon: IconName }>> = {
+    alive: { label: 'Alive', icon: 'check' },
+    down: { label: 'Down', icon: 'close' },
+    checking: { label: 'Checking…', icon: 'spinner' },
+    degraded: { label: 'High latency', icon: 'alert' },
   };
+  const nodeTooltipId = $props.id();
   const query = new URLSearchParams(window.location.search);
   const nextPath = query.get('next_path') ?? '/';
   const oauthFailure = window.location.pathname.replace(/\/+$/, '') === '/auth/error';
@@ -23,12 +26,17 @@
   const lifetime = new AbortController();
 
   let configuration = $state.raw<Configuration | null>(null);
-  let nodes = $state.raw<Node[]>([]);
+  let nodes = $state.raw<Node[] | null>(null);
   let loading = $state(false);
   let configurationError = $state(false);
   let nodeError = $state(false);
   let remember = $state(query.get('remember') === 'true');
   let showApiActions = $state(false);
+  let tooltipDismissed = $state(false);
+
+  function showNodeTooltip(): void {
+    tooltipDismissed = false;
+  }
 
   async function loadConfiguration(): Promise<void> {
     if (loading || lifetime.signal.aborted) return;
@@ -98,11 +106,25 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key === 'Escape') tooltipDismissed = true;
+  }}
+  onpointerdown={(event) => {
+    if (!(event.target instanceof Element) || !event.target.closest('.node-status-wrap'))
+      tooltipDismissed = true;
+  }}
+/>
+
 <svelte:head>
   <title>{oauthFailure ? 'Discord sign-in failed' : 'Sign in'} · Yukibot</title>
 </svelte:head>
 
-<AppShell identity={null} currentPage="/auth/signin">
+{#snippet badgeAvatar(uri: string)}
+  <img src={uri} alt="" width="34" height="34" loading="lazy" referrerpolicy="no-referrer" />
+{/snippet}
+
+<AppShell identity={null} currentPage="/auth/signin" showHeader={false}>
   <div class="signin-page">
     {#if oauthFailure}
       <section class="notice error" role="alert" aria-labelledby="signin-failure">
@@ -116,20 +138,20 @@
       </section>
     {/if}
 
-    <section class="panel signin-panel" aria-labelledby="signin-title" aria-busy={loading}>
+    <section class="page-hero signin-panel" aria-labelledby="signin-title" aria-busy={loading}>
       <div class="signin-heading">
         <span class="eyebrow">
-          {configuration?.mode === 'development' ? 'Development access' : 'Moderator access'}
+          {configuration?.mode === 'development' ? 'Development access' : 'Dashboard access'}
         </span>
         <h1 id="signin-title">
-          {configuration?.mode === 'unavailable' ? 'Sign-in unavailable' : 'Yukibot Web'}
+          {configuration?.mode === 'unavailable' ? 'Login Unavailable' : 'Yukibot Login'}
         </h1>
         <p>
           {configuration?.mode === 'development'
-            ? 'Choose a permission level to sign in.'
+            ? 'Choose a permission level to sign in'
             : configuration?.mode === 'unavailable'
               ? 'Configure Discord OAuth to enable sign-in.'
-              : 'Sign in with Discord to access mod tools.'}
+              : 'Sign in with Discord to manage game servers and use dashboard tools'}
         </p>
       </div>
 
@@ -154,7 +176,7 @@
         >
           <input type="hidden" name="next_path" value={configuration.next_path} />
           <div>
-            <label class="checkbox-label">
+            <label class="check-label">
               <input
                 type="checkbox"
                 name="remember"
@@ -181,7 +203,7 @@
                   >
                 {/each}
               </div>
-              <label class="checkbox-label api-option">
+              <label class="check-label api-option">
                 <input type="checkbox" bind:checked={showApiActions} />
                 Show API pill on app lists
               </label>
@@ -195,7 +217,7 @@
         </form>
       {/if}
 
-      {#if configuration}
+      {#if configuration?.mode === 'discord'}
         <p class="authentication-note">
           Discord handles authentication. Yukibot only requests your identity and never receives
           your password.
@@ -203,60 +225,77 @@
       {/if}
     </section>
 
-    <div class="node-statuses" role="group" aria-label="Node status">
-      {#if nodeError}
-        <span class="node-status">Node status unavailable</span>
-      {:else if nodes.length === 0}
-        <span class="node-status">Checking node status…</span>
-      {:else}
-        {#each nodes as node (node.name)}
-          <span
-            class="node-status"
-            class:node-alive={node.state === 'alive'}
-            class:node-down={node.state === 'down'}
-          >
-            {node.label}: {nodeLabels[node.state]}
-          </span>
-        {/each}
-      {/if}
-    </div>
-
     {#if configuration}
-      <div class="signin-information">
-        <section class="administrator-section" aria-labelledby="administrator-title">
-          <div class="administrator-heading">
-            <h2 id="administrator-title">Need access?</h2>
-            <p>Contact an administrator.</p>
-          </div>
-          {#if configuration.administrator_groups.length}
-            <dl class="administrator-grid">
-              {#each configuration.administrator_groups as group (group.label)}
-                <dt>{group.label}</dt>
-                <dd>
-                  {#each group.administrators as administrator}
-                    <span class="administrator">
-                      {#if administrator.avatar_uri}
-                        <img
-                          src={administrator.avatar_uri}
-                          alt=""
-                          width="24"
-                          height="24"
-                          loading="lazy"
-                          referrerpolicy="no-referrer"
-                        />
-                      {/if}
-                      <span class="administrator-name">{administrator.display_name}</span>
-                    </span>
-                  {:else}
-                    <span>None listed</span>
-                  {/each}
-                </dd>
-              {/each}
-            </dl>
+      <section class="panel signin-information" aria-labelledby="administrator-title">
+        <div class="administrator-heading">
+          <h2 id="administrator-title">Need access?</h2>
+          <p>Contact an administrator.</p>
+        </div>
+        {#if configuration.administrator_groups.length}
+          <dl class="administrator-grid">
+            {#each configuration.administrator_groups as group (group.label)}
+              <dt>{group.label}</dt>
+              <dd>
+                {#each group.administrators as administrator}
+                  <span class="signin-badge">
+                    {#if administrator.avatar_uri}
+                      {@render badgeAvatar(administrator.avatar_uri)}
+                    {/if}
+                    <span class="badge-label">{administrator.display_name}</span>
+                  </span>
+                {:else}
+                  <span>None listed</span>
+                {/each}
+              </dd>
+            {/each}
+          </dl>
+        {:else}
+          <p>Administrator contacts are currently unavailable.</p>
+        {/if}
+      </section>
+    {/if}
+
+    <footer class="signin-footer">
+      {#if nodeError || nodes === null || nodes.length > 0}
+        <div class="node-statuses" role="group" aria-label="Node status">
+          {#if nodeError}
+            <span class="signin-badge"
+              ><span class="badge-label">Node status unavailable</span></span
+            >
+          {:else if nodes === null}
+            <span class="signin-badge"><span class="badge-label">Checking node status…</span></span>
           {:else}
-            <p>Administrator contacts are currently unavailable.</p>
+            {#each nodes as node, index (node.name)}
+              {@const status = nodePresentation[node.state]}
+              <span class="node-status-wrap">
+                <button
+                  type="button"
+                  class="signin-badge node-status"
+                  class:node-down={node.state === 'down'}
+                  class:node-degraded={node.state === 'degraded'}
+                  class:node-checking={node.state === 'checking'}
+                  aria-label={node.label}
+                  aria-describedby={`${nodeTooltipId}-${index}`}
+                  onpointerenter={showNodeTooltip}
+                  onfocus={showNodeTooltip}
+                  onclick={showNodeTooltip}
+                >
+                  {@render badgeAvatar(node.avatar_uri)}
+                  <span class="badge-label">{node.label}</span>
+                  <span class="node-status-icon"><Icon name={status.icon} /></span>
+                </button>
+                <span
+                  class="node-tooltip"
+                  class:tooltip-dismissed={tooltipDismissed}
+                  id={`${nodeTooltipId}-${index}`}
+                  role="tooltip">{status.label}</span
+                >
+              </span>
+            {/each}
           {/if}
-        </section>
+        </div>
+      {/if}
+      {#if configuration}
         <nav class="signin-links" aria-label="Project information">
           {#each configuration.information_links as link}
             <a
@@ -269,8 +308,8 @@
             <a href={configuration.dev_previews_href}>Dev Previews</a>
           {/if}
         </nav>
-      </div>
-    {/if}
+      {/if}
+    </footer>
   </div>
 </AppShell>
 
@@ -279,38 +318,31 @@
     width: 100%;
     max-width: 520px;
     margin-inline: auto;
-    padding-top: clamp(8px, 3vh, 32px);
   }
   .signin-page,
   .signin-panel,
   .signin-form,
   .signin-information,
-  .administrator-section {
+  .signin-footer {
     display: grid;
     gap: var(--layout-gap);
     align-content: start;
-  }
-  .signin-panel {
-    padding: clamp(20px, 5vw, 32px);
-    gap: 24px;
-    border-top: 2px solid var(--mod-accent-border);
-    background: linear-gradient(135deg, var(--mod-accent-wash), transparent 65%), var(--mod-card);
   }
   .signin-heading {
     display: grid;
     gap: 8px;
   }
-  h1 {
-    font-size: clamp(1.75rem, 5vw, 2rem);
+  p {
+    font-size: 0.8rem;
+    line-height: 1.6;
   }
-  h2 {
-    font-size: 0.85rem;
-  }
-  p,
+  .signin-heading p,
+  .signin-information p,
+  .remember-help,
+  .authentication-note,
   dd,
   dt {
     color: var(--mod-muted);
-    font-size: 0.8rem;
   }
   .node-statuses,
   .signin-actions,
@@ -321,53 +353,93 @@
     flex-wrap: wrap;
     gap: 8px;
   }
-  .node-statuses {
-    justify-content: center;
-    gap: 8px 16px;
-    font-size: 0.7rem;
-    color: var(--mod-muted);
-  }
-  .node-status {
+  .signin-badge {
     display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .node-status::before {
-    content: '';
-    width: 5px;
-    height: 5px;
-    flex-shrink: 0;
-    background: var(--mod-dim);
-  }
-  .node-alive::before {
-    background: var(--mod-accent);
+    align-items: stretch;
+    min-height: 36px;
+    max-width: 100%;
+    border: 1px solid var(--mod-border);
+    background: var(--mod-card);
+    color: var(--mod-text);
+    font-size: 0.75rem;
+    line-height: 1.5;
   }
   .node-down {
-    color: var(--mod-negative-text);
+    --node-status-border: var(--mod-negative);
   }
-  .node-down::before {
-    background: var(--mod-negative);
+  .node-degraded {
+    --node-status-border: var(--mod-warning);
   }
-  .signin-form {
-    gap: 20px;
+  .node-checking {
+    --node-status-border: var(--mod-info);
+  }
+  .node-statuses {
+    justify-content: center;
+  }
+  .node-status-wrap {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+  }
+  .node-status {
+    border-left: 3px solid var(--node-status-border, var(--mod-border));
+    padding: 0;
+    font-weight: 400;
+    white-space: normal;
+    cursor: help;
+  }
+  .node-status:hover {
+    background: var(--mod-card);
+    border-color: var(--mod-border);
+    border-left-color: var(--node-status-border, var(--mod-border));
+  }
+  .node-status .badge-label {
+    padding-right: 0;
+  }
+  .node-status-icon {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    flex-shrink: 0;
+    color: var(--mod-muted);
+  }
+  .node-tooltip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 5;
+    width: max-content;
+    padding: 6px 10px;
+    border: 1px solid var(--mod-border-hot);
+    background: var(--mod-card-2);
+    color: var(--mod-text);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    visibility: hidden;
+  }
+  .node-tooltip::after {
+    content: '';
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    height: 8px;
+  }
+  .node-status-wrap:is(:hover, :focus-within) .node-tooltip:not(.tooltip-dismissed) {
+    visibility: visible;
   }
   .signin-actions button {
     width: 100%;
     min-height: 48px;
     white-space: normal;
   }
-  .checkbox-label {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    width: fit-content;
-    min-height: 36px;
-    color: var(--mod-text);
-    font-size: 0.8rem;
+  .check-label {
+    min-height: var(--control-height);
     cursor: pointer;
   }
   .remember-help {
-    margin-left: 26px;
+    margin-left: 24px;
     font-size: 0.75rem;
   }
   .development-options {
@@ -392,23 +464,17 @@
     font-size: 0.75rem;
   }
   .authentication-note {
-    padding-top: 20px;
+    padding-top: var(--layout-gap);
     border-top: 1px solid var(--mod-border);
     font-size: 0.75rem;
-    line-height: 1.7;
   }
-  .signin-information {
-    padding: 8px clamp(0px, 2vw, 16px) 0;
-    gap: 20px;
-  }
-  .administrator-section {
-    gap: 12px;
+  .signin-footer {
+    padding-inline: var(--panel-padding);
+    gap: 8px;
   }
   .administrator-heading {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 8px;
+    display: grid;
+    gap: 4px;
   }
   .administrator-grid {
     display: grid;
@@ -419,31 +485,22 @@
   }
   dd {
     margin: 0;
+    font-size: 0.8rem;
   }
   dt {
     font-size: 0.75rem;
     font-weight: 600;
   }
-  .administrator {
-    display: inline-flex;
-    align-items: stretch;
-    min-height: 36px;
-    max-width: 100%;
-    border: 1px solid var(--mod-border);
-    background: var(--mod-card);
-    color: var(--mod-text);
-    font-size: 0.75rem;
-    line-height: 1.5;
-  }
-  .administrator-name {
+  .badge-label {
     display: flex;
     align-items: center;
     min-width: 0;
     padding: 4px 8px;
   }
-  .administrator img {
+  .signin-badge img {
     width: 34px;
-    height: auto;
+    height: 34px;
+    align-self: center;
     flex-shrink: 0;
     object-fit: cover;
   }
@@ -461,18 +518,10 @@
     text-underline-offset: 3px;
   }
   nav.signin-links {
-    justify-content: center;
     gap: 8px 20px;
-    border-top: 1px solid var(--mod-border);
-    padding-top: 8px;
   }
   .notice {
     display: grid;
     gap: 12px;
-  }
-  @media (max-width: 720px) {
-    .checkbox-label {
-      min-height: var(--control-height);
-    }
   }
 </style>

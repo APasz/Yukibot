@@ -34,7 +34,7 @@ from mod_web_auth import (
     _SESSION_COOKIE_NAME,
 )
 from web_api.browser import safe_next_path, sign_in_url
-from web_api.signin_routes import create_signin_router
+from web_api.signin_routes import SignInNodeState, create_signin_router
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.nicegui_protocols import ModWebFastApiApp, ModWebRouteUi
 from web_dash.remote_node_monitor import (
@@ -85,6 +85,7 @@ def signin(tmp_path: Path) -> Iterator[SignInFixture]:
         with (
             patch.object(config, "INDEV", False),
             patch.object(config, "MOD_WEB_BUILD_SHA", None),
+            patch.object(service, "_known_bot_snapshots", return_value=()),
             patch("web_dash.status_pages.identity.Name_Cache", return_value=names),
             TestClient(application) as client,
         ):
@@ -239,15 +240,23 @@ def test_unconfigured_auth_and_missing_contacts_have_explicit_states(
 
 
 @pytest.mark.parametrize(
-    "availability, expected",
+    "availability, latency_ms, expected",
     [
-        (RemoteNodeAvailability.ONLINE, "alive"),
-        (RemoteNodeAvailability.OFFLINE, "down"),
-        (RemoteNodeAvailability.CONNECTING, "checking"),
+        (RemoteNodeAvailability.ONLINE, None, "alive"),
+        (RemoteNodeAvailability.ONLINE, 499, "alive"),
+        (RemoteNodeAvailability.ONLINE, 500, "degraded"),
+        (RemoteNodeAvailability.ONLINE, 800, "degraded"),
+        (RemoteNodeAvailability.OFFLINE, None, "down"),
+        (RemoteNodeAvailability.OFFLINE, 800, "down"),
+        (RemoteNodeAvailability.CONNECTING, None, "checking"),
+        (RemoteNodeAvailability.CONNECTING, 800, "checking"),
     ],
 )
 def test_node_status_reuses_monitors_and_only_exposes_presence(
-    signin: SignInFixture, availability: RemoteNodeAvailability, expected: str
+    signin: SignInFixture,
+    availability: RemoteNodeAvailability,
+    latency_ms: int | None,
+    expected: SignInNodeState,
 ) -> None:
     client, service = signin
     current = ModWebNodeLink(
@@ -260,7 +269,17 @@ def test_node_status_reuses_monitors_and_only_exposes_presence(
         last_error=RuntimeError("private detail"),
     )
     with (
+        patch.object(
+            config,
+            "ACTIVE_BOT_PROFILE",
+            config.BOT_PROFILES[config.BotProfileName.PORTAL],
+        ),
         patch.object(service, "_node_links", return_value=(current, remote)),
+        patch.object(
+            service._node_api,
+            "portal_node_latencies_async",
+            return_value={"erin": latency_ms},
+        ) as latencies,
         patch.object(
             service, "_remote_node_monitor_snapshot", return_value=snapshot
         ) as monitor,
@@ -269,15 +288,136 @@ def test_node_status_reuses_monitors_and_only_exposes_presence(
             "_probe_node_status_async",
             side_effect=AssertionError("Use cached status."),
         ),
+        patch.object(
+            service, "_node_bot_avatar_uri", return_value="/avatars/erin.png"
+        ) as avatar,
     ):
         response = client.get("/api/signin/nodes")
     assert response.json() == [
-        {"name": "portal", "label": "Portal", "state": "alive"},
-        {"name": "erin", "label": "Erin", "state": expected},
+        {
+            "name": "erin",
+            "label": "Erin",
+            "state": expected,
+            "avatar_uri": "/avatars/erin.png",
+        },
     ]
     assert response.headers["cache-control"] == "no-store"
-    monitor.assert_called_once_with(node=remote)
+    monitor.assert_called_with(node=remote)
+    if availability is RemoteNodeAvailability.ONLINE:
+        latencies.assert_awaited_once()
+    else:
+        latencies.assert_not_awaited()
+    avatar.assert_called_once_with(node_name="erin")
     assert "private" not in response.text
+
+
+def test_node_status_refreshes_monitors_after_latency_lookup(
+    signin: SignInFixture,
+) -> None:
+    client, service = signin
+    portal = ModWebNodeLink(
+        "portal", "Portal", "/", "http://private", "/api/node", True
+    )
+    remote = replace(portal, node_name="erin", label="Erin", is_current=False)
+    snapshots = (
+        RemoteNodeMonitorSnapshot(
+            node=remote, availability=RemoteNodeAvailability.ONLINE
+        ),
+        RemoteNodeMonitorSnapshot(
+            node=remote, availability=RemoteNodeAvailability.OFFLINE
+        ),
+    )
+    with (
+        patch.object(
+            config,
+            "ACTIVE_BOT_PROFILE",
+            config.BOT_PROFILES[config.BotProfileName.PORTAL],
+        ),
+        patch.object(service, "_node_links", return_value=(portal, remote)),
+        patch.object(
+            service, "_remote_node_monitor_snapshot", side_effect=snapshots
+        ) as monitor,
+        patch.object(service, "_node_bot_avatar_uri", return_value="/avatars/erin.png"),
+    ):
+
+        async def measure_latency() -> dict[str, int | None]:
+            monitor.assert_called_once_with(node=remote)
+            return {"erin": 800}
+
+        with patch.object(
+            service._node_api,
+            "portal_node_latencies_async",
+            side_effect=measure_latency,
+        ):
+            response = client.get("/api/signin/nodes")
+    assert response.status_code == 200
+    assert response.json()[0]["state"] == "down"
+
+
+def test_portal_only_status_skips_latency_probes(signin: SignInFixture) -> None:
+    client, service = signin
+    portal = ModWebNodeLink(
+        "portal", "Portal", "/", "http://private", "/api/node", True
+    )
+    with (
+        patch.object(
+            config,
+            "ACTIVE_BOT_PROFILE",
+            config.BOT_PROFILES[config.BotProfileName.PORTAL],
+        ),
+        patch.object(service, "_node_links", return_value=(portal,)),
+        patch.object(service._node_api, "portal_node_latencies_async") as latencies,
+        patch.object(service, "_remote_node_monitor_snapshot") as monitor,
+        patch.object(service, "_node_bot_avatar_uri") as avatar,
+    ):
+        assert client.get("/api/signin/nodes").json() == []
+    latencies.assert_not_awaited()
+    monitor.assert_not_called()
+    avatar.assert_not_called()
+
+
+def test_status_omits_remote_portal_and_keeps_current_bot(
+    signin: SignInFixture,
+) -> None:
+    client, service = signin
+    current = ModWebNodeLink("yuki", "Yuki", "/", "http://private", "/api/node", True)
+    portal = replace(current, node_name="web-host", label="Dashboard", is_current=False)
+    portal_metadata = config.BotMetadataSnapshot(
+        profile=config.BotMetadataProfile(
+            id="1", bot_profile=config.BotProfileName.PORTAL
+        ),
+        features=config.BotMetadataFeatures(
+            mod_web=config.BotMetadataModWeb(
+                node_name=portal.node_name,
+                public_base_url="https://portal.example",
+                node_api_base_url="https://portal.example/api/node",
+            )
+        ),
+    )
+    with (
+        patch.object(
+            config,
+            "ACTIVE_BOT_PROFILE",
+            config.BOT_PROFILES[config.BotProfileName.YUKI],
+        ),
+        patch.object(service, "_known_bot_snapshots", return_value=(portal_metadata,)),
+        patch.object(service, "_node_links", return_value=(current, portal)),
+        patch.object(service._node_api, "portal_node_latencies_async", return_value={}),
+        patch.object(service, "_remote_node_monitor_snapshot") as monitor,
+        patch.object(
+            service, "_node_bot_avatar_uri", return_value="/avatars/yuki.png"
+        ) as avatar,
+    ):
+        assert client.get("/api/signin/nodes").json() == [
+            {
+                "name": "yuki",
+                "label": "Yuki",
+                "state": "alive",
+                "avatar_uri": "/avatars/yuki.png",
+            }
+        ]
+    monitor.assert_not_called()
+    avatar.assert_called_once_with(node_name="yuki")
 
 
 def test_missing_frontend_build_is_explicit(tmp_path: Path) -> None:

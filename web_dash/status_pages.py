@@ -20,6 +20,7 @@ from web_api.signin_routes import (
 # ruff: noqa: F403, F405
 from .status_support import *
 from .browser import browser_deployment
+from .constants import _NODE_LATENCY_WARNING_MS
 from .remote_node_monitor import RemoteNodeAvailability
 from .ui_helpers import ModWebUiHelpersMixin
 
@@ -453,23 +454,46 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             callback_url=self._auth.redirect_url if not self._auth.enabled else None,
         )
 
-    def sign_in_nodes(self) -> tuple[SignInNode, ...]:
-        """Expose presence only, reusing the Portal's shared node monitors."""
-        nodes: list[SignInNode] = []
-        for node in self._node_links():
-            state: SignInNodeState = "alive"
+    async def sign_in_nodes(self) -> tuple[SignInNode, ...]:
+        """Expose bot-node health using shared monitors and latency probes."""
+        visible_nodes = tuple(node for node in self._node_links() if not self._node_is_portal(node))
+        if not visible_nodes:
+            return ()
+        has_online_remote = False
+        for node in visible_nodes:
             if not node.is_current:
+                snapshot = self._remote_node_monitor_snapshot(node=node)
+                if snapshot.availability is RemoteNodeAvailability.ONLINE:
+                    has_online_remote = True
+        latencies = await self._node_api.portal_node_latencies_async() if has_online_remote else {}
+        nodes: list[SignInNode] = []
+        for node in visible_nodes:
+            state: SignInNodeState
+            if node.is_current:
+                state = "alive"
+            else:
+                # A node can disconnect while shared latency probes are running.
                 snapshot = self._remote_node_monitor_snapshot(node=node)
                 match snapshot.availability:
                     case RemoteNodeAvailability.ONLINE:
-                        state = "alive"
+                        latency_ms = latencies.get(node.node_name)
+                        state = (
+                            "degraded"
+                            if latency_ms is not None and latency_ms >= _NODE_LATENCY_WARNING_MS
+                            else "alive"
+                        )
                     case RemoteNodeAvailability.OFFLINE:
                         state = "down"
                     case RemoteNodeAvailability.CONNECTING:
                         state = "checking"
                     case _:
                         assert_never(snapshot.availability)
-            nodes.append(SignInNode(name=node.node_name, label=node.label, state=state))
+            nodes.append(SignInNode(
+                name=node.node_name,
+                label=node.label,
+                state=state,
+                avatar_uri=self._node_bot_avatar_uri(node_name=node.node_name),
+            ))
         return tuple(nodes)
 
     def _login_administrators(self) -> tuple[_ModWebLoginAdministrator, ...]:

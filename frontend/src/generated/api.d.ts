@@ -1413,9 +1413,11 @@ export interface components {
             /** Label */
             label: string;
             state: components["schemas"]["SignInNodeState"];
+            /** Avatar Uri */
+            avatar_uri: string;
         };
         /** @enum {string} */
-        SignInNodeState: "alive" | "down" | "checking";
+        SignInNodeState: "alive" | "down" | "checking" | "degraded";
         /** SuccessfulProbe */
         SuccessfulProbe: {
             target_id: components["schemas"]["NetworkNodeId"];

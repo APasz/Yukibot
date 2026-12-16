@@ -1,6 +1,6 @@
 """Public sign-in pages and their read-only browser contracts."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal
 
@@ -53,7 +53,7 @@ class SignInConfiguration(BaseModel):
     callback_url: str | None = None
 
 
-type SignInNodeState = Literal["alive", "down", "checking"]
+type SignInNodeState = Literal["alive", "down", "checking", "degraded"]
 
 
 class SignInNode(BaseModel):
@@ -62,12 +62,13 @@ class SignInNode(BaseModel):
     name: str
     label: str
     state: SignInNodeState
+    avatar_uri: str
 
 
 def create_signin_router(
     signed_in: Callable[[Request], bool] | None = None,
     configuration: Callable[[str], SignInConfiguration] | None = None,
-    nodes: Callable[[], tuple[SignInNode, ...]] | None = None,
+    nodes: Callable[[], Awaitable[tuple[SignInNode, ...]]] | None = None,
     *,
     frontend_root: Path = FRONTEND_ROOT,
 ) -> APIRouter:
@@ -106,6 +107,6 @@ def create_signin_router(
         # Existing node monitors belong to the application's event loop.
         if nodes is None:
             raise RuntimeError("Sign-in node status is not configured.")
-        return nodes()
+        return await nodes()
 
     return router

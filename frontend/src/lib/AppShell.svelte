@@ -12,12 +12,14 @@
     children,
     currentPage = '/mod-web/network',
     signInHref,
+    showHeader = true,
   }: {
     identity: Identity | null;
     deployment?: Deployment | null;
     children: Snippet;
     currentPage?: string;
     signInHref?: string;
+    showHeader?: boolean;
   } = $props();
   const deployedAt = $derived(
     deployment?.deployed_at
@@ -68,48 +70,52 @@
 
 <a class="skip-link" href="#main-content">Skip to content</a>
 <div class="app-shell">
-  <header class="site-header">
-    <a class="brand" href="/mod-web"
-      ><span class="brand-symbol" aria-hidden="true">Y</span> Yukibot</a
-    >
-    <nav class="account-nav" aria-label="Account and utilities">
-      {#if identity}
-        <div class="account-identity">
-          {#if identity.avatar_uri}<img
-              class="account-avatar"
-              src={identity.avatar_uri}
-              alt={`${identity.display_name} avatar`}
-              referrerpolicy="no-referrer"
-            />{/if}
-          <div class="account-details">
-            <span class="account-name">{identity.display_name}</span>
-            {#if identity.level_label}<span class={`badge level-badge tone-${identity.level_tone}`}
-                >{identity.level_label}</span
-              >{/if}
+  {#if showHeader}
+    <header class="site-header">
+      <a class="brand" href="/mod-web"
+        ><span class="brand-symbol" aria-hidden="true">Y</span> Yukibot</a
+      >
+      <nav class="account-nav" aria-label="Account and utilities">
+        {#if identity}
+          <div class="account-identity">
+            {#if identity.avatar_uri}<img
+                class="account-avatar"
+                src={identity.avatar_uri}
+                alt={`${identity.display_name} avatar`}
+                referrerpolicy="no-referrer"
+              />{/if}
+            <div class="account-details">
+              <span class="account-name">{identity.display_name}</span>
+              {#if identity.level_label}<span
+                  class={`badge level-badge tone-${identity.level_tone}`}
+                  >{identity.level_label}</span
+                >{/if}
+            </div>
           </div>
-        </div>
-      {/if}
-      {#if !identity && signInHref}<a class="sign-in-link" href={signInHref}>Sign in</a>{/if}
-      {#if identity?.utilities.length}
-        <details class="utility-menu" bind:this={utilities}>
-          <summary class="icon-button" aria-label="Utilities" title="Utilities"
-            ><Icon name="menu" /></summary
-          >
-          <div class="utility-menu-items">
-            <span class="eyebrow">Utilities</span>
-            {#each identity?.utilities ?? [] as utility}<a
-                href={utility.href}
-                onclick={closeMenu}
-                target={utility.new_tab ? '_blank' : undefined}
-                rel={utility.new_tab ? 'noopener' : undefined}
-                title={utility.new_tab ? 'Opens in a new tab' : undefined}
-                aria-current={utility.href === currentPage ? 'page' : undefined}>{utility.label}</a
-              >{/each}
-          </div>
-        </details>
-      {/if}
-    </nav>
-  </header>
+        {/if}
+        {#if !identity && signInHref}<a class="sign-in-link" href={signInHref}>Sign in</a>{/if}
+        {#if identity?.utilities.length}
+          <details class="utility-menu" bind:this={utilities}>
+            <summary class="icon-button" aria-label="Utilities" title="Utilities"
+              ><Icon name="menu" /></summary
+            >
+            <div class="utility-menu-items">
+              <span class="eyebrow">Utilities</span>
+              {#each identity?.utilities ?? [] as utility}<a
+                  href={utility.href}
+                  onclick={closeMenu}
+                  target={utility.new_tab ? '_blank' : undefined}
+                  rel={utility.new_tab ? 'noopener' : undefined}
+                  title={utility.new_tab ? 'Opens in a new tab' : undefined}
+                  aria-current={utility.href === currentPage ? 'page' : undefined}
+                  >{utility.label}</a
+                >{/each}
+            </div>
+          </details>
+        {/if}
+      </nav>
+    </header>
+  {/if}
   <main id="main-content" tabindex="-1">{@render children()}</main>
   {#if deployment}
     {@const shortRevision = deployment.revision.slice(0, 7)}

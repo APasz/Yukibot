@@ -3871,6 +3871,10 @@
           },
           "state": {
             "$ref": "#/components/schemas/SignInNodeState"
+          },
+          "avatar_uri": {
+            "type": "string",
+            "title": "Avatar Uri"
           }
         },
         "additionalProperties": false,
@@ -3878,7 +3882,8 @@
         "required": [
           "name",
           "label",
-          "state"
+          "state",
+          "avatar_uri"
         ],
         "title": "SignInNode"
       },
@@ -3887,7 +3892,8 @@
         "enum": [
           "alive",
           "down",
-          "checking"
+          "checking",
+          "degraded"
         ]
       },
       "SuccessfulProbe": {
