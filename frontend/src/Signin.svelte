@@ -158,7 +158,9 @@
       {#if configurationError}
         <div class="notice error" role="alert">
           <p>Unable to load sign-in options. Please try again.</p>
-          <button onclick={loadConfiguration} disabled={loading}>Retry</button>
+          <button onclick={loadConfiguration} disabled={loading}
+            ><Icon name="refresh" />Retry</button
+          >
         </div>
       {:else if !configuration}
         <p role="status">Loading sign-in options…</p>
@@ -211,7 +213,9 @@
             </fieldset>
           {:else}
             <div class="signin-actions">
-              <button type="submit" class="primary">Sign in with Discord</button>
+              <button type="submit" class="primary"
+                ><Icon name="log-in" />Sign in with Discord</button
+              >
             </div>
           {/if}
         </form>

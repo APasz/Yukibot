@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
+  import AppIcon from './lib/AppIcon.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
   import { api, ApiError, errorMessage, requireData } from './lib/api';
   import {
@@ -608,11 +609,13 @@
       </div>
     {/if}
     {#if pending === 'config'}<section class="panel" role="status">Loading installer…</section>
-    {:else if !configuration}<button onclick={load}>Retry</button>
+    {:else if !configuration}<button onclick={load}><Icon name="refresh" />Retry</button>
     {:else if jobId}
       <section class="panel status-panel" aria-label="Install status">
         <div class="status-heading">
-          <h2>Install status</h2>
+          <h2 class="selected-app">
+            {#if job}<AppIcon scope={job.status.scope} size="small" />{/if}Install status
+          </h2>
           <span class="badge">{job?.status.state.replaceAll('_', ' ') ?? 'Connecting'}</span>
         </div>
         {#if statusError && !accessError}<div class="notice error" role="alert">
@@ -620,8 +623,10 @@
               Progress will reconnect automatically.{/if}
           </div>
           <div class="actions">
-            <button class="secondary" onclick={poll}>Retry status</button>
-            {#if !job && !accessError}<button onclick={newInstall}>Back to installer</button>{/if}
+            <button class="secondary" onclick={poll}><Icon name="refresh" />Retry status</button>
+            {#if !job && !accessError}<button onclick={newInstall}
+                ><Icon name="arrow-left" />Back to installer</button
+              >{/if}
           </div>{/if}
         {#if job}
           <p role="status">{job.status.summary}</p>
@@ -660,11 +665,11 @@
                 job.status.state === 'cancel_requested' ||
                 accessError !== null}
               onclick={cancelInstall}
-              >{pending === 'cancel' || job.status.state === 'cancel_requested'
+              ><Icon name="close" />{pending === 'cancel' || job.status.state === 'cancel_requested'
                 ? 'Cancellation requested…'
                 : 'Cancel install'}</button
             >
-          {:else}<button onclick={newInstall}>Install another app</button>{/if}
+          {:else}<button onclick={newInstall}><Icon name="plus" />Install another app</button>{/if}
         {:else if !statusError}<p role="status">Connecting to install…</p>{/if}
       </section>
     {:else if !configuration.nodes.length}<section class="panel">
@@ -706,7 +711,9 @@
                       ? 'Review install'
                       : stepLabels[step]}
             </h2>
-            {#if recipe}<p class="muted">{node?.label} · {recipe.label}</p>{/if}
+            {#if recipe}<p class="muted selected-app">
+                <AppIcon scope={recipe.scope} size="small" />{node?.label} · {recipe.label}
+              </p>{/if}
           </div>
           <div class="wizard-status" role="status" aria-atomic="true">
             {#if headerStatus}
@@ -750,22 +757,27 @@
             </p>{:else if catalog?.recipes.length}<div class="choices">
               {#each catalog.recipes as available}<button
                   class="choice secondary"
-                  onclick={() => chooseRecipe(available)}><strong>{available.label}</strong></button
+                  onclick={() => chooseRecipe(available)}
+                  ><span class="app-choice"
+                    ><AppIcon scope={available.scope} /><strong>{available.label}</strong></span
+                  ></button
                 >{/each}
             </div>{:else if catalog}<p class="muted">
               This node has no installable apps.
             </p>{:else}<button class="secondary" onclick={() => chooseNode(nodeName)}
-              >Retry app choices</button
+              ><Icon name="refresh" />Retry app choices</button
             >{/if}
           <div class="actions">
-            <button class="secondary" onclick={() => goTo('node')}>Back</button>
+            <button class="secondary" onclick={() => goTo('node')}
+              ><Icon name="arrow-left" />Back</button
+            >
           </div>
         {:else if recipe && draft}
           {#if step === 'release'}
             {#if releaseError}<div class="notice" role="status">
                 Could not refresh release options; using cached choices. {releaseError}<button
                   class="secondary"
-                  onclick={refreshRecipe}>Retry releases</button
+                  onclick={refreshRecipe}><Icon name="refresh" />Retry releases</button
                 >
               </div>{/if}
             <fieldset
@@ -816,9 +828,10 @@
               {/if}
             </fieldset>
             <div class="actions">
-              <button class="secondary" onclick={() => goTo('app')}>Back</button><button
-                disabled={pending === 'release'}
-                onclick={nextFromRelease}>Next</button
+              <button class="secondary" onclick={() => goTo('app')}
+                ><Icon name="arrow-left" />Back</button
+              ><button disabled={pending === 'release'} onclick={nextFromRelease}
+                >Next<Icon name="arrow-right" /></button
               >
             </div>
           {:else if step === 'requirements'}
@@ -924,7 +937,8 @@
                     <button
                       class="secondary"
                       disabled={credentialsLoading}
-                      onclick={() => void loadCredentialSources()}>Refresh instances</button
+                      onclick={() => void loadCredentialSources()}
+                      ><Icon name="refresh" />Refresh instances</button
                     >
                   </div>
                 {/if}
@@ -984,9 +998,11 @@
                   >{/if}
               </div>{/each}
             <div class="actions">
-              <button class="secondary" onclick={() => goTo('release')}>Back</button><button
+              <button class="secondary" onclick={() => goTo('release')}
+                ><Icon name="arrow-left" />Back</button
+              ><button
                 disabled={credentialsLoading && draft.factorioAuthenticationSource === 'existing'}
-                onclick={nextFromRequirements}>Next</button
+                onclick={nextFromRequirements}>Next<Icon name="arrow-right" /></button
               >
             </div>
           {:else if step === 'server'}
@@ -1015,7 +1031,7 @@
                   type="button"
                   aria-expanded={advanced}
                   onclick={() => (advanced = !advanced)}
-                  >{advanced ? 'Hide' : 'Show'} advanced settings</button
+                  ><Icon name="settings" />{advanced ? 'Hide' : 'Show'} advanced settings</button
                 >
                 {#if advanced}
                   <p class="muted">
@@ -1050,16 +1066,18 @@
                           draft.subfolder = recipe.default_subfolder;
                           draft.identityCustomized = false;
                         }
-                      }}>Reset suggested IDs</button
+                      }}><Icon name="undo" />Reset suggested IDs</button
                     >{/if}{/if}
                 <div class="actions">
                   <button
                     class="secondary"
                     type="button"
                     onclick={() => goTo(recipe?.fields.length ? 'requirements' : 'release')}
-                    >Back</button
+                    ><Icon name="arrow-left" />Back</button
                   ><button type="submit"
-                    >{pending === 'preflight' ? 'Checking server setup…' : 'Review install'}</button
+                    ><Icon name="check" />{pending === 'preflight'
+                      ? 'Checking server setup…'
+                      : 'Review install'}</button
                   >
                 </div>
               </fieldset>
@@ -1093,7 +1111,7 @@
               </p>{/each}
             <div class="actions">
               <button class="secondary" disabled={locked} onclick={() => goTo('server')}
-                >Back</button
+                ><Icon name="arrow-left" />Back</button
               ><button
                 disabled={locked ||
                   accessError !== null ||
@@ -1101,7 +1119,9 @@
                   availability.blocked ||
                   !!availabilityError}
                 onclick={startInstall}
-                >{pending === 'start' ? 'Starting install…' : 'Install'}</button
+                ><Icon name="download" />{pending === 'start'
+                  ? 'Starting install…'
+                  : 'Install'}</button
               >
             </div>
           {/if}
@@ -1253,10 +1273,18 @@
     padding: 12px;
     min-height: 60px;
   }
-  .node-choice {
+  .node-choice,
+  .app-choice,
+  .selected-app {
     display: flex;
     align-items: center;
     gap: 12px;
+  }
+  .app-choice {
+    white-space: normal;
+  }
+  .selected-app {
+    gap: 8px;
   }
   .node-choice img {
     width: 36px;

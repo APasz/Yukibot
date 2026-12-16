@@ -3,6 +3,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import AppShell from './lib/AppShell.svelte';
   import Dialog from './lib/Dialog.svelte';
+  import Icon from './lib/Icon.svelte';
   import MirrorFields from './lib/MirrorFields.svelte';
   import { api, ApiError, errorMessage } from './lib/api';
   import { signInHref } from './lib/signin';
@@ -33,6 +34,12 @@
     | { kind: 'disable'; project: Mirror };
   type Notice = { error: boolean; text: string };
   type ReferenceSelection = { options: ReferenceOption[]; ref: string };
+  const ACTION_MESSAGES: Readonly<Record<MirrorAction, string>> = {
+    sync: 'Mirror published.',
+    pin: 'Mirror revision pinned.',
+    disable: 'Mirror disabled.',
+    enable: 'Mirror enabled.',
+  };
   const API_TIMEOUT_MS = 15_000;
   const INSPECTION_TIMEOUT_MS = 120_000;
   const REFERENCES_TIMEOUT_MS = 45_000;
@@ -285,7 +292,12 @@
   }
 
   async function act(project: Mirror, action: MirrorAction): Promise<void> {
-    if (pending.has(project.project_id) || project.sync_state === 'disabled' || accessLost) return;
+    if (
+      pending.has(project.project_id) ||
+      (project.sync_state === 'disabled') !== (action === 'enable') ||
+      accessLost
+    )
+      return;
     const inPanel = action === 'disable';
     pending.add(project.project_id);
     projectsVersion++;
@@ -300,14 +312,7 @@
           body: { action },
         }),
       );
-      applyResult(
-        result,
-        action === 'sync'
-          ? 'Mirror published.'
-          : action === 'pin'
-            ? 'Mirror revision pinned.'
-            : 'Mirror disabled.',
-      );
+      applyResult(result, ACTION_MESSAGES[action]);
       if (inPanel) closePanel();
     } catch (error) {
       fail(error, inPanel);
@@ -444,17 +449,20 @@
         <button
           class="primary"
           disabled={!configuration || accessLost}
-          onclick={() => openPanel({ kind: 'git' })}>Link Git repository</button
+          onclick={() => openPanel({ kind: 'git' })}
+          ><Icon name="branch" />Link Git repository</button
         ><button
           disabled={!configuration || accessLost}
-          onclick={() => openPanel({ kind: 'upload' })}>Upload ZIP</button
+          onclick={() => openPanel({ kind: 'upload' })}><Icon name="upload" />Upload ZIP</button
         >
       </div>
     </header>
     {#if configurationError}<div class="notice error" role="alert">
         {configurationError}
         {#if configuration}<span> Status may be out of date.</span>
-          <button type="button" onclick={retryConfiguration}>Retry refresh</button>{/if}
+          <button type="button" onclick={retryConfiguration}
+            ><Icon name="refresh" />Retry refresh</button
+          >{/if}
       </div>{/if}
     {#if notice}<div
         class="notice"
@@ -467,7 +475,9 @@
         >Sign in again to continue.</a
       >{/if}
     {#if loading}<p role="status">Loading mirrors…</p>
-    {:else if !configuration}<button onclick={retryConfiguration}>Retry loading mirrors</button>
+    {:else if !configuration}<button onclick={retryConfiguration}
+        ><Icon name="refresh" />Retry loading mirrors</button
+      >
     {:else if projects.length === 0}<section class="panel">
         <h2>No mirrors yet</h2>
         <p class="muted">Link a public repository or upload a ZIP to get started.</p>
@@ -534,26 +544,39 @@
               >
                 {project.status_detail}
               </p>{/if}
-            {#if project.sync_state !== 'disabled'}<div class="card-controls">
+            {#if project.sync_state === 'disabled'}<div class="card-controls">
+                <div class="mirror-actions">
+                  <button
+                    class="primary"
+                    disabled={busy || accessLost}
+                    onclick={() => act(project, 'enable')}
+                    ><Icon name="power" />Enable mirror</button
+                  >
+                </div>
+              </div>{:else}<div class="card-controls">
                 <div class="mirror-actions">
                   <button class="primary" {disabled} onclick={() => act(project, 'sync')}
-                    >Sync now</button
+                    ><Icon name="refresh" />Sync now</button
                   >
                   {#if project.snapshot_available}<button
                       disabled={accessLost}
                       aria-label="ComputerCraft setup"
-                      onclick={() => openPanel({ kind: 'setup', project })}>Set up…</button
+                      onclick={() => openPanel({ kind: 'setup', project })}
+                      ><Icon name="terminal" />Set up…</button
                     >{/if}
                 </div>
                 <div class="mirror-actions utility-actions">
                   {#if git}{#if git.tracking_mode === 'branch'}<button
                         disabled={disabled || !project.published_revision}
-                        onclick={() => act(project, 'pin')}>Pin current</button
+                        onclick={() => act(project, 'pin')}><Icon name="pin" />Pin current</button
                       >{:else}<button
                         {disabled}
-                        onclick={() => openPanel({ kind: 'branch', project })}>Track branch…</button
+                        onclick={() => openPanel({ kind: 'branch', project })}
+                        ><Icon name="branch" />Track branch…</button
                       >{/if}{/if}
-                  <button onclick={() => copy(project.base_url)}>Copy base URL</button>
+                  <button onclick={() => copy(project.base_url)}
+                    ><Icon name="copy" />Copy base URL</button
+                  >
                   {#if project.snapshot_available}<a
                       class="mirror-link"
                       href={`${project.base_url}/manifest.json`}
@@ -563,7 +586,8 @@
                   <button
                     class="disable-action"
                     {disabled}
-                    onclick={() => openPanel({ kind: 'disable', project })}>Disable</button
+                    onclick={() => openPanel({ kind: 'disable', project })}
+                    ><Icon name="power" />Disable</button
                   >
                 </div>
               </div>{/if}
@@ -577,7 +601,9 @@
 {#snippet commandBlock(command: string, accessibleLabel: string, label = 'Copy command')}
   <div class="command-block">
     <pre>{command}</pre>
-    <button aria-label={accessibleLabel} onclick={() => copy(command)}>{label}</button>
+    <button aria-label={accessibleLabel} onclick={() => copy(command)}
+      ><Icon name="copy" />{label}</button
+    >
   </div>
 {/snippet}
 
@@ -621,7 +647,9 @@
               placeholder="https://github.com/owner/repository"
             /></label
           ><button class="primary" disabled={panelBusy || accessLost}
-            >{panelBusy ? 'Fetching repository…' : 'Fetch repository'}</button
+            ><Icon name="download" />{panelBusy
+              ? 'Fetching repository…'
+              : 'Fetch repository'}</button
           >
         </form>
       {:else if source}<form
@@ -667,9 +695,9 @@
                 inspection = null;
                 source = null;
                 panelNotice = null;
-              }}>Change URL</button
+              }}><Icon name="undo" />Change URL</button
             ><button class="primary" disabled={panelBusy || accessLost}
-              >{panelBusy ? 'Creating…' : 'Create mirror'}</button
+              ><Icon name="plus" />{panelBusy ? 'Creating…' : 'Create mirror'}</button
             >
           </div>
         </form>{/if}
@@ -693,7 +721,7 @@
             disabled={panelBusy || accessLost}
           /></label
         ><button class="primary" disabled={panelBusy || accessLost}
-          >{panelBusy ? 'Uploading and publishing…' : 'Publish ZIP'}</button
+          ><Icon name="upload" />{panelBusy ? 'Uploading and publishing…' : 'Publish ZIP'}</button
         >
       </form>
     {:else if panel.kind === 'branch'}
@@ -715,7 +743,7 @@
               >{/each}</select
           ></label
         ><button class="primary" disabled={panelBusy || !branch || accessLost}
-          >{panelSaving
+          ><Icon name="branch" />{panelSaving
             ? 'Saving…'
             : panelBusy
               ? 'Loading branches…'
@@ -725,14 +753,14 @@
     {:else if panel.kind === 'disable'}
       <p>
         Stop public downloads and scheduled checks for <strong>{panel.project.display_name}</strong
-        >? You cannot re-enable this mirror.
+        >? You can enable this mirror again from its card.
       </p>
       <button
         class="stop"
         disabled={panelBusy || accessLost}
         onclick={() => {
           if (panel?.kind === 'disable') void act(panel.project, 'disable');
-        }}>{panelSaving ? 'Disabling…' : 'Disable mirror'}</button
+        }}><Icon name="power" />{panelSaving ? 'Disabling…' : 'Disable mirror'}</button
       >
     {:else if setup}
       <div class="setup-content">

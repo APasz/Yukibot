@@ -4,6 +4,7 @@
   import type { components } from './generated/api';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
+  import Icon from './lib/Icon.svelte';
   import { api, errorMessage, requireData } from './lib/api';
 
   let configuration = $state.raw<components['schemas']['AboutConfiguration'] | null>(null);
@@ -54,7 +55,7 @@
     {#if error}
       <div class="notice error" role="alert">
         <span>{error}</span>
-        <button onclick={load}>Retry</button>
+        <button onclick={load}><Icon name="refresh" />Retry</button>
       </div>
     {/if}
 

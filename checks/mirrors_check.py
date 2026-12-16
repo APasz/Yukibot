@@ -9,7 +9,10 @@ import threading
 import zipfile
 from collections.abc import Iterator
 from contextvars import ContextVar
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -174,6 +177,7 @@ def test_owner_visibility_and_admin_access(mirrors: MirrorsFixture) -> None:
         ("POST", "/actions", {"action": "sync"}),
         ("POST", "/actions", {"action": "pin"}),
         ("POST", "/actions", {"action": "disable"}),
+        ("POST", "/actions", {"action": "enable"}),
         ("PUT", "/branch", {"branch": "develop"}),
         ("GET", "/branches", None),
         ("GET", "/setup", None),
@@ -237,6 +241,7 @@ def test_inspection_references_and_branch_picker_use_provider_default(
     )
     assert tracked.status_code == 200
     assert tracked.json()["project"]["source"]["ref"] == "develop"
+    assert tracked.json()["project"]["next_check_at"] is not None
     with patch.object(
         store._git_client,
         "resolve_revision",
@@ -319,11 +324,138 @@ def test_setup_and_disabled_actions(mirrors: MirrorsFixture) -> None:
     )
 
 
+@pytest.mark.parametrize("source_kind", ["branch", "pinned_commit", "upload"])
+@pytest.mark.parametrize("headers", [USER, {**ADMIN, "x-test-user": "7"}])
+def test_enable_restores_saved_snapshot_and_tracking(
+    mirrors: MirrorsFixture,
+    source_kind: Literal["branch", "pinned_commit", "upload"],
+    headers: dict[str, str],
+) -> None:
+    client, _, store = mirrors
+    if source_kind == "upload":
+        response = client.post(
+            "/api/mirrors/upload",
+            params={
+                "project_id": "example",
+                "display_name": "Example",
+                "filename": "release.zip",
+            },
+            content=archive_bytes(),
+            headers={**USER, "content-type": "application/zip"},
+        )
+    else:
+        response = client.post(
+            "/api/mirrors/git",
+            json={
+                **PAYLOAD,
+                "source": {
+                    **SOURCE,
+                    "tracking_mode": source_kind,
+                    "ref": "main" if source_kind == "branch" else REVISION,
+                },
+            },
+            headers=USER,
+        )
+    assert response.status_code == 200 and response.json()["error"] is None
+    previous = store.get_project("example")
+    assert previous is not None
+    path = "/api/mirrors/projects/example/actions"
+    assert (
+        client.post(path, json={"action": "disable"}, headers=USER).status_code == 200
+    )
+    assert store.manifest_path("example") is None
+    assert store.file_path(project_id="example", relative_path="startup.lua") is None
+    assert (
+        client.post(
+            path, json={"action": "enable"}, headers={**USER, "x-test-user": "7"}
+        ).status_code
+        == 403
+    )
+    with store._refresh_lock("example"):
+        assert (
+            client.post(path, json={"action": "enable"}, headers=headers).status_code
+            == 409
+        )
+    now = datetime(2026, 12, 17, tzinfo=UTC)
+    with (
+        patch("mirror_service._utc_now_datetime", return_value=now),
+        patch.object(
+            store._git_client,
+            "resolve_revision",
+            side_effect=AssertionError("Unexpected Git lookup"),
+        ),
+        patch.object(
+            store._git_client,
+            "download_archive",
+            side_effect=AssertionError("Unexpected download"),
+        ),
+    ):
+        enabled = client.post(path, json={"action": "enable"}, headers=headers)
+        assert enabled.status_code == 200, enabled.text
+        assert enabled.json()["error"] is None
+        assert enabled.json()["project"]["snapshot_available"]
+        assert (enabled.json()["project"]["next_check_at"] is not None) == (
+            source_kind == "branch"
+        )
+    current = store.get_project("example")
+    assert current is not None and current.sync_state is MirrorSyncState.PUBLISHED
+    assert current.source == previous.source
+    assert current.publish_root == previous.publish_root
+    assert current.published_revision == previous.published_revision
+    assert current.published_at == previous.published_at
+    assert (current.next_check_at is not None) == (source_kind == "branch")
+    assert current.is_auto_sync_eligible == (source_kind == "branch")
+    assert current.last_checked_at is None
+    if current.next_check_at is not None:
+        assert (
+            now
+            < datetime.fromisoformat(current.next_check_at)
+            <= now + timedelta(days=1)
+        )
+    assert store.manifest_path("example") is not None
+    assert (
+        store.file_path(project_id="example", relative_path="startup.lua") is not None
+    )
+    assert (
+        client.get("/api/mirrors/projects/example/setup", headers=USER).status_code
+        == 200
+    )
+    assert MirrorService(store._storage_root).get_project("example") == current
+    assert (
+        client.post(path, json={"action": "enable"}, headers=headers).status_code == 409
+    )
+
+
+def test_enable_without_a_snapshot_allows_publication_retry(
+    mirrors: MirrorsFixture,
+) -> None:
+    client, _, store = mirrors
+    with patch.object(
+        store._git_client,
+        "download_archive",
+        side_effect=MirrorError("Provider unavailable."),
+    ):
+        response = client.post("/api/mirrors/git", json=PAYLOAD, headers=USER)
+    assert response.status_code == 200 and response.json()["error"] is not None
+    path = "/api/mirrors/projects/example/actions"
+    assert (
+        client.post(path, json={"action": "disable"}, headers=USER).status_code == 200
+    )
+    enabled = client.post(path, json={"action": "enable"}, headers=USER)
+    assert enabled.status_code == 200
+    assert enabled.json()["project"]["sync_state"] == "unpublished"
+    assert not enabled.json()["project"]["snapshot_available"]
+    assert store.manifest_path("example") is None
+    synced = client.post(path, json={"action": "sync"}, headers=USER)
+    assert synced.status_code == 200 and synced.json()["error"] is None
+    assert synced.json()["project"]["snapshot_available"]
+
+
 def test_overlapping_mutations_fail_without_waiting(mirrors: MirrorsFixture) -> None:
     client, _, store = mirrors
     create(mirrors)
     with store._refresh_lock("example"):
-        for action in ("sync", "pin", "disable"):
+        for action in ("sync", "pin", "disable", "enable"):
             response = client.post(
                 "/api/mirrors/projects/example/actions",
                 json={"action": action},
@@ -343,6 +475,11 @@ def test_mutations_require_access_and_same_origin(
     client, _, _ = mirrors
     assert client.post(
         "/api/mirrors/git", json=PAYLOAD, headers=headers
+    ).status_code in {401, 403}
+    assert client.post(
+        "/api/mirrors/projects/example/actions",
+        json={"action": "enable"},
+        headers=headers,
     ).status_code in {401, 403}
 
     assert client.post(
@@ -600,14 +737,19 @@ def test_cancelled_publication_retains_temp_file_until_worker_finishes(
         asyncio.run(run())
 
 
-@pytest.mark.parametrize("action", ["sync", "pin", "disable"])
+@pytest.mark.parametrize("action", ["sync", "pin", "disable", "enable"])
 def test_failed_existing_project_write_preserves_committed_state(
     mirrors: MirrorsFixture,
     action: str,
 ) -> None:
     client, _, store = mirrors
     create(mirrors)
+    if action == "enable":
+        store.disable_project(
+            project_id="example", actor_user_id=42, can_manage_all=False
+        )
     previous = store.get_project("example")
+    assert previous is not None
     with patch.object(
         store, "_save_projects_locked", side_effect=OSError("Storage unavailable.")
     ):
@@ -618,7 +760,10 @@ def test_failed_existing_project_write_preserves_committed_state(
                 headers=USER,
             )
     assert store.get_project("example") == previous
-    assert store.manifest_path("example") is not None
+    assert (
+        store.manifest_path("example") is not None
+    ) == previous.is_snapshot_available
+    assert MirrorService(store._storage_root).get_project("example") == previous
 
 
 @pytest.mark.parametrize("persistent", [False, True])
@@ -816,7 +961,9 @@ def test_failed_schedule_write_rolls_back_all_project_changes(
         store.track_branch(
             project_id=project_id, actor_user_id=42, can_manage_all=False, branch="main"
         )
-        assert store.get_project(project_id).next_check_at is None
+        project = store.get_project(project_id)
+        assert project is not None
+        store._replace_project(replace(project, next_check_at=None))
     previous = store.list_projects(actor_user_id=42, can_manage_all=False)
     with patch.object(
         store, "_save_projects_locked", side_effect=OSError("Storage unavailable.")

@@ -55,3 +55,4 @@ mod-metadata;*.json
 mirror_data/*
 pending_restart_type_sentinel.json
 ref*
+frontend/dist

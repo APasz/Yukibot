@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import Icon from './Icon.svelte';
 
   let {
     title,
@@ -31,7 +32,7 @@
   <div class="dialog-heading">
     <h2 id={titleId}>{title}</h2>
     <button type="button" aria-label="Close dialog" disabled={busy} onclick={() => dialog.close()}
-      >Close</button
+      ><Icon name="close" />Close</button
     >
   </div>
   <div class="dialog-body">{@render children()}</div>

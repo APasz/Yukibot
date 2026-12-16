@@ -683,6 +683,48 @@ class RupdaterFrontendTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not match"):
                 rupdater.build_sync_archive([Path("source.py")], revision=revision)
 
+    def test_release_archive_combines_committed_sources_with_the_current_build(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            root = Path(directory)
+            _frontend_fixture(root)
+            old_asset = Path("frontend/dist/assets/old.js")
+            revision = _commit_fixture(root, {old_asset: b"obsolete build"})
+            (root / old_asset).unlink()
+            (root / "main.py").write_bytes(b"edited after commit")
+            (root / "frontend/dist/index.html").write_bytes(b"fresh index")
+            new_asset = Path("frontend/dist/assets/ignored.png")
+            (root / ".gitignore").write_text("frontend/dist/\n")
+            (root / new_asset).write_bytes(b"fresh artwork")
+
+            plan = rupdater.tracked_project_sync_plan()
+            self.assertTrue(all(not path.is_relative_to(rupdater.FRONTEND_BUILD_DIRECTORY) for path in plan.write_files))
+            files = rupdater.planned_sync_files([*plan.write_files, *rupdater.frontend_runtime_files()])
+            payload = rupdater.build_sync_archive(files, revision=revision)
+            (root / new_asset).write_bytes(b"edited after archiving")
+
+            with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+                names = {item.name for item in archive if item.isfile()}
+                self.assertEqual(names, {path.as_posix() for path in files})
+                self.assertNotIn(old_asset.as_posix(), names)
+                for path, content in (
+                    (Path("main.py"), b""),
+                    (Path("frontend/dist/index.html"), b"fresh index"),
+                    (new_asset, b"fresh artwork"),
+                ):
+                    source = archive.extractfile(path.as_posix())
+                    assert source is not None
+                    self.assertEqual(source.read(), content)
+
+    def test_release_archive_rejects_generated_symlinks(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(rupdater, "REPO_ROOT", Path(directory)):
+            root = Path(directory)
+            revision = _commit_fixture(root, {Path("source.py"): b"source"})
+            output = root / "frontend/dist"
+            output.mkdir(parents=True)
+            (output / "index.html").symlink_to(root / "source.py")
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                rupdater.build_sync_archive([Path("source.py"), Path("frontend/dist/index.html")], revision=revision)
+
     def test_all_nodes_receive_one_archive_and_restart_in_configured_phases(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -901,23 +943,42 @@ class RupdaterFrontendTests(unittest.TestCase):
                 open_remote.assert_not_called()
         self.assertEqual(events, ["built", "commit"])
 
-    def test_release_rejects_assets_missing_from_the_committed_revision(self) -> None:
+    def test_release_bundles_ignored_assets_without_committing_them(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            _frontend_fixture(root)
+            assets = _frontend_fixture(root)
+            revision = _commit_fixture(root, {Path(".gitignore"): b"frontend/dist/\n"})
+            target = rupdater.RemoteTarget("portal", "example.invalid", "test", None, PurePosixPath("/srv/yukibot"))
+            session = rupdater.RemoteSession(target, root / "portal.ssh")
             with (
                 patch.object(rupdater, "REPO_ROOT", root),
                 patch.object(rupdater, "parse_args", return_value=_arguments(release=True)),
                 patch.object(rupdater, "require_program"),
-                patch.object(rupdater, "configured_targets", return_value=[]),
+                patch.object(rupdater, "configured_targets", return_value=[target]),
                 patch.object(rupdater, "build_frontend"),
                 patch.object(rupdater, "working_tree_status", return_value=""),
-                patch.object(rupdater, "tracked_project_sync_plan", return_value=rupdater.SyncPlan(write_files=(Path("main.py"),), delete_files=())),
-                patch.object(rupdater, "open_remote_session") as open_remote,
+                patch.object(rupdater, "commit_release_changes") as commit,
+                patch.object(rupdater, "open_remote_session", return_value=session),
+                patch.object(rupdater, "require_remote_command_path"),
+                patch.object(rupdater, "require_remote_program"),
+                patch.object(rupdater, "read_deployment_metadata", return_value=None),
+                patch.object(rupdater, "sync_files") as sync,
+                patch.object(rupdater, "delete_remote_files"),
+                patch.object(rupdater, "sync_remote_dependencies"),
+                patch.object(rupdater, "write_deployment_metadata") as write_metadata,
+                patch.object(rupdater, "restart_remote"),
+                patch.object(rupdater, "close_remote_session"),
+                redirect_stdout(io.StringIO()),
             ):
-                with self.assertRaisesRegex(RuntimeError, "must be committed with the release"):
-                    rupdater.main()
-                open_remote.assert_not_called()
+                self.assertEqual(rupdater.main(), 0)
+                self.assertTrue(all(path not in rupdater.tracked_project_files() for path in assets))
+            commit.assert_not_called()
+            sync.assert_called_once()
+            with tarfile.open(fileobj=io.BytesIO(sync.call_args.args[1])) as archive:
+                self.assertTrue({path.as_posix() for path in assets}.issubset(archive.getnames()))
+            metadata = write_metadata.call_args.args[1]
+            self.assertEqual(metadata.revision, revision)
+            self.assertTrue({PurePosixPath(path.as_posix()) for path in assets}.issubset(metadata.source_paths))
 
     def test_previews_include_assets_for_regular_and_all_tracked_updates_without_building(self) -> None:
         target = rupdater.RemoteTarget(

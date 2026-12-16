@@ -1,19 +1,5 @@
 <script lang="ts" module>
-  export type IconName =
-    | 'menu'
-    | 'activity'
-    | 'speed'
-    | 'history'
-    | 'expand'
-    | 'close'
-    | 'marker'
-    | 'spinner'
-    | 'check'
-    | 'alert'
-    | 'shield-check'
-    | 'pin'
-    | 'branch';
-  const paths: Record<IconName, string> = {
+  const paths = {
     menu: 'M4 6h16 M4 12h16 M4 18h16',
     activity: 'M3 12h4l3-8 4 16 3-8h4',
     speed: 'M4 19a10 10 0 1 1 16 0 M12 14l5-7 M7 19h10',
@@ -27,7 +13,27 @@
     'shield-check': 'M12 3 3 6v6c0 5 9 9 9 9s9-4 9-9V6l-9-3 M8 12l3 3 5-6',
     pin: 'm16 3 5 5-4 1-4 4v4l-6-6h4l4-4z M9 15l-6 6',
     branch: 'M6 3v18 M6 15c0-5 12-1 12-7V3 M3 3h6 M3 21h6 M15 3h6',
+    refresh: 'M20 8a8 8 0 0 0-14-2L3 9 M3 4v5h5 M4 16a8 8 0 0 0 14 2l3-3 M16 15h5v5',
+    terminal: 'M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4',
+    copy: 'M9 9h12v12H9z M15 9V3H3v12h6',
+    upload: 'M12 16V3 M7 8l5-5 5 5 M4 15v6h16v-6',
+    power: 'M12 3v9 M6.3 5.8a9 9 0 1 0 11.4 0',
+    save: 'M3 3h14l4 4v14H3z M7 3v6h10V3 M7 21v-8h10v8',
+    download: 'M12 3v13 M7 11l5 5 5-5 M4 17v4h16v-4',
+    plus: 'M12 5v14 M5 12h14',
+    undo: 'M9 4 3 10l6 6 M3 10h10a7 7 0 0 1 7 7v3',
+    'arrow-left': 'M20 12H4 M10 6l-6 6 6 6',
+    'arrow-right': 'M4 12h16 M14 6l6 6-6 6',
+    'log-in': 'M14 3h7v18h-7 M3 12h13 M10 6l6 6-6 6',
+    folder: 'M3 7V4h6l3 3h9v13H3z M3 11h18',
+    compare: 'M3 4h7v16H3z M14 4h7v16h-7z',
+    stop: 'M5 5h14v14H5z',
+    settings:
+      'M3 6h4 M11 6h10 M3 12h10 M17 12h4 M3 18h4 M11 18h10 M7 4h4v4H7z M13 10h4v4h-4z M7 16h4v4H7z',
+    gamepad:
+      'M7 6h10a4 4 0 0 1 4 3l1 8a2 2 0 0 1-3 2l-4-3H9l-4 3a2 2 0 0 1-3-2l1-8a4 4 0 0 1 4-3z M7 9v5 M4.5 11.5h5 M16 10h.01 M19 13h.01',
   };
+  export type IconName = keyof typeof paths;
 </script>
 
 <script lang="ts">

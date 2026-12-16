@@ -84,7 +84,7 @@ class MirrorMutationResult(MirrorModel):
 
 
 class MirrorAction(MirrorModel):
-    action: Literal["sync", "pin", "disable"]
+    action: Literal["sync", "pin", "disable", "enable"]
 
 
 class MirrorBranchRequest(MirrorModel):

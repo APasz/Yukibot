@@ -747,7 +747,10 @@ def tracked_python_sync_plan() -> SyncPlan:
 
 
 def tracked_project_sync_plan() -> SyncPlan:
-    return SyncPlan(write_files=tuple[Path, ...](tracked_project_files()), delete_files=())
+    return SyncPlan(
+        write_files=tuple(path for path in tracked_project_files() if not path.is_relative_to(FRONTEND_BUILD_DIRECTORY)),
+        delete_files=(),
+    )
 
 
 def select_sync_plan(*, sync_all_tracked: bool) -> SyncPlan:
@@ -1032,32 +1035,43 @@ def close_remote_session(session: RemoteSession) -> None:
         close_ssh_master(session.target, session.control_path)
 
 
-def build_sync_archive(files: list[Path], *, revision: str | None = None) -> bytes:
-    if revision is not None:
-        paths = [parse_deployment_source_path(path.as_posix()).as_posix() for path in files]
-        result = subprocess.run(
-            ["git", "--literal-pathspecs", "archive", "--format=tar", revision, "--", *paths],
-            cwd=REPO_ROOT, check=True, capture_output=True,
-        )
-        archived_paths: set[str] = set()
-        try:
-            with tarfile.open(fileobj=BytesIO(result.stdout), mode="r:") as archive:
-                for member in archive:
-                    if member.isdir():
-                        continue
-                    if not member.isfile():
-                        raise ValueError(f"Release archive contains a non-regular file: {member.name}")
-                    archived_paths.add(parse_deployment_source_path(member.name).as_posix())
-        except tarfile.TarError as xcp:
-            raise ValueError("Release archive does not match the planned deployment files: invalid or empty archive.") from xcp
-        if archived_paths != set(paths):
-            raise ValueError("Release archive does not match the planned deployment files.")
-        return result.stdout
+def _committed_sync_archive(files: list[Path], *, revision: str) -> bytes:
+    paths = [parse_deployment_source_path(path.as_posix()).as_posix() for path in files]
+    result = subprocess.run(
+        ["git", "--literal-pathspecs", "archive", "--format=tar", revision, "--", *paths],
+        cwd=REPO_ROOT, check=True, capture_output=True,
+    )
+    archived_paths: set[str] = set()
+    try:
+        with tarfile.open(fileobj=BytesIO(result.stdout), mode="r:") as archive:
+            for member in archive:
+                if member.isdir():
+                    continue
+                if not member.isfile():
+                    raise ValueError(f"Release archive contains a non-regular file: {member.name}")
+                archived_paths.add(parse_deployment_source_path(member.name).as_posix())
+    except tarfile.TarError as xcp:
+        raise ValueError("Release archive does not match the planned deployment files: invalid or empty archive.") from xcp
+    if archived_paths != set(paths):
+        raise ValueError("Release archive does not match the planned deployment files.")
+    return result.stdout
 
-    archive_buffer = BytesIO()
+
+def build_sync_archive(files: list[Path], *, revision: str | None = None) -> bytes:
+    """Snapshot committed release sources alongside the locally compiled frontend."""
+    committed_archive = b""
+    local_files = files
+    if revision is not None:
+        source_files = [path for path in files if not path.is_relative_to(FRONTEND_BUILD_DIRECTORY)]
+        local_files = [path for path in files if path.is_relative_to(FRONTEND_BUILD_DIRECTORY)]
+        if source_files:
+            committed_archive = _committed_sync_archive(source_files, revision=revision)
+            if not local_files:
+                return committed_archive
+    archive_buffer = BytesIO(committed_archive)
     project_root = REPO_ROOT.resolve()
-    with tarfile.open(fileobj=archive_buffer, mode="w") as archive:
-        for path in files:
+    with tarfile.open(fileobj=archive_buffer, mode="a" if committed_archive else "w") as archive:
+        for path in local_files:
             archive.add(_local_sync_file(path, project_root=project_root), arcname=path.as_posix(), recursive=False)
     return archive_buffer.getvalue()
 
@@ -1371,10 +1385,6 @@ def main() -> int:
             commit_release_changes(message=release_message)
         _set_stage(UpdateStage.PLAN)
         sync_plan = tracked_project_sync_plan()
-        untracked_assets = set(frontend_files) - set(sync_plan.write_files)
-        if untracked_assets:
-            paths = ", ".join(sorted(path.as_posix() for path in untracked_assets))
-            raise RuntimeError(f"Built frontend assets must be committed with the release: {paths}")
     else:
         sync_plan = select_sync_plan(sync_all_tracked=args.all_tracked)
     files: list[Path] = planned_sync_files([*sync_plan.write_files, *frontend_files])

@@ -2750,7 +2750,8 @@
             "enum": [
               "sync",
               "pin",
-              "disable"
+              "disable",
+              "enable"
             ],
             "title": "Action"
           }

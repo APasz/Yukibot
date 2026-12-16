@@ -432,7 +432,8 @@
         <strong>{recording ? duration(recording.duration_ms) : '0:00'}</strong>
         {#if running && activeTab !== 'recording'}<button
             class="text-button"
-            onclick={() => void showWorkspace('recording')}>View recording</button
+            onclick={() => void showWorkspace('recording')}
+            ><Icon name="activity" />View recording</button
           >{/if}
       </div>
     </div>
@@ -508,7 +509,7 @@
                 <button
                   class="text-button"
                   disabled={appsLoading || running || pending !== null}
-                  onclick={() => void refreshApps()}>Retry</button
+                  onclick={() => void refreshApps()}><Icon name="refresh" />Retry</button
                 >
               </p>
             {:else if apps === null}<p class="caption">Loading apps…</p>
@@ -552,7 +553,7 @@
                 !title.trim() ||
                 Boolean(selectedAppKey && !selectedApp))}
             onclick={() => (running ? void recorder?.stop() : start())}
-            ><Icon name="activity" />{running
+            ><Icon name={running ? 'stop' : 'activity'} />{running
               ? 'Stop recording'
               : recording
                 ? 'New recording'
@@ -587,7 +588,9 @@
           {/snippet}
           {#if comparison}<div class="comparison-note">
               {comparison.summary.owner_name} · {comparison.summary.title} · aligned by clock time
-              <button class="text-button" onclick={() => (comparison = null)}>Remove</button>
+              <button class="text-button" onclick={() => (comparison = null)}
+                ><Icon name="close" />Remove</button
+              >
             </div>{/if}
           <Timeline
             recordings={plotted}
@@ -671,9 +674,15 @@
                 aria-live="polite"
                 disabled={running || pending !== null || !title.trim() || saved}
                 onclick={() => void save()}
-                >{pending === 'save' ? 'Saving…' : saved ? 'Saved' : 'Save report'}</button
+                ><Icon name={saved ? 'check' : 'save'} />{pending === 'save'
+                  ? 'Saving…'
+                  : saved
+                    ? 'Saved'
+                    : 'Save report'}</button
               >{/if}
-            <button disabled={running} onclick={exportReport}>Export JSON</button>
+            <button disabled={running} onclick={exportReport}
+              ><Icon name="download" />Export JSON</button
+            >
             <span class="muted"
               >Owner &amp; admins · {configuration.limits.retention_days} days</span
             >
@@ -684,7 +693,9 @@
           <Icon name="activity" />
           <h2>Ready when you are</h2>
           <p class="muted">Start a recording to see connection and server activity.</p>
-          <button onclick={() => void showWorkspace('sessions')}>Browse saved sessions</button>
+          <button onclick={() => void showWorkspace('sessions')}
+            ><Icon name="history" />Browse saved sessions</button
+          >
         </section>
       {/if}
     </div>
@@ -748,7 +759,9 @@
               bandwidthProgress
                 ? bandwidthAbort?.abort()
                 : void speedTest(running ? recorder : null)}
-            >{bandwidthProgress ? 'Cancel test' : 'Run speed test'}</button
+            ><Icon name={bandwidthProgress ? 'close' : 'speed'} />{bandwidthProgress
+              ? 'Cancel test'
+              : 'Run speed test'}</button
           >
         </div>
         <p class="caption">
@@ -774,7 +787,7 @@
             onclick={() =>
               bandwidthResult &&
               exportJson(bandwidthResult, `yukibot-speed-${bandwidthResult.started_at_ms}.json`)}
-            >Export test</button
+            ><Icon name="download" />Export test</button
           >
         {/if}
       </section>
@@ -791,7 +804,9 @@
       <section class="panel report-library">
         <div class="section-heading">
           <h2>{configuration.identity.is_admin ? 'Player sessions' : 'Saved sessions'}</h2>
-          <button disabled={pending !== null} onclick={() => void refreshReports()}>Refresh</button>
+          <button disabled={pending !== null} onclick={() => void refreshReports()}
+            ><Icon name="refresh" />Refresh</button
+          >
         </div>
         <p class="section-description">
           {configuration.identity.is_admin ? 'All players’ saved sessions, kept for' : 'Saved for'}
@@ -820,11 +835,12 @@
                   <button
                     class="primary"
                     disabled={running || pending !== null}
-                    onclick={() => void loadReport(report)}>Open</button
+                    onclick={() => void loadReport(report)}><Icon name="folder" />Open</button
                   >
                   {#if recording}<button
                       disabled={running || pending !== null || report.id === recording.id}
-                      onclick={() => void loadReport(report, true)}>Compare</button
+                      onclick={() => void loadReport(report, true)}
+                      ><Icon name="compare" />Compare</button
                     >{/if}
                 </div>
               </article>{/each}

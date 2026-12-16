@@ -1,7 +1,11 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
+  import AppIcon from './AppIcon.svelte';
+
   let {
     id,
     label,
+    appScope,
     hint,
     placeholder = '',
     value = $bindable(''),
@@ -9,6 +13,7 @@
   }: {
     id: string;
     label: string;
+    appScope?: string;
     hint?: string;
     placeholder?: string;
     value: string;
@@ -18,7 +23,9 @@
 </script>
 
 <div class="alias-field">
-  <label for={id}>{label}</label>
+  <label for={id}
+    >{#if appScope}<AppIcon scope={appScope} size="small" />{/if}{label}</label
+  >
   <div class="alias-field-control">
     <input
       {id}
@@ -40,7 +47,7 @@
         onclick={() => {
           value = '';
           input.focus();
-        }}>×</button
+        }}><Icon name="close" /></button
       >
     {/if}
   </div>
@@ -56,6 +63,11 @@
   }
   .alias-field-control {
     position: relative;
+  }
+  label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   input.has-value {
     padding-right: calc(var(--control-height) + 4px);

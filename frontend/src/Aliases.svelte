@@ -4,6 +4,7 @@
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import AliasField from './lib/AliasField.svelte';
+  import Icon from './lib/Icon.svelte';
   import { api, ApiError, errorMessage, requireData } from './lib/api';
   import {
     aliasDraft,
@@ -376,7 +377,9 @@
                   disabled={saving || loading}
                 /></label
               >
-              <button type="submit" disabled={saving || loading}>Open draft</button>
+              <button type="submit" disabled={saving || loading}
+                ><Icon name="folder" />Open draft</button
+              >
             </form>
           </details>
         </section>
@@ -399,7 +402,9 @@
     {#if loading && !draft}<div class="panel alias-loading" role="status">
         Loading profile…
       </div>{/if}
-    {#if !loading && !draft}<button onclick={initialize}>Retry loading profile</button>{/if}
+    {#if !loading && !draft}<button onclick={initialize}
+        ><Icon name="refresh" />Retry loading profile</button
+      >{/if}
 
     {#if configuration && draft}
       <form
@@ -435,7 +440,7 @@
                     }}
                   />
                   <button type="button" disabled={!draft.newAlias.trim()} onclick={addGeneralAlias}
-                    >Add</button
+                    ><Icon name="plus" />Add</button
                   >
                 </div>
                 {#if draft.values.general_aliases.length}
@@ -449,7 +454,7 @@
                               draft.values.general_aliases = draft.values.general_aliases.filter(
                                 (value) => value !== alias,
                               );
-                          }}>×</button
+                          }}><Icon name="close" /></button
                         >
                       </li>{/each}
                   </ul>
@@ -462,6 +467,7 @@
                 {#each configuration.scopes as scope}<AliasField
                     id={`app-alias-${scope.key}`}
                     label={scope.label}
+                    appScope={scope.key}
                     bind:value={
                       () => draft?.values.app_aliases[scope.key] ?? '',
                       (value) => {
@@ -509,13 +515,15 @@
               type="button"
               disabled={saving || loading || (!dirty && !draft.conflicted)}
               onclick={discard}
-              >{draft.conflicted ? 'Load saved profile' : 'Discard changes'}</button
+              ><Icon name={draft.conflicted ? 'folder' : 'undo'} />{draft.conflicted
+                ? 'Load saved profile'
+                : 'Discard changes'}</button
             >
             <button
               class="primary"
               type="submit"
               disabled={saving || loading || draft.conflicted || (!dirty && !draft.syncPending)}
-              >{saving
+              ><Icon name="save" />{saving
                 ? 'Saving…'
                 : draft.syncPending && !dirty
                   ? 'Retry Save'

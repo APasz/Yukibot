@@ -79,7 +79,7 @@ button:disabled {
   cursor: default;
 }
 button.primary {
-  background: var(--mod-accent-dark);
+  background: var(--mod-accent-surface);
   border-color: var(--mod-accent-border);
 }
 button.primary:hover:enabled {
@@ -952,8 +952,12 @@ button.text-button {
   .session-status {
     width: 100%;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+  }
+  .session-status > button {
+    margin-left: auto;
   }
   .hero-meta {
     gap: 6px;

@@ -148,13 +148,7 @@ class MirrorService:
             source=source,
             publish_root=publish_root,
         )
-        if project.is_auto_sync_eligible:
-            project = dataclasses.replace(
-                project,
-                next_check_at=timestamp_from_datetime(
-                    self._initial_auto_sync_time(project=project, now=_utc_now_datetime())
-                ),
-            )
+        project = self._with_initial_auto_sync_time(project, now=_utc_now_datetime())
         with self._lock:
             if project.project_id in self._projects:
                 raise MirrorConflict(f"A mirror with ID {project.project_id!r} already exists.")
@@ -297,6 +291,7 @@ class MirrorService:
                 ),
                 status_detail="Sync now to publish this branch.",
             )
+            updated_project = self._with_initial_auto_sync_time(updated_project, now=_utc_now_datetime())
             self._replace_project(updated_project)
             return updated_project
 
@@ -307,6 +302,21 @@ class MirrorService:
                 sync_state=MirrorSyncState.DISABLED,
                 status_detail="Downloads and daily checks stopped.",
             )
+            self._replace_project(updated_project)
+            return updated_project
+
+    def enable_project(self, *, project_id: str, actor_user_id: int, can_manage_all: bool) -> MirrorProject:
+        """Restore the saved snapshot and let branch mirrors resume daily checks."""
+        with self._project_mutation(
+            project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all, require_disabled=True
+        ) as project:
+            has_published_revision = project.published_revision is not None
+            updated_project = dataclasses.replace(
+                project,
+                sync_state=MirrorSyncState.PUBLISHED if has_published_revision else MirrorSyncState.UNPUBLISHED,
+                status_detail="Mirror enabled." if has_published_revision else "Mirror enabled. Sync now to publish it.",
+            )
+            updated_project = self._with_initial_auto_sync_time(updated_project, now=_utc_now_datetime())
             self._replace_project(updated_project)
             return updated_project
 
@@ -445,13 +455,18 @@ class MirrorService:
             raise MirrorError("The uploaded archive no longer matches its recorded SHA-256 digest.")
         return _SourceRefresh(archive_bytes=archive_bytes, revision=digest)
 
+    def _with_initial_auto_sync_time(self, project: MirrorProject, *, now: datetime) -> MirrorProject:
+        if not project.is_auto_sync_eligible or project.next_check_at is not None:
+            return project
+        return dataclasses.replace(
+            project,
+            next_check_at=timestamp_from_datetime(self._initial_auto_sync_time(project=project, now=now)),
+        )
+
     def _assign_initial_auto_sync_times(self, *, now: datetime) -> None:
         with self._lock:
             updates = tuple(
-                dataclasses.replace(
-                    project,
-                    next_check_at=timestamp_from_datetime(self._initial_auto_sync_time(project=project, now=now)),
-                )
+                self._with_initial_auto_sync_time(project, now=now)
                 for project in self._projects.values()
                 if project.is_auto_sync_eligible and project.next_check_at is None
             )
@@ -478,7 +493,9 @@ class MirrorService:
             return lock
 
     @contextmanager
-    def _project_mutation(self, *, project_id: str, actor_user_id: int, can_manage_all: bool) -> Generator[MirrorProject]:
+    def _project_mutation(
+        self, *, project_id: str, actor_user_id: int, can_manage_all: bool, require_disabled: bool = False
+    ) -> Generator[MirrorProject]:
         project_id = normalise_project_id(project_id)
         self.require_project_manager(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all)
         lock = self._refresh_lock(project_id)
@@ -486,8 +503,8 @@ class MirrorService:
             raise MirrorConflict("This mirror is busy. Wait for its current action to finish.")
         try:
             project = self.require_project_manager(project_id=project_id, actor_user_id=actor_user_id, can_manage_all=can_manage_all)
-            if project.sync_state is MirrorSyncState.DISABLED:
-                raise MirrorConflict("This mirror is disabled.")
+            if (project.sync_state is MirrorSyncState.DISABLED) != require_disabled:
+                raise MirrorConflict("This mirror is not disabled." if require_disabled else "This mirror is disabled.")
             yield project
         finally:
             lock.release()

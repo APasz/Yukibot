@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -60,7 +61,7 @@ def browser_server(mirrors: MirrorsFixture) -> Iterator[tuple[str, MirrorsFixtur
 
 
 @pytest.mark.parametrize("width", [320, 768, 1440])
-def test_git_upload_recovery_branch_setup_and_disable(
+def test_git_upload_recovery_branch_setup_disable_and_enable(
     browser_server: tuple[str, MirrorsFixture], width: int, tmp_path: Path
 ) -> None:
     base_url, (_, _, store) = browser_server
@@ -123,6 +124,7 @@ def test_git_upload_recovery_branch_setup_and_disable(
             page.get_by_role("button", name="Track selected branch").click()
             expect(page.get_by_role("dialog")).to_have_count(0)
             expect(card.get_by_text("Tracking develop", exact=True)).to_be_visible()
+            expect(card.get_by_text("Next check", exact=True)).to_be_visible()
             card.get_by_role("button", name="ComputerCraft setup").click()
             expect(
                 page.get_by_role("button", name="Copy recommended command")
@@ -205,6 +207,33 @@ def test_git_upload_recovery_branch_setup_and_disable(
             page.screenshot(
                 path=str(directory / f"mirrors-{width}.png"), full_page=True
             )
+            uploaded.get_by_role("button", name="Enable mirror", exact=True).click()
+            expect(uploaded.get_by_role("status")).to_have_text("published")
+            expect(uploaded.get_by_role("button", name="Enable mirror")).to_have_count(
+                0
+            )
+            expect(uploaded.get_by_role("button", name="Sync now")).to_be_enabled()
+            expect(
+                uploaded.get_by_role("button", name="ComputerCraft setup")
+            ).to_be_visible()
+            card.get_by_role("button", name="Disable", exact=True).click()
+            page.get_by_role("button", name="Disable mirror", exact=True).click()
+            expect(card.get_by_role("status")).to_have_text("disabled")
+            card.get_by_role("button", name="Enable mirror", exact=True).click()
+            expect(card.get_by_role("status")).to_have_text("published")
+            expect(card.get_by_text("Tracking develop", exact=True)).to_be_visible()
+            expect(
+                page.get_by_role("status").filter(has_text="Mirror enabled.")
+            ).to_be_visible()
+            page.reload()
+            expect(uploaded.get_by_role("status")).to_have_text("published")
+            expect(card.get_by_role("status")).to_have_text("published")
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth"
+            )
+            page.screenshot(
+                path=str(directory / f"mirrors-enabled-{width}.png"), full_page=True
+            )
             assert not errors
             assert not any(
                 "_nicegui" in request or "socket.io" in request for request in requests
@@ -280,8 +309,10 @@ def test_closed_dialog_ignores_delayed_response_and_polling_pauses(
             browser.close()
 
 
-def test_finishing_sync_keeps_another_mirrors_confirmation_open(
+@pytest.mark.parametrize("action", ["sync", "enable"])
+def test_finishing_action_keeps_another_mirrors_confirmation_open(
     browser_server: tuple[str, MirrorsFixture],
+    action: Literal["sync", "enable"],
 ) -> None:
     base_url, (client, service, store) = browser_server
     for project_id, name in (("example", "Example"), ("other", "Other")):
@@ -297,6 +328,10 @@ def test_finishing_sync_keeps_another_mirrors_confirmation_open(
         "project": service._mirror_view(project).model_dump(mode="json"),
         "error": None,
     }
+    if action == "enable":
+        store.disable_project(
+            project_id="example", actor_user_id=42, can_manage_all=False
+        )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
@@ -310,7 +345,7 @@ def test_finishing_sync_keeps_another_mirrors_confirmation_open(
             )
             page.goto(base_url + "/mod-web/mirrors")
             page.get_by_role("article", name="Example", exact=True).get_by_role(
-                "button", name="Sync now"
+                "button", name="Enable mirror" if action == "enable" else "Sync now"
             ).click()
             page.get_by_role("article", name="Other", exact=True).get_by_role(
                 "button", name="Disable", exact=True
@@ -319,7 +354,11 @@ def test_finishing_sync_keeps_another_mirrors_confirmation_open(
             assert len(deferred) == 1
             deferred[0].fulfill(json=result)
             expect(
-                page.get_by_role("status").filter(has_text="Mirror published.")
+                page.get_by_role("status").filter(
+                    has_text="Mirror enabled."
+                    if action == "enable"
+                    else "Mirror published."
+                )
             ).to_be_visible()
             expect(page.get_by_role("dialog")).to_contain_text("checks for Other?")
         finally:
@@ -364,12 +403,18 @@ def test_initial_load_recovers_without_stale_error_and_manual_retry_resumes_poll
             browser.close()
 
 
+@pytest.mark.parametrize("action", ["sync", "enable"])
 def test_stale_configuration_cannot_restore_revoked_access(
     browser_server: tuple[str, MirrorsFixture],
+    action: Literal["sync", "enable"],
 ) -> None:
-    base_url, (client, _, _) = browser_server
+    base_url, (client, _, store) = browser_server
     response = client.post("/api/mirrors/git", json=PAYLOAD, headers=USER)
     assert response.status_code == 200
+    if action == "enable":
+        store.disable_project(
+            project_id="example", actor_user_id=42, can_manage_all=False
+        )
     saved = client.get("/api/mirrors/config", headers=USER).json()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -386,7 +431,11 @@ def test_stale_configuration_cannot_restore_revoked_access(
                 "**/api/mirrors/projects/example/actions",
                 lambda route: deferred_action.append(route),
             )
-            card.get_by_role("button", name="Sync now").click()
+            action_button = card.get_by_role(
+                "button", name="Enable mirror" if action == "enable" else "Sync now"
+            )
+            action_button.click()
+            expect(action_button).to_be_disabled()
             page.route(
                 "**/api/mirrors/config", lambda route: deferred_config.append(route)
             )
@@ -399,11 +448,53 @@ def test_stale_configuration_cannot_restore_revoked_access(
             expect(
                 page.get_by_role("button", name="Upload ZIP", exact=True)
             ).to_be_disabled()
+            expect(action_button).to_be_disabled()
             deferred_config[0].fulfill(json=saved)
             page.wait_for_timeout(100)
             expect(
                 page.get_by_role("button", name="Upload ZIP", exact=True)
             ).to_be_disabled()
+            expect(action_button).to_be_disabled()
+        finally:
+            browser.close()
+
+
+def test_failed_enable_keeps_the_mirror_disabled_and_allows_retry(
+    browser_server: tuple[str, MirrorsFixture],
+) -> None:
+    base_url, (client, _, store) = browser_server
+    response = client.post("/api/mirrors/git", json=PAYLOAD, headers=USER)
+    assert response.status_code == 200
+    disabled = store.disable_project(
+        project_id="example", actor_user_id=42, can_manage_all=False
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(extra_http_headers=USER)
+            deferred: list[Route] = []
+            actions_url = "**/api/mirrors/projects/example/actions"
+            page.route(actions_url, lambda route: deferred.append(route))
+            page.goto(base_url + "/mod-web/mirrors")
+            card = page.get_by_role("article", name="Example", exact=True)
+            button = card.get_by_role("button", name="Enable mirror")
+            button.click()
+            expect(button).to_be_disabled()
+            expect(card.get_by_role("status")).to_have_text("Working…")
+            assert len(deferred) == 1
+            deferred[0].fulfill(status=503, json={"detail": "Temporary outage."})
+            expect(page.get_by_role("alert")).to_contain_text("Temporary outage.")
+            expect(card.get_by_role("status")).to_have_text("disabled")
+            expect(button).to_be_enabled()
+            assert store.get_project("example") == disabled
+            page.unroute(actions_url)
+            button.click()
+            expect(card.get_by_role("status")).to_have_text("published")
+            expect(page.get_by_role("alert")).to_have_count(0)
+            expect(card.get_by_text("Next check", exact=True)).to_be_visible()
+            assert store.manifest_path("example") is not None
         finally:
             browser.close()
 

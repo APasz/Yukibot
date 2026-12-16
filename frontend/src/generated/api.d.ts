@@ -1081,7 +1081,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "sync" | "pin" | "disable";
+            action: "sync" | "pin" | "disable" | "enable";
         };
         /** MirrorBranchRequest */
         MirrorBranchRequest: {

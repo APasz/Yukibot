@@ -6,6 +6,7 @@ import asyncio
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import assert_never
 
 import aiofiles
 from fastapi import HTTPException, Request
@@ -249,13 +250,17 @@ class ModWebMirrorsMixin(ModWebServiceSupport):
 
         def mutate() -> MirrorMutationResult:
             project = self._managed_mirror(project_id=project_id, user=user)
-            if payload.action == "sync":
-                return self._sync_mirror(project=project, user=user)
-            operation = (
-                service.pin_current_revision
-                if payload.action == "pin"
-                else service.disable_project
-            )
+            match payload.action:
+                case "sync":
+                    return self._sync_mirror(project=project, user=user)
+                case "pin":
+                    operation = service.pin_current_revision
+                case "disable":
+                    operation = service.disable_project
+                case "enable":
+                    operation = service.enable_project
+                case _:
+                    assert_never(payload.action)
             project = operation(
                 project_id=project_id,
                 actor_user_id=user.discord_id,

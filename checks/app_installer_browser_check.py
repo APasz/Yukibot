@@ -40,6 +40,87 @@ def _configuration(*nodes: str) -> InstallerConfiguration:
     )
 
 
+@pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
+)
+@pytest.mark.parametrize("width", [320, 1280])
+def test_app_artwork_loads_and_recovers_after_a_failed_image(
+    width: int, tmp_path: Path
+) -> None:
+    from playwright.sync_api import Route, expect, sync_playwright
+
+    recipes = (
+        RECIPE,
+        replace(RECIPE, scope="factorio", label="Factorio"),
+        replace(RECIPE, scope="minecraft", label="Minecraft"),
+        replace(RECIPE, scope="custom_app", label="Custom app"),
+    )
+
+    def route_api(route: Route) -> None:
+        path = urlsplit(route.request.url).path
+        if path.endswith("/config"):
+            route.fulfill(json=_configuration("erin").model_dump(mode="json"))
+        elif path.endswith("/availability"):
+            route.fulfill(json={"blocked": False, "recovering": False})
+        elif path.endswith("/catalog"):
+            route.fulfill(
+                json=NodeAppInstallCatalog(node="erin", recipes=recipes).to_mapping()
+            )
+        else:
+            recipe = next(
+                recipe for recipe in recipes if path.endswith(f"/apps/{recipe.scope}")
+            )
+            route.fulfill(json=recipe.to_mapping())
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 1000})
+            page.route("**/api/app-installer/**", route_api)
+            page.goto(
+                os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
+            )
+            page.get_by_role("button", name="Erin", exact=True).click()
+            game = page.get_by_role("button", name="Garry's Mod", exact=True)
+            expect(game.locator(".app-icon img")).to_be_visible()
+            expect(
+                page.get_by_role("button", name="Custom app", exact=True).locator(
+                    ".app-icon svg"
+                )
+            ).to_be_visible()
+            expect(game.locator("img")).not_to_have_js_property("naturalWidth", 0)
+            minecraft = page.get_by_role("button", name="Minecraft", exact=True)
+            expect(minecraft.locator("img")).not_to_have_js_property("naturalWidth", 0)
+            directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+            directory.mkdir(parents=True, exist_ok=True)
+            page.screenshot(
+                path=str(directory / f"app-icons-choices-{width}.png"), full_page=True
+            )
+            game.click()
+            icon = page.locator(".selected-app .app-icon")
+            expect(icon.locator("img")).to_be_visible()
+            icon.locator("img").dispatch_event("error")
+            expect(icon.locator("img")).to_have_count(0)
+            expect(icon.locator("svg")).to_be_visible()
+            page.get_by_role("button", name="Back", exact=True).click()
+            page.get_by_role("button", name="Factorio", exact=True).click()
+            expect(icon.locator("img")).to_be_visible()
+            expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
+            page.get_by_role("button", name="Back", exact=True).click()
+            minecraft.click()
+            expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
+            page.get_by_role("button", name="Back", exact=True).click()
+            game.click()
+            expect(icon.locator("img")).not_to_have_js_property("naturalWidth", 0)
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth"
+            )
+        finally:
+            browser.close()
+
+
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check")
 @pytest.mark.parametrize("width", [320, 1280])
 def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) -> None:
