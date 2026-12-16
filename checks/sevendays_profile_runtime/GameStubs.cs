@@ -9,6 +9,15 @@ public static class Log
     public static void Error(string message) { Messages.Add(message); }
 }
 public sealed class GameManager { public static bool IsDedicatedServer = true; }
+public enum EnumGamePrefs { GameWorld, GameName }
+public static class GamePrefs
+{
+    public static string GetString(EnumGamePrefs preference)
+    {
+        return preference == EnumGamePrefs.GameWorld
+            ? Path.GetFileName(Path.GetDirectoryName(GameIO.SavePath)) : Path.GetFileName(GameIO.SavePath);
+    }
+}
 public static class GameIO
 {
     public static string SavePath = "";
@@ -54,6 +63,16 @@ public sealed class TileEntitySecure : TileEntity
     {
         base.read(reader);
         Allowed = PlatformUserIdentifierAbs.FromStream(reader);
+    }
+}
+public sealed class TileEntityComposite : TileEntity
+{
+    public bool OriginalRead;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public override void read(BinaryReader reader)
+    {
+        Owner = PlatformUserIdentifierAbs.FromStream(reader);
+        OriginalRead = true;
     }
 }
 public sealed class TEFeatureLockable

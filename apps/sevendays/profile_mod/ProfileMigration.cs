@@ -15,6 +15,8 @@ public sealed class ProfileMigration : IModApi
     private static readonly Dictionary<string, Dictionary<string, PlatformUserIdentifierAbs>> Saves =
         new Dictionary<string, Dictionary<string, PlatformUserIdentifierAbs>>(StringComparer.Ordinal);
     private static Dictionary<string, PlatformUserIdentifierAbs>? activeMappings;
+    private static string? activeWorld;
+    private static string? activeSave;
     private static readonly MethodInfo RemapMethod = AccessTools.Method(typeof(ProfileMigration), nameof(Remap));
     private static readonly MethodInfo RemapTextMethod = AccessTools.Method(typeof(ProfileMigration), nameof(RemapText));
 
@@ -29,16 +31,21 @@ public sealed class ProfileMigration : IModApi
                 return;
             var harmony = new Harmony("Yukibot.Profiles.Ownership");
             int patched = 0;
-            foreach (Type type in typeof(GameManager).Assembly.GetTypes().Where(IsStoredObject))
+            Assembly game = typeof(GameManager).Assembly;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies().Where(
+                candidate => candidate == game || candidate.GetName().Name == "UndeadLegacy"))
             {
-                foreach (MethodInfo method in type.GetMethods(AccessTools.allDeclared))
+                foreach (Type type in assembly.GetTypes().Where(type => IsStoredObject(type) || IsUlCompositeReader(type)))
                 {
-                    if (method.IsAbstract || method.GetMethodBody() == null || !IsReader(method))
-                        continue;
-                    if (!PatchProcessor.GetOriginalInstructions(method).Any(instruction => GetReadRemapper(instruction) != null))
-                        continue;
-                    harmony.Patch(method, transpiler: new HarmonyMethod(typeof(ProfileMigration), nameof(RetargetReads)));
-                    patched++;
+                    foreach (MethodInfo method in type.GetMethods(AccessTools.allDeclared))
+                    {
+                        if (method.IsAbstract || method.GetMethodBody() == null || !IsStoredReader(type, method))
+                            continue;
+                        if (!PatchProcessor.GetOriginalInstructions(method).Any(instruction => GetReadRemapper(instruction) != null))
+                            continue;
+                        harmony.Patch(method, transpiler: new HarmonyMethod(typeof(ProfileMigration), nameof(RetargetReads)));
+                        patched++;
+                    }
                 }
             }
             if (patched == 0)
@@ -62,9 +69,16 @@ public sealed class ProfileMigration : IModApi
             || type == typeof(Waypoint);
     }
 
-    private static bool IsReader(MethodInfo method)
+    private static bool IsStoredReader(Type type, MethodInfo method)
     {
-        return method.Name.StartsWith("read", StringComparison.OrdinalIgnoreCase);
+        // UL's prefix replaces the original container reader entirely.
+        return (IsStoredObject(type) && method.Name.StartsWith("read", StringComparison.OrdinalIgnoreCase))
+            || (IsUlCompositeReader(type) && method.Name == "Prefix");
+    }
+
+    private static bool IsUlCompositeReader(Type type)
+    {
+        return type.Assembly.GetName().Name == "UndeadLegacy" && type.FullName == "H_TileEntity+TileEntityComposite_read";
     }
 
     private static MethodInfo? GetReadRemapper(CodeInstruction instruction)
@@ -100,14 +114,17 @@ public sealed class ProfileMigration : IModApi
     {
         if (original == null)
             return null;
-        if (activeMappings == null)
+        string world = GamePrefs.GetString(EnumGamePrefs.GameWorld);
+        string save = GamePrefs.GetString(EnumGamePrefs.GameName);
+        if (activeWorld != world || activeSave != save)
         {
             string savePath = Path.GetFullPath(GameIO.GetSaveGameDir()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string saveKey = Path.GetFileName(Path.GetDirectoryName(savePath)) + "/" + Path.GetFileName(savePath);
-            activeMappings = Saves.TryGetValue(saveKey, out var mappings)
-                ? mappings : new Dictionary<string, PlatformUserIdentifierAbs>(StringComparer.Ordinal);
+            Saves.TryGetValue(saveKey, out activeMappings);
+            activeWorld = world;
+            activeSave = save;
         }
-        return activeMappings.TryGetValue(original.CombinedString, out var replacement) ? replacement : original;
+        return activeMappings != null && activeMappings.TryGetValue(original.CombinedString, out var replacement) ? replacement : original;
     }
 
     private static void LoadMappings(string path)

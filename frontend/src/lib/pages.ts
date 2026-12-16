@@ -1,9 +1,15 @@
 import { SIGN_IN_PATH } from './signin';
 
-export type PageName = 'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin';
+export const INLINE_PREVIEWS_PATH = '/mod-web/dev/inline-previews';
+export type StandalonePageName =
+  'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin';
+export type PageName = StandalonePageName | 'previews' | 'dev-previews' | 'error-preview';
 
 export function resolvePage(pathname: string, search: string): PageName {
   const path = pathname.replace(/\/+$/, '');
+  if (path === INLINE_PREVIEWS_PATH) return 'previews';
+  if (path === '/mod-web/dev/previews') return 'dev-previews';
+  if (path.startsWith('/mod-web/dev/error/')) return 'error-preview';
   if (path === SIGN_IN_PATH || path === '/auth/error') return 'signin';
   if (path === '/auth/about') return 'about';
   if (path === '/aliases' || path === '/mod-web/aliases') return 'aliases';

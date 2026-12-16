@@ -4,6 +4,10 @@ from dataclasses import replace
 
 from mod_web_theme import BadgeTone
 from node_api.route_contracts import DiscordServiceState
+from web_api.status_models import (
+    StatusPageConfiguration as _ModWebStatusPageConfig,
+    StatusPageLink as _ModWebLinkSpec,
+)
 
 from apps._names import NameGroup
 from .nicegui_protocols import ModWebNotificationType
@@ -178,13 +182,6 @@ class _ModWebAppCardBadgeSpec:
     text: str
     tone: BadgeTone
     tab_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebLinkSpec:
-    label: str
-    url: str
-    new_tab: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,21 +424,6 @@ class _ModWebModUpdateCacheKey:
 class _ModWebModUpdateCacheEntry:
     result: NodeModUpdateCheckResult
     expires_at_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebStatusPageConfig:
-    title: str
-    support_text: str
-    badge_text: str
-    badge_tone: BadgeTone
-    accent_color_hex: str
-    icon_markup: str | None = None
-    detail_figure_markup: str | None = None
-    detail_text: str | None = None
-    detail_label: str | None = None
-    context_label: str | None = None
-    actions: tuple[_ModWebLinkSpec, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

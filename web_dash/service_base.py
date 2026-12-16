@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, overload
 
 from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity
+from web_api.preview_routes import DevPreviewConfiguration
 from web_api.signin_routes import SignInConfiguration, SignInNode
 
 from mirror_service import MirrorService
@@ -1211,6 +1212,9 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["about_configuration"]) -> Callable[[Request], AboutConfiguration]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["dev_preview_configuration"]) -> Callable[[], DevPreviewConfiguration]: ...
 
     @overload
     def __getattr__(self, name: Literal["signed_in"]) -> Callable[[Request], bool]: ...

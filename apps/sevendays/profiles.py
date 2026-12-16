@@ -27,6 +27,9 @@ from apps.sevendays.platform_config import (
     CrossPlatform, EOS_RETIREMENT_NOTICE, NativePlatform, UnknownSevenDaysVersion,
     load_platform_config, requires_disabled_crossplatform,
 )
+from apps.sevendays.undead_legacy_profiles import (
+    UndeadLegacyPlayerData, UndeadLegacyPlayerSection, read_undead_legacy_player_data,
+)
 
 
 log = logging.getLogger(__name__)
@@ -43,6 +46,7 @@ _AUTH_PAIR = re.compile(
     rf"PltfmId='(Steam_{_STEAM_ID_PATTERN})', CrossId='(EOS_{_EOS_ID_PATTERN})'", re.MULTILINE,
 )
 _PROFILE_DATA_LIMIT = 16 * 1024 * 1024
+_UL_PLAYER_FILES = ("ulmPlayer.dat", "ulmPlayer.dat.bak")
 _LOG_TAIL_BYTES = 4 * 1024 * 1024
 PROFILE_CATALOG_PATH = Path(".yukibot/profile-identities.json")
 PROFILE_SAVE_MAPPING_NAME = ".yukibot-profile-identities.json"
@@ -107,6 +111,10 @@ class ProfileIdentityPair(_ProfileModel):
     def active(self) -> ProfileIdentity:
         return self.steam if self.active_backend is NativePlatform.STEAM else self.eos
 
+    @property
+    def inactive(self) -> ProfileIdentity:
+        return self.eos if self.active_backend is NativePlatform.STEAM else self.steam
+
 
 class ProfileIdentityHistory(_ProfileModel):
     version: Literal[1] = 1
@@ -154,6 +162,7 @@ class PlayerProfile(_ProfileModel):
     player_name: str
     suggested_target: ProfileIdentity | None
     file_count: int = Field(ge=1)
+    ul_repair_only: bool = False
 
 
 class ProfileInventory(_ProfileModel):
@@ -384,6 +393,11 @@ def _identity_files(save: Path, entries: tuple[Path, ...]) -> tuple[Path, ...]:
     return tuple(files)
 
 
+def _character_file(save: Path, entries: Sequence[Path]) -> Path | None:
+    player = save / "Player"
+    return next((pointer for pointer in entries if pointer.parent == player and pointer.suffix == ".ttp"), None)
+
+
 def _record_pair(pairs: dict[str, set[str]], first: ProfileIdentity, second: ProfileIdentity) -> None:
     if first.backend is second.backend:
         return
@@ -407,6 +421,7 @@ def profile_inventory(
         eos_available = False
         eos_unavailable_reason = "EOS is unavailable until the installed game version is known."
     catalog = load_profile_catalog(saves_root)
+    histories = {save.save_id: save.identities for save in catalog.saves}
     pairs: dict[str, set[str]] = {}
     for save in catalog.saves:
         for pair in save.identities:
@@ -431,10 +446,12 @@ def profile_inventory(
                     native = _xml_identity(player, prefix="native")
                     if native is not None:
                         _record_pair(pairs, identity, native)
+        character_ids: set[str] = set()
         for identity, entries in _profile_entries(save).items():
-            pointer = next((entry for entry in entries if entry.suffix == ".ttp"), None)
+            pointer = _character_file(save, entries)
             if pointer is None:
                 continue
+            character_ids.add(identity.combined)
             files = _identity_files(save, entries)
             with pointer.open("rb") as source:
                 if source.read(4) != b"ttp\0":
@@ -450,6 +467,30 @@ def profile_inventory(
                 save_id=relative, identity=identity, player_name=names.get(identity.combined, identity.combined),
                 suggested_target=None, file_count=len(files),
             ))
+        repairs = tuple(
+            pair for pair in histories.get(relative, ())
+            if pair.active.combined in character_ids
+            and pair.inactive.combined not in character_ids
+        )
+        if repairs:
+            ul_ids: list[set[str]] = []
+            for filename in _UL_PLAYER_FILES:
+                pointer = _safe_path(save, filename)
+                if pointer.exists():
+                    _content, sections = _read_ul_player_file(pointer)
+                    ul_ids.append({
+                        identity_key[0].combined for section in sections for key in section.records
+                        if (identity_key := _ul_player_key(key)) is not None
+                    })
+            for pair in repairs:
+                source = pair.inactive
+                file_count = sum(source.combined in identities for identities in ul_ids)
+                if file_count:
+                    profiles.append(PlayerProfile(
+                        save_id=relative, identity=source,
+                        player_name=names.get(pair.active.combined, pair.active.combined),
+                        suggested_target=pair.active, file_count=file_count, ul_repair_only=True,
+                    ))
     if any(profile.identity.combined not in pairs for profile in profiles):
         for pointer in logs[:8]:
             if pointer.is_symlink() or not pointer.is_file():
@@ -461,6 +502,9 @@ def profile_inventory(
                 _record_pair(pairs, ProfileIdentity.parse(match[1]), ProfileIdentity.parse(match[2]))
     resolved_profiles: list[PlayerProfile] = []
     for profile in profiles:
+        if profile.ul_repair_only:
+            resolved_profiles.append(profile)
+            continue
         targets = pairs.get(profile.identity.combined, set())
         target = ProfileIdentity.parse(next(iter(targets))) if len(targets) == 1 else None
         resolved_profiles.append(profile.model_copy(update={"suggested_target": target}))
@@ -483,6 +527,7 @@ class _MigrationPlan:
     observed: set[Path] = field(default_factory=set)
     conflicts: list[ProfileConflict] = field(default_factory=list)
     backend_changed: bool = False
+    ul_repair_count: int = 0
 
     def write(self, path: Path, *, source: Path | None = None, content: bytes | None = None) -> None:
         if path in self.changes:
@@ -520,8 +565,8 @@ def _remap_player_records(root: ET.Element, selections: tuple[ProfileSelection, 
     return _xml_bytes(root)
 
 
-def _remap_server_admin(root: ET.Element, request: ProfileMigrationRequest) -> bytes | None:
-    mappings = {selection.source.combined: selection.target for selection in request.profiles}
+def _remap_server_admin(root: ET.Element, selections: Sequence[ProfileSelection]) -> bytes | None:
+    mappings = {selection.source.combined: selection.target for selection in selections}
     changed = False
     for parent in root.iter():
         indexed: dict[tuple[str, ProfileIdentity], list[ET.Element]] = {}
@@ -568,6 +613,55 @@ def _updated_catalog(catalog: ProfileCatalog, selections_by_save: Mapping[str, S
     return ProfileCatalog(saves=tuple(saves[key] for key in sorted(saves)))
 
 
+def _ul_player_key(key: str) -> tuple[ProfileIdentity, str] | None:
+    """UL retains older account_name keys alongside its current account keys."""
+    parts = key.split("_", 2)
+    identifier = _IDENTIFIER.fullmatch("_".join(parts[:2]))
+    if identifier is None:
+        return None
+    suffix = "_" + parts[2] if len(parts) == 3 else ""
+    return ProfileIdentity.parse(identifier[0]), suffix
+
+
+def _read_ul_player_file(pointer: Path) -> tuple[bytes, UndeadLegacyPlayerData]:
+    try:
+        content = _read_profile_data(pointer)
+        return content, read_undead_legacy_player_data(content)
+    except ValueError as error:
+        raise ValueError(f"Cannot migrate {pointer}: {error}") from error
+
+
+def _remap_ul_player_data(
+    sections: UndeadLegacyPlayerData, selections: Sequence[ProfileSelection], *,
+    repair_sources: frozenset[str] | None = None,
+) -> tuple[bytes, frozenset[str]]:
+    mappings = {selection.source.combined: selection.target.combined for selection in selections}
+    output: list[bytes] = []
+    conflicts: set[str] = set()
+    for section in sections:
+        keys = {key: _ul_player_key(key) for key in section.records}
+        identities = {identity_key[0].combined for identity_key in keys.values() if identity_key is not None}
+        targets = {
+            selection.target.combined for selection in selections
+            if repair_sources is None or selection.source.combined not in repair_sources or selection.source.combined in identities
+        }
+        conflicts.update(targets & identities)
+        records: dict[str, bytes] = {}
+        for key, payload in section.records.items():
+            identity_key = keys[key]
+            if identity_key is not None:
+                identity, suffix = identity_key
+                if identity.combined in targets:
+                    continue
+                if identity.combined in mappings:
+                    key = mappings[identity.combined] + suffix
+            if key in records:
+                raise ValueError(f"Conflicting Undead Legacy player-data key: {key!r}.")
+            records[key] = payload
+        output.append(UndeadLegacyPlayerSection(version=section.version, records=records).to_bytes())
+    return b"".join(output), frozenset(conflicts)
+
+
 def _build_plan(
     directory: Path, saves_root: Path, inventory: ProfileInventory, request: ProfileMigrationRequest,
 ) -> _MigrationPlan:
@@ -575,58 +669,86 @@ def _build_plan(
         raise ValueError(f"Cannot migrate to EOS for this game version. {inventory.eos_unavailable_reason or 'EOS compatibility is unknown.'}")
     available = {(profile.save_id, profile.identity.combined): profile for profile in inventory.profiles}
     selections_by_save: dict[str, list[ProfileSelection]] = {}
-    records: dict[str, ET.Element | None] = {}
-    record_ids: dict[str, set[str]] = {}
-    entries_by_save: dict[str, dict[ProfileIdentity, tuple[Path, ...]]] = {}
-    plan = _MigrationPlan()
     for selection in request.profiles:
         profile = available.get((selection.save_id, selection.source.combined))
         if profile is None:
             raise ValueError(f"Source profile is no longer available: {selection.save_id}/{selection.source.combined}.")
-        save = _safe_path(saves_root, selection.save_id)
-        if selection.save_id not in records:
-            pointer = _safe_path(save, "players.xml")
-            root = _read_player_records(pointer) if pointer.exists() else None
-            records[selection.save_id] = root
-            record_ids[selection.save_id] = {
-                identity.combined for player in root.findall("player") if (identity := _xml_identity(player)) is not None
-            } if root is not None else set()
-            entries_by_save[selection.save_id] = _profile_entries(save)
-        entries = entries_by_save[selection.save_id]
-        source_files = _identity_files(save, entries.get(selection.source, ()))
-        target_files = _identity_files(save, entries.get(selection.target, ()))
-        if not any(path.parent == save / "Player" and path.suffix == ".ttp" for path in source_files):
-            raise ValueError(f"Source character is no longer available: {selection.source.combined}.")
-        target_record_exists = selection.target.combined in record_ids[selection.save_id]
-        if target_files or target_record_exists:
+        if profile.ul_repair_only and selection.target != profile.suggested_target:
+            raise ValueError("UL repairs must use the destination in the retained migration history.")
+        selections_by_save.setdefault(selection.save_id, []).append(selection)
+    character_selections: list[ProfileSelection] = []
+    plan = _MigrationPlan()
+    for save_id, selections in selections_by_save.items():
+        save = _safe_path(saves_root, save_id)
+        repair_sources = frozenset(
+            selection.source.combined for selection in selections
+            if available[(save_id, selection.source.combined)].ul_repair_only
+        )
+        plan.ul_repair_count += len(repair_sources)
+        selected_characters = tuple(selection for selection in selections if selection.source.combined not in repair_sources)
+        character_selections.extend(selected_characters)
+        players_xml = _safe_path(save, "players.xml")
+        plan.observed.add(players_xml)
+        root = _read_player_records(players_xml) if players_xml.exists() else None
+        record_ids: set[str] = {
+            identity.combined for player in root.findall("player") if (identity := _xml_identity(player)) is not None
+        } if root is not None else set()
+        entries = _profile_entries(save)
+        ul_conflicts: dict[str, list[str]] = {}
+        for filename in _UL_PLAYER_FILES:
+            pointer = _safe_path(save, filename)
+            plan.observed.add(pointer)
+            if not pointer.exists():
+                continue
+            original, sections = _read_ul_player_file(pointer)
+            content, conflicts = _remap_ul_player_data(sections, selections, repair_sources=repair_sources)
+            if len(content) > _PROFILE_DATA_LIMIT:
+                raise ValueError(f"Migrated Undead Legacy player data exceeds {_PROFILE_DATA_LIMIT:,} bytes: {pointer}.")
+            if content != original:
+                plan.write(pointer, content=content)
+            for identity in conflicts:
+                ul_conflicts.setdefault(identity, []).append(filename)
+        for selection in selections:
+            source_files = _identity_files(save, entries.get(selection.source, ()))
+            if selection.source.combined in repair_sources:
+                character = _character_file(save, entries.get(selection.target, ()))
+                if source_files or character is None:
+                    raise ValueError("The migrated character changed. Review a fresh inventory before repairing UL data.")
+                _require_regular_file(character)
+                # Map tiles and other companions are untouched by a UL repair.
+                plan.observed.add(character)
+                target_files: tuple[Path, ...] = ()
+                target_record_exists = False
+            else:
+                if _character_file(save, source_files) is None:
+                    raise ValueError(f"Source character is no longer available: {selection.source.combined}.")
+                target_files = _identity_files(save, entries.get(selection.target, ()))
+                target_record_exists = selection.target.combined in record_ids
             conflict_paths = [path.relative_to(save).as_posix() for path in target_files]
             if target_record_exists:
                 conflict_paths.append("players.xml")
-            plan.conflicts.append(ProfileConflict(
-                save_id=selection.save_id, target=selection.target,
-                file_count=len(conflict_paths), sample_files=tuple(conflict_paths[:5]),
-                replacement_allowed=selection.replace_existing,
-            ))
-        for pointer in target_files:
-            plan.write(pointer)
-        for source in source_files:
-            relative = source.relative_to(save / "Player")
-            first = selection.target.combined + relative.parts[0][len(selection.source.combined):]
-            target = _safe_path(save, (Path("Player") / first / Path(*relative.parts[1:])).as_posix())
-            plan.changes.pop(target, None)
-            plan.write(target, source=source)
-            plan.write(source)
-        selections_by_save.setdefault(selection.save_id, []).append(selection)
-    for save_id, selections in selections_by_save.items():
-        pointer = _safe_path(saves_root, f"{save_id}/players.xml")
-        plan.observed.add(pointer)
-        root = records[save_id]
-        if root is not None:
-            plan.write(pointer, content=_remap_player_records(root, tuple(selections)))
+            conflict_paths.extend(ul_conflicts.get(selection.target.combined, ()))
+            if conflict_paths:
+                plan.conflicts.append(ProfileConflict(
+                    save_id=save_id, target=selection.target,
+                    file_count=len(conflict_paths), sample_files=tuple(conflict_paths[:5]),
+                    replacement_allowed=selection.replace_existing,
+                ))
+            for pointer in target_files:
+                plan.write(pointer)
+            for source in source_files:
+                relative = source.relative_to(save / "Player")
+                first = selection.target.combined + relative.parts[0][len(selection.source.combined):]
+                target = _safe_path(save, (Path("Player") / first / Path(*relative.parts[1:])).as_posix())
+                plan.changes.pop(target, None)
+                plan.write(target, source=source)
+                plan.write(source)
+        if root is not None and selected_characters:
+            plan.write(players_xml, content=_remap_player_records(root, selected_characters))
     server_admin = _safe_path(saves_root, "serveradmin.xml")
     plan.observed.add(server_admin)
-    if server_admin.exists():
-        updated = _remap_server_admin(_read_xml(server_admin), request)
+    if server_admin.exists() and character_selections:
+        updated = _remap_server_admin(_read_xml(server_admin), character_selections)
         if updated is not None:
             plan.write(server_admin, content=updated)
     catalog = _updated_catalog(load_profile_catalog(saves_root), selections_by_save)
@@ -849,10 +971,18 @@ def execute_profile_migration(
             _finish_backup_cleanup(backup)
         else:
             _cleanup_staged_files(backup)
+    character_count = len(request.profiles) - plan.ul_repair_count
+    save_count = len({profile.save_id for profile in request.profiles})
+    actions: list[str] = []
+    if character_count:
+        actions.append(f"Migrated {character_count} profile{'s' if character_count != 1 else ''}")
+    if plan.ul_repair_count:
+        action = "repaired" if actions else "Repaired"
+        actions.append(f"{action} UL data for {plan.ul_repair_count} profile{'s' if plan.ul_repair_count != 1 else ''}")
     return ProfileMigrationResult(
-        message=f"Migrated {len(request.profiles)} profiles in {len({p.save_id for p in request.profiles})} saves.",
+        message=f"{' and '.join(actions)} in {save_count} save{'s' if save_count != 1 else ''}.",
         backup_path=str(backup), profile_count=len(request.profiles),
-        save_count=len({profile.save_id for profile in request.profiles}), backend_changed=plan.backend_changed,
+        save_count=save_count, backend_changed=plan.backend_changed,
     )
 
 

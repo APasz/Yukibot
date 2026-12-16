@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 from threading import Event, Lock
 from unittest.mock import AsyncMock, Mock, patch
 import xml.etree.ElementTree as ET
@@ -20,6 +21,7 @@ from apps._updater import AppUpdateState, AppUpdateStatus
 from apps.sevendays import SevenDays
 from apps.sevendays.platform_config import NativePlatform
 from apps.sevendays import profiles
+from apps.sevendays.undead_legacy_profiles import UndeadLegacyPlayerSection, read_undead_legacy_player_data
 from apps.sevendays.profiles import (
     PROFILE_CATALOG_PATH, PROFILE_MIGRATION_MOD, PROFILE_SAVE_MAPPING_NAME,
     ProfileIdentity, ProfileMigrationExecution, ProfileMigrationRequest, ProfileSelection,
@@ -31,6 +33,7 @@ from apps.sevendays.profiles import (
 STEAM = ProfileIdentity(backend=NativePlatform.STEAM, user_id="76561198000000001")
 EOS = ProfileIdentity(backend=NativePlatform.EOS, user_id="00020000000000000000000000000001")
 OTHER_STEAM = ProfileIdentity(backend=NativePlatform.STEAM, user_id="76561198000000002")
+UL_PLAYER_DATA = (Path(__file__).parent / "fixtures/undead_legacy/ulmPlayer.dat").read_bytes()
 
 
 @pytest.fixture
@@ -62,6 +65,8 @@ def environment(tmp_path: Path) -> tuple[Path, Path, tuple[Path, ...]]:
             f'<acl platform="EOS" userid="{EOS.user_id}"/><lpblock pos="1,2,3"/><bedroll pos="3,2,1"/>'
             '</player></persistentplayerdata>', encoding="utf-8",
         )
+        for filename in profiles._UL_PLAYER_FILES:
+            (save / filename).write_bytes(UL_PLAYER_DATA)
     (saves_root / "serveradmin.xml").write_text(
         f'<adminTools><admins><user platform="EOS" userid="{EOS.user_id}" permission_level="0"/></admins>'
         f'<blacklist><user platform="EOS" userid="{EOS.user_id}" reason="example"/></blacklist></adminTools>',
@@ -151,11 +156,259 @@ def test_migration_preserves_characters_maps_claims_permissions_and_reversible_i
 
 def test_rewritten_files_retain_restrictive_permissions(environment) -> None:
     directory, saves_root, saves = environment
-    originals = {directory / "platform.cfg": 0o600, saves_root / "serveradmin.xml": 0o640, saves[0] / "players.xml": 0o600}
+    originals = {
+        directory / "platform.cfg": 0o600, saves_root / "serveradmin.xml": 0o640,
+        saves[0] / "players.xml": 0o600, saves[0] / "ulmPlayer.dat": 0o600,
+    }
     for pointer, mode in originals.items():
         pointer.chmod(mode)
     migrate(environment, request_for(environment))
     assert {pointer: stat.S_IMODE(pointer.stat().st_mode) for pointer in originals} == originals
+
+
+@pytest.mark.parametrize("legacy_version", [False, True])
+def test_ul_skills_journals_legacy_keys_and_backups_follow_only_selected_saves(environment, legacy_version: bool) -> None:
+    _directory, _saves_root, saves = environment
+    original_data = UL_PLAYER_DATA
+    if legacy_version:
+        original_data = b"".join(
+            UndeadLegacyPlayerSection(version=1, records=section.records).to_bytes()
+            for section in read_undead_legacy_player_data(UL_PLAYER_DATA)
+        )
+        for save in saves:
+            for filename in profiles._UL_PLAYER_FILES:
+                (save / filename).write_bytes(original_data)
+    originals = read_undead_legacy_player_data(original_data)
+    result = migrate(environment, request_for(environment, all_saves=False))
+    for filename in profiles._UL_PLAYER_FILES:
+        assert (saves[1] / filename).read_bytes() == original_data
+        migrated = read_undead_legacy_player_data((saves[0] / filename).read_bytes())
+        for before, after in zip(originals, migrated, strict=True):
+            assert after.version == before.version
+            for key, payload in before.records.items():
+                expected_key = key.replace(EOS.combined, STEAM.combined, 1) if key.startswith(EOS.combined) else key
+                assert after.records[expected_key] == payload
+            assert not any(key.startswith(EOS.combined) for key in after.records)
+    manifest = json.loads(Path(result.backup_path, "manifest.json").read_text())
+    assert all(any(entry["path"].endswith(filename) for entry in manifest["files"]) for filename in profiles._UL_PLAYER_FILES)
+    migrate(environment, request_for(environment, reverse=True, all_saves=False))
+    assert all((save / filename).read_bytes() == original_data for save in saves for filename in profiles._UL_PLAYER_FILES)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_ul_destination_data_alone_requires_replacement_and_is_never_merged(environment, legacy: bool) -> None:
+    directory, saves_root, saves = environment
+    target_key = STEAM.combined + ("_Old_Character" if legacy else "")
+    for filename in profiles._UL_PLAYER_FILES:
+        sections = read_undead_legacy_player_data(UL_PLAYER_DATA)
+        for section in sections:
+            section.records[target_key] = struct.pack("<i", 0)
+        (saves[0] / filename).write_bytes(b"".join(section.to_bytes() for section in sections))
+    current, request = inventory(environment), request_for(environment)
+    preview = preview_profile_migration(directory, saves_root, current, request)
+    assert not preview.ready and len(preview.conflicts) == 1
+    assert preview.conflicts[0].sample_files == profiles._UL_PLAYER_FILES
+    with pytest.raises(ValueError, match="explicitly allow replacement"):
+        execute_profile_migration(directory, saves_root, current, ProfileMigrationExecution(migration=request, revision=preview.revision))
+    migrate(environment, request_for(environment, replace=True))
+    for filename in profiles._UL_PLAYER_FILES:
+        migrated = read_undead_legacy_player_data((saves[0] / filename).read_bytes())
+        for before, after in zip(read_undead_legacy_player_data(UL_PLAYER_DATA), migrated, strict=True):
+            assert after.records[STEAM.combined] == before.records[EOS.combined]
+            if legacy:
+                assert target_key not in after.records
+
+
+def test_ul_replacement_removes_stale_destination_sections_without_source_progress(environment) -> None:
+    _directory, _saves_root, saves = environment
+    sections = read_undead_legacy_player_data(UL_PLAYER_DATA)
+    sections[1].records[STEAM.combined] = sections[1].records.pop(EOS.combined)
+    sections[1].records.pop(EOS.combined + "_Renée_旧")
+    pointer = saves[0] / "ulmPlayer.dat"
+    pointer.write_bytes(b"".join(section.to_bytes() for section in sections))
+    migrate(environment, request_for(environment, replace=True))
+    skills, journal = read_undead_legacy_player_data(pointer.read_bytes())
+    assert STEAM.combined in skills.records and STEAM.combined not in journal.records
+    assert OTHER_STEAM.combined in journal.records
+
+
+def test_ul_duplicate_keys_are_rejected(environment) -> None:
+    directory, _saves_root, saves = environment
+    skills, journal = read_undead_legacy_player_data(UL_PLAYER_DATA)
+    duplicated = UndeadLegacyPlayerSection(version=2, records={EOS.combined: skills.records[EOS.combined]}).to_bytes()[5:]
+    content = skills.to_bytes()
+    (saves[0] / "ulmPlayer.dat").write_bytes(
+        content[:1] + struct.pack("<i", len(skills.records) + 1) + content[5:] + duplicated + journal.to_bytes(),
+    )
+    with pytest.raises(ValueError, match="Duplicate Undead Legacy player-data key"):
+        migrate(environment, request_for(environment))
+    assert not (directory / profiles.PROFILE_BACKUP_PATH).exists()
+
+
+@pytest.mark.parametrize("content", [
+    b"", UL_PLAYER_DATA[:-1], UL_PLAYER_DATA + b"trailing",
+    b"\x03" + UL_PLAYER_DATA[1:], b"\x02" + struct.pack("<i", -1),
+    b"\x02" + struct.pack("<i", 2**31 - 1),
+    b"\x02\x01\0\0\0\xff\xff\xff\xff\x7f",
+    b"\x02\x01\0\0\0\x01\xff\0\0\0\0",
+])
+@pytest.mark.parametrize("filename", profiles._UL_PLAYER_FILES)
+def test_invalid_ul_data_blocks_migration_before_any_files_change(environment, content: bytes, filename: str) -> None:
+    directory, _saves_root, saves = environment
+    (saves[0] / filename).write_bytes(content)
+    with pytest.raises(ValueError, match="Cannot migrate.*" + filename):
+        migrate(environment, request_for(environment))
+    assert not (directory / profiles.PROFILE_BACKUP_PATH).exists()
+    assert (saves[0] / "Player" / f"{EOS.combined}.ttp").exists()
+
+
+def test_vanilla_saves_without_ul_data_migrate_normally(environment) -> None:
+    _directory, _saves_root, saves = environment
+    for save in saves:
+        for filename in profiles._UL_PLAYER_FILES:
+            (save / filename).unlink()
+    migrate(environment, request_for(environment))
+    assert all((save / "Player" / f"{STEAM.combined}.ttp").exists() for save in saves)
+    assert not any((save / filename).exists() for save in saves for filename in profiles._UL_PLAYER_FILES)
+
+
+@pytest.fixture
+def previously_migrated_environment(environment) -> tuple[Path, Path, tuple[Path, ...]]:
+    migrate(environment, request_for(environment))
+    for save in environment[2]:
+        for filename in profiles._UL_PLAYER_FILES:
+            (save / filename).write_bytes(UL_PLAYER_DATA)
+    return environment
+
+
+def test_already_migrated_characters_offer_reviewed_ul_repairs_from_retained_history(previously_migrated_environment) -> None:
+    environment = previously_migrated_environment
+    directory, saves_root, saves = environment
+    current = inventory(environment, version="2.6")
+    repairs = [profile for profile in current.profiles if profile.ul_repair_only]
+    assert len(repairs) == 2
+    assert all(profile.identity == EOS and profile.suggested_target == STEAM for profile in repairs)
+    assert all(profile.player_name == "Example" and profile.file_count == 2 for profile in repairs)
+    unchanged = {
+        pointer: pointer.read_bytes() for save in saves
+        for pointer in (save / "players.xml", *(save / "Player").rglob("*")) if pointer.is_file()
+    }
+    unchanged[saves_root / "serveradmin.xml"] = (saves_root / "serveradmin.xml").read_bytes()
+    request = request_for(environment)
+    preview = preview_profile_migration(directory, saves_root, current, request)
+    assert preview.ready and not preview.backend_changed
+    result = execute_profile_migration(directory, saves_root, current, ProfileMigrationExecution(migration=request, revision=preview.revision))
+    assert result.profile_count == 2 and not result.backend_changed
+    assert {pointer: pointer.read_bytes() for pointer in unchanged} == unchanged
+    assert not any(profile.ul_repair_only for profile in inventory(environment).profiles)
+    assert all((save / "Player" / f"{STEAM.combined}.ttp").exists() for save in saves)
+
+
+def test_ul_repairs_require_history_and_cannot_be_redirected_to_another_account(previously_migrated_environment) -> None:
+    environment = previously_migrated_environment
+    directory, saves_root, saves = environment
+    request = request_for(environment)
+    redirected = request.model_copy(update={"profiles": tuple(
+        selection.model_copy(update={"target": OTHER_STEAM}) for selection in request.profiles
+    )})
+    with pytest.raises(ValueError, match="retained migration history"):
+        preview_profile_migration(directory, saves_root, inventory(environment), redirected)
+    for save in saves:
+        (save / PROFILE_SAVE_MAPPING_NAME).unlink()
+    assert not any(profile.ul_repair_only for profile in inventory(environment).profiles)
+
+
+def test_ul_repairs_preserve_new_destination_progress_where_no_old_source_section_exists(previously_migrated_environment) -> None:
+    environment = previously_migrated_environment
+    _directory, _saves_root, saves = environment
+    original_sections = read_undead_legacy_player_data(UL_PLAYER_DATA)
+    sections = read_undead_legacy_player_data(UL_PLAYER_DATA)
+    sections[1].records[STEAM.combined] = sections[1].records.pop(EOS.combined)
+    sections[1].records.pop(EOS.combined + "_Renée_旧")
+    pointer = saves[0] / "ulmPlayer.dat"
+    pointer.write_bytes(b"".join(section.to_bytes() for section in sections))
+    current_journal = sections[1].to_bytes()
+    (saves[0] / "ulmPlayer.dat.bak").write_bytes(
+        b"".join(UndeadLegacyPlayerSection(version=section.version, records={STEAM.combined: struct.pack("<i", 0)}).to_bytes() for section in sections),
+    )
+    current_backup = (saves[0] / "ulmPlayer.dat.bak").read_bytes()
+    migrate(environment, request_for(environment))
+    repaired = read_undead_legacy_player_data(pointer.read_bytes())
+    assert repaired[0].records[STEAM.combined] == original_sections[0].records[EOS.combined]
+    assert repaired[1].to_bytes() == current_journal
+    assert (saves[0] / "ulmPlayer.dat.bak").read_bytes() == current_backup
+
+
+def test_ul_repairs_surface_new_progress_conflicts_and_roll_back(previously_migrated_environment) -> None:
+    environment = previously_migrated_environment
+    directory, saves_root, saves = environment
+    pointer = saves[0] / "ulmPlayer.dat"
+    sections = read_undead_legacy_player_data(UL_PLAYER_DATA)
+    sections[0].records[STEAM.combined] = struct.pack("<i", 0)
+    original = b"".join(section.to_bytes() for section in sections)
+    pointer.write_bytes(original)
+    request = request_for(environment)
+    preview = preview_profile_migration(directory, saves_root, inventory(environment), request)
+    assert not preview.ready and preview.conflicts[0].sample_files == ("ulmPlayer.dat",)
+    result = migrate(environment, request_for(environment, replace=True))
+    manifest = Path(result.backup_path, "manifest.json")
+    record = json.loads(manifest.read_text())
+    assert not any(entry["path"].endswith((".ttp", "players.xml", "serveradmin.xml")) for entry in record["files"])
+    record["state"] = "applying"
+    manifest.write_text(json.dumps(record))
+    manifest.with_name("pending").touch()
+    recover_profile_migrations(directory, saves_root)
+    assert pointer.read_bytes() == original
+    assert (saves[0] / "Player" / f"{STEAM.combined}.ttp").exists()
+    assert len([profile for profile in inventory(environment).profiles if profile.ul_repair_only]) == 2
+
+
+def test_ul_repairs_do_not_hash_untouched_map_data(previously_migrated_environment, monkeypatch: pytest.MonkeyPatch) -> None:
+    environment = previously_migrated_environment
+    directory, saves_root, saves = environment
+    current, request = inventory(environment), request_for(environment)
+    digest = profiles._file_digest
+
+    def checked_digest(pointer: Path) -> str:
+        assert pointer.suffix != ".png", "UL repairs must not hash map tiles they do not modify."
+        return digest(pointer)
+
+    monkeypatch.setattr(profiles, "_file_digest", checked_digest)
+    preview = preview_profile_migration(directory, saves_root, current, request)
+    execute_profile_migration(directory, saves_root, current, ProfileMigrationExecution(migration=request, revision=preview.revision))
+    assert all((save / "Player" / STEAM.combined / "map-tile.png").read_bytes() == b"explored map data" for save in saves)
+
+
+def test_mixed_character_migration_and_ul_repair_preserve_their_distinct_section_rules(environment) -> None:
+    directory, saves_root, saves = environment
+    migrate(environment, request_for(environment, all_saves=False))
+    (saves[0] / "ulmPlayer.dat").write_bytes(UL_PLAYER_DATA)
+    for save in saves:
+        skills, journal = read_undead_legacy_player_data((save / "ulmPlayer.dat").read_bytes())
+        for key in tuple(journal.records):
+            if key.startswith(EOS.combined):
+                journal.records.pop(key)
+        journal.records[STEAM.combined] = struct.pack("<i", 0)
+        (save / "ulmPlayer.dat").write_bytes(skills.to_bytes() + journal.to_bytes())
+    current, request = inventory(environment), request_for(environment, replace=True)
+    preview = preview_profile_migration(directory, saves_root, current, request)
+    assert [conflict.save_id for conflict in preview.conflicts] == ["World/Secondary"]
+    result = execute_profile_migration(directory, saves_root, current, ProfileMigrationExecution(migration=request, revision=preview.revision))
+    assert result.message == "Migrated 1 profile and repaired UL data for 1 profile in 2 saves."
+    assert STEAM.combined in read_undead_legacy_player_data((saves[0] / "ulmPlayer.dat").read_bytes())[1].records
+    assert STEAM.combined not in read_undead_legacy_player_data((saves[1] / "ulmPlayer.dat").read_bytes())[1].records
+
+
+def test_ul_account_key_growth_cannot_exceed_the_reader_limit(environment, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory, _saves_root, saves = environment
+    migrate(environment, request_for(environment))
+    original = (saves[0] / "ulmPlayer.dat").read_bytes()
+    request = request_for(environment, reverse=True)
+    current = inventory(environment)
+    monkeypatch.setattr(profiles, "_PROFILE_DATA_LIMIT", len(UL_PLAYER_DATA) - 1)
+    with pytest.raises(ValueError, match="Migrated Undead Legacy player data exceeds"):
+        preview_profile_migration(directory, environment[1], current, request)
+    assert (saves[0] / "ulmPlayer.dat").read_bytes() == original
 
 
 def test_large_profiles_do_not_need_a_second_staged_copy(environment, monkeypatch) -> None:
@@ -230,12 +483,22 @@ def test_uppercase_eos_filenames_are_migrated_without_losing_companions(environm
             pointer.rename(pointer.with_name(pointer.name.replace(EOS.combined, canonical.combined.upper())))
         records = save / "players.xml"
         records.write_text(records.read_text().replace(EOS.user_id, canonical.user_id.upper()))
+        for filename in profiles._UL_PLAYER_FILES:
+            sections = read_undead_legacy_player_data(UL_PLAYER_DATA)
+            (save / filename).write_bytes(b"".join(
+                UndeadLegacyPlayerSection(version=section.version, records={
+                    key.replace(EOS.combined, "EOS_" + canonical.user_id.upper(), 1): payload
+                    for key, payload in section.records.items()
+                }).to_bytes() for section in sections
+            ))
     current = inventory(environment)
     assert all(profile.identity == canonical and profile.suggested_target == STEAM for profile in current.profiles)
     migrate(environment, request_for(environment))
     for save in saves:
         assert (save / "Player" / f"{STEAM.combined}.ttp").is_file()
         assert (save / "Player" / STEAM.combined / "map-tile.png").read_bytes() == b"explored map data"
+        for filename in profiles._UL_PLAYER_FILES:
+            assert all(STEAM.combined in section.records for section in read_undead_legacy_player_data((save / filename).read_bytes()))
 
 
 def test_canonical_identity_collisions_are_rejected(environment) -> None:
@@ -307,15 +570,19 @@ def test_destination_conflicts_require_explicit_replacement_and_are_backed_up(en
     assert not extra.exists()
 
 
-@pytest.mark.parametrize("changed", ["source", "destination", "players", "platform"])
+@pytest.mark.parametrize("changed", ["source", "destination", "players", "platform", "ul", "ul_backup", "ul_created"])
 def test_changed_inputs_invalidate_a_reviewed_migration(environment, changed: str) -> None:
     directory, saves_root, saves = environment
     current, request = inventory(environment), request_for(environment)
+    if changed == "ul_created":
+        (saves[0] / "ulmPlayer.dat").unlink()
     preview = preview_profile_migration(directory, saves_root, current, request)
     pointer = {
         "source": saves[0] / "Player" / f"{EOS.combined}.ttp",
         "destination": saves[0] / "Player" / f"{STEAM.combined}.map",
         "players": saves[0] / "players.xml", "platform": directory / "platform.cfg",
+        "ul": saves[0] / "ulmPlayer.dat", "ul_backup": saves[0] / "ulmPlayer.dat.bak",
+        "ul_created": saves[0] / "ulmPlayer.dat",
     }[changed]
     if changed == "players":
         root = ET.parse(pointer).getroot()
@@ -324,6 +591,10 @@ def test_changed_inputs_invalidate_a_reviewed_migration(environment, changed: st
     elif changed == "platform":
         with pointer.open("a") as output:
             output.write("\n# changed\n")
+    elif changed.startswith("ul"):
+        sections = read_undead_legacy_player_data(UL_PLAYER_DATA)
+        sections[0].records["UNKNOWN_PLAYER_1"] = struct.pack("<i", 0)
+        pointer.write_bytes(b"".join(section.to_bytes() for section in sections))
     else:
         with pointer.open("ab") as output:
             output.write(b"\nchanged")
@@ -369,6 +640,7 @@ def test_interrupted_transaction_recovers_before_the_next_launch(environment) ->
     pointer.write_text(json.dumps(manifest))
     recover_profile_migrations(directory, saves_root)
     assert all((save / "Player" / f"{EOS.combined}.ttp").is_file() for save in saves)
+    assert all((save / filename).read_bytes() == UL_PLAYER_DATA for save in saves for filename in profiles._UL_PLAYER_FILES)
     assert not (directory / PROFILE_CATALOG_PATH).exists()
     assert json.loads(pointer.read_text())["state"] == "rolled_back"
     assert not (pointer.parent / "staged").exists()
@@ -441,7 +713,9 @@ def test_identity_history_survives_save_export_and_installation_relocation(envir
     assert catalog.saves[0].identities[0].steam == STEAM
 
 
-@pytest.mark.parametrize("relative", ["Player/" + EOS.combined + ".ttp", "players.xml", "Player/" + STEAM.combined])
+@pytest.mark.parametrize("relative", [
+    "Player/" + EOS.combined + ".ttp", "players.xml", "Player/" + STEAM.combined, *profiles._UL_PLAYER_FILES,
+])
 def test_profile_migration_rejects_symbolic_links(environment, tmp_path: Path, relative: str) -> None:
     _directory, _saves_root, saves = environment
     pointer = saves[0] / relative

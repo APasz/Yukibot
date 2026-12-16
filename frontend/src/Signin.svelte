@@ -1,12 +1,15 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { components } from './generated/api';
   import AppShell from './lib/AppShell.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
   import { api, requireData } from './lib/api';
   import { pause, waitForVisible } from './lib/async';
   import { signInHref } from './lib/signin';
+  import type { SigninPreview } from './lib/notice-previews';
 
+  let { preview: initialPreview }: { preview?: SigninPreview } = $props();
+  const preview = untrack(() => initialPreview);
   type Configuration = components['schemas']['SignInConfiguration'];
   type Node = components['schemas']['SignInNode'];
   const REQUEST_TIMEOUT_MS = 10_000;
@@ -21,14 +24,18 @@
   const nodeTooltipId = $props.id();
   const query = new URLSearchParams(window.location.search);
   const nextPath = query.get('next_path') ?? '/';
-  const oauthFailure = window.location.pathname.replace(/\/+$/, '') === '/auth/error';
-  const failureDetail = query.get('detail')?.slice(0, 500) || 'Discord sign-in did not complete.';
+  const oauthFailure = preview
+    ? preview.failureDetail !== undefined
+    : window.location.pathname.replace(/\/+$/, '') === '/auth/error';
+  const failureDetail =
+    preview?.failureDetail ??
+    (query.get('detail')?.slice(0, 500) || 'Discord sign-in did not complete.');
   const lifetime = new AbortController();
 
-  let configuration = $state.raw<Configuration | null>(null);
-  let nodes = $state.raw<Node[] | null>(null);
+  let configuration = $state.raw<Configuration | null>(preview?.configuration ?? null);
+  let nodes = $state.raw<Node[] | null>(preview ? [] : null);
   let loading = $state(false);
-  let configurationError = $state(false);
+  let configurationError = $state(preview?.configurationError ?? false);
   let nodeError = $state(false);
   let remember = $state(query.get('remember') === 'true');
   let showApiActions = $state(false);
@@ -100,8 +107,10 @@
   }
 
   onMount(() => {
-    void loadConfiguration();
-    void monitorNodes();
+    if (!preview) {
+      void loadConfiguration();
+      void monitorNodes();
+    }
     return () => lifetime.abort();
   });
 </script>

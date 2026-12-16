@@ -5,6 +5,7 @@ export type AliasConfiguration = Schemas['AliasConfiguration'];
 export type AliasProfile = Schemas['AliasProfile'];
 export type AliasValues = Schemas['AliasValues'];
 export type AliasSaveResult = Schemas['AliasSaveResult'];
+export type AliasNotice = { tone: 'error' | 'warning'; text: string };
 
 export interface AliasDraft {
   profile: AliasProfile;

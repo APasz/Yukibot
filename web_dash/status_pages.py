@@ -5,9 +5,10 @@ from __future__ import annotations
 import identity
 from typing import assert_never
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
+from web_api.preview_routes import DevPreviewConfiguration, ErrorPagePreview
 from web_api.signin_routes import (
     SignInAdministrator,
     SignInAdministratorGroup,
@@ -36,55 +37,55 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             return RelayNoticeSource.WEB
         return RelayNoticeSource.BOT
 
+    def _error_page_config(self, *, title: str, detail: str, app_name: str | None = None) -> _ModWebStatusPageConfig:
+        return _ModWebStatusPageConfig(
+            title=title,
+            support_text="The requested mod web view could not be rendered.",
+            badge_text="Unavailable",
+            badge_tone="red",
+            accent_color_hex="#dc2626",
+            icon_markup=self._error_page_icon_markup(title),
+            detail_text=detail,
+            detail_label="Details",
+            context_label=app_name,
+            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+        )
+
     def _render_error_page(self, *, ui: ModWebUi, title: str, detail: str, app_name: str | None = None) -> None:
-        icon_markup: str = self._error_page_icon_markup(title)
         self._apply_theme(ui=ui)
         with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
             self._render_status_page_panel(
-                ui=ui,
-                config=_ModWebStatusPageConfig(
-                    title=title,
-                    support_text="The requested mod web view could not be rendered.",
-                    badge_text="Unavailable",
-                    badge_tone="red",
-                    accent_color_hex="#dc2626",
-                    icon_markup=icon_markup,
-                    detail_text=detail,
-                    detail_label="Details",
-                    context_label=app_name,
-                    actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-                ),
+                ui=ui, config=self._error_page_config(title=title, detail=detail, app_name=app_name)
             )
 
+    def _remote_node_error_config(
+        self, *, node_name: str, exception: Exception, retry_url: str | None = None
+    ) -> _ModWebStatusPageConfig:
+        return _ModWebStatusPageConfig(
+            title="Node reconnecting" if retry_url is not None else "Node unavailable",
+            support_text=(
+                "The node is restarting or temporarily offline. This page will reconnect automatically."
+                if retry_url is not None else self._friendly_remote_node_error_text(exception)
+            ),
+            badge_text="Reconnecting" if retry_url is not None else "Unavailable",
+            badge_tone="warn" if retry_url is not None else "red",
+            accent_color_hex="#f59e0b" if retry_url is not None else "#dc2626",
+            icon_markup=self._remote_node_unavailable_icon_markup(),
+            context_label=node_name,
+            actions=(
+                *((_ModWebLinkSpec(label="Retry", url=retry_url),) if retry_url is not None else ()),
+                _ModWebLinkSpec(label="Home", url=self.index_path()),
+            ),
+        )
+
     def _render_remote_node_unavailable_page(
-        self,
-        *,
-        ui: ModWebUi,
-        node_name: str,
-        exception: Exception,
-        retry_url: str | None = None,
+        self, *, ui: ModWebUi, node_name: str, exception: Exception, retry_url: str | None = None
     ) -> None:
         self._apply_theme(ui=ui)
         with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
             self._render_status_page_panel(
                 ui=ui,
-                config=_ModWebStatusPageConfig(
-                    title="Node reconnecting" if retry_url is not None else "Node unavailable",
-                    support_text=(
-                        "The node is restarting or temporarily offline. This page will reconnect automatically."
-                        if retry_url is not None
-                        else self._friendly_remote_node_error_text(exception)
-                    ),
-                    badge_text="Reconnecting" if retry_url is not None else "Unavailable",
-                    badge_tone="warn" if retry_url is not None else "red",
-                    accent_color_hex="#f59e0b" if retry_url is not None else "#dc2626",
-                    icon_markup=self._remote_node_unavailable_icon_markup(),
-                    context_label=node_name,
-                    actions=(
-                        *((_ModWebLinkSpec(label="Retry", url=retry_url),) if retry_url is not None else ()),
-                        _ModWebLinkSpec(label="Home", url=self.index_path()),
-                    ),
-                ),
+                config=self._remote_node_error_config(node_name=node_name, exception=exception, retry_url=retry_url),
             )
 
     def _render_node_unavailable_card(self, *, ui: ModWebUi, message: str) -> None:
@@ -371,23 +372,23 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             return None
         return user
 
+    def _auth_setup_page_config(self) -> _ModWebStatusPageConfig:
+        return _ModWebStatusPageConfig(
+            title="Sign-in unavailable",
+            support_text="Configure Discord OAuth for the mod web UI before using this page.",
+            badge_text="Setup Required",
+            badge_tone="warn",
+            accent_color_hex="#f59e0b",
+            icon_markup=self._generic_error_icon_markup(),
+            detail_text=self._auth.redirect_url,
+            detail_label="Callback URL",
+            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+        )
+
     def _render_auth_setup_page(self, *, ui: ModWebUi) -> None:
         self._apply_theme(ui=ui)
         with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_status_page_panel(
-                ui=ui,
-                config=_ModWebStatusPageConfig(
-                    title="Sign-in unavailable",
-                    support_text="Configure Discord OAuth for the mod web UI before using this page.",
-                    badge_text="Setup Required",
-                    badge_tone="warn",
-                    accent_color_hex="#f59e0b",
-                    icon_markup=self._generic_error_icon_markup(),
-                    detail_text=self._auth.redirect_url,
-                    detail_label="Callback URL",
-                    actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-                ),
-            )
+            self._render_status_page_panel(ui=ui, config=self._auth_setup_page_config())
 
     def _render_oauth_failure_page(self, *, ui: ModWebUi, detail: str) -> None:
         self._apply_theme(ui=ui)
@@ -566,6 +567,62 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     def _about_supported_app_names() -> tuple[str, ...]:
         return tuple(scope.display_name for scope in config.AppScopes)
 
+    def dev_preview_configuration(self) -> DevPreviewConfiguration:
+        return DevPreviewConfiguration(errors=tuple(
+            ErrorPagePreview(
+                label=action.label,
+                url=action.url,
+                page=self._dev_error_page_config(action.url.rsplit("/", 1)[-1]),
+            )
+            for action in self._dev_error_preview_actions()
+            if not action.url.endswith("/config-failure")
+        ))
+
+    def _dev_error_page_config(self, preview_id: str) -> _ModWebStatusPageConfig:
+        match preview_id:
+            case "access-denied":
+                return self._forbidden_page_config(current_level=Power_Level.guest, required_level=Power_Level.admin)
+            case "sign-in-unavailable":
+                return self._auth_setup_page_config()
+            case "oauth-failure":
+                return self._oauth_failure_page_config("Discord OAuth state did not match this browser session.")
+            case "page-unavailable" | "chat-unavailable" | "chat-stream-websocket":
+                title = "Page unavailable" if preview_id == "page-unavailable" else "Chat unavailable"
+                detail = (
+                    "RuntimeError: Remote chat stream websocket error: preview disconnect"
+                    if preview_id == "chat-stream-websocket"
+                    else f"RuntimeError: This is a dev preview of the {title.lower()} surface."
+                )
+                return self._error_page_config(title=title, detail=detail, app_name="dev_preview_alpha")
+            case "node-unavailable" | "remote-json-invalid" | "remote-timeout" | "remote-rejected":
+                exception: Exception
+                if preview_id == "node-unavailable":
+                    exception = requests.ConnectionError("Dev preview simulated an offline node.")
+                elif preview_id == "remote-timeout":
+                    exception = requests.Timeout("Dev preview simulated a slow remote node.")
+                elif preview_id == "remote-json-invalid":
+                    exception = RuntimeError("Remote node returned invalid JSON.")
+                else:
+                    exception = RuntimeError("Remote node rejected the request: missing scope token.")
+                return self._remote_node_error_config(node_name="erin", exception=exception)
+            case "redirect-loop":
+                return self._framework_http_error_config(
+                    status_code=310,
+                    exception=RuntimeError("Remote mod web attempted to redirect this request back to the same URL."),
+                )
+            case "framework-404":
+                return self._framework_http_error_config(
+                    status_code=404, exception=HTTPException(404, "This is a dev preview of the framework 404 page.")
+                )
+            case "framework-500" | "nicegui-exception" | "refresh-shutdown":
+                detail = (
+                    "cannot schedule new futures after shutdown" if preview_id == "refresh-shutdown"
+                    else f"This is a dev preview of the {preview_id} page exception surface."
+                )
+                return self._framework_http_error_config(status_code=500, exception=RuntimeError(detail))
+            case _:
+                raise ValueError(f"Unknown error preview: {preview_id}")
+
     def _render_login_dev_error_preview_card(self, *, ui: ModWebUi) -> None:
         with ui.card().classes("mod-card w-full"):
             with ui.column().classes("gap-4 p-5"):
@@ -574,6 +631,9 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                     ui.label("Test notification styles and error states without breaking a live app page.").classes(
                         "text-sm mod-subtitle"
                     )
+                self._action_link(
+                    ui=ui, label="Inline Notice Previews", url="/mod-web/dev/inline-previews", compact=True
+                )
                 with ui.column().classes("gap-2"):
                     ui.label("Toast Previews").classes("mod-stat-label")
 
@@ -685,24 +745,28 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             _ModWebLinkSpec(label="Chat Stream WS", url="/mod-web/dev/error/chat-stream-websocket"),
         )
 
+    def _forbidden_page_config(
+        self, *, current_level: Power_Level, required_level: Power_Level
+    ) -> _ModWebStatusPageConfig:
+        return _ModWebStatusPageConfig(
+            title="Access denied",
+            support_text="Your current sign-in level does not allow access to this page.",
+            badge_text="Restricted",
+            badge_tone="warn",
+            accent_color_hex="#f59e0b",
+            icon_markup=self._access_denied_icon_markup(),
+            detail_text=f"{current_level.name.title()} access is below {required_level.name.title()}.",
+            detail_label="Required Access",
+            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+        )
+
     def _render_forbidden_page(self, *, ui: ModWebUi, user: ModWebUser, required_level: Power_Level) -> None:
         current_level: Power_Level = self._acl.level_of(user.discord_id) if self._acl is not None else Power_Level.guest
         self._apply_theme_for_user(ui=ui, user=user)
         with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
             self._render_user_header(ui=ui, user=user)
             self._render_status_page_panel(
-                ui=ui,
-                config=_ModWebStatusPageConfig(
-                    title="Access denied",
-                    support_text="Your current sign-in level does not allow access to this page.",
-                    badge_text="Restricted",
-                    badge_tone="warn",
-                    accent_color_hex="#f59e0b",
-                    icon_markup=self._access_denied_icon_markup(),
-                    detail_text=f"{current_level.name.title()} access is below {required_level.name.title()}.",
-                    detail_label="Required Access",
-                    actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-                ),
+                ui=ui, config=self._forbidden_page_config(current_level=current_level, required_level=required_level)
             )
 
     def _render_user_header(

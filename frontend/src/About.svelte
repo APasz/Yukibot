@@ -1,15 +1,20 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import aboutIllustration from '../../resources/svg/web_dash/about.svg?url';
   import type { components } from './generated/api';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import Icon from './lib/Icon.svelte';
   import { api, errorMessage, requireData } from './lib/api';
+  import type { AboutPreview } from './lib/notice-previews';
 
-  let configuration = $state.raw<components['schemas']['AboutConfiguration'] | null>(null);
-  let loading = $state(true);
-  let error = $state<string | null>(null);
+  let { preview: initialPreview }: { preview?: AboutPreview } = $props();
+  const preview = untrack(() => initialPreview);
+  let configuration = $state.raw<components['schemas']['AboutConfiguration'] | null>(
+    preview?.configuration ?? null,
+  );
+  let loading = $state(!preview);
+  let error = $state<string | null>(preview?.error ?? null);
 
   async function load(): Promise<void> {
     loading = true;
@@ -26,7 +31,7 @@
   }
 
   onMount(() => {
-    void load();
+    if (!preview) void load();
   });
 </script>
 

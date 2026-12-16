@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import AppShell from './lib/AppShell.svelte';
   import Dialog from './lib/Dialog.svelte';
@@ -24,15 +24,13 @@
     type MirrorSetup,
     type ReferenceOption,
     type TrackingMode,
+    type MirrorNotice,
+    type MirrorPanel,
   } from './lib/mirrors';
+  import type { MirrorsPreview } from './lib/notice-previews';
 
-  type Panel =
-    | { kind: 'git' }
-    | { kind: 'upload' }
-    | { kind: 'branch'; project: Mirror }
-    | { kind: 'setup'; project: Mirror }
-    | { kind: 'disable'; project: Mirror };
-  type Notice = { error: boolean; text: string };
+  let { preview: initialPreview }: { preview?: MirrorsPreview } = $props();
+  const preview = untrack(() => initialPreview);
   type ReferenceSelection = { options: ReferenceOption[]; ref: string };
   const ACTION_MESSAGES: Readonly<Record<MirrorAction, string>> = {
     sync: 'Mirror published.',
@@ -48,14 +46,14 @@
   const RETRY_DELAY_MS = 5_000;
   const MAX_RETRY_DELAY_MS = 60_000;
   const MAX_RETRY_EXPONENT = 4;
-  let configuration = $state.raw<MirrorConfiguration | null>(null);
-  let loading = $state(true);
-  let configurationError = $state<string | null>(null);
-  let notice = $state<Notice | null>(null);
-  let needsLogin = $state(false);
+  let configuration = $state.raw<MirrorConfiguration | null>(preview?.configuration ?? null);
+  let loading = $state(!preview);
+  let configurationError = $state<string | null>(preview?.configurationError ?? null);
+  let notice = $state<MirrorNotice | null>(preview?.notice ?? null);
+  let needsLogin = $state(preview?.needsLogin ?? false);
   let accessLost = $state(false);
-  let panel = $state<Panel | null>(null);
-  let panelNotice = $state<Notice | null>(null);
+  let panel = $state<MirrorPanel | null>(preview?.panel ?? null);
+  let panelNotice = $state<MirrorNotice | null>(preview?.panelNotice ?? null);
   let panelTask = $state<'idle' | 'loading' | 'saving'>('idle');
   const panelBusy = $derived(panelTask !== 'idle');
   const panelSaving = $derived(panelTask === 'saving');
@@ -67,7 +65,7 @@
   let cachedReferences: Partial<Record<TrackingMode, ReferenceSelection>> = {};
   let selectedFiles = $state<FileList>();
   let branch = $state('');
-  let setup = $state.raw<MirrorSetup | null>(null);
+  let setup = $state.raw<MirrorSetup | null>(preview?.setup ?? null);
   const pending = new SvelteSet<string>();
   let panelVersion = 0;
   let projectsVersion = 0;
@@ -109,7 +107,7 @@
     selectedFiles = undefined;
   }
 
-  function openPanel(next: Panel): void {
+  function openPanel(next: MirrorPanel): void {
     panelRequests.abort();
     panelRequests = new AbortController();
     panelVersion++;
@@ -128,7 +126,9 @@
     if (next.kind === 'branch' || next.kind === 'setup') void loadPanel(next);
   }
 
-  async function loadPanel(next: Extract<Panel, { kind: 'branch' | 'setup' }>): Promise<void> {
+  async function loadPanel(
+    next: Extract<MirrorPanel, { kind: 'branch' | 'setup' }>,
+  ): Promise<void> {
     const version = panelVersion;
     panelTask = 'loading';
     try {
@@ -419,8 +419,10 @@
   }
 
   onMount(() => {
-    document.addEventListener('visibilitychange', refreshConfiguration);
-    void pollConfiguration();
+    if (!preview) {
+      document.addEventListener('visibilitychange', refreshConfiguration);
+      void pollConfiguration();
+    }
     return () => {
       alive = false;
       panelVersion++;

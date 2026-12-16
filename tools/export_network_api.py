@@ -19,6 +19,7 @@ from web_api.about_routes import create_about_router  # noqa: E402
 from web_api.app_installer_routes import create_app_installer_router  # noqa: E402
 from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
+from web_api.preview_routes import create_preview_router  # noqa: E402
 from web_api.signin_routes import create_signin_router  # noqa: E402
 from map_annotations import (  # noqa: E402
     MapAnnotationDraft,
@@ -32,6 +33,7 @@ from map_annotations import (  # noqa: E402
 def main() -> None:
     application = FastAPI()
     application.include_router(create_network_router())
+    application.include_router(create_preview_router())
     application.include_router(create_aliases_router())
     application.include_router(create_about_router())
     application.include_router(create_app_installer_router())

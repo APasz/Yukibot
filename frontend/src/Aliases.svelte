@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
@@ -12,16 +12,20 @@
     emptyAliasValues,
     type AliasConfiguration,
     type AliasDraft,
+    type AliasNotice,
     type AliasProfile,
   } from './lib/aliases';
+  import type { AliasesPreview } from './lib/notice-previews';
 
-  let configuration = $state.raw<AliasConfiguration | null>(null);
-  let draft = $state<AliasDraft | null>(null);
-  let selectedId = $state('');
-  let loading = $state(true);
+  let { preview: initialPreview }: { preview?: AliasesPreview } = $props();
+  const preview = untrack(() => initialPreview);
+  let configuration = $state.raw<AliasConfiguration | null>(preview?.configuration ?? null);
+  let draft = $state<AliasDraft | null>(preview?.draft ?? null);
+  let selectedId = $state(preview?.draft.profile.user_id ?? '');
+  let loading = $state(!preview);
   let saving = $state(false);
-  let needsLogin = $state(false);
-  let notice = $state<{ tone: 'error' | 'warning'; text: string } | null>(null);
+  let needsLogin = $state(preview?.needsLogin ?? false);
+  let notice = $state<AliasNotice | null>(preview?.notice ?? null);
   let manualId = $state('');
   let manualName = $state('');
   let manualPanel = $state<HTMLDetailsElement>();
@@ -173,7 +177,7 @@
   }
 
   onMount(() => {
-    void initialize();
+    if (!preview) void initialize();
   });
 
   function addGeneralAlias(): boolean {
@@ -306,7 +310,7 @@
 <svelte:head><title>Identity &amp; Aliases · Yukibot</title></svelte:head>
 <svelte:window
   onbeforeunload={(event) => {
-    if (hasUnsavedChanges()) event.preventDefault();
+    if (!preview && hasUnsavedChanges()) event.preventDefault();
   }}
   onkeydown={(event) => {
     if (event.key === 'Escape' && manualPanel?.open) {
@@ -705,6 +709,7 @@
   }
   .alias-save-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
   }
   .alias-loading {

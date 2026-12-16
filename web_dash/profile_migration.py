@@ -186,12 +186,16 @@ class ProfileMigrationDialog:
                             f"{profile.player_name} — {profile.save_id}", value=True, on_change=self._invalidate,
                         ).props(_CHECKBOX_PROPS).classes("mod-app-details-toggle break-words")
                         self._ui.label(profile.identity.combined).classes("mod-subtitle font-mono text-xs break-all")
+                        if profile.ul_repair_only:
+                            self._ui.label("Repair UL data for an already migrated character.").classes("mod-subtitle text-xs")
                     target = self._ui.input(
                         "Steam ID64" if backend is NativePlatform.STEAM else "EOS product user ID",
                         value=profile.suggested_target.user_id if profile.suggested_target is not None else "",
                     ).props(f"{_FIELD_PROPS} spellcheck=false autocomplete=off").classes("mod-app-details-field mod-config-input")
+                    if profile.ul_repair_only:
+                        target.props("readonly")
                     replacement = self._ui.checkbox(
-                        "Replace existing profile (backed up)", value=False,
+                        "Replace existing UL progression (backed up)" if profile.ul_repair_only else "Replace existing profile (backed up)", value=False,
                         on_change=self._invalidate,
                     ).props(_CHECKBOX_PROPS).classes("mod-app-details-toggle mod-profile-row-wide")
                     replacement.set_visibility(False)

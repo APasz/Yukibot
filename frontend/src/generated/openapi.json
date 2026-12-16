@@ -276,6 +276,24 @@
         }
       }
     },
+    "/api/dev/previews": {
+      "get": {
+        "summary": "Preview Configuration",
+        "operationId": "dev_preview_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevPreviewConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/aliases/config": {
       "get": {
         "tags": [
@@ -1816,6 +1834,54 @@
           "status"
         ],
         "title": "DelayedProbe"
+      },
+      "DevPreviewConfiguration": {
+        "properties": {
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ErrorPagePreview"
+            },
+            "type": "array",
+            "title": "Errors"
+          },
+          "inline_previews_href": {
+            "type": "string",
+            "title": "Inline Previews Href",
+            "default": "/mod-web/dev/inline-previews"
+          },
+          "toast_previews_href": {
+            "type": "string",
+            "title": "Toast Previews Href",
+            "default": "/mod-web/dev/toasts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "errors"
+        ],
+        "title": "DevPreviewConfiguration"
+      },
+      "ErrorPagePreview": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "page": {
+            "$ref": "#/components/schemas/StatusPageConfiguration"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "url",
+          "page"
+        ],
+        "title": "ErrorPagePreview"
       },
       "FactorioCredentialKind": {
         "type": "string",
@@ -4743,6 +4809,132 @@
           "checking",
           "degraded"
         ]
+      },
+      "StatusPageConfiguration": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "support_text": {
+            "type": "string",
+            "title": "Support Text"
+          },
+          "badge_text": {
+            "type": "string",
+            "title": "Badge Text"
+          },
+          "badge_tone": {
+            "type": "string",
+            "enum": [
+              "black",
+              "purple",
+              "red",
+              "warn",
+              "grey"
+            ],
+            "title": "Badge Tone"
+          },
+          "accent_color_hex": {
+            "type": "string",
+            "title": "Accent Color Hex"
+          },
+          "icon_markup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon Markup"
+          },
+          "detail_figure_markup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Figure Markup"
+          },
+          "detail_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Text"
+          },
+          "detail_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Label"
+          },
+          "context_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Label"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/StatusPageLink"
+            },
+            "type": "array",
+            "title": "Actions",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "support_text",
+          "badge_text",
+          "badge_tone",
+          "accent_color_hex"
+        ],
+        "title": "StatusPageConfiguration"
+      },
+      "StatusPageLink": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "new_tab": {
+            "type": "boolean",
+            "title": "New Tab",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "title": "StatusPageLink"
       },
       "SuccessfulProbe": {
         "properties": {

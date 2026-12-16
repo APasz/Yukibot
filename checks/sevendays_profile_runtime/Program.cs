@@ -1,8 +1,11 @@
 using System.Xml;
+using System.Reflection;
 using HarmonyLib;
 using Yukibot.Profiles;
 
 string mode = args.Length == 0 ? "steam" : args[0];
+bool withUl = mode.StartsWith("ul-", StringComparison.Ordinal);
+if (withUl) mode = mode.Substring(3);
 string root = Path.Combine(Path.GetTempPath(), "yukibot-profile-runtime-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
 const string steam = "Steam_76561198000000001";
@@ -73,9 +76,17 @@ try
     }
     else
     {
+        Assembly? ul = null;
+        MethodInfo compositeReader = AccessTools.Method(typeof(TileEntityComposite), "read");
+        if (withUl)
+        {
+            ul = Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "ul_fixture", "UndeadLegacy.dll"));
+            new Harmony("ULFixture").Patch(compositeReader, prefix: new HarmonyMethod(
+                AccessTools.Method(ul.GetType("H_TileEntity+TileEntityComposite_read"), "Prefix")));
+        }
         new ProfileMigration().InitMod(new Mod(root));
         var patched = Harmony.GetAllPatchedMethods().ToArray();
-        Require(patched.Length == 8, "Every simulated persistence reader must be patched exactly once.");
+        Require(patched.Length == (withUl ? 11 : 9), "Every simulated persistence reader must be patched exactly once.");
         Require(patched.All(method => method.DeclaringType != typeof(NetPackagePlayerLogin)), "Authentication readers must stay untouched.");
         if (mode == "unselected") GameIO.SavePath = Path.Combine(root, "Another", "Save");
         string expected = mode == "unselected" ? eos : active;
@@ -118,11 +129,38 @@ try
         var login = new NetPackagePlayerLogin();
         using (var reader = Input(eos)) login.read(reader);
         Require(login.Identity!.CombinedString == eos, "Account authentication must not be remapped.");
+        var composite = new TileEntityComposite();
+        using (var reader = Input(eos)) composite.read(reader);
+        Require(composite.Owner!.CombinedString == expected, "Composite container ownership was not transferred.");
+        Require(composite.OriginalRead != withUl, "UL must replace the game's container reader.");
+        if (ul != null)
+        {
+            var trap = (TileEntity)Activator.CreateInstance(ul.GetType("TileEntityULM_PoweredTrap")!)!;
+            using (var reader = Input(eos)) trap.read(reader);
+            Require(trap.Owner!.CombinedString == expected, "UL trap ownership was not transferred.");
+            Type loginType = ul.GetType("NetPackageULM_Login")!;
+            object ulLogin = Activator.CreateInstance(loginType)!;
+            using (var reader = Input(eos)) loginType.GetMethod("read")!.Invoke(ulLogin, new object[] { reader });
+            var identityValue = (PlatformUserIdentifierAbs)loginType.GetField("Identity")!.GetValue(ulLogin)!;
+            Require(identityValue.CombinedString == eos, "UL authentication readers must stay untouched.");
+        }
+        foreach (string savePath in new[]
+        {
+            Path.Combine(root, "World", "Unselected"), Path.Combine(root, "Another", "Save"),
+            Path.Combine(root, "World", "Save"),
+        })
+        {
+            GameIO.SavePath = savePath;
+            string expectedOwner = savePath == Path.Combine(root, "World", "Save") ? active : eos;
+            using (var reader = Input(eos)) composite.read(reader);
+            Require(composite.Owner!.CombinedString == expectedOwner, "Ownership mapping leaked between loaded saves.");
+        }
     }
     Console.WriteLine($"Passed profile ownership runtime checks: {mode} (real Harmony and Unity Mono).");
 }
 finally
 {
     new Harmony("Yukibot.Profiles.Ownership").UnpatchSelf();
+    new Harmony("ULFixture").UnpatchSelf();
     Directory.Delete(root, recursive: true);
 }

@@ -3,6 +3,10 @@ import { resolvePage } from './pages';
 
 describe('standalone page routing', () => {
   it.each([
+    ['/mod-web/dev/previews', '', 'dev-previews'],
+    ['/mod-web/dev/inline-previews', '?scenario=aliases-conflict', 'previews'],
+    ['/mod-web/dev/error/access-denied', '', 'error-preview'],
+    ['/mod-web/frontend/', '?page=previews', 'network'],
     ['/auth/signin', '', 'signin'],
     ['/auth/signin/', '?page=aliases', 'signin'],
     ['/auth/error', '?detail=Cancelled', 'signin'],

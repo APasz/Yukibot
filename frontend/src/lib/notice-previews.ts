@@ -1,0 +1,433 @@
+import type { components } from '../generated/api';
+import { aliasDraft, type AliasConfiguration, type AliasDraft, type AliasNotice } from './aliases';
+import type {
+  InstallAvailability,
+  InstallJob,
+  InstallRecipe,
+  InstallerConfiguration,
+  InstallerStep,
+} from './installer';
+import type {
+  Mirror,
+  MirrorConfiguration,
+  MirrorNotice,
+  MirrorPanel,
+  MirrorSetup,
+} from './mirrors';
+import type { StandalonePageName } from './pages';
+import type { Configuration, Identity } from './types';
+
+type Schemas = components['schemas'];
+export type PreviewPage = StandalonePageName;
+export interface NetworkPreview {
+  configuration: Configuration;
+  error: string;
+  needsLogin?: boolean;
+}
+export interface AliasesPreview {
+  configuration: AliasConfiguration;
+  draft: AliasDraft;
+  notice: AliasNotice;
+  needsLogin?: boolean;
+}
+export interface MirrorsPreview {
+  configuration: MirrorConfiguration;
+  notice?: MirrorNotice;
+  configurationError?: string;
+  needsLogin?: boolean;
+  panel?: MirrorPanel;
+  panelNotice?: MirrorNotice;
+  setup?: MirrorSetup;
+}
+export interface InstallerPreview {
+  configuration: InstallerConfiguration;
+  availability?: InstallAvailability;
+  error?: string;
+  availabilityError?: string;
+  releaseError?: string;
+  statusError?: { message: string; retryable: boolean };
+  accessError?: 'expired' | 'forbidden';
+  recipe?: InstallRecipe;
+  step?: InstallerStep;
+  job?: InstallJob;
+}
+export interface SigninPreview {
+  configuration: Schemas['SignInConfiguration'];
+  configurationError?: boolean;
+  failureDetail?: string;
+}
+export interface AboutPreview {
+  configuration: Schemas['AboutConfiguration'];
+  error: string;
+}
+
+interface PreviewStates {
+  network: NetworkPreview;
+  aliases: AliasesPreview;
+  mirrors: MirrorsPreview;
+  installer: InstallerPreview;
+  signin: SigninPreview;
+  about: AboutPreview;
+}
+export type NoticeScenario = {
+  [P in PreviewPage]: {
+    id: string;
+    page: P;
+    label: string;
+    description: string;
+    state: PreviewStates[P];
+  };
+}[PreviewPage];
+
+export const previewPageLabels: Readonly<Record<PreviewPage, string>> = {
+  network: 'Network diagnostics',
+  aliases: 'Aliases',
+  mirrors: 'Update Mirrors',
+  installer: 'App Installer',
+  signin: 'Sign-in',
+  about: 'About',
+};
+
+const identity: Identity = {
+  user_id: 'notice-preview',
+  display_name: 'Preview user',
+  is_admin: true,
+  level_label: 'Sudo',
+  level_tone: 'purple',
+  utilities: [],
+};
+const network: Configuration = {
+  identity,
+  targets: [{ id: 'yuki', label: 'Yuki', kind: 'node', url: '/api/probe/yuki' }],
+  bandwidth_target_ids: ['yuki'],
+  limits: {
+    interval_ms: 2000,
+    timeout_ms: 5000,
+    context_interval_ms: 10000,
+    max_duration_ms: 1800000,
+    max_targets: 16,
+    retention_days: 7,
+  },
+  bandwidth_limits: {
+    idle_duration_ms: 3000,
+    transfer_duration_ms: 5000,
+    probe_interval_ms: 500,
+    max_bytes_per_direction: 33554432,
+    max_request_bytes: 2097152,
+    parallel_requests: 4,
+    max_tests_per_recording: 5,
+  },
+  bandwidth_sizes: [33554432],
+  bandwidth_durations: [5000],
+};
+const aliases: AliasConfiguration = {
+  identity,
+  can_manage_users: true,
+  users: [{ user_id: identity.user_id, label: identity.display_name }],
+  scopes: [{ key: 'minecraft', label: 'Minecraft' }],
+};
+const aliasProfile: AliasDraft['profile'] = {
+  user_id: identity.user_id,
+  label: identity.display_name,
+  is_manual: false,
+  revision: null,
+  values: {
+    display_name: 'Preview user',
+    general_aliases: ['Preview'],
+    app_aliases: { minecraft: 'PreviewPlayer' },
+    steam_id: '',
+    minecraft_uuid: '',
+  },
+};
+const mirror: Mirror = {
+  project_id: 'preview-program',
+  display_name: 'ComputerCraft program',
+  owner_user_id: identity.user_id,
+  source: { host: 'github', repository: 'example/program', tracking_mode: 'branch', ref: 'main' },
+  publish_root: '',
+  sync_state: 'published',
+  status_detail: null,
+  published_revision: 'abc1234',
+  published_at: '2026-12-17T00:00:00Z',
+  last_checked_at: '2026-12-17T00:00:00Z',
+  next_check_at: null,
+  base_url: '/mirrors/preview-program',
+  snapshot_available: true,
+};
+const mirrors: MirrorConfiguration = { identity, archive_max_bytes: 10485760, projects: [mirror] };
+const mirrorSetup: MirrorSetup = {
+  has_startup: false,
+  automatic_command: '',
+  manual_command: 'wget run https://example.invalid/preview/install.lua',
+  startup_snippet: '',
+  state_root: '/preview-program',
+};
+const installer: InstallerConfiguration = {
+  identity,
+  nodes: [{ node_name: 'yuki', label: 'Yuki' }],
+  availability: { blocked: false, recovering: false },
+};
+const recipe: InstallRecipe = {
+  scope: 'minecraft',
+  label: 'Minecraft',
+  default_port: 25565,
+  default_branch_id: 'stable',
+  default_instance_key: 'preview',
+  default_subfolder: 'minecraft-preview',
+  branches: [{ branch_id: 'stable', label: 'Stable' }],
+  profiles: [{ profile: 'standard', label: 'Standard' }],
+  fields: [],
+};
+const signin: Schemas['SignInConfiguration'] = {
+  mode: 'discord',
+  next_path: '/',
+  show_api_actions: false,
+  development_levels: [],
+  administrator_groups: [],
+  information_links: [],
+};
+const expiredSession = 'Your session has expired. Sign in again to continue.';
+const serverError = 'The server returned HTTP 503. Please try again.';
+
+export const noticeScenarios: readonly NoticeScenario[] = [
+  {
+    id: 'network-session',
+    page: 'network',
+    label: 'Session expired',
+    description: 'A recording workspace needs the user to sign in again.',
+    state: { configuration: network, error: expiredSession, needsLogin: true },
+  },
+  {
+    id: 'network-reports',
+    page: 'network',
+    label: 'Reports unavailable',
+    description: 'The workspace loaded, but fetching saved sessions failed.',
+    state: { configuration: network, error: serverError },
+  },
+  {
+    id: 'aliases-conflict',
+    page: 'aliases',
+    label: 'Conflicting draft',
+    description: 'A newer saved profile conflicts with the draft being edited.',
+    state: {
+      configuration: aliases,
+      draft: { ...aliasDraft(aliasProfile), conflicted: true },
+      notice: { tone: 'warning', text: 'This draft conflicts with a newer saved profile.' },
+    },
+  },
+  {
+    id: 'aliases-sync',
+    page: 'aliases',
+    label: 'Sync pending',
+    description: 'Changes were saved locally and are awaiting synchronization.',
+    state: {
+      configuration: aliases,
+      draft: { ...aliasDraft(aliasProfile), syncPending: true },
+      notice: {
+        tone: 'warning',
+        text: 'Changes saved locally. Remote sync is pending; retry Save changes.',
+      },
+    },
+  },
+  {
+    id: 'aliases-validation',
+    page: 'aliases',
+    label: 'Validation error',
+    description: 'The form contains a duplicate general alias.',
+    state: {
+      configuration: aliases,
+      draft: { ...aliasDraft(aliasProfile), newAlias: 'Preview' },
+      notice: { tone: 'error', text: 'That general alias is already in this draft.' },
+    },
+  },
+  {
+    id: 'mirrors-saved',
+    page: 'mirrors',
+    label: 'Mirror published',
+    description: 'A successful publish is confirmed above the mirror list.',
+    state: { configuration: mirrors, notice: { error: false, text: 'Mirror published.' } },
+  },
+  {
+    id: 'mirrors-copy',
+    page: 'mirrors',
+    label: 'Command copied',
+    description: 'Copy confirmation inside the installation instructions dialog.',
+    state: {
+      configuration: mirrors,
+      panel: { kind: 'setup', project: mirror },
+      setup: mirrorSetup,
+      panelNotice: { error: false, text: 'Copied.' },
+    },
+  },
+  {
+    id: 'mirrors-setup',
+    page: 'mirrors',
+    label: 'Manual startup required',
+    description: 'Installation instructions explain that this program needs manual startup.',
+    state: {
+      configuration: mirrors,
+      panel: { kind: 'setup', project: mirror },
+      setup: mirrorSetup,
+    },
+  },
+  {
+    id: 'mirrors-error',
+    page: 'mirrors',
+    label: 'Status unavailable',
+    description: 'Previously loaded mirrors remain visible when refreshing their status fails.',
+    state: { configuration: mirrors, configurationError: serverError },
+  },
+  {
+    id: 'installer-blocked',
+    page: 'installer',
+    label: 'Another install active',
+    description: 'Another installation holds the install slot; setup can continue.',
+    state: {
+      configuration: installer,
+      availability: { blocked: true, recovering: false, operation_url: '/mod-web/operations' },
+    },
+  },
+  {
+    id: 'installer-recovering',
+    page: 'installer',
+    label: 'Reconciling install state',
+    description: 'The portal is waiting for nodes while recovering installation state.',
+    state: { configuration: installer, availability: { blocked: true, recovering: true } },
+  },
+  {
+    id: 'installer-release',
+    page: 'installer',
+    label: 'Cached releases',
+    description: 'The release step keeps cached choices after a refresh fails.',
+    state: { configuration: installer, recipe, step: 'release', releaseError: serverError },
+  },
+  {
+    id: 'installer-availability',
+    page: 'installer',
+    label: 'Availability check failed',
+    description: 'Install availability cannot be checked while configuring the server.',
+    state: { configuration: installer, availabilityError: serverError },
+  },
+  {
+    id: 'installer-session',
+    page: 'installer',
+    label: 'Session expired',
+    description: 'The installer needs a fresh sign-in before continuing.',
+    state: { configuration: installer, error: expiredSession, accessError: 'expired' },
+  },
+  {
+    id: 'installer-progress',
+    page: 'installer',
+    label: 'Progress disconnected',
+    description: 'An active job remains visible while progress monitoring reconnects.',
+    state: {
+      configuration: installer,
+      statusError: { message: serverError, retryable: true },
+      job: {
+        running: true,
+        operation_url: '/mod-web/operations',
+        status: {
+          job_id: 'preview-job',
+          node: 'yuki',
+          scope: 'minecraft',
+          state: 'installing',
+          summary: 'Downloading server files',
+          progress_percent: 42,
+          log_lines: ['Downloading server files…'],
+        },
+      },
+    },
+  },
+  {
+    id: 'signin-oauth',
+    page: 'signin',
+    label: 'Discord sign-in failed',
+    description: 'A cancelled Discord login displays its failure details and retry links.',
+    state: { configuration: signin, failureDetail: 'Discord sign-in was cancelled.' },
+  },
+  {
+    id: 'signin-config',
+    page: 'signin',
+    label: 'Sign-in options unavailable',
+    description: 'The sign-in panel offers a retry when its options cannot be loaded.',
+    state: { configuration: signin, configurationError: true },
+  },
+  {
+    id: 'signin-setup',
+    page: 'signin',
+    label: 'OAuth setup required',
+    description: 'Discord OAuth has not been configured for this portal.',
+    state: {
+      configuration: {
+        ...signin,
+        mode: 'unavailable',
+        callback_url: 'https://portal.example/auth/discord/callback',
+      },
+    },
+  },
+  {
+    id: 'about-error',
+    page: 'about',
+    label: 'Refresh failed',
+    description: 'About keeps previously loaded information while offering a retry.',
+    state: {
+      configuration: {
+        identity,
+        supported_apps: ['Minecraft', 'Factorio', 'Garry’s Mod'],
+        repository_url: 'https://github.com/APasz/Yukibot',
+      },
+      error: serverError,
+    },
+  },
+];
+
+export function findNoticeScenario(id: string): NoticeScenario {
+  const scenario = noticeScenarios.find((scenario) => scenario.id === id);
+  if (!scenario) throw new Error(`Unknown inline notice preview: ${id}`);
+  return scenario;
+}
+
+/** Keep all preview requests in memory, including requests made by page actions. */
+export function previewResponse(request: Request): Response {
+  const path = new URL(request.url).pathname;
+  if (request.method === 'GET') {
+    switch (path) {
+      case '/api/network/config':
+        return Response.json(network);
+      case '/api/network/apps':
+        return Response.json({
+          apps: [],
+          unavailable_nodes: [],
+        } satisfies Schemas['NetworkAppList']);
+      case '/api/network/reports':
+        return Response.json({ reports: [] } satisfies Schemas['NetworkReportList']);
+      case '/api/aliases/config':
+        return Response.json(aliases);
+      case `/api/aliases/users/${identity.user_id}`:
+        return Response.json(aliasProfile);
+      case '/api/mirrors/config':
+        return Response.json(mirrors);
+      case `/api/mirrors/projects/${mirror.project_id}/setup`:
+        return Response.json(mirrorSetup);
+      case '/api/app-installer/config':
+        return Response.json(installer);
+      case '/api/app-installer/availability':
+        return Response.json(installer.availability);
+      case '/api/app-installer/nodes/yuki/catalog':
+        return Response.json({
+          node: 'yuki',
+          recipes: [recipe],
+        } satisfies Schemas['NodeAppInstallCatalog']);
+      case '/api/signin/config':
+        return Response.json(signin);
+      case '/api/signin/nodes':
+        return Response.json([] satisfies Schemas['SignInNode'][]);
+      case '/api/about/config':
+        return Response.json(findNoticeScenario('about-error').state.configuration);
+    }
+  }
+  return Response.json(
+    { detail: 'This is a visual preview. Reset the preview to restore the sample state.' },
+    { status: 409 },
+  );
+}

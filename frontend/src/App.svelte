@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import Timeline from './lib/Timeline.svelte';
@@ -15,6 +15,7 @@
   import { readDraft, writeDraft } from './lib/drafts';
   import { bandwidthSpeedGuide, dataSize, duration, probeLabel } from './lib/metrics';
   import { Recorder } from './lib/recorder';
+  import type { NetworkPreview } from './lib/notice-previews';
   import type {
     AppList,
     MonitoredApp,
@@ -28,21 +29,25 @@
     BandwidthDuration,
   } from './lib/types';
 
-  let configuration = $state.raw<Configuration | null>(null);
-  let loading = $state(true);
+  let { preview: initialPreview }: { preview?: NetworkPreview } = $props();
+  const preview = untrack(() => initialPreview);
+  let configuration = $state.raw<Configuration | null>(preview?.configuration ?? null);
+  let loading = $state(!preview);
   let running = $state(false);
   let recording = $state.raw<Recording | null>(null);
   let comparison = $state.raw<Report | null>(null);
   let reports = $state<ReportSummary[]>([]);
-  let selectedIds = $state<string[]>([]);
+  let selectedIds = $state<string[]>(
+    preview?.configuration.targets.map((target) => target.id) ?? [],
+  );
   let title = $state('Game connection check');
   let notes = $state('');
   let markerLabel = $state('Interaction delayed');
   let targetId = $state('');
   let selectedOffset = $state<number | null>(null);
   let pending = $state<'save' | 'load' | 'refresh' | null>(null);
-  let notice = $state<{ tone: 'info' | 'error'; text: string } | null>(null);
-  let needsLogin = $state(false);
+  let pageError = $state<string | null>(preview?.error ?? null);
+  let needsLogin = $state(preview?.needsLogin ?? false);
   let saved = $state(false);
   let owner = $state<Pick<Identity, 'user_id' | 'display_name'> | null>(null);
   let apps = $state.raw<AppList | null>(null);
@@ -118,23 +123,20 @@
   }
 
   function fail(error: unknown): void {
-    notice = { tone: 'error', text: errorMessage(error) };
+    pageError = errorMessage(error);
     if (error instanceof ApiError && error.status === 401) needsLogin = true;
   }
 
   function keepDraft(): void {
     clearTimeout(detailsTimer);
     detailsTimer = undefined;
-    if (!configuration || !recording || !owned) return;
+    if (preview || !configuration || !recording || !owned) return;
     const userId = configuration.identity.user_id;
     const copy = structuredClone({ ...recording, title: title.trim() || recording.title, notes });
     draftPending = draftPending
       .then(() => writeDraft(userId, copy))
       .catch((error: unknown) => {
-        notice = {
-          tone: 'error',
-          text: `Draft save failed: ${errorMessage(error)}. Export to keep this recording.`,
-        };
+        pageError = `Draft save failed: ${errorMessage(error)}. Export to keep this recording.`;
       });
   }
 
@@ -165,6 +167,7 @@
   }
 
   onMount(() => {
+    if (preview) return () => clearTimeout(detailsTimer);
     let destroyed = false;
     void (async () => {
       try {
@@ -197,10 +200,6 @@
             title = draft.title;
             notes = draft.notes ?? '';
             selectedAppKey = draft.monitored_app ? appKey(draft.monitored_app) : '';
-            notice = {
-              tone: 'info',
-              text: 'Draft restored.',
-            };
           }
         } catch (error) {
           fail(error);
@@ -229,14 +228,14 @@
   });
 
   function start(): void {
-    if (!configuration || running || pending !== null || bandwidthProgress) return;
+    if (preview || !configuration || running || pending !== null || bandwidthProgress) return;
     const targets = configuration.targets.filter((target) => selectedIds.includes(target.id));
     if (!targets.length || !title.trim() || (selectedAppKey && !selectedApp)) return;
     const app = selectedApp;
     comparison = null;
     selectedOffset = null;
     targetId = '';
-    notice = null;
+    pageError = null;
     saved = false;
     notes = '';
     owner = configuration.identity;
@@ -341,7 +340,7 @@
   async function save(): Promise<void> {
     if (!recording || running || pending !== null || !owned || saved) return;
     pending = 'save';
-    notice = null;
+    pageError = null;
     try {
       const report = requireData(
         await api.POST('/api/network/reports', {
@@ -449,12 +448,8 @@
     </div>
   </section>
 
-  {#if notice}<div
-      class:error={notice.tone === 'error'}
-      class="notice"
-      role={notice.tone === 'error' ? 'alert' : 'status'}
-    >
-      {notice.text}{#if needsLogin}
+  {#if pageError}<div class="notice error" role="alert">
+      {pageError}{#if needsLogin}
         <a href={signInHref('/mod-web/network')}>Sign in again</a>{/if}
     </div>{/if}
 

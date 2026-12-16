@@ -29,6 +29,7 @@ from web_api.app_installer_routes import create_app_installer_router
 from web_api.mirrors_routes import create_mirrors_router
 from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
 from web_api.network_routes import create_network_router
+from web_api.preview_routes import create_preview_router, require_dev_previews
 from web_api.signin_routes import create_signin_router
 
 from .app_installer import ModWebAppInstallerMixin
@@ -55,7 +56,6 @@ from .runtime_imports import (
     FileResponse,
     ModWebAuthError,
     ModWebSessionPersistence,
-    ModWebUser,
     NodeApiScope,
     PackFormat,
     PackPurpose,
@@ -66,7 +66,6 @@ from .runtime_imports import (
     StarletteResponse,
     config,
     quote,
-    requests,
     urlencode,
     urlsplit,
 )
@@ -202,6 +201,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
         nicegui_app.add_middleware(_ModWebGZipMiddleware, minimum_size=500, compresslevel=6)
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
+        nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
         nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
         if config.mirror_hosting_enabled():
@@ -531,25 +531,13 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                 log.warning("Map client error stack:\n%s", payload.stack)
             return {"ok": True}
 
-        def _require_dev_preview_enabled() -> None:
-            if not config.INDEV:
-                raise _http_exception(404, "Dev error previews are not available.")
-
-        @ui.page("/mod-web/dev/previews")
-        async def _dev_previews() -> None:
-            _require_dev_preview_enabled()
+        @ui.page("/mod-web/dev/toasts")
+        async def _dev_toasts() -> None:
+            require_dev_previews()
             self._apply_theme(ui=ui)
             with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
                 self._render_login_dev_error_preview_card(ui=ui)
-                self._action_link(ui=ui, label="Back to Sign In", url=sign_in_url(), compact=True)
-
-        def _dev_preview_user() -> ModWebUser:
-            return ModWebUser(
-                discord_id=42,
-                username="dev_preview",
-                global_name="Dev Preview",
-                avatar_hash=None,
-            )
+                self._action_link(ui=ui, label="Back to Dev Previews", url="/mod-web/dev/previews", compact=True)
 
         def _render_dev_notification_preview_page(
             *,
@@ -576,146 +564,12 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                                     label,
                                     on_click=_notify_action(message, tone),
                                 ).classes("mod-list-button")
-                        self._action_link(ui=ui, label="Back to Sign In", url=sign_in_url(), compact=True)
+                        self._action_link(ui=ui, label="Back to Dev Previews", url="/mod-web/dev/previews", compact=True)
 
-        @ui.page("/mod-web/dev/error/access-denied")
-        async def _dev_access_denied(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_forbidden_page(ui=ui, user=_dev_preview_user(), required_level=Power_Level.admin)
-
-        @ui.page("/mod-web/dev/error/sign-in-unavailable")
-        async def _dev_sign_in_unavailable(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_auth_setup_page(ui=ui)
-
-        @ui.page("/mod-web/dev/error/oauth-failure")
-        async def _dev_oauth_failure(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_oauth_failure_page(
-                ui=ui,
-                detail="Discord OAuth state did not match this browser session.",
-            )
-
-        @ui.page("/mod-web/dev/error/page-unavailable")
-        async def _dev_page_unavailable(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_error_page(
-                ui=ui,
-                title="Page unavailable",
-                detail="RuntimeError: This is a dev preview of the app page failure surface.",
-                app_name="dev_preview_alpha",
-            )
-
-        @ui.page("/mod-web/dev/error/chat-unavailable")
-        async def _dev_chat_unavailable(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_error_page(
-                ui=ui,
-                title="Chat unavailable",
-                detail="RuntimeError: This is a dev preview of the chat page failure surface.",
-                app_name="dev_preview_alpha",
-            )
-
-        @ui.page("/mod-web/dev/error/node-unavailable")
-        async def _dev_node_unavailable(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_remote_node_unavailable_page(
-                ui=ui,
-                node_name="erin",
-                exception=requests.ConnectionError("Dev preview simulated an offline node."),
-            )
-
-        @ui.page("/mod-web/dev/error/remote-json-invalid")
-        async def _dev_remote_json_invalid(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_remote_node_unavailable_page(
-                ui=ui,
-                node_name="erin",
-                exception=RuntimeError("Remote node returned invalid JSON."),
-            )
-
-        @ui.page("/mod-web/dev/error/remote-timeout")
-        async def _dev_remote_timeout(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_remote_node_unavailable_page(
-                ui=ui,
-                node_name="erin",
-                exception=requests.Timeout("Dev preview simulated a slow remote node."),
-            )
-
-        @ui.page("/mod-web/dev/error/remote-rejected")
-        async def _dev_remote_rejected(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_remote_node_unavailable_page(
-                ui=ui,
-                node_name="erin",
-                exception=RuntimeError("Remote node rejected the request: missing scope token."),
-            )
-
-        @ui.page("/mod-web/dev/error/redirect-loop")
-        async def _dev_redirect_loop(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._apply_theme(ui=ui)
-            with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-                self._render_status_page_panel(
-                    ui=ui,
-                    config=self._framework_http_error_config(
-                        status_code=310,
-                        exception=RuntimeError(
-                            "Remote mod web attempted to redirect this request back to the same URL."
-                        ),
-                    ),
-                )
-
-        @ui.page("/mod-web/dev/error/framework-404")
-        async def _dev_framework_404(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            raise _http_exception(404, "This is a dev preview of the framework 404 page.")
-
-        @ui.page("/mod-web/dev/error/framework-500")
-        async def _dev_framework_500(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_framework_page_exception(
-                ui=ui,
-                exception=RuntimeError("This is a dev preview of the framework 500 page."),
-            )
-
-        @ui.page("/mod-web/dev/error/nicegui-exception")
-        async def _dev_nicegui_exception(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            raise RuntimeError("This is a dev preview of the NiceGUI page exception surface.")
-
-        @ui.page("/mod-web/dev/error/refresh-shutdown")
-        async def _dev_refresh_shutdown(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._apply_theme(ui=ui)
-            with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-                self._render_status_page_panel(
-                    ui=ui,
-                    config=self._framework_http_error_config(
-                        status_code=500,
-                        exception=RuntimeError("cannot schedule new futures after shutdown"),
-                    ),
-                )
-
-        @ui.page("/mod-web/dev/error/config-failure")
+        @ui.page("/mod-web/dev/toasts/config-failure")
         async def _dev_config_failure(request: Request) -> None:
             del request
-            _require_dev_preview_enabled()
+            require_dev_previews()
             _render_dev_notification_preview_page(
                 title="Config Failure Toasts",
                 support_text="Preview the negative notifications used when config loads or saves fail.",
@@ -723,17 +577,6 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
                     ("Preview Load Fail", "Config load failed: RuntimeError: preview load failure", "negative"),
                     ("Preview Save Fail", "Config save failed: RuntimeError: preview save failure", "negative"),
                 ),
-            )
-
-        @ui.page("/mod-web/dev/error/chat-stream-websocket")
-        async def _dev_chat_stream_websocket(request: Request) -> None:
-            del request
-            _require_dev_preview_enabled()
-            self._render_error_page(
-                ui=ui,
-                title="Chat unavailable",
-                detail="RuntimeError: Remote chat stream websocket error: preview disconnect",
-                app_name="dev_preview_alpha",
             )
 
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps")

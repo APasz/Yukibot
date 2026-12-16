@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import AppIcon from './lib/AppIcon.svelte';
@@ -34,28 +34,35 @@
     type InstallRecipe,
     type ReleaseKind,
   } from './lib/installer';
+  import type { InstallerPreview } from './lib/notice-previews';
 
-  let configuration = $state.raw<InstallerConfiguration | null>(null);
-  let availability = $state.raw<InstallAvailability | null>(null);
-  let catalog = $state.raw<InstallCatalog | null>(null);
-  let recipe = $state.raw<InstallRecipe | null>(null);
-  let draft = $state<InstallDraft | null>(null);
-  let step = $state<InstallerStep>('node');
-  let nodeName = $state('');
-  let jobId = $state('');
-  let job = $state.raw<InstallJob | null>(null);
-  let pending = $state<'config' | 'catalog' | 'release' | 'preflight' | 'start' | 'cancel' | null>(
-    'config',
+  let { preview: initialPreview }: { preview?: InstallerPreview } = $props();
+  const preview = untrack(() => initialPreview);
+  let configuration = $state.raw<InstallerConfiguration | null>(preview?.configuration ?? null);
+  let availability = $state.raw<InstallAvailability | null>(
+    preview?.availability ?? preview?.configuration.availability ?? null,
   );
-  let notice = $state<string | null>(null);
-  let releaseError = $state<string | null>(null);
-  let statusError = $state<{ message: string; retryable: boolean } | null>(null);
-  let availabilityError = $state<string | null>(null);
+  let catalog = $state.raw<InstallCatalog | null>(null);
+  let recipe = $state.raw<InstallRecipe | null>(preview?.recipe ?? null);
+  let draft = $state<InstallDraft | null>(preview?.recipe ? installDraft(preview.recipe) : null);
+  let step = $state<InstallerStep>(preview?.step ?? 'node');
+  let nodeName = $state(preview?.configuration.nodes[0]?.node_name ?? '');
+  let jobId = $state(preview?.job?.status.job_id ?? '');
+  let job = $state.raw<InstallJob | null>(preview?.job ?? null);
+  let pending = $state<'config' | 'catalog' | 'release' | 'preflight' | 'start' | 'cancel' | null>(
+    preview ? null : 'config',
+  );
+  let notice = $state<string | null>(preview?.error ?? null);
+  let releaseError = $state<string | null>(preview?.releaseError ?? null);
+  let statusError = $state<{ message: string; retryable: boolean } | null>(
+    preview?.statusError ?? null,
+  );
+  let availabilityError = $state<string | null>(preview?.availabilityError ?? null);
   let preflightMessage = $state('');
   let credentialNodes = $state.raw<FactorioCredentialNode[]>([]);
   let credentialsLoading = $state(false);
   let credentialError = $state<string | null>(null);
-  let accessError = $state<'expired' | 'forbidden' | null>(null);
+  let accessError = $state<'expired' | 'forbidden' | null>(preview?.accessError ?? null);
   let advanced = $state(false);
   let installLogOpen = $state(false);
   let installLogElement = $state<HTMLTextAreaElement>();
@@ -560,12 +567,12 @@
   }
 
   onMount(() => {
-    void load();
+    if (!preview) void load();
     const visibilityChanged = (): void => {
       if (document.hidden) clearTimeout(pollTimer);
       else void poll();
     };
-    document.addEventListener('visibilitychange', visibilityChanged);
+    if (!preview) document.addEventListener('visibilitychange', visibilityChanged);
     return () => {
       destroyed = true;
       generation++;

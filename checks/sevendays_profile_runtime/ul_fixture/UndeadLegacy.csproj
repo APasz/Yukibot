@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <GameManaged>$(GameDirectory)/7DaysToDieServer_Data/Managed</GameManaged>
+    <FrameworkPathOverride>$(GameManaged)</FrameworkPathOverride>
+    <EnableFrameworkPathOverride>true</EnableFrameworkPathOverride>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../RuntimeChecks.csproj" Private="false" OutputItemType="RuntimeHarness" />
+    <Reference Include="netstandard" HintPath="$(GameManaged)/netstandard.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="CopyReaderFixture" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="@(RuntimeHarness->'%(RootDir)%(Directory)ul_fixture/$(TargetFileName)')" />
+  </Target>
+</Project>

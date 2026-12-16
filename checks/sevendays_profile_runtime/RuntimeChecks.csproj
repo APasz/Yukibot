@@ -12,6 +12,7 @@
     <EnableFrameworkPathOverride>true</EnableFrameworkPathOverride>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="ul_fixture/**/*.cs" />
     <Compile Include="../../apps/sevendays/profile_mod/ProfileMigration.cs" Link="ProfileMigration.cs" />
     <Reference Include="0Harmony" HintPath="$(GameDirectory)/Mods/0_TFP_Harmony/0Harmony.dll" Private="false" />
     <Reference Include="netstandard" HintPath="$(GameManaged)/netstandard.dll" Private="false" />

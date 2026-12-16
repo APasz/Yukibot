@@ -565,7 +565,8 @@ html:has(.expanded-panel[open]) {
   max-width: 420px;
 }
 .muted,
-.caption {
+.caption,
+.notice {
   color: var(--mod-muted);
   font-size: 0.75rem;
   line-height: 1.6;
@@ -573,19 +574,11 @@ html:has(.expanded-panel[open]) {
 .caption {
   margin-top: 12px;
 }
-.notice {
-  padding: 10px 14px;
-  border: 1px solid var(--mod-accent-border);
-  border-left: 3px solid var(--mod-accent);
-  background: var(--mod-bg);
-  color: var(--mod-accent-text-strong);
-  font-size: 0.8rem;
-  overflow-wrap: anywhere;
-}
 .notice.error {
-  border-color: var(--mod-negative-border);
-  border-left-color: var(--mod-red);
   color: var(--mod-negative-text);
+}
+.notice.warning {
+  color: var(--mod-warning-text);
 }
 .notice a {
   text-decoration: underline;

@@ -5,6 +5,9 @@ import './style.css';
 const target = document.getElementById('app');
 if (!target) throw new Error('The application root is missing.');
 const pageLoaders = {
+  previews: () => import('./NoticePreviews.svelte'),
+  'dev-previews': () => import('./DevPreviews.svelte'),
+  'error-preview': () => import('./ErrorPreview.svelte'),
   about: () => import('./About.svelte'),
   aliases: () => import('./Aliases.svelte'),
   installer: () => import('./AppInstaller.svelte'),

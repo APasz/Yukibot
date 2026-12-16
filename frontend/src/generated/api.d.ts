@@ -107,6 +107,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Configuration */
+        get: operations["dev_preview_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/aliases/config": {
         parameters: {
             query?: never;
@@ -750,6 +767,29 @@ export interface components {
              * @enum {string}
              */
             status: "browser_delayed";
+        };
+        /** DevPreviewConfiguration */
+        DevPreviewConfiguration: {
+            /** Errors */
+            errors: components["schemas"]["ErrorPagePreview"][];
+            /**
+             * Inline Previews Href
+             * @default /mod-web/dev/inline-previews
+             */
+            inline_previews_href: string;
+            /**
+             * Toast Previews Href
+             * @default /mod-web/dev/toasts
+             */
+            toast_previews_href: string;
+        };
+        /** ErrorPagePreview */
+        ErrorPagePreview: {
+            /** Label */
+            label: string;
+            /** Url */
+            url: string;
+            page: components["schemas"]["StatusPageConfiguration"];
         };
         /** @enum {string} */
         FactorioCredentialKind: "factorio_token" | "factorio_password";
@@ -1724,6 +1764,49 @@ export interface components {
         };
         /** @enum {string} */
         SignInNodeState: "alive" | "down" | "checking" | "degraded";
+        /** StatusPageConfiguration */
+        StatusPageConfiguration: {
+            /** Title */
+            title: string;
+            /** Support Text */
+            support_text: string;
+            /** Badge Text */
+            badge_text: string;
+            /**
+             * Badge Tone
+             * @enum {string}
+             */
+            badge_tone: "black" | "purple" | "red" | "warn" | "grey";
+            /** Accent Color Hex */
+            accent_color_hex: string;
+            /** Icon Markup */
+            icon_markup?: string | null;
+            /** Detail Figure Markup */
+            detail_figure_markup?: string | null;
+            /** Detail Text */
+            detail_text?: string | null;
+            /** Detail Label */
+            detail_label?: string | null;
+            /** Context Label */
+            context_label?: string | null;
+            /**
+             * Actions
+             * @default []
+             */
+            actions: components["schemas"]["StatusPageLink"][];
+        };
+        /** StatusPageLink */
+        StatusPageLink: {
+            /** Label */
+            label: string;
+            /** Url */
+            url: string;
+            /**
+             * New Tab
+             * @default false
+             */
+            new_tab: boolean;
+        };
         /** SuccessfulProbe */
         SuccessfulProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -1957,6 +2040,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dev_preview_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DevPreviewConfiguration"];
                 };
             };
         };

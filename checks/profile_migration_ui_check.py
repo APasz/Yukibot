@@ -68,6 +68,28 @@ def test_all_saves_and_backend_switch_default_on_and_migration_requires_review()
     asyncio.run(check())
 
 
+def test_already_migrated_ul_repairs_are_labelled_and_keep_the_recorded_destination() -> None:
+    async def check() -> None:
+        with native_ui_client() as client, patch.object(ui, "notify"):
+            dialog, preview, migrate = render_dialog()
+            inventory = await dialog._load()
+            dialog._load = AsyncMock(return_value=inventory.model_copy(update={
+                "profiles": tuple(profile.model_copy(update={"ul_repair_only": True}) for profile in inventory.profiles),
+                "current_backend": NativePlatform.STEAM,
+            }))
+            await dialog.open()
+            assert all(row.target.props.get("readonly") for row in dialog._rows)
+            assert all(row.replace.text == "Replace existing UL progression (backed up)" for row in dialog._rows)
+            assert any(getattr(element, "text", "") == "Repair UL data for an already migrated character." for element in client.elements.values())
+            migrate.assert_not_awaited()
+            await dialog._review()
+            assert all(selection.target == STEAM for selection in preview.await_args.args[0].profiles)
+            await dialog._execute()
+            migrate.assert_awaited_once()
+
+    asyncio.run(check())
+
+
 def test_filtering_saves_preserves_entered_ids_and_exclusions_without_rebuilding_controls() -> None:
     async def check() -> None:
         with native_ui_client() as client, patch.object(ui, "notify"):
