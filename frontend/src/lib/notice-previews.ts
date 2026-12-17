@@ -340,7 +340,7 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     id: 'installer-blocked',
     page: 'installer',
     label: 'Another install active',
-    description: 'Another installation holds the install slot; setup can continue.',
+    description: 'Another installation holds the install slot; setup is hidden until it finishes.',
     state: {
       configuration: installer,
       availability: { blocked: true, recovering: false, operation_url: '/mod-web/operations' },
@@ -350,7 +350,8 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     id: 'installer-recovering',
     page: 'installer',
     label: 'Reconciling install state',
-    description: 'The portal is waiting for nodes while recovering installation state.',
+    description:
+      'Setup stays hidden while the portal waits for nodes to reconcile installation state.',
     state: { configuration: installer, availability: { blocked: true, recovering: true } },
   },
   {

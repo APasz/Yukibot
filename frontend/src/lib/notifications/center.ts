@@ -46,6 +46,7 @@ export interface NotificationView extends DeepReadonly<HistoryEntry> {
   action_error: string | null;
 }
 export interface NotificationSnapshot {
+  active: readonly NotificationView[];
   visible: readonly NotificationView[];
   history: readonly NotificationView[];
   has_archived: boolean;
@@ -91,6 +92,7 @@ const defaultClock: NotificationClock = {
 const priorities = { high: 0, normal: 1, low: 2 } as const;
 const settingKeys = Object.keys(catalog.settings) as (keyof Settings)[];
 const HISTORY_WRITE_DELAY_MS = 100;
+const HISTORY_PAUSE_REASON = 'history-open';
 
 function sameScope(left: NotificationScope, right: NotificationScope): boolean {
   if (left.kind === 'global') return right.kind === 'global';
@@ -171,6 +173,8 @@ export class NotificationCenter {
       attached = false;
       this.advance();
       this.attached = false;
+      this.historyOpen = false;
+      this.globalPauses.delete(HISTORY_PAUSE_REASON);
       this.publish(false);
       this.flushHistory();
     };
@@ -320,12 +324,14 @@ export class NotificationCenter {
     this.publish();
   }
   openHistory(): void {
+    if (this.historyOpen) return;
     this.historyOpen = true;
-    this.publish(false);
+    this.pauseAll(HISTORY_PAUSE_REASON, true);
   }
   closeHistory(): void {
+    if (!this.historyOpen) return;
     this.historyOpen = false;
-    this.publish(false);
+    this.pauseAll(HISTORY_PAUSE_REASON, false);
   }
   clearHistory(): void {
     for (const [id, record] of this.records)
@@ -579,7 +585,7 @@ export class NotificationCenter {
     const displayed = active.slice(0, this.settings.max_visible);
     this.visibleIds = displayed.map(({ entry }) => entry.id);
     for (const record of this.records.values()) {
-      if (!this.attached || !this.visibleIds.includes(record.entry.id)) {
+      if (!this.attached || this.historyOpen || !this.visibleIds.includes(record.entry.id)) {
         record.pauses.delete('pointer');
         record.pauses.delete('focus');
       }
@@ -624,11 +630,18 @@ export class NotificationCenter {
         role: announcements.some((item) => item.role === 'alert') ? 'alert' : 'status',
         text: announcements.map((item) => item.text).join('. '),
       };
-    const visible = displayed.map((record) => this.view(record));
+    const activeViewsById = new Map<string, NotificationView>();
+    const activeViews = active.map((record) => {
+      const view = this.view(record);
+      activeViewsById.set(view.id, view);
+      return view;
+    });
+    const visible = activeViews.slice(0, this.settings.max_visible);
     const history = retained
       .slice(0, this.settings.history_limit)
-      .map((record) => this.view(record));
+      .map((record) => activeViewsById.get(record.entry.id) ?? this.view(record));
     this.snapshot = {
+      active: activeViews,
       visible,
       history,
       has_archived: retained.some(({ entry }) => entry.status !== 'active'),

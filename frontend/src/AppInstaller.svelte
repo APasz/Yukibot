@@ -764,15 +764,25 @@
     {:else if configuration && !configuration.nodes.length}<section class="panel">
         No app nodes are available.
       </section>
+    {:else if configuration && availability?.blocked}
+      <section
+        class="panel status-panel"
+        role="status"
+        aria-labelledby="installer-unavailable-heading"
+      >
+        <h2 id="installer-unavailable-heading">
+          {availability.recovering ? 'Reconciling install state' : 'Another install is active'}
+        </h2>
+        <p class="muted">
+          {availability.recovering
+            ? 'Waiting for all nodes to be reachable before making the installer available.'
+            : 'The installer will be available when the active install finishes.'}
+        </p>
+        {#if availability.operation_url}<div class="actions">
+            <a href={availability.operation_url}>View active install</a>
+          </div>{/if}
+      </section>
     {:else if configuration}
-      {#if !availabilityError && availability?.blocked}<div class="notice" role="status">
-          <p>Another app install is active. You can continue configuring this install.</p>
-          {#if availability.recovering}<p>
-              Portal is reconciling install state and waiting for all nodes to be reachable.
-            </p>{/if}{#if availability.operation_url}<a href={availability.operation_url}
-              >View active install</a
-            >{/if}
-        </div>{/if}
       <ol class="steps" aria-label="Installation steps">
         {#each steps as item, index}<li
             class:current={step === item}

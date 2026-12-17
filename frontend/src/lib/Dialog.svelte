@@ -5,25 +5,60 @@
   let {
     title,
     busy = false,
+    layout = 'modal',
+    closeOnBackdrop = false,
+    headerActions,
     onclose,
     children,
   }: {
     title: string;
     busy?: boolean;
+    layout?: 'modal' | 'drawer';
+    closeOnBackdrop?: boolean;
+    headerActions?: Snippet;
     onclose: () => void;
     children: Snippet;
   } = $props();
   let dialog: HTMLDialogElement;
+  let pressedBackdrop = false;
   const titleId = $props.id();
+
+  function isBackdrop(event: MouseEvent): boolean {
+    if (event.target !== dialog) return false;
+    const bounds = dialog.getBoundingClientRect();
+    return (
+      event.clientX < bounds.left ||
+      event.clientX > bounds.right ||
+      event.clientY < bounds.top ||
+      event.clientY > bounds.bottom
+    );
+  }
+
   onMount(() => {
     dialog.showModal();
   });
 </script>
 
+<svelte:window
+  onclick={(event) => {
+    const shouldClose = pressedBackdrop && closeOnBackdrop && !busy && isBackdrop(event);
+    pressedBackdrop = false;
+    if (shouldClose) dialog.close();
+  }}
+/>
+
 <dialog
   bind:this={dialog}
+  class:drawer={layout === 'drawer'}
   aria-labelledby={titleId}
   aria-busy={busy}
+  onpointerdown={(event) => {
+    pressedBackdrop =
+      closeOnBackdrop && !busy && event.isPrimary && event.button === 0 && isBackdrop(event);
+  }}
+  onpointercancel={() => {
+    pressedBackdrop = false;
+  }}
   oncancel={(event) => {
     if (busy) event.preventDefault();
   }}
@@ -31,9 +66,12 @@
 >
   <div class="dialog-heading">
     <h2 id={titleId}>{title}</h2>
-    <button type="button" aria-label="Close dialog" disabled={busy} onclick={() => dialog.close()}
-      ><Icon name="close" />Close</button
-    >
+    <div class="dialog-actions">
+      {@render headerActions?.()}
+      <button type="button" aria-label="Close dialog" disabled={busy} onclick={() => dialog.close()}
+        ><Icon name="close" />{#if layout === 'modal'}Close{/if}</button
+      >
+    </div>
   </div>
   <div class="dialog-body">{@render children()}</div>
 </dialog>
@@ -66,11 +104,63 @@
     border-bottom: 1px solid var(--mod-border);
   }
   .dialog-body {
+    min-height: 0;
     overflow-y: auto;
     padding: var(--panel-padding);
   }
   h2 {
     margin: 0;
     font-size: 1.2rem;
+  }
+  .dialog-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .drawer {
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(480px, 100%);
+    max-width: none;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border-width: 0 0 0 1px;
+  }
+  .drawer::backdrop {
+    background: rgb(0 0 0 / 35%);
+  }
+  .drawer .dialog-heading {
+    position: relative;
+    z-index: 2;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+  }
+  .drawer h2 {
+    font-size: 1rem;
+  }
+  .drawer .dialog-actions > button {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    background: transparent;
+    border-color: transparent;
+    color: var(--mod-muted);
+  }
+  .drawer .dialog-body {
+    flex: 1;
+    padding: 16px;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+  @media (max-width: 600px) {
+    .drawer {
+      inset: 8px;
+      width: calc(100vw - 16px);
+      height: calc(100dvh - 16px);
+      max-height: calc(100dvh - 16px);
+      border-width: 1px;
+    }
   }
 </style>

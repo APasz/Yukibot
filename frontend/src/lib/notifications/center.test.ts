@@ -62,6 +62,45 @@ afterEach(() => {
 });
 
 describe('notification delivery', () => {
+  it('closes history when its renderer leaves and resumes timing on the next attachment', () => {
+    const { center, snapshot, detach } = setup();
+    center.notify({ message: 'Resume delivery' });
+    vi.advanceTimersByTime(2000);
+    center.openHistory();
+    detach();
+    expect(snapshot().history_open).toBe(false);
+    vi.advanceTimersByTime(20_000);
+    center.attach();
+    expect(snapshot().visible[0]?.remaining_ms).toBe(3000);
+    expect(snapshot().visible[0]?.paused).toBe(false);
+    vi.advanceTimersByTime(3000);
+    expect(snapshot().visible).toHaveLength(0);
+  });
+
+  it('pauses delivery while history is open, preserving arrivals and remaining time', () => {
+    const { center, snapshot } = setup();
+    const first = center.notify({ message: 'First' });
+    vi.advanceTimersByTime(2000);
+    center.pause(first.id, 'pointer', true);
+    center.openHistory();
+    center.openHistory();
+    const announcement = snapshot().announcement;
+    const second = center.notify({ message: 'Second' });
+    vi.advanceTimersByTime(60_000);
+    expect(snapshot().history_open).toBe(true);
+    expect(snapshot().visible.find(({ id }) => id === first.id)?.remaining_ms).toBe(3000);
+    expect(snapshot().history.some(({ id }) => id === second.id)).toBe(true);
+    expect(snapshot().announcement).toBe(announcement);
+    center.closeHistory();
+    center.closeHistory();
+    expect(snapshot().history_open).toBe(false);
+    expect(snapshot().announcement?.text).toBe('Second');
+    vi.advanceTimersByTime(3000);
+    expect(snapshot().visible.map(({ id }) => id)).toEqual([second.id]);
+    vi.advanceTimersByTime(2000);
+    expect(snapshot().visible).toHaveLength(0);
+  });
+
   it('uses shared defaults and consumes only visible, unpaused time', () => {
     const { center, snapshot } = setup({ settings: { max_visible: 1 } });
     const first = center.notify({ message: 'First' });
@@ -109,6 +148,7 @@ describe('notification delivery', () => {
     center.notify({ message: 'Five seconds' });
     vi.advanceTimersByTime(2000);
     center.openHistory();
+    center.closeHistory();
     vi.advanceTimersByTime(2000);
     center.registerAction('sample', () => {});
     vi.advanceTimersByTime(1000);
@@ -564,6 +604,7 @@ describe('history and backend contracts', () => {
       vi.advanceTimersByTime(1);
     }
     expect(snapshot().history).toHaveLength(2);
+    center.openHistory();
     vi.advanceTimersByTime(1001);
     center.closeHistory();
     expect(snapshot().history).toHaveLength(0);

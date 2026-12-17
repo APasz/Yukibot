@@ -614,11 +614,7 @@ def test_error_retry_keeps_destination_before_configuration_loads(
             expect(page.get_by_role("link", name="Retry", exact=True)).to_have_attribute(
                 "href", f"/auth/signin?{urlencode({'next_path': destination})}"
             )
-            page.get_by_role("button", name="Notification history", exact=True).click()
-            history = page.get_by_role("dialog", name="Notification history", exact=True)
-            history.get_by_role("button", name="Dismiss active", exact=True).click()
-            history.get_by_role("button", name="Clear history", exact=True).click()
-            history.get_by_role("button", name="Close dialog", exact=True).click()
+            page.get_by_role("button", name="Dismiss notification", exact=True).click()
             page.get_by_label("Remember me", exact=True).check()
             expect(page.get_by_role("region", name="Notifications").get_by_role("article")).to_have_count(0)
         finally:

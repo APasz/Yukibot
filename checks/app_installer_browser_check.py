@@ -885,3 +885,101 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
             assert availability_reads == 0
         finally:
             browser.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
+)
+@pytest.mark.parametrize("width", [320, 1280])
+@pytest.mark.parametrize("recovering", [False, True])
+def test_busy_installer_hides_setup_and_restores_the_draft(
+    width: int, recovering: bool, tmp_path: Path,
+) -> None:
+    from playwright.sync_api import Route, expect, sync_playwright
+
+    configuration = _configuration("erin")
+    availability = InstallAvailability(
+        blocked=True, recovering=recovering,
+        operation_url=None if recovering else "/mod-web/operations/active",
+    )
+    availability_failed = False
+    recipe = replace(RECIPE, fields=())
+
+    def route_api(route: Route) -> None:
+        path = urlsplit(route.request.url).path
+        if path.endswith("/config"):
+            route.fulfill(json=configuration.model_copy(
+                update={"availability": availability},
+            ).model_dump(mode="json"))
+        elif path.endswith("/availability"):
+            if availability_failed:
+                route.fulfill(status=503, json={"detail": "Availability temporarily unavailable."})
+            else:
+                route.fulfill(json=availability.model_dump(mode="json"))
+        elif path.endswith("/catalog"):
+            route.fulfill(json=NodeAppInstallCatalog(node="erin", recipes=(recipe,)).to_mapping())
+        elif path.endswith("/apps/gmod"):
+            route.fulfill(json=recipe.to_mapping())
+        elif path.endswith("/jobs/job-1"):
+            route.fulfill(json=InstallJob(
+                status=STATUS, running=True, operation_url="/mod-web/operations/active",
+            ).model_dump(mode="json"))
+        else:
+            raise AssertionError(f"Unexpected installer request: {route.request.method} {path}")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.clock.install()
+            page.route("**/api/app-installer/**", route_api)
+            installer_url = os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
+            page.goto(installer_url)
+            title = "Reconciling install state" if recovering else "Another install is active"
+            expect(page.get_by_role("status", name=title, exact=True)).to_be_visible()
+            expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
+            expect(page.locator(".wizard")).to_have_count(0)
+            link = page.get_by_role("link", name="View active install", exact=True)
+            if recovering:
+                expect(link).to_have_count(0)
+            else:
+                expect(link).to_have_attribute("href", "/mod-web/operations/active")
+            directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+            directory.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(directory / f"installer-busy-{recovering}-{width}.png"))
+
+            availability = InstallAvailability(blocked=False, recovering=False)
+            page.clock.run_for(5000)
+            page.get_by_role("button", name="Erin", exact=True).click()
+            page.get_by_role("button", name="Garry's Mod", exact=True).click()
+            page.get_by_role("button", name="Next", exact=True).click()
+            page.get_by_label("Server name", exact=True).fill("Keep this setup")
+            availability = InstallAvailability(blocked=True, recovering=not recovering)
+            page.clock.run_for(5000)
+            expect(page.locator(".wizard")).to_have_count(0)
+            expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
+            availability_failed = True
+            page.clock.run_for(5000)
+            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            expect(toast).to_contain_text("Availability temporarily unavailable.")
+            expect(page.locator(".wizard")).to_have_count(0)
+
+            availability_failed = False
+            availability = InstallAvailability(blocked=False, recovering=False)
+            page.clock.run_for(10000)
+            expect(page.get_by_label("Server name", exact=True)).to_have_value("Keep this setup")
+            expect(toast).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+            availability = InstallAvailability(blocked=True, recovering=recovering)
+            page.goto(installer_url + "&node=erin&job=job-1")
+            expect(page.get_by_role("region", name="Install status", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Cancel install", exact=True)).to_be_visible()
+            expect(page.locator(".wizard")).to_have_count(0)
+            assert not errors
+        finally:
+            browser.close()

@@ -1,6 +1,6 @@
 <script lang="ts" module>
   import type { IconName } from '../Icon.svelte';
-  import type { Tone } from './contracts';
+  import type { Tone, OperationNotification } from './contracts';
   const icons: Record<Tone, IconName> = {
     positive: 'check',
     negative: 'alert',
@@ -8,10 +8,12 @@
     info: 'activity',
     ongoing: 'spinner',
   };
-  const historyDateFormat = new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'short',
-    timeStyle: 'medium',
-  });
+  const operationLabels: Record<OperationNotification['phase'], string> = {
+    running: 'In progress',
+    succeeded: 'Completed',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+  };
 </script>
 
 <script lang="ts">
@@ -19,22 +21,38 @@
   import Icon from '../Icon.svelte';
   import { notificationTone } from './contracts';
   import type { NotificationCenter, NotificationView } from './center';
+  import { historyDateFormat, historyMessage, historyTime } from './history';
 
   let {
     notification,
     center,
     history = false,
+    now = Date.now(),
     content,
   }: {
     notification: NotificationView;
     center: NotificationCenter;
     history?: boolean;
+    now?: number;
     content?: Snippet<[NotificationView]>;
   } = $props();
   const data = $derived(notification.notification);
   const tone = $derived(notificationTone(data));
   const updatedMs = $derived(notification.updated_at_ms);
   const updatedAt = $derived(new Date(updatedMs));
+  const receivedAt = $derived(new Date(notification.created_at_ms));
+  const preview = $derived(history ? historyMessage(data.message) : data.message);
+  const actions = $derived(
+    history
+      ? data.actions.filter(
+          (action) =>
+            action.kind === 'link' ||
+            notification.available_actions.includes(action.id) ||
+            notification.busy_actions.includes(action.id),
+        )
+      : data.actions,
+  );
+  const unavailableActions = $derived(actions.length < data.actions.length);
   const context = $derived([data.context.node, data.context.app].filter(Boolean).join(' / '));
   const running = $derived(data.kind === 'operation' && data.phase === 'running');
 
@@ -50,10 +68,12 @@
 
 <article
   class="notification-card"
+  class:history
   class:comfortable={notification.presentation.density === 'comfortable'}
   data-tone={tone}
   data-notification-id={notification.id}
   aria-label={data.title ?? 'Notification'}
+  tabindex="-1"
   onpointerenter={() => {
     if (!history) center.pause(notification.id, 'pointer', true);
   }}
@@ -72,23 +92,27 @@
     {:else}
       {#if context}<p class="notification-context">{context}</p>{/if}
       {#if data.title}<strong>{data.title}</strong>{/if}
-      <p class="message">{data.message}</p>
-      {#if data.kind === 'operation'}<span class="phase">{data.phase}</span>{/if}
+      <p class="message">{preview}</p>
+      {#if data.kind === 'operation'}<span class="phase"
+          >{history && running && notification.status !== 'active'
+            ? 'In progress at last update'
+            : operationLabels[data.phase]}</span
+        >{/if}
       {#if running && data.kind === 'operation' && data.progress}
         {#if data.progress.kind === 'determinate'}
           <progress max="1" value={data.progress.value} aria-label="Operation progress"></progress>
         {:else}<progress aria-label="Operation progress"></progress>{/if}
       {/if}
-      {#if data.details}<details>
+      {#if data.details && !history}<details>
           <summary>Details</summary>
           <pre>{data.details}</pre>
         </details>{/if}
     {/if}
     {#if notification.occurrences > 1}<span class="occurrences">×{notification.occurrences}</span
       >{/if}
-    {#if data.actions.length}
+    {#if actions.length}
       <div class="notification-actions">
-        {#each data.actions as action (action.id)}
+        {#each actions as action (action.id)}
           {#if action.kind === 'link'}
             <a
               href={action.url}
@@ -121,19 +145,39 @@
         {notification.action_error}
       </p>{/if}
     {#if history}
-      <div class="history-meta">
-        <time datetime={updatedAt.toISOString()}>{historyDateFormat.format(updatedAt)}</time><span
-          >{notification.status.replace('_', ' ')}</span
+      <details class="history-details">
+        <summary
+          ><time datetime={receivedAt.toISOString()} title={historyDateFormat.format(receivedAt)}
+            >{historyTime(notification.created_at_ms, now)}</time
+          ><span class="details-label">Details</span></summary
         >
-      </div>
+        <div class="history-detail-body">
+          {#if preview !== data.message}<p class="message">{data.message}</p>{/if}
+          {#if data.details}<pre>{data.details}</pre>{/if}
+          <p>
+            Received <time datetime={receivedAt.toISOString()}
+              >{historyDateFormat.format(receivedAt)}</time
+            >
+          </p>
+          {#if updatedMs !== notification.created_at_ms}<p>
+              Last updated <time datetime={updatedAt.toISOString()}
+                >{historyDateFormat.format(updatedAt)}</time
+              >
+            </p>{/if}
+          {#if unavailableActions}<p>Some actions are no longer available.</p>{/if}
+        </div>
+      </details>
     {/if}
   </div>
-  {#if !history && notification.presentation.dismissible}
+  {#if (!history || notification.status === 'active') && notification.presentation.dismissible}
     <button
       class="dismiss"
       type="button"
       aria-label="Dismiss notification"
-      onclick={() => center.dismiss(notification.id)}><Icon name="close" /></button
+      onclick={(event) => {
+        if (history) event.currentTarget.closest('article')?.focus();
+        center.dismiss(notification.id);
+      }}><Icon name="close" /></button
     >
   {/if}
   {#if !history && notification.presentation.timeout_ms > 0}
@@ -200,19 +244,9 @@
   }
   .notification-context,
   .phase,
-  .history-meta,
   .occurrences {
     color: var(--mod-muted);
     font-size: 0.68rem;
-  }
-  .phase {
-    text-transform: capitalize;
-  }
-  .history-meta {
-    display: flex;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 6px;
   }
   .dismiss {
     flex-shrink: 0;
@@ -279,6 +313,53 @@
     transform-origin: left;
     animation: countdown linear forwards;
   }
+  .history {
+    padding: 14px 0;
+    gap: 10px;
+    border: 0;
+    border-bottom: 1px solid var(--mod-border);
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+    overflow-wrap: anywhere;
+  }
+  .history .notification-body {
+    gap: 4px;
+  }
+  .history .tone-icon :global(.icon) {
+    width: 16px;
+    height: 16px;
+  }
+  .history .dismiss {
+    margin-right: 0;
+  }
+  .history-details summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 32px;
+    cursor: pointer;
+    list-style: none;
+    font-size: 0.68rem;
+  }
+  .history-details summary::-webkit-details-marker {
+    display: none;
+  }
+  .details-label::after {
+    content: ' +';
+  }
+  .history-details[open] .details-label::after {
+    content: ' −';
+  }
+  .history-detail-body {
+    display: grid;
+    gap: 8px;
+    padding: 8px 0;
+  }
+  .history-detail-body pre {
+    margin: 0;
+  }
   @keyframes countdown {
     from {
       transform: scaleX(var(--remaining));
@@ -293,6 +374,9 @@
     }
   }
   @media (pointer: coarse) {
+    .history-details summary {
+      min-height: 44px;
+    }
     .dismiss {
       min-width: 44px;
       min-height: 44px;

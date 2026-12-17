@@ -21,7 +21,10 @@
 
   $effect(() => {
     const inset =
-      stack && $center.visible.length && $center.settings.position.startsWith('bottom')
+      stack &&
+      !$center.history_open &&
+      $center.visible.length &&
+      $center.settings.position.startsWith('bottom')
         ? stackHeight + parseFloat(getComputedStyle(stack).bottom)
         : 0;
     onBottomInsetChange?.(inset);
@@ -98,22 +101,18 @@
   </div>
   <section
     class="notification-stack"
+    hidden={$center.history_open}
     bind:this={stack}
     bind:clientHeight={stackHeight}
     data-position={$center.settings.position}
     aria-label="Notifications"
     tabindex="-1"
   >
-    {#each $center.visible as notification (notification.id)}<NotificationCard
+    {#each $center.history_open ? [] : $center.visible as notification (notification.id)}<NotificationCard
         {center}
         {notification}
         {content}
       />{/each}
-    {#if $center.visible.length}
-      <button class="history-link" onclick={() => center.openHistory()}
-        >{`${$center.queued ? `${$center.queued} queued · ` : ''}Notification history`}</button
-      >
-    {/if}
   </section>
 </div>
 {#if $center.history_open}<NotificationHistory {center} />{/if}
@@ -157,6 +156,9 @@
     overscroll-behavior: contain;
     outline: none;
   }
+  .notification-stack[hidden] {
+    display: none;
+  }
   .notification-stack[data-position^='bottom'] {
     bottom: calc(var(--notification-inset, 16px) + env(safe-area-inset-bottom, 0px));
   }
@@ -172,15 +174,5 @@
   }
   .notification-stack[data-position$='right'] {
     right: calc(var(--notification-inset, 16px) + env(safe-area-inset-right, 0px));
-  }
-  .history-link {
-    justify-self: center;
-    pointer-events: auto;
-    min-height: 28px;
-    padding: 2px 10px;
-    font-size: 0.68rem;
-    color: var(--mod-muted);
-    background: var(--mod-card);
-    border-color: var(--mod-border);
   }
 </style>

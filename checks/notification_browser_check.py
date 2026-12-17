@@ -1,8 +1,10 @@
 """Opt-in Chromium checks for notification rendering, actions, modals, and tab history."""
 
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
 import pytest
 from playwright.sync_api import Route, expect, sync_playwright
@@ -66,13 +68,17 @@ def test_notification_placement_actions_and_history(
             page.get_by_role("button", name="Notification history", exact=True).click()
             history = page.get_by_role("dialog", name="Notification history", exact=True)
             expect(history.get_by_text("The sample action completed.", exact=True)).to_be_visible()
-            expect(history.get_by_text("restored", exact=True)).to_be_visible()
-            history.get_by_role("button", name="Clear history", exact=True).click()
-            expect(history.get_by_text("No recent notifications.", exact=True)).to_be_visible()
+            expect(history.get_by_text("restored", exact=True)).to_have_count(0)
+            history.get_by_label("History options", exact=True).click()
+            history.get_by_role("button", name="Clear past notifications", exact=True).click()
+            expect(history.get_by_text("No notifications yet", exact=True)).to_be_visible()
             history.get_by_role("button", name="Close dialog", exact=True).click()
             page.get_by_role("button", name="Queue six", exact=True).click()
             expect(stack.get_by_role("article")).to_have_count(3)
-            expect(stack.get_by_role("button", name="3 queued · Notification history", exact=True)).to_be_visible()
+            expect(stack.get_by_role("button", name="Notification history", exact=False)).to_have_count(0)
+            page.get_by_role("button", name="Notification history", exact=True).click()
+            expect(history.locator(".history-list").get_by_role("article")).to_have_count(6)
+            history.get_by_role("button", name="Close dialog", exact=True).click()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert [url for url in requests if "/api/" in url] == []
             assert errors == []
@@ -104,7 +110,7 @@ def test_operation_updates_and_notifications_inside_native_modals(
             page.get_by_role("button", name="Start operation", exact=True).click()
             stack = page.get_by_role("region", name="Notifications", exact=True)
             expect(stack.get_by_role("article")).to_have_count(1)
-            initial_scans = page.evaluate("window.notificationModalScans")
+            initial_scans = cast(int, page.evaluate("window.notificationModalScans"))
             page.get_by_role("button", name="Advance progress", exact=True).click()
             expect(stack.get_by_role("progressbar", name="Operation progress", exact=True)).to_have_attribute("value", "0.25")
             page.get_by_role("button", name="Fail operation", exact=True).click()
@@ -116,19 +122,31 @@ def test_operation_updates_and_notifications_inside_native_modals(
 
             page.get_by_role("button", name="Open sample dialog", exact=True).click()
             dialog = page.get_by_role("dialog", name="Sample dialog", exact=True)
+            page.mouse.click(2, 400)
+            expect(dialog).to_be_visible()
             dialog.get_by_role("button", name="Notify from dialog", exact=True).click()
             expect(stack.get_by_text("This notification was created inside a dialog.", exact=True)).to_be_visible()
             assert stack.evaluate("element => Boolean(element.closest('dialog:modal'))")
             stack.get_by_role("button", name="Run sample action", exact=True).click()
             expect(stack.get_by_text("The sample action completed.", exact=True)).to_be_visible()
-            stack.get_by_role("button", name="Notification history", exact=True).click()
-            history = page.get_by_role("dialog", name="Notification history", exact=True)
-            expect(history).to_be_visible()
-            assert stack.evaluate("element => element.closest('dialog:modal').getAttribute('aria-labelledby')") == history.get_attribute("aria-labelledby")
-            history.get_by_role("button", name="Close dialog", exact=True).click()
-            expect(dialog).to_be_visible()
             dialog.get_by_role("button", name="Close dialog", exact=True).click()
             expect(dialog).to_have_count(0)
+            page.get_by_role("button", name="Notification history", exact=True).click()
+            history = page.get_by_role("dialog", name="Notification history", exact=True)
+            expect(history).to_be_visible()
+            expect(page.locator(".notification-stack")).to_be_hidden()
+            expect(page.locator(".notification-stack article")).to_have_count(0)
+            history.get_by_label("History options", exact=True).click()
+            page.get_by_role("button", name="Open sample dialog", exact=True).evaluate("element => element.click()")
+            expect(dialog).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+            expect(history).to_be_visible()
+            expect(history.locator(".history-options")).to_have_attribute("open", "")
+            page.keyboard.press("Escape")
+            expect(history).to_be_visible()
+            history.get_by_role("button", name="Close dialog", exact=True).click()
+            expect(history).to_have_count(0)
             stack.get_by_role("button", name="Dismiss notification", exact=True).click()
             expect(stack.get_by_role("article")).to_have_count(0)
             page.get_by_role("button", name="Simulate backend event", exact=True).click()
@@ -139,7 +157,8 @@ def test_operation_updates_and_notifications_inside_native_modals(
             page.get_by_role("button", name="Notification history", exact=True).click()
             history = page.get_by_role("dialog", name="Notification history", exact=True)
             expect(history.get_by_role("alert")).to_contain_text("History could not be saved or restored")
-            history.get_by_role("button", name="Clear history", exact=True).click()
+            history.get_by_label("History options", exact=True).click()
+            history.get_by_role("button", name="Clear past notifications", exact=True).click()
             expect(history.get_by_role("alert")).to_have_count(0)
             assert errors == []
         finally:
@@ -251,5 +270,150 @@ def test_grouped_messages_restart_the_visual_countdown(
             page.clock.run_for(1000)
             grouped.click()
             assert countdown.evaluate("element => element.getAnimations()[0] !== window.originalCountdown")
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+def test_history_drawer_reading_actions_and_new_arrivals(
+    browser_server: tuple[str, ModWebService], width: int, tmp_path: Path,
+) -> None:
+    base_url, _ = browser_server
+    directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+    directory.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 800}, timezone_id="UTC")
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.clock.install(time=datetime(2026, 12, 16, 23, tzinfo=timezone.utc))
+            page.goto(base_url + "/mod-web/dev/notifications")
+            history = page.get_by_role("dialog", name="Notification history", exact=True)
+            open_history = page.get_by_role("button", name="Notification history", exact=True)
+            open_history.click()
+            expect(history.get_by_text("No notifications yet", exact=True)).to_be_visible()
+            expect(history.get_by_label("History options", exact=True)).to_have_count(0)
+            bounds = history.bounding_box()
+            assert bounds is not None
+            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
+            assert bounds["height"] >= 780
+            if width > 600:
+                assert 0 <= width - bounds["x"] - bounds["width"] <= 16
+                assert bounds["width"] == 480
+            page.screenshot(path=str(directory / f"history-empty-{width}.png"))
+            history.locator(".dialog-body").click(position={"x": 4, "y": 4})
+            expect(history).to_be_visible()
+            page.mouse.move(bounds["x"] + 4, 400)
+            page.mouse.down()
+            page.mouse.move(2, 400)
+            page.mouse.up()
+            expect(history).to_be_visible()
+            page.mouse.click(2, 400)
+            expect(history).to_have_count(0)
+            expect(open_history).to_be_focused()
+
+            page.get_by_role("button", name="Show message", exact=True).click()
+            page.clock.fast_forward(13 * 60 * 60 * 1000)
+            page.get_by_role("button", name="Start operation", exact=True).click()
+            long_message = "A detailed notification message. " * 20
+            page.get_by_label("Message", exact=True).fill(long_message)
+            page.get_by_label("Details", exact=True).fill("Additional diagnostic information.")
+            page.get_by_role("checkbox", name="Include actions", exact=True).check()
+            page.get_by_role("checkbox", name="Enable sample action", exact=True).uncheck()
+            page.get_by_role("checkbox", name="Keep until dismissed", exact=True).check()
+            trigger = page.get_by_role("button", name="Show message", exact=True)
+            trigger.evaluate("element => element.scrollIntoView({block: 'center'})")
+            trigger.click()
+            page.get_by_role("button", name="Queue six", exact=True).evaluate("element => element.click()")
+            open_history.focus()
+            page.keyboard.press("Enter")
+            rows = history.locator(".history-list article")
+            expect(rows).to_have_count(9)
+            expect(history.get_by_role("heading", name="Today", exact=True)).to_be_visible()
+            expect(history.get_by_role("heading", name="Yesterday", exact=True)).to_be_visible()
+            expect(page.locator(".notification-stack")).to_be_hidden()
+            expect(page.locator(".notification-stack article")).to_have_count(0)
+            expect(history.get_by_role("button", name="Run sample action", exact=True)).to_have_count(0)
+            expect(history.get_by_role("link", name="Preview hub", exact=True)).to_be_visible()
+            message_row = rows.filter(has=page.get_by_role("link", name="Preview hub", exact=True))
+            expect(message_row.locator(".message").first).to_have_text(long_message[:179].rstrip() + "…")
+            expect(message_row.locator("summary time")).to_have_attribute("title", re.compile("2026"))
+            message_row.locator("summary").click()
+            expect(message_row.get_by_text(long_message, exact=True)).to_be_visible()
+            expect(message_row.get_by_text("Additional diagnostic information.", exact=True)).to_be_visible()
+            message_row.locator("summary").click()
+            original_order = cast(list[str], rows.evaluate_all("elements => elements.map(element => element.dataset.notificationId)"))
+            body = history.locator(".dialog-body")
+            body.evaluate("element => element.scrollTop = element.scrollHeight")
+            scroll_top = cast(float, body.evaluate("element => element.scrollTop"))
+            assert scroll_top > 0
+            header_top = history.locator(".dialog-heading").bounding_box()
+            assert header_top is not None
+
+            # Invoke preview producers to simulate updates arriving behind the modal.
+            page.get_by_role("button", name="Advance progress", exact=True).evaluate("element => element.click()")
+            expect(history.get_by_role("progressbar")).to_have_attribute("value", "0.25")
+            assert rows.evaluate_all("elements => elements.map(element => element.dataset.notificationId)") == original_order
+            scroll_top = cast(float, body.evaluate("element => element.scrollTop"))
+            page.get_by_role("button", name="Simulate backend event", exact=True).evaluate("element => element.click()")
+            expect(history.get_by_role("button", name="1 new notification", exact=True)).to_be_visible()
+            assert body.evaluate("element => element.scrollTop") == scroll_top
+            assert rows.evaluate_all("elements => elements.map(element => element.dataset.notificationId)") == original_order
+            assert history.locator(".dialog-heading").bounding_box() == header_top
+            history.get_by_role("button", name="1 new notification", exact=True).click()
+            expect(rows).to_have_count(10)
+            assert body.evaluate("element => element.scrollTop") == 0
+            page.screenshot(path=str(directory / f"history-populated-{width}.png"))
+
+            options = history.get_by_label("History options", exact=True)
+            options.click()
+            page.keyboard.press("Escape")
+            expect(history).to_be_visible()
+            expect(history.get_by_role("button", name="Clear past notifications", exact=True)).to_be_hidden()
+            options.click()
+            history.get_by_role("button", name="Clear past notifications", exact=True).click()
+            expect(rows).to_have_count(9)
+            options.click()
+            history.get_by_role("button", name="Dismiss all toasts", exact=True).click()
+            expect(rows).to_have_count(9)
+            expect(history.get_by_role("button", name="Dismiss notification", exact=True)).to_have_count(0)
+            expect(history.get_by_text("In progress at last update", exact=True)).to_be_visible()
+            history.get_by_role("button", name="Close dialog", exact=True).click()
+            expect(page.get_by_role("button", name="Advance progress", exact=True)).to_be_enabled()
+            assert not errors
+        finally:
+            browser.close()
+
+
+def test_history_retains_active_operations_beyond_the_recent_history_window(
+    browser_server: tuple[str, ModWebService],
+) -> None:
+    base_url, _ = browser_server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
+        )
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.clock.install()
+            page.goto(base_url + "/mod-web/dev/notifications")
+            page.get_by_role("button", name="Start operation", exact=True).click()
+            operation = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            operation_id = operation.get_attribute("data-notification-id")
+            page.get_by_role("button", name="Show message", exact=True).evaluate("button => { for (let index = 0; index < 110; index++) button.click(); }")
+            expect(page.get_by_role("button", name="Advance progress", exact=True)).to_be_enabled()
+            page.get_by_role("button", name="Notification history", exact=True).focus()
+            page.keyboard.press("Enter")
+            history = page.get_by_role("dialog", name="Notification history", exact=True)
+            row = history.locator(f'[data-notification-id="{operation_id}"]')
+            expect(row).to_have_count(1)
+            row.get_by_role("button", name="Cancel sample", exact=True).click()
+            expect(row.get_by_text("Cancelled", exact=True)).to_be_visible()
+            assert not errors
         finally:
             browser.close()

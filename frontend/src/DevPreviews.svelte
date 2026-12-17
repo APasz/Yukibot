@@ -5,8 +5,8 @@
   import Icon from './lib/Icon.svelte';
   import PreviewFrame from './lib/PreviewFrame.svelte';
   import { api, errorMessage, requireData } from './lib/api';
-  import { INLINE_PREVIEWS_PATH } from './lib/pages';
   import { notificationsFor, retryNotices } from './lib/notifications';
+  import { INLINE_PREVIEWS_PATH } from './lib/pages';
 
   let configuration = $state.raw<components['schemas']['DevPreviewConfiguration'] | null>(null);
   let selectedUrl = $state('');
@@ -56,13 +56,11 @@
   <div class="preview-links">
     <a
       class="panel preview-link"
+      aria-label="Page notices"
+      title="Page notices"
       href={configuration?.inline_previews_href ?? INLINE_PREVIEWS_PATH}
     >
       <Icon name="activity" />
-      <div>
-        <h2>Page notices</h2>
-        <p class="muted">Inspect inline notices and converted toasts in their actual layouts.</p>
-      </div>
       <Icon name="arrow-right" />
     </a>
     {#if configuration}

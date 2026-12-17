@@ -465,7 +465,7 @@ def test_cancelled_save_finishes_before_releasing_the_cache_lock(aliases: Aliase
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
-@pytest.mark.parametrize("width", [320, 360, 768, 1440])
+@pytest.mark.parametrize("width", [320, 360, 481, 600, 768, 1440])
 def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: AliasesFixture, width: int) -> None:
     import shutil
     import socket
@@ -569,10 +569,23 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_role("textbox", name="General aliases", exact=True).fill("Saved alias")
             page.get_by_label("Steam ID", exact=True).fill("invalid")
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("steam_id must be numeric")
-            expect(page.get_by_role("alert")).to_be_focused()
+            save_bar = page.locator(".alias-save-bar")
+            expect(save_bar.get_by_role("alert")).to_contain_text("steam_id must be numeric")
+            expect(save_bar.get_by_role("alert")).to_be_focused()
+            expect(save_bar.get_by_role("alert")).to_be_in_viewport()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                page.screenshot(path=str(Path(directory) / f"aliases-validation-{width}.png"))
             assert cache.get_display_override(42) is None
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
+            long_error = "Validation problem. " * 200
+            page.route("**/api/aliases/users/42", lambda route: route.fulfill(status=422, json={"detail": long_error}), times=1)
+            page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(save_bar.get_by_role("alert")).to_have_text(long_error)
+            expect(save_bar.get_by_role("alert")).to_be_in_viewport()
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_in_viewport()
+            assert save_bar.evaluate("element => element.offsetHeight < innerHeight / 2")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.get_by_label("Steam ID", exact=True).fill("76561198000000042")
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
@@ -610,9 +623,18 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_role("textbox", name="Display name", exact=True).fill("Stale draft")
             cache.set_display_override(42, "Newer saved display")
             page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_role("alert")).to_contain_text("changed since you loaded it")
+            expect(save_bar.get_by_role("alert")).to_contain_text("changed since you loaded it")
+            expect(save_bar.get_by_role("alert")).to_be_in_viewport()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Stale draft")
             assert cache.get_display_override(42) == "Newer saved display"
+            page.get_by_label("Editing user").select_option("7")
+            page.get_by_label("Editing user").select_option("42")
+            expect(save_bar.get_by_role("status")).to_contain_text("This draft conflicts with a newer saved profile.")
+            expect(save_bar.get_by_role("status")).to_be_in_viewport()
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                page.screenshot(path=str(Path(directory) / f"aliases-conflict-{width}.png"))
             page.get_by_role("button", name="Load saved profile").click()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Newer saved display")
             page.get_by_role("textbox", name="Display name", exact=True).fill("Saved display")

@@ -135,6 +135,11 @@ def test_all_notice_scenarios_reset_and_never_call_live_apis(
                         if message is not None:
                             expect(toast).to_contain_text(message)
                             expect(frame.locator(".notice").filter(has_text=message)).to_have_count(0)
+                    elif scenario_id in ('installer-blocked', 'installer-recovering'):
+                        title = 'Another install is active' if scenario_id == 'installer-blocked' else 'Reconciling install state'
+                        expect(frame.get_by_role('status', name=title, exact=True)).to_be_visible()
+                        expect(frame.get_by_role('list', name='Installation steps', exact=True)).to_have_count(0)
+                        expect(frame.locator('.wizard')).to_have_count(0)
                     else:
                         expect(frame.locator(".notice").first).to_be_visible()
                     layout = frame.locator("body").evaluate("""() => ({

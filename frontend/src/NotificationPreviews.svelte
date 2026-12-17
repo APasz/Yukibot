@@ -16,6 +16,7 @@
     type Settings,
   } from './lib/notifications/contracts';
   import settingsSchema from './generated/notification-settings.schema.json';
+  import { historyEntries } from './lib/notifications/history';
 
   const ownerId = 'developer-preview';
   const center = new NotificationCenter({
@@ -43,12 +44,9 @@
   let progress = $state(0);
   let actionCount = $state(0);
   let backendRevision = 0;
-  const hasLastMessage = $derived(
-    lastMessage !== null && $center.history.some((entry) => entry.id === lastMessage?.id),
-  );
-  const operationData = $derived(
-    $center.history.find((entry) => entry.id === operation?.id)?.notification,
-  );
+  const entries = $derived(historyEntries($center));
+  const hasLastMessage = $derived(lastMessage !== null && entries.has(lastMessage.id));
+  const operationData = $derived(operation ? entries.get(operation.id)?.notification : undefined);
   const operationRunning = $derived(
     operationData?.kind === 'operation' && operationData.phase === 'running',
   );

@@ -454,16 +454,19 @@
       {/if}
     </header>
 
-    {#if notice}
-      <div
-        class={`notice ${notice.tone}`}
-        bind:this={noticeElement}
-        tabindex="-1"
-        role={notice.tone === 'error' ? 'alert' : 'status'}
-      >
-        {notice.text}
-      </div>
-    {/if}
+    {#snippet draftNotice()}
+      {#if notice}
+        <div
+          class={`notice alias-feedback ${notice.tone}`}
+          bind:this={noticeElement}
+          tabindex="-1"
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+        >
+          <Icon name="alert" /><span>{notice.text}</span>
+        </div>
+      {/if}
+    {/snippet}
+    {#if !configuration || !draft}{@render draftNotice()}{/if}
     {#if loading && !draft}<div class="panel alias-loading" role="status">
         Loading profile…
       </div>{/if}
@@ -573,6 +576,7 @@
                         : 'All changes saved'}</span
             >
           </div>
+          {@render draftNotice()}
           <div class="alias-save-actions">
             <button
               type="button"
@@ -738,8 +742,8 @@
     position: sticky;
     bottom: var(--save-bar-inset);
     z-index: 4;
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 16px;
     padding: 12px 16px;
@@ -754,6 +758,24 @@
     font-size: 0.8rem;
     color: var(--mod-muted);
   }
+  .alias-feedback {
+    display: flex;
+    align-items: start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .alias-feedback :global(.icon) {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+  }
+  .alias-save-bar .alias-feedback {
+    justify-content: center;
+    text-align: center;
+    max-height: min(10rem, 25dvh);
+    overflow-y: auto;
+  }
   .alias-status-dot {
     width: 6px;
     height: 6px;
@@ -764,6 +786,7 @@
     background: var(--mod-accent);
   }
   .alias-save-actions {
+    grid-column: 3;
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
@@ -785,6 +808,19 @@
       grid-column: auto;
       grid-row: auto;
     }
+    .alias-save-bar {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: stretch;
+      gap: 10px;
+    }
+    .alias-save-bar .alias-feedback {
+      justify-content: start;
+      text-align: start;
+    }
+    .alias-save-actions {
+      grid-column: auto;
+      justify-content: flex-end;
+    }
   }
   @media (max-width: 480px) {
     .alias-editor {
@@ -795,9 +831,6 @@
     }
     .alias-save-bar {
       padding: 12px;
-      flex-direction: column;
-      align-items: stretch;
-      gap: 10px;
     }
     .alias-save-actions button {
       flex: 1;
