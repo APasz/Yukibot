@@ -1,0 +1,99 @@
+import { describe, expect, it } from 'vitest';
+import {
+  effectiveColor,
+  resetSettingsSection,
+  settingsEqual,
+  settingsHref,
+  type UserSettings,
+} from './user-settings';
+
+const defaults: UserSettings = {
+  appearance: {
+    color_scheme: 'current',
+    tooltip_above_on_touch_device: true,
+    primary_color_hex: null,
+    positive_color_hex: null,
+    warning_color_hex: null,
+    negative_color_hex: null,
+    info_color_hex: null,
+  },
+  user_plate: { visible_actions: ['settings'] },
+  web_chat: { use_24_hour_time: true },
+  timestamp: { timezone_name: 'UTC', format_template: '<t:{}:s>', rounding_unit: 'S' },
+  country: null,
+};
+
+function editedSettings(): UserSettings {
+  const values = structuredClone(defaults);
+  values.appearance.color_scheme = 'dark';
+  values.appearance.primary_color_hex = '#22C55E';
+  values.appearance.tooltip_above_on_touch_device = false;
+  values.user_plate.visible_actions = ['about', 'settings'];
+  values.web_chat.use_24_hour_time = false;
+  values.timestamp = {
+    timezone_name: 'Australia/Melbourne',
+    format_template: '<t:{}:F>',
+    rounding_unit: 'MI',
+  };
+  values.country = 'AU';
+  return values;
+}
+
+describe('settings drafts', () => {
+  it('resets only the selected section and preserves preferences outside the editor', () => {
+    const original = editedSettings();
+    const appearance = resetSettingsSection(original, defaults, 'appearance');
+    expect(appearance.appearance.primary_color_hex).toBeNull();
+    expect(appearance.appearance.color_scheme).toBe('dark');
+    expect(appearance.country).toBe('AU');
+    const regional = resetSettingsSection(original, defaults, 'regional');
+    expect(regional.timestamp).toEqual({
+      timezone_name: 'UTC',
+      format_template: '<t:{}:F>',
+      rounding_unit: 'MI',
+    });
+    expect(regional.country).toBeNull();
+    expect(regional.web_chat.use_24_hour_time).toBe(true);
+    expect(regional.appearance).toEqual(original.appearance);
+    const plate = resetSettingsSection(original, defaults, 'user-plate');
+    expect(plate.user_plate.visible_actions).toEqual(['settings']);
+    plate.user_plate.visible_actions.push('currency');
+    expect(defaults.user_plate.visible_actions).toEqual(['settings']);
+    expect(original).toEqual(editedSettings());
+  });
+
+  it('preserves inherited info colour until explicitly overridden', () => {
+    const values = editedSettings();
+    const option = {
+      key: 'info_color_hex',
+      label: 'Info colour',
+      default: '#8B5CF6',
+      fallback: 'primary_color_hex',
+    } as const;
+    expect(effectiveColor(values, option)).toBe('#22C55E');
+    values.appearance.info_color_hex = '#FFFFFF';
+    expect(effectiveColor(values, option)).toBe('#FFFFFF');
+    expect(effectiveColor(defaults, option)).toBe(option.default);
+  });
+
+  it('compares selections without treating click order as a preference', () => {
+    const values = editedSettings();
+    const same = editedSettings();
+    same.user_plate.visible_actions.reverse();
+    expect(settingsEqual(values, same)).toBe(true);
+    same.appearance.primary_color_hex = null;
+    expect(settingsEqual(values, same)).toBe(false);
+    expect(settingsEqual(defaults, structuredClone(defaults))).toBe(true);
+  });
+
+  it('keeps the complete return destination and avoids nested Settings links', () => {
+    const href = settingsHref('/mod-web?node=erin#apps');
+    expect(new URL(href, 'http://localhost').searchParams.get('next_path')).toBe(
+      '/mod-web?node=erin#apps',
+    );
+    expect(settingsHref('/mod-web/settings?next_path=%2Fmod-web')).toBe(
+      '/mod-web/settings?next_path=%2Fmod-web',
+    );
+    expect(settingsHref('/mod-web/settings/')).toBe('/mod-web/settings/');
+  });
+});

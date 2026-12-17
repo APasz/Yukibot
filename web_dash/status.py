@@ -10,14 +10,12 @@ from .status_pages import ModWebStatusPagesMixin
 from .status_standard_drinks import ModWebStatusStandardDrinksMixin
 from .status_timestamp import ModWebStatusTimestampMixin
 from .status_unit_converter import ModWebStatusUnitConverterMixin
-from .status_user_settings import ModWebStatusUserSettingsMixin
 from .status_utility_launcher import ModWebStatusUtilityLauncherMixin
 
 
 class ModWebStatusMixin(
     ModWebStatusPagesMixin,
     ModWebStatusUtilityLauncherMixin,
-    ModWebStatusUserSettingsMixin,
     ModWebStatusStandardDrinksMixin,
     ModWebStatusCurrencyConverterMixin,
     ModWebStatusTimestampMixin,

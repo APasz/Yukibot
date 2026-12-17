@@ -31,6 +31,7 @@ from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware
 from web_api.network_routes import create_network_router
 from web_api.preview_routes import create_preview_router, require_dev_previews
 from web_api.signin_routes import create_signin_router
+from web_api.user_settings_routes import create_user_settings_router
 
 from .app_installer import ModWebAppInstallerMixin
 from .mirrors import ModWebMirrorsMixin
@@ -49,6 +50,7 @@ from .constants import (
 from .nicegui_protocols import ModWebFastApiApp, ModWebNotificationType, ModWebRouteCallable, ModWebRouteUi
 from .network_service import ModWebNetworkMixin
 from .status_aliases import ModWebStatusAliasesMixin
+from .status_user_settings import ModWebStatusUserSettingsMixin
 from .runtime_imports import (
     Access_Control,
     Awaitable,
@@ -125,7 +127,7 @@ class _ModWebGZipMiddleware(GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
-class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppInstallerMixin, ModWebMirrorsMixin):
+class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStatusUserSettingsMixin, ModWebAppInstallerMixin, ModWebMirrorsMixin):
     @staticmethod
     def _app_page_route(
         *,
@@ -203,6 +205,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebAppI
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
         nicegui_app.include_router(create_aliases_router(self))
+        nicegui_app.include_router(create_user_settings_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
         if config.mirror_hosting_enabled():
             nicegui_app.include_router(create_mirrors_router(self))

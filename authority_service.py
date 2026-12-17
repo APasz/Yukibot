@@ -1,13 +1,27 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+import threading
+from _thread import RLock
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
+from requests import HTTPError
+
 import config
+from user_preferences import (
+    DEFAULT_USER_SETTINGS,
+    ModWebUserSettings,
+    UserSettingsAuthorityUpgradeRequiredError,
+    UserSettingsConflictError,
+    parse_user_settings_payload,
+    validate_user_settings_user_id,
+)
 from _authority import (
     AuthorityClient,
     AuthorityResource,
+    exclusive_file_lock,
     append_pending,
     pending_file_lock,
     read_json_object,
@@ -18,6 +32,13 @@ from _authority import (
 )
 
 log = logging.getLogger("system")
+USER_SETTINGS_LOCK: RLock = threading.RLock()
+
+
+@contextmanager
+def user_settings_transaction(path: Path) -> Generator[None]:
+    with USER_SETTINGS_LOCK, exclusive_file_lock(path.with_name(f".{path.name}.lock")):
+        yield
 
 
 def authority_client() -> AuthorityClient | None:
@@ -130,28 +151,43 @@ def save_authority_json(
 
 
 def mutate_remote_user_settings(
-    *, user_id: int, settings: Mapping[str, object]
-) -> dict[str, object]:
+    *,
+    user_id: int,
+    settings: ModWebUserSettings,
+    expected_revision: str | None = None,
+) -> dict[int, ModWebUserSettings]:
     """Atomically update one user's mod-web settings through the remote authority."""
     if config.DATA_AUTHORITY_MODE is not config.DataAuthorityMode.REMOTE:
-        raise RuntimeError(
-            "Remote user settings mutation requires remote authority mode"
-        )
-    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
-        raise ValueError("user_id must be a positive integer")
+        raise RuntimeError("Remote user settings mutation requires remote authority mode")
+    user_id = validate_user_settings_user_id(user_id)
 
     client = authority_client()
     if client is None:
         raise RuntimeError("Remote authority client is not configured")
-    response = client.post_json(
-        "/authority/user-settings/mutate",
-        {"user_id": user_id, "settings": dict(settings)},
-    )
+    payload: dict[str, object] = {"user_id": user_id, "settings": settings.model_dump(mode="json")}
+    path = "/authority/user-settings/mutate"
+    if expected_revision is not None:
+        payload["expected_revision"] = expected_revision
+        # A separate endpoint prevents older authorities from ignoring a concurrency token.
+        path += "-checked"
+    try:
+        response = client.post_json(path, payload)
+    except HTTPError as error:
+        if expected_revision is not None and error.response is not None:
+            if error.response.status_code == 409:
+                raise UserSettingsConflictError from error
+            if error.response.status_code == 404:
+                raise UserSettingsAuthorityUpgradeRequiredError from error
+        raise
     data = response_data(response)
-    write_json_object(
-        authority_cache_path(AuthorityResource.USER_SETTINGS), data
-    )
-    return data
+    saved = parse_user_settings_payload(data)
+    if saved.get(user_id, DEFAULT_USER_SETTINGS) != settings:
+        raise RuntimeError("Saved user settings did not match the requested values.")
+    try:
+        write_json_object(authority_cache_path(AuthorityResource.USER_SETTINGS), data)
+    except OSError:
+        log.warning("Settings were saved to the authority, but updating the local cache failed.", exc_info=True)
+    return saved
 
 
 def flush_remote_name_mutations() -> int:

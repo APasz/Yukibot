@@ -14,7 +14,8 @@ from mod_web_auth import ModWebUser
 from .constants import log
 from .nicegui_protocols import ModWebUi, _value_as_text
 from .status_timezone import ModWebStatusTimezoneMixin
-from .user_settings import ModWebTimestampSettings, ModWebUserSettings
+from .user_settings import ModWebTimestampSettings
+from user_preferences import user_settings_revision
 
 _TIMESTAMP_ROUNDING_LABELS: dict[str, str] = {
     "Y": "Year",
@@ -221,16 +222,12 @@ class ModWebStatusTimestampMixin(ModWebStatusTimezoneMixin):
                                     format_template=_value_as_text(format_input),
                                     rounding_unit=_value_as_text(rounding_input),
                                 )
-                                next_settings = ModWebUserSettings(
-                                    appearance=current_settings.appearance,
-                                    web_chat=current_settings.web_chat,
-                                    user_plate=current_settings.user_plate,
-                                    timestamp=timestamp_settings,
-                                    country=current_settings.country,
-                                )
+                                latest_settings = self._backend.user_settings_for(user_id=user.discord_id)
+                                next_settings = latest_settings.model_copy(update={"timestamp": timestamp_settings})
                                 changed = self._backend.save_user_settings(
                                     user_id=user.discord_id,
                                     settings=next_settings,
+                                    expected_revision=user_settings_revision(user.discord_id, latest_settings),
                                 )
                             except (TypeError, ValueError) as xcp:
                                 result_preview.set_text(str(xcp))

@@ -15,6 +15,7 @@ const pageLoaders = {
   mirrors: () => import('./Mirrors.svelte'),
   network: () => import('./App.svelte'),
   signin: () => import('./Signin.svelte'),
+  settings: () => import('./Settings.svelte'),
 };
 const { default: Page } =
   await pageLoaders[resolvePage(window.location.pathname, window.location.search)]();

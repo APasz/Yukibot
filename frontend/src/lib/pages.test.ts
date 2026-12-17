@@ -20,6 +20,8 @@ describe('standalone page routing', () => {
     ['/app-installer', '?page=about', 'installer'],
     ['/mod-web/app-installer/', '', 'installer'],
     ['/mod-web/mirrors/', '?page=about', 'mirrors'],
+    ['/mod-web/settings/', '?next_path=%2Fmod-web', 'settings'],
+    ['/mod-web/frontend/', '?page=settings', 'settings'],
     ['/mod-web/frontend/', '?page=mirrors', 'mirrors'],
     ['/mod-web/network', '?page=about', 'network'],
     ['/mod-web/frontend/', '?page=about', 'about'],

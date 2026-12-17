@@ -14,6 +14,7 @@ import pytest
 
 import authority_service
 import config
+from user_preferences import DEFAULT_USER_SETTINGS, ModWebUserSettings
 from _authority import read_pending
 
 
@@ -23,8 +24,8 @@ def test_name_mutation_queue_stops_after_failure_and_preserves_order() -> None:
         patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
         patch.object(config, "DATA_AUTHORITY_CACHE_DIR", Path(directory)),
     ):
-        first = {"kind": "set_names", "user_id": 1}
-        later = {"kind": "set_names", "user_id": 2}
+        first: dict[str, object] = {"kind": "set_names", "user_id": 1}
+        later: dict[str, object] = {"kind": "set_names", "user_id": 2}
         for event in (first, first, later):
             authority_service.queue_remote_name_mutation(event)
         client = Mock()
@@ -41,8 +42,8 @@ def test_name_mutation_appended_during_flush_is_not_lost() -> None:
         patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
         patch.object(config, "DATA_AUTHORITY_CACHE_DIR", Path(directory)),
     ):
-        first = {"kind": "set_names", "user_id": 1}
-        later = {"kind": "set_names", "user_id": 2}
+        first: dict[str, object] = {"kind": "set_names", "user_id": 1}
+        later: dict[str, object] = {"kind": "set_names", "user_id": 2}
         authority_service.queue_remote_name_mutation(first)
         sending, resume = Event(), Event()
 
@@ -99,7 +100,7 @@ def _flush_in_process(
     sending: ProcessEvent,
     duplicate: ProcessEvent,
     resume: ProcessEvent,
-    call_count: Synchronized,
+    call_count: Synchronized[int],
     result: Connection,
 ) -> None:
     config.DATA_AUTHORITY_MODE = config.DataAuthorityMode.REMOTE
@@ -164,3 +165,62 @@ def test_only_one_process_delivers_a_shared_queue() -> None:
                     process.join(timeout=5)
             for connection in (first_recv, first_send, second_recv, second_send):
                 connection.close()
+
+
+@pytest.mark.parametrize("status, expected_error", [(409, "changed since"), (404, "Update the authority")])
+def test_checked_settings_save_maps_conflicts_and_rejects_old_authorities(
+    tmp_path: Path,
+    status: int,
+    expected_error: str,
+) -> None:
+    from requests import HTTPError, Response
+
+    response = Response()
+    response.status_code = status
+    client = Mock()
+    client.post_json.side_effect = HTTPError(response=response)
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch.object(config, "DATA_AUTHORITY_CACHE_DIR", tmp_path),
+        patch.object(authority_service, "authority_client", return_value=client),
+        pytest.raises((ValueError, RuntimeError), match=expected_error),
+    ):
+        authority_service.mutate_remote_user_settings(user_id=42, settings=DEFAULT_USER_SETTINGS, expected_revision="a" * 64)
+    client.post_json.assert_called_once_with(
+        "/authority/user-settings/mutate-checked",
+        {"user_id": 42, "settings": DEFAULT_USER_SETTINGS.model_dump(mode="json"), "expected_revision": "a" * 64},
+    )
+    assert not (tmp_path / "user_settings.json").exists()
+
+
+@pytest.mark.parametrize("cache_fails", [False, True])
+def test_remote_settings_receipts_are_validated_before_cache_changes(tmp_path: Path, cache_fails: bool) -> None:
+    settings = ModWebUserSettings(country=config.Country.AUSTRALIA)
+    client = Mock()
+    client.post_json.return_value = {"data": {"version": 1, "users": {}}}
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch.object(config, "DATA_AUTHORITY_CACHE_DIR", tmp_path),
+        patch.object(authority_service, "authority_client", return_value=client),
+        patch.object(authority_service, "write_json_object", side_effect=OSError("Cache full") if cache_fails else None) as cache,
+        patch.object(authority_service.log, "warning") as warning,
+    ):
+        with pytest.raises(RuntimeError, match="did not match"):
+            authority_service.mutate_remote_user_settings(user_id=42, settings=settings)
+        cache.assert_not_called()
+        client.post_json.return_value = {"data": {"version": 1, "users": {"42": settings.model_dump(mode="json")}}}
+        assert authority_service.mutate_remote_user_settings(user_id=42, settings=settings) == {42: settings}
+        assert warning.call_count == int(cache_fails)
+
+
+def test_invalid_settings_document_does_not_replace_the_cache(tmp_path: Path) -> None:
+    client = Mock()
+    client.post_json.return_value = {"data": {"version": 1, "users": {"42": {"country": "bad"}}}}
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch.object(authority_service, "authority_client", return_value=client),
+        patch.object(authority_service, "write_json_object") as cache,
+        pytest.raises(ValueError),
+    ):
+        authority_service.mutate_remote_user_settings(user_id=42, settings=DEFAULT_USER_SETTINGS)
+    cache.assert_not_called()

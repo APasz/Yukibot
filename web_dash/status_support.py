@@ -105,11 +105,7 @@ from .runtime_imports import (
     urlencode,
 )
 from .service_base import ModWebServiceSupport
-from .status_appearance import (
-    _USER_APPEARANCE_COLOR_SPECS,
-    ModWebUserAppearanceMixin,
-    _UserAppearanceColorKey,
-)
+from .status_appearance import ModWebUserAppearanceMixin
 from .types import (
     ModWebNodeStatus,
     ModWebNotificationTrayItemKind,
@@ -245,10 +241,8 @@ __all__ = (
     "_ModWebStatusPageConfig",
     "_STATUS_SVG_DIRECTORY",
     "_TRANSFER_OVERLAY_TRACK_HEIGHT_REM",
-    "_USER_APPEARANCE_COLOR_SPECS",
     "_USER_HEADER_ICON_BUTTON_CLASSES",
     "_USER_HEADER_SURFACE_MIN_HEIGHT_REM",
-    "_UserAppearanceColorKey",
     "_status_svg_markup",
     "_value_as_object",
     "_value_as_text",

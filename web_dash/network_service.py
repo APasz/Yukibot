@@ -37,6 +37,9 @@ from web_api.network_models import (
 )
 from web_api.network_reports import NetworkReportStore
 
+from user_appearance import appearance_css_variables
+from user_preferences import ModWebUserSettings
+
 from .browser import browser_deployment
 from .constants import _PORTAL_HEALTH_PATH, log
 from .remote_node_monitor import RemoteNodeAvailability
@@ -71,8 +74,18 @@ class ModWebNetworkMixin(ModWebServiceSupport):
         )
         return self.browser_identity_for(user)
 
-    def browser_identity_for(self, user: ModWebUser) -> BrowserIdentity:
+    def browser_identity_for(self, user: ModWebUser, *, settings: ModWebUserSettings | None = None) -> BrowserIdentity:
         """Present an existing session; page access checks remain with the caller."""
+        if settings is None:
+            settings = self._backend.user_settings_for(user_id=user.discord_id)
+        actions = available_user_plate_actions(
+            has_level=lambda level: self._user_has_level(user, level),
+            include_mirrors=config.mirror_hosting_enabled(),
+        )
+        utilities = tuple(
+            BrowserUtilityLink(label=spec.label, href=spec.href, new_tab=spec.url is None)
+            for spec in actions
+        )
         return BrowserIdentity(
             user_id=str(user.discord_id),
             display_name=self._web_display_name(user),
@@ -80,13 +93,12 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             avatar_uri=self._user_avatar_uri(user),
             level_label=self._user_level_label(user),
             level_tone=self._user_level_tone(user),
-            utilities=tuple(
-                BrowserUtilityLink(label=spec.label, href=spec.href, new_tab=spec.url is None)
-                for spec in available_user_plate_actions(
-                    has_level=lambda level: self._user_has_level(user, level),
-                    include_mirrors=config.mirror_hosting_enabled(),
-                )
+            utilities=utilities,
+            pinned_utilities=tuple(
+                link for spec, link in zip(actions, utilities, strict=True)
+                if spec.action in settings.user_plate.visible_actions
             ),
+            css_variables=appearance_css_variables(settings.appearance),
         )
 
     def network_configuration(self, identity: BrowserIdentity) -> NetworkConfiguration:

@@ -18,6 +18,7 @@ from mod_web_theme import BadgeTone
 FRONTEND_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
 SIGN_IN_PATH = "/auth/signin"
+USER_SETTINGS_PATH = "/mod-web/settings"
 BROWSER_NO_STORE_HEADERS: Final[Mapping[str, str]] = {"Cache-Control": "no-store"}
 _AUTH_ACTION_PATHS = frozenset({
     SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/logout", "/auth/error", "/auth/discord/callback",
@@ -61,6 +62,7 @@ class BrowserBodyLimitMiddleware:
         if scope["type"] != "http" or not (
             (scope["method"] == "POST" and scope["path"] == "/api/network/reports")
             or (scope["method"] == "PUT" and scope["path"].startswith("/api/aliases/users/"))
+            or (scope["method"] == "PUT" and scope["path"] == "/api/user-settings")
             or (scope["method"] == "POST" and scope["path"].startswith("/api/app-installer/"))
             or (scope["method"] in {"POST", "PUT"} and scope["path"].startswith("/api/mirrors/") and scope["path"] != "/api/mirrors/upload")
         ):
@@ -122,6 +124,8 @@ class BrowserIdentity(BaseModel):
     level_label: str | None = None
     level_tone: BadgeTone = "grey"
     utilities: tuple[BrowserUtilityLink, ...] = ()
+    pinned_utilities: tuple[BrowserUtilityLink, ...] = ()
+    css_variables: dict[str, str] = {}
 
 
 async def no_browser_cache(response: Response) -> None:

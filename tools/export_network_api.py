@@ -22,6 +22,7 @@ from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
 from web_api.preview_routes import create_preview_router  # noqa: E402
 from web_api.signin_routes import create_signin_router  # noqa: E402
+from web_api.user_settings_routes import create_user_settings_router  # noqa: E402
 from web_api.notification_models import (  # noqa: E402
     NotificationCatalog,
     NotificationCenterSettings,
@@ -48,6 +49,7 @@ def main() -> None:
     application.include_router(create_app_installer_router())
     application.include_router(create_mirrors_router())
     application.include_router(create_signin_router())
+    application.include_router(create_user_settings_router())
 
     def contract_only() -> None:
         raise RuntimeError("Schema-only route.")

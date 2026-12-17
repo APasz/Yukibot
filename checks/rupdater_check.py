@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -17,6 +18,7 @@ from unittest.mock import MagicMock, call, patch
 import config
 import requests
 import rupdater
+from _authority import AUTHORITY_HEALTH_PATH, AuthorityClient
 from deployment_metadata import DeploymentMetadata
 from node_auth import NodeApiScope, verify_node_token
 
@@ -214,6 +216,149 @@ class RupdaterRestartTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "running_app_ids"):
                     rupdater.prepare_restart_auto_start_apps(enabled=True)
                 self.assertEqual(config.load_bot_configuration(self.config_path).restart_state.auto_start_apps, ("stale_app",))
+
+
+class RupdaterAuthorityReadinessTests(unittest.TestCase):
+    get_health: MagicMock  # pyright: ignore[reportUninitializedInstanceVariable]
+    sleep: MagicMock  # pyright: ignore[reportUninitializedInstanceVariable]
+    now: float = 0.0
+    pending_restart: Path  # pyright: ignore[reportUninitializedInstanceVariable]
+
+    def setUp(self) -> None:
+        self.pending_restart = Path(self.enterContext(TemporaryDirectory())) / "pending-restart.json"
+        self.enterContext(patch.object(rupdater, "PENDING_PROCESS_RESTART_KIND_PATH", self.pending_restart))
+        self.enterContext(patch.dict(vars(config), {
+            "DATA_AUTHORITY_SERVER_ENABLED": True,
+            "DATA_AUTHORITY_MODE": config.DataAuthorityMode.LOCAL,
+            "DATA_AUTHORITY_ENDPOINT": config.AuthorityEndpoint(scheme="https", host="authority.invalid", port=443),
+            "DATA_AUTHORITY_TOKEN": "authority-secret",
+            "DATA_AUTHORITY_TIMEOUT_SECONDS": 2.0,
+        }))
+        self.get_health = self.enterContext(patch.object(AuthorityClient, "get_json"))
+        self.get_health.return_value = {"ready": True, "user_settings_revision_checks": True}
+        self.enterContext(patch.object(rupdater.time, "monotonic", side_effect=lambda: self.now))
+        self.sleep = self.enterContext(patch.object(rupdater.time, "sleep", side_effect=self._advance))
+        self.enterContext(redirect_stdout(io.StringIO()))
+
+    def _advance(self, duration: float) -> None:
+        self.now += duration
+
+    @staticmethod
+    def _http_error(status: int) -> requests.HTTPError:
+        response = requests.Response()
+        response.status_code = status
+        return requests.HTTPError(response=response)
+
+    def test_ready_authority_allows_immediate_progress(self) -> None:
+        rupdater.wait_for_authority_ready()
+        self.get_health.assert_called_once_with(AUTHORITY_HEALTH_PATH, timeout=2.0)
+        self.sleep.assert_not_called()
+
+    def test_non_authority_targets_do_not_probe_or_wait(self) -> None:
+        with patch.object(config, "DATA_AUTHORITY_SERVER_ENABLED", False):
+            rupdater.wait_for_authority_ready()
+        self.get_health.assert_not_called()
+        self.sleep.assert_not_called()
+
+    def test_old_authority_cannot_pass_while_the_restart_is_pending(self) -> None:
+        self.pending_restart.write_text('{"kind": "update_bot"}')
+
+        def finish_restart(duration: float) -> None:
+            self._advance(duration)
+            self.pending_restart.unlink()
+
+        self.sleep.side_effect = finish_restart
+        rupdater.wait_for_authority_ready()
+        self.sleep.assert_called_once_with(1.0)
+        self.get_health.assert_called_once_with(AUTHORITY_HEALTH_PATH, timeout=2.0)
+
+    def test_a_health_response_after_the_deadline_cannot_pass_readiness(self) -> None:
+        def delayed_health(*_args: object, **_kwargs: object) -> dict[str, bool]:
+            self._advance(3.0)
+            return {"ready": True, "user_settings_revision_checks": True}
+
+        self.get_health.side_effect = delayed_health
+        with patch.object(rupdater, "AUTHORITY_READY_TIMEOUT_SECONDS", 2):
+            with self.assertRaises(TimeoutError):
+                rupdater.wait_for_authority_ready()
+
+    def test_retries_startup_failures_old_servers_and_missing_capabilities_until_ready(self) -> None:
+        self.get_health.side_effect = [
+            requests.ConnectionError("Starting"),
+            self._http_error(404),
+            self._http_error(503),
+            {"ready": False, "user_settings_revision_checks": True},
+            {"ready": True, "user_settings_revision_checks": False},
+            self.get_health.return_value,
+        ]
+        rupdater.wait_for_authority_ready()
+        self.assertEqual(self.get_health.call_count, 6)
+        self.assertEqual(self.sleep.call_args_list, [call(1.0)] * 5)
+
+    def test_timeout_limits_requests_to_remaining_time_and_reports_the_last_failure(self) -> None:
+        self.get_health.side_effect = requests.ConnectionError("Still starting")
+        with patch.object(rupdater, "AUTHORITY_READY_TIMEOUT_SECONDS", 2.5):
+            with self.assertRaisesRegex(TimeoutError, "within 2.5s.*Further restarts were stopped.*Still starting"):
+                rupdater.wait_for_authority_ready()
+        self.assertEqual(self.get_health.call_args_list, [
+            call(AUTHORITY_HEALTH_PATH, timeout=2.0),
+            call(AUTHORITY_HEALTH_PATH, timeout=1.5),
+            call(AUTHORITY_HEALTH_PATH, timeout=0.5),
+        ])
+        self.assertEqual(self.sleep.call_args_list, [call(1.0), call(1.0), call(0.5)])
+        self.assertEqual(self.now, 2.5)
+
+    def test_unsupported_authority_cannot_pass_readiness(self) -> None:
+        self.get_health.return_value = {"ready": True, "user_settings_revision_checks": False}
+        with patch.object(rupdater, "AUTHORITY_READY_TIMEOUT_SECONDS", 1):
+            with self.assertRaisesRegex(TimeoutError, "does not support revision-checked"):
+                rupdater.wait_for_authority_ready()
+
+    def test_authentication_and_other_permanent_http_errors_fail_without_waiting(self) -> None:
+        for status in (400, 401, 403):
+            with self.subTest(status=status):
+                self.get_health.side_effect = self._http_error(status)
+                with self.assertRaisesRegex(RuntimeError, f"HTTP {status}.*endpoint and authentication"):
+                    rupdater.wait_for_authority_ready()
+                self.sleep.assert_not_called()
+
+    def test_malformed_health_responses_are_rejected(self) -> None:
+        for payload in ({}, {"ready": "true", "user_settings_revision_checks": True}):
+            with self.subTest(payload=payload):
+                self.get_health.return_value = payload
+                with self.assertRaisesRegex(RuntimeError, "health response is invalid"):
+                    rupdater.wait_for_authority_ready()
+                self.sleep.assert_not_called()
+
+    def test_remote_probe_keeps_credentials_on_the_target(self) -> None:
+        target = rupdater.RemoteTarget("authority", "example.invalid", "bot", None, PurePosixPath("/srv/yukibot"))
+        session = rupdater.RemoteSession(target, Path("/tmp/authority.ssh"))
+        with patch.object(rupdater, "run_remote_project_command") as run:
+            rupdater.wait_for_remote_authority(session)
+        self.assertEqual(run.call_args.args[0], session)
+        self.assertIn("wait_for_authority_ready()", run.call_args.args[1])
+        self.assertNotIn("authority-secret", run.call_args.args[1])
+
+    def test_remote_probe_has_a_process_timeout_even_when_the_network_probe_stalls(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rupdater.py").write_text("import time\ndef wait_for_authority_ready(): time.sleep(2)\n")
+            target = rupdater.RemoteTarget("authority", "example.invalid", "bot", None, PurePosixPath("/srv/yukibot"))
+            session = rupdater.RemoteSession(target, root / "authority.ssh")
+
+            def run_locally(_session: rupdater.RemoteSession, command: str) -> None:
+                script = shlex.split(command)[-1]
+                result = subprocess.run(
+                    [sys.executable, "-c", script], cwd=root, capture_output=True, text=True, timeout=4,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("TimeoutExpired", result.stderr)
+
+            with (
+                patch.object(rupdater, "run_remote_project_command", side_effect=run_locally),
+                patch.object(rupdater, "AUTHORITY_READY_TIMEOUT_SECONDS", 0.2),
+            ):
+                rupdater.wait_for_remote_authority(session)
 
 
 class RupdaterLoggingTests(unittest.TestCase):
@@ -620,7 +765,8 @@ class RupdaterFrontendTests(unittest.TestCase):
                     ):
                         stack.enter_context(context)
                     mutations = [stack.enter_context(patch.object(rupdater, name)) for name in (
-                        "sync_files", "delete_remote_files", "sync_remote_dependencies", "write_deployment_metadata", "restart_remote",
+                        "sync_files", "delete_remote_files", "sync_remote_dependencies", "write_deployment_metadata",
+                        "restart_remote", "wait_for_remote_authority",
                     )]
                     close = stack.enter_context(patch.object(rupdater, "close_remote_session"))
                     stack.enter_context(redirect_stdout(io.StringIO()))
@@ -726,69 +872,85 @@ class RupdaterFrontendTests(unittest.TestCase):
                 rupdater.build_sync_archive([Path("source.py"), Path("frontend/dist/index.html")], revision=revision)
 
     def test_all_nodes_receive_one_archive_and_restart_in_configured_phases(self) -> None:
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            _frontend_fixture(root)
-            (root / "main.py").write_bytes(b"original snapshot\n")
-            phases = {"portal": "last", "erin": "normal", "reina": "normal", "yuki": "first"}
-            target_file = root / "targets.json"
-            target_file.write_text(json.dumps({"targets": {
-                name: {
-                    "host": "example.invalid", "user": "bot", "remote_root": f"/srv/{name}",
-                    "restart_command": "true", "restart_phase": phase,
-                }
-                for name, phase in phases.items()
-            }}))
-            target_file.chmod(0o600)
-            args = _arguments(restart=True)
-            args.targets = []
-            args.targets_file = target_file
-            archives: list[bytes] = []
-            connections: list[rupdater.RemoteSession] = []
+        for readiness_fails in (False, True):
+            with self.subTest(readiness_fails=readiness_fails), TemporaryDirectory() as directory:
+                root = Path(directory)
+                _frontend_fixture(root)
+                (root / "main.py").write_bytes(b"original snapshot\n")
+                phases = {"portal": "last", "erin": "normal", "reina": "normal", "yuki": "first"}
+                target_file = root / "targets.json"
+                target_file.write_text(json.dumps({"targets": {
+                    name: {
+                        "host": "example.invalid", "user": "bot", "remote_root": f"/srv/{name}",
+                        "restart_command": "true", "restart_phase": phase,
+                    }
+                    for name, phase in phases.items()
+                }}))
+                target_file.chmod(0o600)
+                args = _arguments(restart=True)
+                args.targets = []
+                args.targets_file = target_file
+                archives: list[bytes] = []
+                connections: list[rupdater.RemoteSession] = []
 
-            def open_session(target: rupdater.RemoteTarget, control_directory: Path) -> rupdater.RemoteSession:
-                self.assertEqual(control_directory.stat().st_mode & 0o777, 0o700)
-                session = rupdater.RemoteSession(target, rupdater.ssh_control_path(target, control_directory))
-                connections.append(session)
-                return session
+                def open_session(target: rupdater.RemoteTarget, control_directory: Path) -> rupdater.RemoteSession:
+                    self.assertEqual(control_directory.stat().st_mode & 0o777, 0o700)
+                    session = rupdater.RemoteSession(target, rupdater.ssh_control_path(target, control_directory))
+                    connections.append(session)
+                    return session
 
-            def transfer(_session: rupdater.RemoteSession, archive: bytes) -> None:
-                archives.append(archive)
-                (root / "main.py").write_bytes(b"edited during deployment\n")
+                def transfer(_session: rupdater.RemoteSession, archive: bytes) -> None:
+                    archives.append(archive)
+                    (root / "main.py").write_bytes(b"edited during deployment\n")
 
-            with (
-                patch.object(rupdater, "REPO_ROOT", root),
-                patch.object(rupdater, "parse_args", return_value=args),
-                patch.object(rupdater, "require_program"),
-                patch.object(rupdater, "build_frontend"),
-                patch.object(rupdater, "select_sync_plan", return_value=rupdater.SyncPlan(
-                    (Path("main.py"),), (Path("main.py"), Path("old.py"), Path("old.py")),
-                )),
-                patch.object(rupdater, "build_sync_archive", wraps=rupdater.build_sync_archive) as build_archive,
-                patch.object(rupdater, "open_remote_session", side_effect=open_session),
-                patch.object(rupdater, "require_remote_command_path"),
-                patch.object(rupdater, "require_remote_program"),
-                patch.object(rupdater, "sync_files", side_effect=transfer),
-                patch.object(rupdater, "delete_remote_files") as delete,
-                patch.object(rupdater, "sync_remote_dependencies"),
-                patch.object(rupdater, "restart_remote") as restart,
-                patch.object(rupdater, "close_remote_session") as close,
-                patch.object(rupdater.time, "sleep") as sleep,
-                redirect_stdout(io.StringIO()),
-            ):
-                self.assertEqual(rupdater.main(), 0)
-            build_archive.assert_called_once()
-            self.assertEqual(len(archives), len(phases))
-            self.assertTrue(all(archive is archives[0] for archive in archives))
-            self.assertEqual([item.args[0].target.name for item in restart.call_args_list], ["yuki", "erin", "reina", "portal"])
-            self.assertEqual(sleep.call_args_list, [call(5), call(5), call(5)])
-            self.assertEqual(close.call_args_list, [call(session) for session in reversed(connections)])
-            self.assertTrue(all(item.args[1] == [Path("old.py")] for item in delete.call_args_list))
-            self.assertFalse(connections[0].control_path.parent.exists())
-            with tarfile.open(fileobj=io.BytesIO(archives[0])) as built:
-                source = built.extractfile("main.py")
-                assert source is not None
-                self.assertEqual(source.read(), b"original snapshot\n")
+                with (
+                    patch.object(rupdater, "REPO_ROOT", root),
+                    patch.object(rupdater, "parse_args", return_value=args),
+                    patch.object(rupdater, "require_program"),
+                    patch.object(rupdater, "build_frontend"),
+                    patch.object(rupdater, "select_sync_plan", return_value=rupdater.SyncPlan(
+                        (Path("main.py"),), (Path("main.py"), Path("old.py"), Path("old.py")),
+                    )),
+                    patch.object(rupdater, "build_sync_archive", wraps=rupdater.build_sync_archive) as build_archive,
+                    patch.object(rupdater, "open_remote_session", side_effect=open_session),
+                    patch.object(rupdater, "require_remote_command_path"),
+                    patch.object(rupdater, "require_remote_program"),
+                    patch.object(rupdater, "sync_files", side_effect=transfer),
+                    patch.object(rupdater, "delete_remote_files") as delete,
+                    patch.object(rupdater, "sync_remote_dependencies"),
+                    patch.object(rupdater, "restart_remote") as restart,
+                    patch.object(rupdater, "wait_for_remote_authority") as readiness,
+                    patch.object(rupdater, "close_remote_session") as close,
+                    patch.object(rupdater.time, "sleep") as sleep,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    calls = MagicMock()
+                    calls.attach_mock(restart, "restart")
+                    calls.attach_mock(readiness, "readiness")
+                    if readiness_fails:
+                        readiness.side_effect = CalledProcessError(1, ["ssh", "authority-readiness"])
+                        with self.assertRaises(CalledProcessError):
+                            rupdater.main()
+                    else:
+                        self.assertEqual(rupdater.main(), 0)
+                build_archive.assert_called_once()
+                self.assertEqual(len(archives), len(phases))
+                self.assertTrue(all(archive is archives[0] for archive in archives))
+                expected_names = ["yuki"] if readiness_fails else ["yuki", "erin", "reina", "portal"]
+                sessions = {session.target.name: session for session in connections}
+                self.assertEqual(calls.mock_calls, [
+                    event for name in expected_names for event in (
+                        call.restart(sessions[name], auto_restart_apps=True), call.readiness(sessions[name]),
+                    )
+                ])
+                self.assertEqual(sleep.call_args_list, [] if readiness_fails else [call(5), call(5), call(5)])
+                self.assertEqual(close.call_args_list, [call(session) for session in reversed(connections)])
+                self.assertTrue(all(item.args[1] == [Path("old.py")] for item in delete.call_args_list))
+                self.assertFalse(connections[0].control_path.parent.exists())
+                with tarfile.open(fileobj=io.BytesIO(archives[0])) as built:
+                    source = built.extractfile("main.py")
+                    assert source is not None
+                    self.assertEqual(source.read(), b"original snapshot\n")
 
     def test_runtime_files_include_the_complete_build_and_exclude_dependencies(self) -> None:
         with TemporaryDirectory() as directory:
@@ -837,6 +999,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                     patch.object(rupdater, "delete_remote_files", side_effect=lambda *_: events.append("delete")),
                     patch.object(rupdater, "sync_remote_dependencies"),
                     patch.object(rupdater, "restart_remote") as restart_remote,
+                    patch.object(rupdater, "wait_for_remote_authority") as readiness,
                     patch.object(rupdater, "close_remote_session") as close,
                     redirect_stdout(io.StringIO()),
                 ):
@@ -848,8 +1011,10 @@ class RupdaterFrontendTests(unittest.TestCase):
                     close.assert_called_once_with(session)
                     if restart and not fails:
                         restart_remote.assert_called_once_with(session, auto_restart_apps=not no_auto_restart)
+                        readiness.assert_called_once_with(session)
                     else:
                         restart_remote.assert_not_called()
+                        readiness.assert_not_called()
                 self.assertEqual(events, ["transfer"] if fails else ["transfer", "delete"])
 
     def test_frontend_is_optional_but_incomplete_builds_fail(self) -> None:
@@ -967,6 +1132,7 @@ class RupdaterFrontendTests(unittest.TestCase):
                 patch.object(rupdater, "sync_remote_dependencies"),
                 patch.object(rupdater, "write_deployment_metadata") as write_metadata,
                 patch.object(rupdater, "restart_remote"),
+                patch.object(rupdater, "wait_for_remote_authority"),
                 patch.object(rupdater, "close_remote_session"),
                 redirect_stdout(io.StringIO()),
             ):

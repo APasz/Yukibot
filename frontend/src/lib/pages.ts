@@ -1,9 +1,10 @@
 import { SIGN_IN_PATH } from './signin';
+import { USER_SETTINGS_PATH } from './user-settings';
 
 export const INLINE_PREVIEWS_PATH = '/mod-web/dev/inline-previews';
 export const NOTIFICATION_PREVIEWS_PATH = '/mod-web/dev/notifications';
 export type StandalonePageName =
-  'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin';
+  'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin' | 'settings';
 export type PageName =
   StandalonePageName | 'previews' | 'dev-previews' | 'error-preview' | 'notification-preview';
 
@@ -18,6 +19,7 @@ export function resolvePage(pathname: string, search: string): PageName {
   if (path === '/aliases' || path === '/mod-web/aliases') return 'aliases';
   if (path === '/app-installer' || path === '/mod-web/app-installer') return 'installer';
   if (path === '/mod-web/mirrors') return 'mirrors';
+  if (path === USER_SETTINGS_PATH) return 'settings';
   if (path !== '/mod-web/frontend') return 'network';
 
   const preview = new URLSearchParams(search).get('page');
@@ -25,6 +27,7 @@ export function resolvePage(pathname: string, search: string): PageName {
     preview === 'aliases' ||
     preview === 'installer' ||
     preview === 'mirrors' ||
+    preview === 'settings' ||
     preview === 'signin'
     ? preview
     : 'network';

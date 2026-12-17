@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Protocol, overload
+
+from user_preferences import ModWebUserSettings
 
 from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity
@@ -138,6 +140,10 @@ from .utils import _http_exception
 if TYPE_CHECKING:
     from nicegui.element import Element
     from nicegui.elements.dialog import Dialog
+
+
+class BrowserIdentityPresenter(Protocol):
+    def __call__(self, user: ModWebUser, *, settings: ModWebUserSettings | None = None) -> BrowserIdentity: ...
 
 
 class ModWebServiceSupport:
@@ -1208,7 +1214,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["browser_identity"]) -> Callable[[Request], BrowserIdentity]: ...
 
     @overload
-    def __getattr__(self, name: Literal["browser_identity_for"]) -> Callable[[ModWebUser], BrowserIdentity]: ...
+    def __getattr__(self, name: Literal["browser_identity_for"]) -> BrowserIdentityPresenter: ...
 
     @overload
     def __getattr__(self, name: Literal["about_configuration"]) -> Callable[[Request], AboutConfiguration]: ...

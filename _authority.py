@@ -12,6 +12,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, TypeAlias, cast
 
+from pydantic import BaseModel, ConfigDict
+
 from http_sessions import ThreadLocalHttpSessions
 
 _http_sessions = ThreadLocalHttpSessions()
@@ -20,6 +22,16 @@ atexit.register(_http_sessions.close)
 log = logging.getLogger(__name__)
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | Sequence["JsonValue"] | Mapping[str, "JsonValue"]
+AUTHORITY_HEALTH_PATH = "/authority/health"
+
+
+class AuthorityHealth(BaseModel):
+    """Readiness and API support advertised by a running authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    ready: bool
+    user_settings_revision_checks: bool
 
 
 def _json_object(value: object, *, label: str) -> dict[str, object]:
@@ -67,8 +79,10 @@ class AuthorityClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token}"}
 
-    def get_json(self, path: str) -> dict[str, object]:
-        with _http_sessions.session().get(self._url(path), headers=self._headers, timeout=self.timeout) as response:
+    def get_json(self, path: str, *, timeout: float | None = None) -> dict[str, object]:
+        with _http_sessions.session().get(
+            self._url(path), headers=self._headers, timeout=self.timeout if timeout is None else timeout
+        ) as response:
             response.raise_for_status()
             return _json_object(cast(object, response.json()), label="Authority response")
 
@@ -144,20 +158,42 @@ def read_pending(path: Path) -> list[dict[str, object]]:
 
 
 @contextmanager
+def exclusive_file_lock(path: Path) -> Generator[None]:
+    """Lock a stable sidecar file across processes, including atomic data-file replacements."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock_file:
+        if os.name == "posix":
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        elif os.name == "nt":
+            import msvcrt
+
+            if path.stat().st_size == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            raise NotImplementedError(f"File locking is not supported on {os.name}.")
+
+
+@contextmanager
 def pending_file_lock(path: Path, *, operation: Literal["queue", "flush"]) -> Generator[None]:
     """Coordinate queue operations across the local processes sharing an authority cache."""
     if os.name != "posix":
         raise NotImplementedError("Authority queue locking requires POSIX file locks")
-    import fcntl
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_name(f".{path.name}.{operation}.lock")
-    with lock_path.open("a", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    with exclusive_file_lock(path.with_name(f".{path.name}.{operation}.lock")):
+        yield
 
 
 def write_pending(path: Path, pending: Sequence[Mapping[str, object]]) -> None:

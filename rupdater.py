@@ -22,6 +22,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from enum import Enum, StrEnum
+from http import HTTPStatus
 from io import BytesIO, TextIOBase
 from pathlib import Path, PurePosixPath
 from subprocess import CompletedProcess
@@ -43,6 +44,8 @@ SSH_CONNECTION_TIMEOUT_SECONDS = 5
 RESTART_INTERVAL_SECONDS: Final[int] = 5
 RESTART_SNAPSHOT_TIMEOUT_SECONDS: Final[int] = 10
 RESTART_SNAPSHOT_TOKEN_TTL_SECONDS: Final[int] = 60
+AUTHORITY_READY_TIMEOUT_SECONDS: Final[int] = 300
+AUTHORITY_READY_POLL_INTERVAL_SECONDS: Final[float] = 1.0
 REMOTE_MKDIR_PATH = "/bin/mkdir"
 REMOTE_CAT_PATH = "/bin/cat"
 REMOTE_RM_PATH = "/bin/rm"
@@ -95,6 +98,7 @@ class UpdateStage(Enum):
     METADATA = ("Recording deployment", 15, "deployment metadata")
     RESTART_WAIT = ("Waiting before next restart", None, "")
     RESTART = ("Restarting service", 20, "the restart command (the service may still be stopping apps)")
+    READINESS = ("Checking authority readiness", 20, "the updated authority API")
     CLEANUP = ("Closing SSH connections", 15, "SSH cleanup")
 
     def __init__(self, label: str, slow_after: int | None, waiting_for: str) -> None:
@@ -1169,6 +1173,66 @@ def prepare_restart_auto_start_apps(*, enabled: bool) -> tuple[str, ...]:
     return app_names
 
 
+def wait_for_authority_ready() -> None:
+    """Run on the restarted target; require its authority API before advancing the rollout."""
+    import config
+    import requests
+
+    from _authority import AUTHORITY_HEALTH_PATH, AuthorityClient, AuthorityHealth
+
+    if not config.DATA_AUTHORITY_SERVER_ENABLED:
+        print("No authority service on this target; readiness check is not required.")
+        return
+    if config.DATA_AUTHORITY_MODE is not config.DataAuthorityMode.LOCAL:
+        raise RuntimeError("Authority readiness requires local authority mode.")
+    if config.DATA_AUTHORITY_ENDPOINT is None or not config.DATA_AUTHORITY_TOKEN:
+        raise ValueError("Authority readiness requires an authority endpoint and DATA_AUTHORITY_TOKEN.")
+
+    client = AuthorityClient(
+        config.DATA_AUTHORITY_ENDPOINT.base_url, config.DATA_AUTHORITY_TOKEN, config.DATA_AUTHORITY_TIMEOUT_SECONDS,
+    )
+    print(f"Waiting up to {AUTHORITY_READY_TIMEOUT_SECONDS}s for authority readiness at {client.base_url}", flush=True)
+    deadline = time.monotonic() + AUTHORITY_READY_TIMEOUT_SECONDS
+    last_error = "No health response received."
+    while (remaining := deadline - time.monotonic()) > 0:
+        if PENDING_PROCESS_RESTART_KIND_PATH.exists():
+            last_error = "The restarted process has not consumed its pending restart marker."
+            time.sleep(min(AUTHORITY_READY_POLL_INTERVAL_SECONDS, remaining))
+            continue
+        try:
+            health = AuthorityHealth.model_validate(
+                client.get_json(AUTHORITY_HEALTH_PATH, timeout=min(client.timeout, remaining))
+            )
+        except requests.HTTPError as error:
+            status = error.response.status_code if error.response is not None else None
+            if status is not None and 400 <= status < 500 and status not in (
+                HTTPStatus.NOT_FOUND, HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS,
+            ):
+                raise RuntimeError(
+                    f"Authority readiness failed with HTTP {status}; check its endpoint and authentication."
+                ) from error
+            last_error = f"Health endpoint returned HTTP {status}."
+        except (TypeError, ValueError) as error:
+            raise RuntimeError("Authority health response is invalid.") from error
+        except requests.RequestException as error:
+            last_error = str(error)
+        else:
+            if time.monotonic() >= deadline:
+                last_error = "Health response arrived after the readiness deadline."
+            elif health.ready and health.user_settings_revision_checks:
+                print("Authority is ready; revision-checked settings saves are supported.", flush=True)
+                return
+            else:
+                last_error = "Authority is not ready or does not support revision-checked settings saves."
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(AUTHORITY_READY_POLL_INTERVAL_SECONDS, remaining))
+    raise TimeoutError(
+        f"Authority did not become ready within {AUTHORITY_READY_TIMEOUT_SECONDS}s. "
+        f"Further restarts were stopped. Last check: {last_error}"
+    )
+
+
 def build_remote_restart_command(
     target: RemoteTarget,
     kind: RestartKind = RestartKind.UPDATE_BOT,
@@ -1335,6 +1399,16 @@ def restart_remote(session: RemoteSession, *, auto_restart_apps: bool = True) ->
     )
 
 
+def wait_for_remote_authority(session: RemoteSession) -> None:
+    probe = "from rupdater import wait_for_authority_ready; wait_for_authority_ready()"
+    # A Requests timeout limits socket inactivity, not the complete probe's duration.
+    script = (
+        "import subprocess, sys; "
+        f"subprocess.run([sys.executable, '-c', {probe!r}], check=True, timeout={AUTHORITY_READY_TIMEOUT_SECONDS})"
+    )
+    run_remote_project_command(session, f"uv run --no-sync python -c {shlex.quote(script)}")
+
+
 def ordered_restart_targets(targets: list[RemoteTarget]) -> list[RemoteTarget]:
     return [target for phase in RestartPhase for target in targets if target.restart_phase is phase]
 
@@ -1464,6 +1538,8 @@ def main() -> int:
                     time.sleep(RESTART_INTERVAL_SECONDS)
                 _set_stage(UpdateStage.RESTART, detail)
                 restart_remote(sessions_by_name[target.name], auto_restart_apps=not args.no_auto_restart)
+                _set_stage(UpdateStage.READINESS, detail)
+                wait_for_remote_authority(sessions_by_name[target.name])
 
     return 0
 

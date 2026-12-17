@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+from multiprocessing.connection import Connection
+from multiprocessing.synchronize import Barrier as ProcessBarrier
 import unittest
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+
+import pytest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import authority_service
 import config
+from user_preferences import DEFAULT_USER_SETTINGS, UserSettingsConflictError, user_settings_revision
 from web_dash.user_settings import (
     ModWebAppearanceSettings,
     ModWebChatSettings,
@@ -72,14 +81,20 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
         self.assertEqual(payload["users"]["42"]["appearance"]["negative_color_hex"], "#EF4444")
         self.assertEqual(payload["users"]["42"]["appearance"]["info_color_hex"], "#0EA5E9")
         self.assertFalse(payload["users"]["42"]["appearance"]["tooltip_above_on_touch_device"])
-        self.assertEqual(payload["users"]["42"]["user_plate"], {
-            "visible_actions": ["settings", "currency", "install_app", "network_diagnostics", "about"],
-        })
-        self.assertEqual(payload["users"]["42"]["timestamp"], {
-            "timezone_name": "Australia/Melbourne",
-            "format_template": "<t:{}:F>",
-            "rounding_unit": "MI",
-        })
+        self.assertEqual(
+            payload["users"]["42"]["user_plate"],
+            {
+                "visible_actions": ["settings", "currency", "install_app", "network_diagnostics", "about"],
+            },
+        )
+        self.assertEqual(
+            payload["users"]["42"]["timestamp"],
+            {
+                "timezone_name": "Australia/Melbourne",
+                "format_template": "<t:{}:F>",
+                "rounding_unit": "MI",
+            },
+        )
         self.assertEqual(payload["users"]["42"]["country"], "AU")
 
     def test_store_rejects_invalid_user_ids_and_payloads(self) -> None:
@@ -143,13 +158,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
 
     def test_remote_store_uses_atomic_single_user_mutation(self) -> None:
         settings = ModWebUserSettings(web_chat=ModWebChatSettings(use_24_hour_time=False))
-        response_payload = {
-            "version": 1,
-            "users": {
-                "42": settings.model_dump(mode="json"),
-                "99": ModWebUserSettings().model_dump(mode="json"),
-            },
-        }
+        response_payload = {42: settings, 99: DEFAULT_USER_SETTINGS}
         store = ModWebUserSettingsStore()
 
         with (
@@ -159,8 +168,153 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
         ):
             self.assertTrue(store.set(user_id=42, settings=settings))
 
-        mutate.assert_called_once_with(user_id=42, settings=settings.model_dump(mode="json"))
+        mutate.assert_called_once_with(user_id=42, settings=settings, expected_revision=None)
         self.assertEqual(store.get(user_id=99), ModWebUserSettings())
+
+
+def test_stores_merge_other_users_and_check_revisions_against_persisted_state(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    first, second = ModWebUserSettingsStore(path), ModWebUserSettingsStore(path)
+    with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
+        baseline = second.get(user_id=42)
+        revision = user_settings_revision(42, baseline)
+        assert not first.set(user_id=42, settings=baseline, expected_revision=revision)
+        assert not path.exists()
+        first.set(user_id=99, settings=ModWebUserSettings(country=config.Country.AUSTRALIA))
+        first.set(user_id=42, settings=ModWebUserSettings(country=config.Country.JAPAN))
+        with pytest.raises(UserSettingsConflictError):
+            second.set(user_id=42, settings=baseline, expected_revision=revision)
+        assert second.get(user_id=42, refresh=True).country is config.Country.JAPAN
+        second.set(user_id=7, settings=ModWebUserSettings(country=config.Country.FRANCE))
+        restored = ModWebUserSettingsStore(path)
+        assert restored.get(user_id=99).country is config.Country.AUSTRALIA
+        assert restored.get(user_id=42).country is config.Country.JAPAN
+
+
+def test_only_one_concurrent_save_can_use_a_revision(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    revision = user_settings_revision(42, DEFAULT_USER_SETTINGS)
+    start = Barrier(2)
+
+    def save(country: config.Country) -> bool:
+        store = ModWebUserSettingsStore(path)
+        start.wait(timeout=5)
+        try:
+            store.set(user_id=42, settings=ModWebUserSettings(country=country), expected_revision=revision)
+        except UserSettingsConflictError:
+            return False
+        return True
+
+    with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL), ThreadPoolExecutor() as pool:
+        results = [pool.submit(save, country) for country in (config.Country.AUSTRALIA, config.Country.JAPAN)]
+        assert sorted(result.result(timeout=5) for result in results) == [False, True]
+
+
+def _save_settings_in_process(path: Path, country: config.Country, start: ProcessBarrier, result: Connection) -> None:
+    config.DATA_AUTHORITY_MODE = config.DataAuthorityMode.LOCAL
+    store = ModWebUserSettingsStore(path)
+    revision = user_settings_revision(42, store.get(user_id=42))
+    start.wait(timeout=10)
+    try:
+        store.set(user_id=42, settings=ModWebUserSettings(country=country), expected_revision=revision)
+    except UserSettingsConflictError:
+        result.send(False)
+    else:
+        result.send(True)
+    finally:
+        result.close()
+
+
+def test_revision_checks_are_atomic_across_processes(tmp_path: Path) -> None:
+    context = multiprocessing.get_context("spawn")
+    path = tmp_path / "settings.json"
+    start = context.Barrier(2)
+    connections = [context.Pipe(duplex=False) for _ in range(2)]
+    processes = [
+        context.Process(target=_save_settings_in_process, args=(path, country, start, connection[1]))
+        for country, connection in zip((config.Country.AUSTRALIA, config.Country.JAPAN), connections, strict=True)
+    ]
+    try:
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(timeout=15)
+            assert process.exitcode == 0
+        assert sorted(connection[0].recv() for connection in connections) == [False, True]
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+        for reader, writer in connections:
+            reader.close()
+            writer.close()
+
+
+def test_cached_reads_do_not_wait_for_a_slow_write(tmp_path: Path) -> None:
+    store = ModWebUserSettingsStore(tmp_path / "settings.json")
+    started, release = Event(), Event()
+    original_save = store._save
+
+    def slow_save(values: Mapping[int, ModWebUserSettings]) -> None:
+        started.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("Test did not release the settings writer")
+        original_save(values)
+
+    with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL), ThreadPoolExecutor() as pool:
+        previous = store.get(user_id=42)
+        with patch.object(store, "_save", side_effect=slow_save):
+            writer = pool.submit(store.set, user_id=42, settings=ModWebUserSettings(country=config.Country.AUSTRALIA))
+            try:
+                assert started.wait(timeout=5)
+                reader = pool.submit(store.get, user_id=42)
+                assert reader.result(timeout=1) is previous
+            finally:
+                release.set()
+            assert writer.result(timeout=5)
+        assert store.get(user_id=42).country is config.Country.AUSTRALIA
+
+
+def test_remote_conflicts_invalidate_cached_settings_without_masking_the_conflict(tmp_path: Path) -> None:
+    store = ModWebUserSettingsStore(tmp_path / "settings.json")
+    latest = ModWebUserSettings(country=config.Country.JAPAN)
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch.object(
+            authority_service,
+            "load_authority_json",
+            side_effect=[
+                {},
+                OSError("Authority unavailable"),
+                {"version": 1, "users": {"42": latest.model_dump(mode="json")}},
+            ],
+        ) as load,
+        patch.object(authority_service, "mutate_remote_user_settings", side_effect=UserSettingsConflictError),
+    ):
+        assert store.get(user_id=42) == DEFAULT_USER_SETTINGS
+        with pytest.raises(UserSettingsConflictError):
+            store.set(
+                user_id=42, settings=ModWebUserSettings(country=config.Country.AUSTRALIA),
+                expected_revision=user_settings_revision(42, DEFAULT_USER_SETTINGS),
+            )
+        assert load.call_count == 1
+        with pytest.raises(OSError, match="Authority unavailable"):
+            store.get(user_id=42)
+        assert store.get(user_id=42) == latest
+
+
+def test_checked_remote_save_uses_its_revision_without_loading_a_stale_snapshot(tmp_path: Path) -> None:
+    store = ModWebUserSettingsStore(tmp_path / "settings.json")
+    requested = ModWebUserSettings(country=config.Country.AUSTRALIA)
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch.object(authority_service, "load_authority_json") as load,
+        patch.object(authority_service, "mutate_remote_user_settings", return_value={42: requested}),
+    ):
+        assert store.set(user_id=42, settings=requested, expected_revision=user_settings_revision(42, DEFAULT_USER_SETTINGS))
+        assert store.get(user_id=42) is requested
+        load.assert_not_called()
 
 
 if __name__ == "__main__":

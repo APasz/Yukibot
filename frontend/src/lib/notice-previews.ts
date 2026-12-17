@@ -9,11 +9,10 @@ import type {
 } from './installer';
 import type { Mirror, MirrorConfiguration, MirrorPanel, MirrorSetup } from './mirrors';
 import type { MessageInput } from './notifications';
-import type { StandalonePageName } from './pages';
 import type { Configuration, Identity } from './types';
 
 type Schemas = components['schemas'];
-export type PreviewPage = StandalonePageName;
+export type PreviewPage = keyof PreviewStates;
 export interface NetworkPreview {
   configuration: Configuration;
   error: string;
@@ -131,6 +130,8 @@ const identity: Identity = {
   user_id: 'notice-preview',
   display_name: 'Preview user',
   is_admin: true,
+  pinned_utilities: [],
+  css_variables: {},
   level_label: 'Sudo',
   level_tone: 'purple',
   utilities: [],

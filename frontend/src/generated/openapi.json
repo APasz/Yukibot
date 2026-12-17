@@ -1283,6 +1283,145 @@
         }
       }
     },
+    "/api/user-settings/config": {
+      "get": {
+        "tags": [
+          "user-settings"
+        ],
+        "summary": "Configuration",
+        "operationId": "user_settings_configuration",
+        "parameters": [
+          {
+            "name": "next_path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Next Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSettingsConfiguration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-settings": {
+      "put": {
+        "tags": [
+          "user-settings"
+        ],
+        "summary": "Save",
+        "operationId": "save_browser_user_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserSettingsProfile-Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSettingsSaveResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-settings/timezones": {
+      "get": {
+        "tags": [
+          "user-settings"
+        ],
+        "summary": "Timezones",
+        "operationId": "user_settings_timezones",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "default": "",
+              "title": "Query"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserSettingsTimezoneOption"
+                  },
+                  "title": "Response User Settings Timezones"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts/map/manifest": {
       "get": {
         "summary": "Contract Only",
@@ -1857,6 +1996,22 @@
             "type": "array",
             "title": "Utilities",
             "default": []
+          },
+          "pinned_utilities": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserUtilityLink"
+            },
+            "type": "array",
+            "title": "Pinned Utilities",
+            "default": []
+          },
+          "css_variables": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Css Variables",
+            "default": {}
           }
         },
         "additionalProperties": false,
@@ -1891,6 +2046,27 @@
           "href"
         ],
         "title": "BrowserUtilityLink"
+      },
+      "Country": {
+        "type": "string",
+        "enum": [
+          "AU",
+          "BE",
+          "DK",
+          "FI",
+          "FR",
+          "DE",
+          "HU",
+          "IE",
+          "JP",
+          "NL",
+          "NO",
+          "SE",
+          "CH",
+          "GB",
+          "US"
+        ],
+        "title": "Country"
       },
       "DelayedProbe": {
         "properties": {
@@ -3418,6 +3594,197 @@
         ],
         "title": "MirrorsConfiguration"
       },
+      "ModWebAppearanceSettings-Input": {
+        "properties": {
+          "color_scheme": {
+            "$ref": "#/components/schemas/ModWebColorScheme",
+            "default": "current"
+          },
+          "tooltip_above_on_touch_device": {
+            "type": "boolean",
+            "title": "Tooltip Above On Touch Device",
+            "default": true
+          },
+          "primary_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Color Hex"
+          },
+          "positive_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Positive Color Hex"
+          },
+          "warning_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning Color Hex"
+          },
+          "negative_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative Color Hex"
+          },
+          "info_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Info Color Hex"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModWebAppearanceSettings",
+        "description": "Stored appearance choices for the mod-web UI."
+      },
+      "ModWebAppearanceSettings-Output": {
+        "properties": {
+          "color_scheme": {
+            "$ref": "#/components/schemas/ModWebColorScheme",
+            "default": "current"
+          },
+          "tooltip_above_on_touch_device": {
+            "type": "boolean",
+            "title": "Tooltip Above On Touch Device",
+            "default": true
+          },
+          "primary_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Color Hex"
+          },
+          "positive_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Positive Color Hex"
+          },
+          "warning_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning Color Hex"
+          },
+          "negative_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Negative Color Hex"
+          },
+          "info_color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Info Color Hex"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "color_scheme",
+          "tooltip_above_on_touch_device",
+          "primary_color_hex",
+          "positive_color_hex",
+          "warning_color_hex",
+          "negative_color_hex",
+          "info_color_hex"
+        ],
+        "title": "ModWebAppearanceSettings",
+        "description": "Stored appearance choices for the mod-web UI."
+      },
+      "ModWebChatSettings-Input": {
+        "properties": {
+          "use_24_hour_time": {
+            "type": "boolean",
+            "title": "Use 24 Hour Time",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModWebChatSettings",
+        "description": "Stored web-chat and timestamp display choices."
+      },
+      "ModWebChatSettings-Output": {
+        "properties": {
+          "use_24_hour_time": {
+            "type": "boolean",
+            "title": "Use 24 Hour Time",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "use_24_hour_time"
+        ],
+        "title": "ModWebChatSettings",
+        "description": "Stored web-chat and timestamp display choices."
+      },
+      "ModWebColorScheme": {
+        "type": "string",
+        "enum": [
+          "current",
+          "dark",
+          "light"
+        ],
+        "title": "ModWebColorScheme"
+      },
       "ModWebNotificationType": {
         "type": "string",
         "enum": [
@@ -3427,6 +3794,215 @@
           "info",
           "ongoing"
         ]
+      },
+      "ModWebTimestampSettings-Input": {
+        "properties": {
+          "timezone_name": {
+            "type": "string",
+            "title": "Timezone Name",
+            "default": "UTC"
+          },
+          "format_template": {
+            "type": "string",
+            "title": "Format Template",
+            "default": "<t:{}:s>"
+          },
+          "rounding_unit": {
+            "type": "string",
+            "title": "Rounding Unit",
+            "default": "S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModWebTimestampSettings",
+        "description": "Saved time preferences and Discord-timestamp defaults for the dashboard."
+      },
+      "ModWebTimestampSettings-Output": {
+        "properties": {
+          "timezone_name": {
+            "type": "string",
+            "title": "Timezone Name",
+            "default": "UTC"
+          },
+          "format_template": {
+            "type": "string",
+            "title": "Format Template",
+            "default": "<t:{}:s>"
+          },
+          "rounding_unit": {
+            "type": "string",
+            "title": "Rounding Unit",
+            "default": "S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "timezone_name",
+          "format_template",
+          "rounding_unit"
+        ],
+        "title": "ModWebTimestampSettings",
+        "description": "Saved time preferences and Discord-timestamp defaults for the dashboard."
+      },
+      "ModWebUserPlateAction": {
+        "type": "string",
+        "enum": [
+          "mirrors",
+          "install_app",
+          "settings",
+          "network_diagnostics",
+          "standard_drinks",
+          "currency",
+          "discord_time",
+          "unit_converter",
+          "aliases",
+          "about",
+          "log_out"
+        ],
+        "title": "ModWebUserPlateAction",
+        "description": "Actions a user may pin beside their account identity."
+      },
+      "ModWebUserPlateSettings-Input": {
+        "properties": {
+          "visible_actions": {
+            "items": {
+              "$ref": "#/components/schemas/ModWebUserPlateAction"
+            },
+            "type": "array",
+            "title": "Visible Actions",
+            "default": [
+              "settings"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModWebUserPlateSettings",
+        "description": "Saved selection of utility actions visible on the user plate."
+      },
+      "ModWebUserPlateSettings-Output": {
+        "properties": {
+          "visible_actions": {
+            "items": {
+              "$ref": "#/components/schemas/ModWebUserPlateAction"
+            },
+            "type": "array",
+            "title": "Visible Actions",
+            "default": [
+              "settings"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "visible_actions"
+        ],
+        "title": "ModWebUserPlateSettings",
+        "description": "Saved selection of utility actions visible on the user plate."
+      },
+      "ModWebUserSettings-Input": {
+        "properties": {
+          "appearance": {
+            "$ref": "#/components/schemas/ModWebAppearanceSettings-Input",
+            "default": {
+              "color_scheme": "current",
+              "tooltip_above_on_touch_device": true
+            }
+          },
+          "web_chat": {
+            "$ref": "#/components/schemas/ModWebChatSettings-Input",
+            "default": {
+              "use_24_hour_time": true
+            }
+          },
+          "user_plate": {
+            "$ref": "#/components/schemas/ModWebUserPlateSettings-Input",
+            "default": {
+              "visible_actions": [
+                "settings"
+              ]
+            }
+          },
+          "timestamp": {
+            "$ref": "#/components/schemas/ModWebTimestampSettings-Input",
+            "default": {
+              "timezone_name": "UTC",
+              "format_template": "<t:{}:s>",
+              "rounding_unit": "S"
+            }
+          },
+          "country": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Country"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModWebUserSettings",
+        "description": "Versioned preferences owned by one Discord user across mod-web nodes."
+      },
+      "ModWebUserSettings-Output": {
+        "properties": {
+          "appearance": {
+            "$ref": "#/components/schemas/ModWebAppearanceSettings-Output",
+            "default": {
+              "color_scheme": "current",
+              "tooltip_above_on_touch_device": true
+            }
+          },
+          "web_chat": {
+            "$ref": "#/components/schemas/ModWebChatSettings-Output",
+            "default": {
+              "use_24_hour_time": true
+            }
+          },
+          "user_plate": {
+            "$ref": "#/components/schemas/ModWebUserPlateSettings-Output",
+            "default": {
+              "visible_actions": [
+                "settings"
+              ]
+            }
+          },
+          "timestamp": {
+            "$ref": "#/components/schemas/ModWebTimestampSettings-Output",
+            "default": {
+              "timezone_name": "UTC",
+              "format_template": "<t:{}:s>",
+              "rounding_unit": "S"
+            }
+          },
+          "country": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Country"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "appearance",
+          "web_chat",
+          "user_plate",
+          "timestamp",
+          "country"
+        ],
+        "title": "ModWebUserSettings",
+        "description": "Versioned preferences owned by one Discord user across mod-web nodes."
       },
       "NetworkAppContext": {
         "properties": {
@@ -6216,6 +6792,238 @@
           "original_filename"
         ],
         "title": "UploadArchiveSource"
+      },
+      "UserSettingsActionOption": {
+        "properties": {
+          "value": {
+            "$ref": "#/components/schemas/ModWebUserPlateAction"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "UserSettingsActionOption"
+      },
+      "UserSettingsColorOption": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "primary_color_hex",
+              "positive_color_hex",
+              "warning_color_hex",
+              "negative_color_hex",
+              "info_color_hex"
+            ],
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "default": {
+            "type": "string",
+            "title": "Default"
+          },
+          "fallback": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "primary_color_hex",
+                  "positive_color_hex",
+                  "warning_color_hex",
+                  "negative_color_hex",
+                  "info_color_hex"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "default",
+          "fallback"
+        ],
+        "title": "UserSettingsColorOption"
+      },
+      "UserSettingsConfiguration": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/UserSettingsProfile-Output"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/ModWebUserSettings-Output"
+          },
+          "colors": {
+            "items": {
+              "$ref": "#/components/schemas/UserSettingsColorOption"
+            },
+            "type": "array",
+            "title": "Colors"
+          },
+          "countries": {
+            "items": {
+              "$ref": "#/components/schemas/UserSettingsCountryOption"
+            },
+            "type": "array",
+            "title": "Countries"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/UserSettingsActionOption"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "return_href": {
+            "type": "string",
+            "title": "Return Href"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "profile",
+          "defaults",
+          "colors",
+          "countries",
+          "actions",
+          "return_href"
+        ],
+        "title": "UserSettingsConfiguration"
+      },
+      "UserSettingsCountryOption": {
+        "properties": {
+          "value": {
+            "$ref": "#/components/schemas/Country"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "UserSettingsCountryOption"
+      },
+      "UserSettingsProfile-Input": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/ModWebUserSettings-Input"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/UserSettingsRevision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "revision"
+        ],
+        "title": "UserSettingsProfile"
+      },
+      "UserSettingsProfile-Output": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/ModWebUserSettings-Output"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/UserSettingsRevision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "revision"
+        ],
+        "title": "UserSettingsProfile"
+      },
+      "UserSettingsRevision": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "UserSettingsSaveResult": {
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/UserSettingsProfile-Output"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "profile",
+          "identity",
+          "changed"
+        ],
+        "title": "UserSettingsSaveResult"
+      },
+      "UserSettingsTimezoneOption": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "timezone_code": {
+            "type": "string",
+            "title": "Timezone Code"
+          },
+          "offset_text": {
+            "type": "string",
+            "title": "Offset Text"
+          },
+          "location_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "timezone_code",
+          "offset_text",
+          "location_text"
+        ],
+        "title": "UserSettingsTimezoneOption"
       },
       "ValidationError": {
         "properties": {

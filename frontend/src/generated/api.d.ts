@@ -519,6 +519,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/user-settings/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["user_settings_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save */
+        put: operations["save_browser_user_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user-settings/timezones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Timezones */
+        get: operations["user_settings_timezones"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/contracts/map/manifest": {
         parameters: {
             query?: never;
@@ -826,6 +877,18 @@ export interface components {
              * @default []
              */
             utilities: components["schemas"]["BrowserUtilityLink"][];
+            /**
+             * Pinned Utilities
+             * @default []
+             */
+            pinned_utilities: components["schemas"]["BrowserUtilityLink"][];
+            /**
+             * Css Variables
+             * @default {}
+             */
+            css_variables: {
+                [key: string]: string;
+            };
         };
         /** BrowserUtilityLink */
         BrowserUtilityLink: {
@@ -839,6 +902,11 @@ export interface components {
              */
             new_tab: boolean;
         };
+        /**
+         * Country
+         * @enum {string}
+         */
+        Country: "AU" | "BE" | "DK" | "FI" | "FR" | "DE" | "HU" | "IE" | "JP" | "NL" | "NO" | "SE" | "CH" | "GB" | "US";
         /** DelayedProbe */
         DelayedProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -1372,8 +1440,227 @@ export interface components {
             /** Projects */
             projects: components["schemas"]["MirrorView"][];
         };
+        /**
+         * ModWebAppearanceSettings
+         * @description Stored appearance choices for the mod-web UI.
+         */
+        "ModWebAppearanceSettings-Input": {
+            /** @default current */
+            color_scheme: components["schemas"]["ModWebColorScheme"];
+            /**
+             * Tooltip Above On Touch Device
+             * @default true
+             */
+            tooltip_above_on_touch_device: boolean;
+            /** Primary Color Hex */
+            primary_color_hex?: string | null;
+            /** Positive Color Hex */
+            positive_color_hex?: string | null;
+            /** Warning Color Hex */
+            warning_color_hex?: string | null;
+            /** Negative Color Hex */
+            negative_color_hex?: string | null;
+            /** Info Color Hex */
+            info_color_hex?: string | null;
+        };
+        /**
+         * ModWebAppearanceSettings
+         * @description Stored appearance choices for the mod-web UI.
+         */
+        "ModWebAppearanceSettings-Output": {
+            /** @default current */
+            color_scheme: components["schemas"]["ModWebColorScheme"];
+            /**
+             * Tooltip Above On Touch Device
+             * @default true
+             */
+            tooltip_above_on_touch_device: boolean;
+            /** Primary Color Hex */
+            primary_color_hex: string | null;
+            /** Positive Color Hex */
+            positive_color_hex: string | null;
+            /** Warning Color Hex */
+            warning_color_hex: string | null;
+            /** Negative Color Hex */
+            negative_color_hex: string | null;
+            /** Info Color Hex */
+            info_color_hex: string | null;
+        };
+        /**
+         * ModWebChatSettings
+         * @description Stored web-chat and timestamp display choices.
+         */
+        "ModWebChatSettings-Input": {
+            /**
+             * Use 24 Hour Time
+             * @default true
+             */
+            use_24_hour_time: boolean;
+        };
+        /**
+         * ModWebChatSettings
+         * @description Stored web-chat and timestamp display choices.
+         */
+        "ModWebChatSettings-Output": {
+            /**
+             * Use 24 Hour Time
+             * @default true
+             */
+            use_24_hour_time: boolean;
+        };
+        /**
+         * ModWebColorScheme
+         * @enum {string}
+         */
+        ModWebColorScheme: "current" | "dark" | "light";
         /** @enum {string} */
         ModWebNotificationType: "positive" | "negative" | "warning" | "info" | "ongoing";
+        /**
+         * ModWebTimestampSettings
+         * @description Saved time preferences and Discord-timestamp defaults for the dashboard.
+         */
+        "ModWebTimestampSettings-Input": {
+            /**
+             * Timezone Name
+             * @default UTC
+             */
+            timezone_name: string;
+            /**
+             * Format Template
+             * @default <t:{}:s>
+             */
+            format_template: string;
+            /**
+             * Rounding Unit
+             * @default S
+             */
+            rounding_unit: string;
+        };
+        /**
+         * ModWebTimestampSettings
+         * @description Saved time preferences and Discord-timestamp defaults for the dashboard.
+         */
+        "ModWebTimestampSettings-Output": {
+            /**
+             * Timezone Name
+             * @default UTC
+             */
+            timezone_name: string;
+            /**
+             * Format Template
+             * @default <t:{}:s>
+             */
+            format_template: string;
+            /**
+             * Rounding Unit
+             * @default S
+             */
+            rounding_unit: string;
+        };
+        /**
+         * ModWebUserPlateAction
+         * @description Actions a user may pin beside their account identity.
+         * @enum {string}
+         */
+        ModWebUserPlateAction: "mirrors" | "install_app" | "settings" | "network_diagnostics" | "standard_drinks" | "currency" | "discord_time" | "unit_converter" | "aliases" | "about" | "log_out";
+        /**
+         * ModWebUserPlateSettings
+         * @description Saved selection of utility actions visible on the user plate.
+         */
+        "ModWebUserPlateSettings-Input": {
+            /**
+             * Visible Actions
+             * @default [
+             *       "settings"
+             *     ]
+             */
+            visible_actions: components["schemas"]["ModWebUserPlateAction"][];
+        };
+        /**
+         * ModWebUserPlateSettings
+         * @description Saved selection of utility actions visible on the user plate.
+         */
+        "ModWebUserPlateSettings-Output": {
+            /**
+             * Visible Actions
+             * @default [
+             *       "settings"
+             *     ]
+             */
+            visible_actions: components["schemas"]["ModWebUserPlateAction"][];
+        };
+        /**
+         * ModWebUserSettings
+         * @description Versioned preferences owned by one Discord user across mod-web nodes.
+         */
+        "ModWebUserSettings-Input": {
+            /**
+             * @default {
+             *       "color_scheme": "current",
+             *       "tooltip_above_on_touch_device": true
+             *     }
+             */
+            appearance: components["schemas"]["ModWebAppearanceSettings-Input"];
+            /**
+             * @default {
+             *       "use_24_hour_time": true
+             *     }
+             */
+            web_chat: components["schemas"]["ModWebChatSettings-Input"];
+            /**
+             * @default {
+             *       "visible_actions": [
+             *         "settings"
+             *       ]
+             *     }
+             */
+            user_plate: components["schemas"]["ModWebUserPlateSettings-Input"];
+            /**
+             * @default {
+             *       "timezone_name": "UTC",
+             *       "format_template": "<t:{}:s>",
+             *       "rounding_unit": "S"
+             *     }
+             */
+            timestamp: components["schemas"]["ModWebTimestampSettings-Input"];
+            country?: components["schemas"]["Country"] | null;
+        };
+        /**
+         * ModWebUserSettings
+         * @description Versioned preferences owned by one Discord user across mod-web nodes.
+         */
+        "ModWebUserSettings-Output": {
+            /**
+             * @default {
+             *       "color_scheme": "current",
+             *       "tooltip_above_on_touch_device": true
+             *     }
+             */
+            appearance: components["schemas"]["ModWebAppearanceSettings-Output"];
+            /**
+             * @default {
+             *       "use_24_hour_time": true
+             *     }
+             */
+            web_chat: components["schemas"]["ModWebChatSettings-Output"];
+            /**
+             * @default {
+             *       "visible_actions": [
+             *         "settings"
+             *       ]
+             *     }
+             */
+            user_plate: components["schemas"]["ModWebUserPlateSettings-Output"];
+            /**
+             * @default {
+             *       "timezone_name": "UTC",
+             *       "format_template": "<t:{}:s>",
+             *       "rounding_unit": "S"
+             *     }
+             */
+            timestamp: components["schemas"]["ModWebTimestampSettings-Output"];
+            country: components["schemas"]["Country"] | null;
+        };
         /** NetworkAppContext */
         NetworkAppContext: {
             app: components["schemas"]["NetworkMonitoredApp"];
@@ -2289,6 +2576,75 @@ export interface components {
             archive_sha256: string;
             /** Original Filename */
             original_filename: string;
+        };
+        /** UserSettingsActionOption */
+        UserSettingsActionOption: {
+            value: components["schemas"]["ModWebUserPlateAction"];
+            /** Label */
+            label: string;
+        };
+        /** UserSettingsColorOption */
+        UserSettingsColorOption: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "primary_color_hex" | "positive_color_hex" | "warning_color_hex" | "negative_color_hex" | "info_color_hex";
+            /** Label */
+            label: string;
+            /** Default */
+            default: string;
+            /** Fallback */
+            fallback: ("primary_color_hex" | "positive_color_hex" | "warning_color_hex" | "negative_color_hex" | "info_color_hex") | null;
+        };
+        /** UserSettingsConfiguration */
+        UserSettingsConfiguration: {
+            identity: components["schemas"]["BrowserIdentity"];
+            profile: components["schemas"]["UserSettingsProfile-Output"];
+            defaults: components["schemas"]["ModWebUserSettings-Output"];
+            /** Colors */
+            colors: components["schemas"]["UserSettingsColorOption"][];
+            /** Countries */
+            countries: components["schemas"]["UserSettingsCountryOption"][];
+            /** Actions */
+            actions: components["schemas"]["UserSettingsActionOption"][];
+            /** Return Href */
+            return_href: string;
+        };
+        /** UserSettingsCountryOption */
+        UserSettingsCountryOption: {
+            value: components["schemas"]["Country"];
+            /** Label */
+            label: string;
+        };
+        /** UserSettingsProfile */
+        "UserSettingsProfile-Input": {
+            values: components["schemas"]["ModWebUserSettings-Input"];
+            revision: components["schemas"]["UserSettingsRevision"];
+        };
+        /** UserSettingsProfile */
+        "UserSettingsProfile-Output": {
+            values: components["schemas"]["ModWebUserSettings-Output"];
+            revision: components["schemas"]["UserSettingsRevision"];
+        };
+        UserSettingsRevision: string;
+        /** UserSettingsSaveResult */
+        UserSettingsSaveResult: {
+            profile: components["schemas"]["UserSettingsProfile-Output"];
+            identity: components["schemas"]["BrowserIdentity"];
+            /** Changed */
+            changed: boolean;
+        };
+        /** UserSettingsTimezoneOption */
+        UserSettingsTimezoneOption: {
+            /** Value */
+            value: string;
+            /** Timezone Code */
+            timezone_code: string;
+            /** Offset Text */
+            offset_text: string;
+            /** Location Text */
+            location_text: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -3222,6 +3578,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignInNode"][];
+                };
+            };
+        };
+    };
+    user_settings_configuration: {
+        parameters: {
+            query?: {
+                next_path?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSettingsConfiguration"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_browser_user_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserSettingsProfile-Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSettingsSaveResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    user_settings_timezones: {
+        parameters: {
+            query?: {
+                query?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSettingsTimezoneOption"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

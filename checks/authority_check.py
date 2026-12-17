@@ -6,7 +6,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from _authority import read_json_object, write_json_object
+from _authority import AuthorityClient, read_json_object, write_json_object
+
+
+class AuthorityClientTests(unittest.TestCase):
+    def test_get_json_preserves_authentication_and_allows_a_shorter_request_timeout(self) -> None:
+        with patch("_authority._http_sessions.session") as session:
+            session.return_value.get.return_value.__enter__.return_value.json.return_value = {"ready": True}
+            client = AuthorityClient("https://authority.invalid", "test-secret", 10.0)
+            self.assertEqual(client.get_json("/authority/health", timeout=0.5), {"ready": True})
+        session.return_value.get.assert_called_once_with(
+            "https://authority.invalid/authority/health", headers={"Authorization": "Bearer test-secret"}, timeout=0.5,
+        )
 
 
 class AuthorityJsonWriteTests(unittest.TestCase):

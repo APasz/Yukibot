@@ -22954,6 +22954,7 @@ class ModWebTests(unittest.TestCase):
                 )
             )
         )
+        service._backend.save_user_settings = Mock(return_value=True)
         ui = FakeUi()
         user = ModWebUser(discord_id=42, username="sudo", global_name="Finch", avatar_hash=None)
 
@@ -23041,14 +23042,14 @@ class ModWebTests(unittest.TestCase):
         settings_item = next(item for item in ui.menu_items if item.text == "Settings")
         if settings_item.on_click is None:
             raise AssertionError("Settings menu item is missing a click handler.")
-        with patch.object(service, "_web_display_name", return_value="Finch"):
+        with patch.object(ui, "run_javascript", create=True) as navigate:
             settings_item.on_click(None)
-        self.assertTrue(ui.dialogs[0].opened)
+        self.assertIn("/mod-web/settings?next_path=", navigate.call_args.args[0])
         standard_drinks_item = next(item for item in ui.menu_items if item.text == "Standard drinks")
         if standard_drinks_item.on_click is None:
             raise AssertionError("Standard drinks menu item is missing a click handler.")
         standard_drinks_item.on_click(None)
-        self.assertTrue(ui.dialogs[1].opened)
+        self.assertTrue(ui.dialogs[0].opened)
         unavailable_definition_row = next(row for row in ui.tables[0].rows if row["basis"] == "Unavailable")
         self.assertEqual(unavailable_definition_row["grams"], "")
         self.assertEqual(unavailable_definition_row["amount"], "")
@@ -23082,7 +23083,7 @@ class ModWebTests(unittest.TestCase):
             ),
         ):
             currency_item.on_click(None)
-        self.assertTrue(ui.dialogs[2].opened)
+        self.assertTrue(ui.dialogs[1].opened)
         self.assertTrue(ui.columns[-1].visible)
         with patch(
             "web_dash.status_currency_converter.CurrencyConverter.convert_all_with_ecb_metadata",
@@ -23165,7 +23166,7 @@ class ModWebTests(unittest.TestCase):
         if time_item.on_click is None:
             raise AssertionError("Time menu item is missing a click handler.")
         time_item.on_click(None)
-        self.assertTrue(ui.dialogs[3].opened)
+        self.assertTrue(ui.dialogs[2].opened)
         self.assertTrue(
             {"Now", "Tomorrow 9:00", "+1 hour", "+1 day", "+1 week", "Close"}.issubset(
                 {button.text for button in ui.buttons}
@@ -23179,6 +23180,16 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(time_result_input.value, "<t:0:s>")
         time_input.trigger("update:value", "1970-01-01T00:00")
         self.assertEqual(time_result_input.value, "<t:0:s>")
+        settings_getter = cast(Mock, service._backend.user_settings_for)
+        newer_settings = settings_getter.return_value.model_copy(update={
+            "appearance": ModWebAppearanceSettings(primary_color_hex="#22C55E"),
+            "country": config.Country.JAPAN,
+        })
+        settings_getter.return_value = newer_settings
+        timezone_input.trigger("update:value", "Australia/Melbourne")
+        saved_settings = cast(Mock, service._backend.save_user_settings).call_args.kwargs["settings"]
+        self.assertEqual(saved_settings.appearance, newer_settings.appearance)
+        self.assertEqual(saved_settings.country, config.Country.JAPAN)
         timezone_input.trigger("update:value", "mel")
         self.assertIn(
             "Australia/Melbourne · Victoria",
@@ -23260,321 +23271,18 @@ class ModWebTests(unittest.TestCase):
                 )
                 self.assertEqual(restricted_ui.tooltips, [*expected_labels, "Utilities"])
 
-    def test_user_settings_panel_saves_and_resets_appearance_colours(self) -> None:
-        class FakeContainer:
-            def __init__(self) -> None:
-                self.style_value: str | None = None
-                self.class_value: str | None = None
-                self.props_value: str | None = None
+    def test_legacy_settings_action_opens_the_svelte_page_with_return_context(self) -> None:
+        service = ModWebService()
+        javascript = Mock()
+        ui = SimpleNamespace(run_javascript=javascript)
+        user = ModWebUser(discord_id=42, username="Finch", global_name=None, avatar_hash=None)
 
-            def classes(self, value: str | None = None, *, replace: str | None = None) -> "FakeContainer":
-                del replace
-                self.class_value = value
-                return self
+        service._build_user_settings_panel(ui=cast(ModWebUi, cast(object, ui)), user=user)()
 
-            def props(self, value: str) -> "FakeContainer":
-                self.props_value = value
-                return self
-
-            def style(
-                self,
-                value: str | None = None,
-                *,
-                add: str | None = None,
-                remove: str | None = None,
-            ) -> "FakeContainer":
-                del add, remove
-                self.style_value = value
-                return self
-
-            def clear(self) -> None:
-                return None
-
-            def set_visibility(self, visible: bool) -> None:
-                del visible
-                return None
-
-            def on(
-                self,
-                event: str,
-                handler: object | None = None,
-                *,
-                js_handler: str | None = None,
-            ) -> "FakeContainer":
-                del event, handler, js_handler
-                return self
-
-            def __enter__(self) -> "FakeContainer":
-                return self
-
-            def __exit__(
-                self,
-                exc_type: type[BaseException] | None,
-                exc: BaseException | None,
-                traceback: object | None,
-            ) -> bool:
-                del exc_type, exc, traceback
-                return False
-
-        class FakeDialog(FakeContainer):
-            def __init__(self) -> None:
-                super().__init__()
-                self.opened = False
-
-            def open(self) -> None:
-                self.opened = True
-
-            def close(self) -> None:
-                return None
-
-        class FakeButton(FakeContainer):
-            def __init__(self, text: str, on_click: Callable[[object | None], object] | None) -> None:
-                super().__init__()
-                self.text = text
-                self.on_click = on_click
-
-        class FakeInput(FakeContainer):
-            def __init__(self, value: object) -> None:
-                super().__init__()
-                self.value = value
-                self.slots: dict[str, str | None] = {}
-
-            def set_value(self, value: object) -> None:
-                self.value = value
-
-            def add_slot(self, name: str, template: str | None = None) -> "FakeInput":
-                self.slots[name] = template
-                return self
-
-        class FakeSelect(FakeInput):
-            def __init__(self, value: object, options: object) -> None:
-                super().__init__(value)
-                self.options = options
-
-        class FakeUi:
-            def __init__(self) -> None:
-                self.dialogs: list[FakeDialog] = []
-                self.inputs: list[FakeInput] = []
-                self.selects: list[FakeSelect] = []
-                self.checkboxes: list[FakeInput] = []
-                self.buttons: list[FakeButton] = []
-                self.javascript_calls: list[str] = []
-                self.notifications: list[tuple[str, str | None]] = []
-                self.reload_count = 0
-                self.navigate = SimpleNamespace(
-                    reload=lambda: setattr(self, "reload_count", self.reload_count + 1)
-                )
-
-            def dialog(self) -> FakeDialog:
-                dialog = FakeDialog()
-                self.dialogs.append(dialog)
-                return dialog
-
-            def card(self) -> FakeContainer:
-                return FakeContainer()
-
-            def column(self) -> FakeContainer:
-                return FakeContainer()
-
-            def row(self) -> FakeContainer:
-                return FakeContainer()
-
-            def element(self, tag: str) -> FakeContainer:
-                del tag
-                return FakeContainer()
-
-            def label(self, text: str) -> FakeContainer:
-                del text
-                return FakeContainer()
-
-            def input(self, *args: object, **kwargs: object) -> FakeInput:
-                del args
-                control = FakeInput(kwargs.get("value"))
-                self.inputs.append(control)
-                return control
-
-            def select(self, options: object, *, value: object, label: str, **kwargs: object) -> FakeSelect:
-                del label, kwargs
-                control = FakeSelect(value, options)
-                self.selects.append(control)
-                return control
-
-            def checkbox(self, text: str, *, value: bool, **kwargs: object) -> FakeInput:
-                del text, kwargs
-                control = FakeInput(value)
-                self.checkboxes.append(control)
-                return control
-
-            def button(self, text: str = "", **kwargs: object) -> FakeButton:
-                button = FakeButton(
-                    text,
-                    cast(Callable[[object | None], object] | None, kwargs.get("on_click")),
-                )
-                self.buttons.append(button)
-                return button
-
-            def notify(self, message: str, *, type: str | None = None) -> None:
-                self.notifications.append((message, type))
-
-            def run_javascript(self, code: str, *, timeout: float = 1.0) -> None:
-                del timeout
-                self.javascript_calls.append(code)
-
-        with TemporaryDirectory() as tmp:
-            store = ModWebUserSettingsStore(Path(tmp) / "user_settings.json")
-            existing_settings = ModWebUserSettings(
-                appearance=ModWebAppearanceSettings(primary_color_hex="#22c55e"),
-                country=config.Country.AUSTRALIA,
-            )
-            with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
-                store.set(user_id=42, settings=existing_settings)
-                service = ModWebService(backend=ModWebDashboardBackend(user_settings=store))
-                ui = FakeUi()
-                user = ModWebUser(
-                    discord_id=42,
-                    username="sudo",
-                    global_name="Finch",
-                    avatar_hash=None,
-                )
-
-                with patch.object(service, "_web_display_name", return_value="Finch"):
-                    service._build_user_settings_panel(ui=cast(ModWebUi, cast(object, ui)), user=user)()
-
-                self.assertTrue(ui.dialogs[0].opened)
-                self.assertEqual(
-                    [control.value for control in ui.inputs[:5]],
-                    ["#22C55E", "#6B7280", "#F59E0B", "#DC2626", "#22C55E"],
-                )
-                self.assertEqual(ui.selects[0].value, "AU")
-                self.assertEqual(ui.inputs[5].value, "UTC")
-                self.assertEqual(ui.selects[1].value, ["settings"])
-                self.assertEqual(set(ui.selects[1].options), {action.value for action in ModWebUserPlateAction})
-                self.assertEqual(ui.selects[2].value, "24")
-                self.assertIn('v-bind="props.itemProps"', ui.selects[1].slots["option"])
-                self.assertIn("cloud_sync", ui.selects[1].slots["option"])
-                self.assertIn("currency_exchange", ui.selects[1].slots["option"])
-                for icon in ("download", "network_check", "info"):
-                    self.assertIn(icon, ui.selects[1].slots["option"])
-                self.assertIn('display-value="1 button selected"', ui.selects[1].props_value)
-                self.assertTrue(ui.checkboxes[0].value)
-                self.assertEqual(
-                    ui.selects[0].props_value,
-                    "filled square dense clearable hide-bottom-space color=accent options-dark "
-                    "popup-content-class=mod-setting-menu",
-                )
-                self.assertEqual(
-                    ui.selects[0].options,
-                    {
-                        "AU": "Australia",
-                        "BE": "Belgium",
-                        "DK": "Denmark",
-                        "FI": "Finland",
-                        "FR": "France",
-                        "DE": "Germany",
-                        "HU": "Hungary",
-                        "IE": "Ireland",
-                        "JP": "Japan",
-                        "NL": "Netherlands",
-                        "NO": "Norway",
-                        "CH": "Switzerland",
-                        "SE": "Sweden",
-                        "GB": "United Kingdom",
-                        "US": "United States",
-                    },
-                )
-                ui.inputs[0].value = "#336699"
-                ui.inputs[1].value = "#16a34a"
-                ui.inputs[2].value = "#facc15"
-                ui.inputs[3].value = "#ef4444"
-                ui.inputs[4].value = "#0ea5e9"
-                ui.selects[0].value = "US"
-                ui.selects[1].value = ["settings", "currency", "install_app", "network_diagnostics", "about"]
-                ui.inputs[5].value = "Australia/Melbourne"
-                ui.selects[2].value = "12"
-                ui.checkboxes[0].value = False
-
-                save_button = next(button for button in ui.buttons if button.text == "Save")
-                save_click = save_button.on_click
-                self.assertIsNotNone(save_click)
-                assert save_click is not None
-                save_click(None)
-
-                saved_appearance = store.get(user_id=42).appearance
-                self.assertEqual(saved_appearance.primary_color_hex, "#336699")
-                self.assertEqual(saved_appearance.positive_color_hex, "#16A34A")
-                self.assertEqual(saved_appearance.warning_color_hex, "#FACC15")
-                self.assertEqual(saved_appearance.negative_color_hex, "#EF4444")
-                self.assertEqual(saved_appearance.info_color_hex, "#0EA5E9")
-                self.assertEqual(store.get(user_id=42).country, config.Country.UNITED_STATES)
-                self.assertEqual(store.get(user_id=42).timestamp.timezone_name, "Australia/Melbourne")
-                self.assertFalse(store.get(user_id=42).web_chat.use_24_hour_time)
-                self.assertEqual(
-                    store.get(user_id=42).user_plate,
-                    ModWebUserPlateSettings(
-                        visible_actions=(
-                            ModWebUserPlateAction.SETTINGS,
-                            ModWebUserPlateAction.CURRENCY,
-                            ModWebUserPlateAction.INSTALL_APP,
-                            ModWebUserPlateAction.NETWORK_DIAGNOSTICS,
-                            ModWebUserPlateAction.ABOUT,
-                        )
-                    ),
-                )
-                self.assertFalse(store.get(user_id=42).appearance.tooltip_above_on_touch_device)
-                self.assertIn("#336699", ui.javascript_calls[-1])
-                self.assertIn("--mod-accent-dark", ui.javascript_calls[-1])
-                self.assertIn("--mod-accent-panel", ui.javascript_calls[-1])
-                self.assertIn("--mod-accent-surface", ui.javascript_calls[-1])
-                self.assertIn("--q-primary", ui.javascript_calls[-1])
-                self.assertIn("--q-positive", ui.javascript_calls[-1])
-                self.assertIn("--q-warning", ui.javascript_calls[-1])
-                self.assertIn("--q-negative", ui.javascript_calls[-1])
-                self.assertIn("--q-info", ui.javascript_calls[-1])
-                self.assertIn("target.style.setProperty(name, value)", ui.javascript_calls[-1])
-                self.assertIn("const enabled = false", ui.javascript_calls[-1])
-                self.assertIn(("Saved settings.", "positive"), ui.notifications)
-                self.assertEqual(ui.reload_count, 1)
-
-                reset_button = next(button for button in ui.buttons if button.text == "Reset")
-                reset_click = reset_button.on_click
-                self.assertIsNotNone(reset_click)
-                assert reset_click is not None
-                reset_click(None)
-
-                reset_appearance = store.get(user_id=42).appearance
-                self.assertIsNone(reset_appearance.primary_color_hex)
-                self.assertIsNone(reset_appearance.positive_color_hex)
-                self.assertIsNone(reset_appearance.warning_color_hex)
-                self.assertIsNone(reset_appearance.negative_color_hex)
-                self.assertIsNone(reset_appearance.info_color_hex)
-                self.assertIsNone(store.get(user_id=42).country)
-                self.assertEqual(store.get(user_id=42).timestamp.timezone_name, "UTC")
-                self.assertTrue(store.get(user_id=42).web_chat.use_24_hour_time)
-                self.assertTrue(store.get(user_id=42).appearance.tooltip_above_on_touch_device)
-                self.assertEqual(
-                    [control.value for control in ui.inputs[:5]],
-                    ["#8B5CF6", "#6B7280", "#F59E0B", "#DC2626", "#8B5CF6"],
-                )
-                self.assertEqual(ui.inputs[5].value, "UTC")
-                self.assertEqual(ui.selects[1].value, ["settings"])
-                self.assertEqual(ui.selects[2].value, "24")
-                self.assertTrue(ui.checkboxes[0].value)
-                self.assertIn("null", ui.javascript_calls[-1])
-                self.assertIn('"--q-primary"', ui.javascript_calls[-1])
-                self.assertIn('"--mod-accent-dark"', ui.javascript_calls[-1])
-                self.assertIn('"--mod-accent-panel"', ui.javascript_calls[-1])
-                self.assertIn('"--mod-accent-surface"', ui.javascript_calls[-1])
-                self.assertIn('"--q-positive"', ui.javascript_calls[-1])
-                self.assertIn('"--q-warning"', ui.javascript_calls[-1])
-                self.assertIn('"--q-negative"', ui.javascript_calls[-1])
-                self.assertIn('"--q-info"', ui.javascript_calls[-1])
-                self.assertIn(
-                    "const targets = [root, document.body].filter(Boolean);",
-                    ui.javascript_calls[-1],
-                )
-                self.assertIn("target.style.removeProperty(name)", ui.javascript_calls[-1])
-                self.assertIn("const enabled = true", ui.javascript_calls[-1])
-                self.assertEqual(ui.reload_count, 2)
+        javascript.assert_called_once()
+        code = javascript.call_args.args[0]
+        self.assertIn("/mod-web/settings?next_path=", code)
+        self.assertIn("encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)", code)
 
     def test_user_appearance_palette_sets_initial_variables_inline(self) -> None:
         style_html = ModWebService._user_appearance_style_html(

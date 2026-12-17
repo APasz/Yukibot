@@ -1,0 +1,457 @@
+"""Account Settings API, persistence, and responsive browser regressions."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+
+import config
+from user_preferences import UserSettingsAuthorityUpgradeRequiredError
+from _security import Power_Level
+from mod_web_auth import ModWebUser
+from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
+from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
+from web_api.user_settings_routes import create_user_settings_router
+from web_dash.backend import ModWebDashboardBackend
+from web_dash.service import ModWebService
+from web_dash.user_settings import (
+    ModWebTimestampSettings,
+    ModWebUserPlateAction,
+    ModWebUserSettings,
+    ModWebUserSettingsStore,
+)
+
+
+type SettingsFixture = tuple[TestClient, ModWebUserSettingsStore, ModWebService, Path]
+AUTH = {"x-test-level": "visitor"}
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Iterator[SettingsFixture]:
+    store = ModWebUserSettingsStore(tmp_path / "user_settings.json")
+    service = ModWebService(backend=ModWebDashboardBackend(user_settings=store))
+
+    def viewer(request: Request, *, required_level: Power_Level) -> ModWebUser:
+        level = request.headers.get("x-test-level")
+        if level is None:
+            raise HTTPException(401, "Sign in required.")
+        if Power_Level[level] < required_level:
+            raise HTTPException(403, "Insufficient permissions.")
+        return ModWebUser(int(request.headers.get("x-test-user", "42")), "Finch", None, None)
+
+    assets = tmp_path / "frontend"
+    assets.mkdir()
+    (assets / "index.html").write_text('<html><div id="app"></div></html>')
+    app = FastAPI()
+    app.add_middleware(BrowserBodyLimitMiddleware)
+    app.include_router(create_user_settings_router(service, frontend_root=assets))
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
+        patch.object(config, "mirror_hosting_enabled", return_value=False),
+        patch.object(service, "_require_http_user", side_effect=viewer),
+        patch.object(
+            service,
+            "_user_has_level",
+            side_effect=lambda _user, level: level <= Power_Level.user,
+        ),
+        patch.object(service, "_web_display_name", return_value="Finch"),
+        patch.object(service, "_user_avatar_uri", return_value=None),
+        patch.object(service, "_user_level_label", return_value="Visitor"),
+        patch.object(service, "_user_level_tone", return_value="grey"),
+        TestClient(app) as client,
+    ):
+        store.set(
+            user_id=42,
+            settings=ModWebUserSettings(
+                timestamp=ModWebTimestampSettings(format_template="<t:{}:F>", rounding_unit="MI"),
+            ),
+        )
+        yield client, store, service, assets
+
+
+def configuration(settings: SettingsFixture) -> UserSettingsConfiguration:
+    return UserSettingsConfiguration.model_validate_json(
+        settings[0].get("/api/user-settings/config", headers=AUTH).content
+    )
+
+
+def test_settings_page_authentication_and_utility_links(
+    settings: SettingsFixture,
+) -> None:
+    client, _, _, _ = settings
+    response = client.get("/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin", follow_redirects=False)
+    assert response.status_code == 303
+    assert "next_path=" in response.headers["location"] and "settings" in response.headers["location"]
+    response = client.get("/mod-web/settings", headers=AUTH)
+    assert response.status_code == 200 and "_nicegui" not in response.text and "socket.io" not in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert client.get("/api/user-settings/config").status_code == 401
+    assert client.get("/api/user-settings/config", headers={"x-test-level": "guest"}).status_code == 200
+    config_data = configuration(settings)
+    settings_link = next(link for link in config_data.identity.utilities if link.label == "Settings")
+    assert settings_link.href == "/mod-web/settings" and not settings_link.new_tab
+    assert config_data.identity.pinned_utilities == (settings_link,)
+    assert {option.value for option in config_data.actions} == set(ModWebUserPlateAction)
+
+
+@pytest.mark.parametrize(
+    "return_path, expected",
+    [
+        ("/mod-web?node=erin#apps", "/mod-web?node=erin#apps"),
+        ("/mod-web?utility=settings&node=erin", "/mod-web?node=erin"),
+        ("https://example.com", "/"),
+        ("//example.com", "/"),
+        ("/auth/logout", "/"),
+        ("/mod-web/settings?next_path=/mod-web", "/mod-web"),
+        ("/mod-web/../mod-web/settings?next_path=/mod-web", "/mod-web"),
+        ("/mod-web/%73ettings?next_path=/mod-web", "/mod-web"),
+    ],
+)
+def test_return_links_are_local_and_do_not_reopen_settings(
+    settings: SettingsFixture,
+    return_path: str,
+    expected: str,
+) -> None:
+    response = settings[0].get("/api/user-settings/config", headers=AUTH, params={"next_path": return_path})
+    assert response.status_code == 200 and response.json()["return_href"] == expected
+
+
+def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
+    settings: SettingsFixture,
+) -> None:
+    client, store, _, _ = settings
+    profile = configuration(settings).profile
+    payload = profile.model_dump(mode="json")
+    payload["values"]["appearance"]["primary_color_hex"] = "#22c55e"
+    payload["values"]["appearance"]["tooltip_above_on_touch_device"] = False
+    payload["values"]["country"] = "AU"
+    payload["values"]["timestamp"]["timezone_name"] = "Melbourne"
+    payload["values"]["web_chat"]["use_24_hour_time"] = False
+    payload["values"]["user_plate"]["visible_actions"] = ["about", "currency"]
+    response = client.put("/api/user-settings", headers=AUTH, json=payload)
+    assert response.status_code == 200, response.text
+    saved = store.get(user_id=42)
+    assert saved.appearance.primary_color_hex == "#22C55E"
+    assert not saved.appearance.tooltip_above_on_touch_device and not saved.web_chat.use_24_hour_time
+    assert saved.country is config.Country.AUSTRALIA
+    assert saved.timestamp == ModWebTimestampSettings(
+        timezone_name="Australia/Melbourne",
+        format_template="<t:{}:F>",
+        rounding_unit="MI",
+    )
+    assert response.json()["identity"]["css_variables"]["--mod-accent"] == "#22C55E"
+    assert [link["label"] for link in response.json()["identity"]["pinned_utilities"]] == ["Currency", "About"]
+    profile = UserSettingsProfile.model_validate(response.json()["profile"])
+    assert profile.values == saved
+    noop = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))
+    assert noop.status_code == 200 and not noop.json()["changed"]
+
+
+def test_stale_save_and_invalid_forms_do_not_write_partial_settings(
+    settings: SettingsFixture,
+) -> None:
+    client, store, _, _ = settings
+    original = configuration(settings).profile
+    for field, value in [
+        ("timezone_name", "Not/A/Timezone"),
+        ("format_template", "invalid"),
+    ]:
+        payload = original.model_dump(mode="json")
+        payload["values"]["timestamp"][field] = value
+        payload["values"]["appearance"]["primary_color_hex"] = "#123456"
+        response = client.put("/api/user-settings", headers=AUTH, json=payload)
+        assert response.status_code == 422
+        assert store.get(user_id=42) == original.values
+    payload = original.model_dump(mode="json")
+    payload["values"]["user_plate"]["visible_actions"] = ["settings", "settings"]
+    assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
+    updated = original.values.model_copy(update={"country": config.Country.JAPAN})
+    store.set(user_id=42, settings=updated)
+    assert client.put("/api/user-settings", headers=AUTH, json=original.model_dump(mode="json")).status_code == 409
+    assert store.get(user_id=42) == updated
+
+
+def test_draft_cannot_follow_a_session_to_another_account(settings: SettingsFixture) -> None:
+    client, store, _, _ = settings
+    profile = configuration(settings).profile
+    store.set(user_id=7, settings=profile.values)
+    payload = profile.model_dump(mode="json")
+    payload["values"]["country"] = "AU"
+    response = client.put("/api/user-settings", headers={**AUTH, "x-test-user": "7"}, json=payload)
+    assert response.status_code == 409
+    assert store.get(user_id=7) == profile.values
+
+
+def test_guests_can_still_edit_their_own_preferences(settings: SettingsFixture) -> None:
+    client, store, _, _ = settings
+    headers = {"x-test-level": "guest"}
+    assert client.get("/mod-web/settings", headers=headers).status_code == 200
+    payload = client.get("/api/user-settings/config", headers=headers).json()["profile"]
+    payload["values"]["country"] = "AU"
+    assert client.put("/api/user-settings", headers=headers, json=payload).status_code == 200
+    assert store.get(user_id=42).country is config.Country.AUSTRALIA
+
+
+def test_write_checks_revision_even_if_another_writer_runs_after_request_validation(settings: SettingsFixture) -> None:
+    client, store, service, _ = settings
+    profile = configuration(settings).profile
+    original_save = service._backend.save_user_settings
+    newer = profile.values.model_copy(update={"country": config.Country.JAPAN})
+
+    def competing_save(*, user_id: int, settings: ModWebUserSettings, expected_revision: str | None = None) -> bool:
+        store.set(user_id=user_id, settings=newer)
+        return original_save(user_id=user_id, settings=settings, expected_revision=expected_revision)
+
+    with patch.object(service._backend, "save_user_settings", side_effect=competing_save):
+        response = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))
+    assert response.status_code == 409
+    assert store.get(user_id=42) == newer
+
+
+def test_account_metadata_failure_cannot_turn_a_committed_save_into_an_error(settings: SettingsFixture) -> None:
+    client, store, service, _ = settings
+    profile = configuration(settings).profile
+    payload = profile.model_dump(mode="json")
+    payload["values"]["country"] = "AU"
+    with patch.object(service, "_user_avatar_uri", side_effect=RuntimeError("Avatar unavailable")):
+        with pytest.raises(RuntimeError, match="Avatar unavailable"):
+            client.put("/api/user-settings", headers=AUTH, json=payload)
+    assert store.get(user_id=42) == profile.values
+
+
+def test_old_authority_returns_an_actionable_error_without_changing_settings(settings: SettingsFixture) -> None:
+    client, store, service, _ = settings
+    profile = configuration(settings).profile
+    with patch.object(service._backend, "save_user_settings", side_effect=UserSettingsAuthorityUpgradeRequiredError):
+        response = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))
+    assert response.status_code == 503
+    assert "Update the authority" in response.json()["detail"]
+    assert store.get(user_id=42) == profile.values
+
+
+def test_disconnected_save_finishes_its_owned_write(settings: SettingsFixture) -> None:
+    import asyncio
+    from threading import Event
+
+    _, store, service, _ = settings
+    profile = configuration(settings).profile
+    requested = profile.values.model_copy(update={"country": config.Country.AUSTRALIA})
+    payload = UserSettingsProfile(values=requested, revision=profile.revision)
+    started, release = Event(), Event()
+    original_save = service._backend.save_user_settings
+
+    def delayed_save(*, user_id: int, settings: ModWebUserSettings, expected_revision: str | None = None) -> bool:
+        started.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("Test did not release the settings writer")
+        return original_save(user_id=user_id, settings=settings, expected_revision=expected_revision)
+
+    async def exercise() -> None:
+        request = Request({"type": "http", "headers": [(b"x-test-level", b"visitor")]})
+        task = asyncio.create_task(service.save_browser_user_settings(request, payload))
+        try:
+            async with asyncio.timeout(5):
+                while not started.is_set():
+                    await asyncio.sleep(0.005)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with patch.object(service._backend, "save_user_settings", side_effect=delayed_save):
+        asyncio.run(exercise())
+    assert store.get(user_id=42) == requested
+
+
+def test_settings_writes_enforce_session_origin_and_body_limit(
+    settings: SettingsFixture,
+) -> None:
+    client, _, _, _ = settings
+    payload = configuration(settings).profile.model_dump(mode="json")
+    assert client.put("/api/user-settings", json=payload).status_code == 401
+    assert (
+        client.put(
+            "/api/user-settings",
+            headers={**AUTH, "origin": "https://example.com"},
+            json=payload,
+        ).status_code
+        == 403
+    )
+    assert client.put("/api/user-settings", headers=AUTH, json={**payload, "user_id": 7}).status_code == 422
+    assert (
+        client.put(
+            "/api/user-settings",
+            headers=AUTH,
+            content=b" " * (MAX_BROWSER_JSON_BYTES + 1),
+        ).status_code
+        == 413
+    )
+
+
+def test_timezone_suggestions_reuse_the_supported_catalogue(
+    settings: SettingsFixture,
+) -> None:
+    client, _, _, _ = settings
+    assert client.get("/api/user-settings/timezones", params={"query": "Melbourne"}).status_code == 401
+    response = client.get("/api/user-settings/timezones", headers=AUTH, params={"query": "Melbourne"})
+    assert response.status_code == 200
+    assert "Australia/Melbourne" in {option["value"] for option in response.json()}
+    assert client.get("/api/user-settings/timezones", headers=AUTH, params={"query": "x" * 129}).status_code == 422
+
+
+@pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_SETTINGS_BROWSER"),
+    reason="Opt-in Chromium integration check",
+)
+@pytest.mark.parametrize("width", [320, 760, 1440])
+def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: SettingsFixture, width: int) -> None:
+    import shutil
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+    from fastapi.staticfiles import StaticFiles
+    from playwright.sync_api import expect, sync_playwright
+
+    client, store, _, assets = settings
+    dist = Path(__file__).resolve().parents[1] / "frontend/dist"
+    shutil.copy2(dist / "index.html", assets / "index.html")
+    assert isinstance(client.app, FastAPI)
+    client.app.mount("/mod-web/frontend/assets", StaticFiles(directory=dist / "assets"))
+    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=0, log_level="error"))
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        if time.monotonic() > deadline:
+            raise RuntimeError("Browser test server did not start.")
+        time.sleep(0.01)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+            page = browser.new_page(viewport={"width": width, "height": 1000}, extra_http_headers=AUTH)
+            page.set_default_timeout(8000)
+
+            def set_accent(value: str) -> None:
+                page.get_by_label("Accent colour", exact=True).evaluate(
+                    "(element, value) => { element.value = value; element.dispatchEvent(new Event('input', { bubbles: true })); }",
+                    value,
+                )
+
+            errors: list[str] = []
+            writes: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "request",
+                lambda request: writes.append(request.url) if request.method == "PUT" else None,
+            )
+            page.goto(f"http://127.0.0.1:{port}/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
+            expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            expect(page.get_by_role("link", name="Back", exact=True)).to_have_attribute(
+                "href", "/mod-web?node=erin#apps"
+            )
+            expect(
+                page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)
+            ).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
+            settings_link = page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)
+            original_url = page.url
+            page.evaluate("history.replaceState(null, '', '/aliases?user=99#profile')")
+            settings_link.dispatch_event("pointerdown")
+            expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Faliases%3Fuser%3D99%23profile")
+            page.evaluate("url => history.replaceState(null, '', url)", original_url)
+            settings_link.dispatch_event("contextmenu")
+            expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                Path(directory).mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(Path(directory) / f"settings-initial-{width}.png"), full_page=True)
+            before = store.get(user_id=42)
+            set_accent("#22c55e")
+            expect(page.get_by_label("Appearance preview")).to_contain_text("Accent")
+            assert (
+                page.locator(".preview-sample").first.evaluate(
+                    "element => getComputedStyle(element).getPropertyValue('--sample-colour').trim()"
+                )
+                == "#22C55E"
+            )
+            assert store.get(user_id=42) == before and writes == []
+            page.get_by_role("button", name="Use default Accent colour", exact=True).click()
+            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8b5cf6")
+            set_accent("#22c55e")
+            page.get_by_role("button", name="Discard changes", exact=True).click()
+            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8b5cf6")
+            set_accent("#22c55e")
+            page.get_by_label("Touch tooltips above controls", exact=True).uncheck()
+            page.get_by_label("Timezone", exact=True).fill("Melbourne")
+            page.get_by_label("Time format", exact=True).select_option(label="12-hour · 2:30 PM")
+            page.get_by_label("Country", exact=True).select_option("AU")
+            page.get_by_role("checkbox", name="Settings", exact=True).uncheck()
+            page.get_by_role("checkbox", name="About", exact=True).check()
+            page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_label("Timezone", exact=True)).to_have_value("Australia/Melbourne")
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            assert store.get(user_id=42).country is config.Country.AUSTRALIA
+            assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
+            assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
+            assert store.get(user_id=42).timestamp.format_template == "<t:{}:F>"
+            expect(page.get_by_label("Pinned actions").get_by_role("link", name="About")).to_be_visible()
+            page.get_by_role("button", name="Reset regional", exact=True).click()
+            expect(page.get_by_label("Timezone", exact=True)).to_have_value("UTC")
+            assert store.get(user_id=42).timestamp.timezone_name == "Australia/Melbourne"
+            page.get_by_role("button", name="Discard changes", exact=True).click()
+            expect(page.get_by_label("Timezone", exact=True)).to_have_value("Australia/Melbourne")
+            page.get_by_label("Timezone", exact=True).fill("Not/A/Timezone")
+            page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("timezone")
+            expect(page.get_by_label("Timezone", exact=True)).to_have_value("Not/A/Timezone")
+            page.get_by_role("button", name="Discard changes", exact=True).click()
+            page.get_by_label("Country", exact=True).select_option("JP")
+            page.route("**/api/user-settings", lambda route: route.fulfill(status=503), times=1)
+            page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("503")
+            expect(page.get_by_label("Country", exact=True)).to_have_value("JP")
+            store.set(
+                user_id=42,
+                settings=store.get(user_id=42).model_copy(update={"country": config.Country.FRANCE}),
+            )
+            page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
+            expect(page.get_by_label("Country", exact=True)).to_have_value("JP")
+            page.get_by_role("button", name="Reset appearance", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            page.get_by_role("button", name="Reload saved settings").click()
+            expect(page.get_by_label("Country", exact=True)).to_have_value("FR")
+            page.get_by_label("Country", exact=True).select_option("JP")
+            page.route("**/api/user-settings", lambda route: route.fulfill(status=401), times=1)
+            page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("Your draft is kept")
+            expect(page.get_by_label("Country", exact=True)).to_have_value("JP")
+            page.get_by_role("button", name="Reset regional", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("Your draft is kept")
+            expect(page.get_by_role("link", name="Sign in ↗")).to_have_attribute("target", "_blank")
+            page.get_by_role("button", name="Discard changes", exact=True).click()
+            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                Path(directory).mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(Path(directory) / f"settings-{width}.png"), full_page=True)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert errors == []
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        assert not thread.is_alive()

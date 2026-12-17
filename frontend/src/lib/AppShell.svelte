@@ -5,6 +5,8 @@
   import NotificationHost from './notifications/NotificationHost.svelte';
   import { notificationsFor } from './notifications/runtime';
   import type { NotificationCenter, NotificationView } from './notifications/center';
+  import { USER_SETTINGS_PATH, settingsHref } from './user-settings';
+  import type { components } from '../generated/api';
   let utilities = $state<HTMLDetailsElement>();
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
@@ -38,6 +40,45 @@
         })
       : null,
   );
+
+  $effect(() => {
+    const style = document.documentElement.style;
+    const previous = Object.entries(identity?.css_variables ?? {}).map(([name, value]) => {
+      const original = [
+        name,
+        style.getPropertyValue(name),
+        style.getPropertyPriority(name),
+      ] as const;
+      style.setProperty(name, value);
+      return original;
+    });
+    return () => {
+      for (const [name, value, priority] of previous) {
+        if (value) style.setProperty(name, value, priority);
+        else style.removeProperty(name);
+      }
+    };
+  });
+
+  function utilityHref(utility: components['schemas']['BrowserUtilityLink']): string {
+    if (utility.href !== USER_SETTINGS_PATH) return utility.href;
+    return currentSettingsHref();
+  }
+
+  function currentSettingsHref(): string {
+    const { pathname, search, hash } = window.location;
+    return settingsHref(pathname + search + hash);
+  }
+
+  function refreshSettingsLink(event: Event): void {
+    const link = event.currentTarget;
+    if (
+      link instanceof HTMLAnchorElement &&
+      link.origin === window.location.origin &&
+      link.pathname === USER_SETTINGS_PATH
+    )
+      link.setAttribute('href', currentSettingsHref());
+  }
 
   function closeMenu(): void {
     if (utilities) utilities.open = false;
@@ -109,6 +150,21 @@
           </div>
         {/if}
         {#if !identity && signInHref}<a class="sign-in-link" href={signInHref}>Sign in</a>{/if}
+        {#if identity?.pinned_utilities?.length}
+          <div class="account-shortcuts" aria-label="Pinned actions">
+            {#each identity.pinned_utilities as utility}
+              <a
+                href={utilityHref(utility)}
+                onpointerdown={refreshSettingsLink}
+                oncontextmenu={refreshSettingsLink}
+                onclick={refreshSettingsLink}
+                target={utility.new_tab ? '_blank' : undefined}
+                rel={utility.new_tab ? 'noopener' : undefined}
+                aria-current={utility.href === currentPage ? 'page' : undefined}>{utility.label}</a
+              >
+            {/each}
+          </div>
+        {/if}
         {#if identity?.utilities.length}
           <details class="utility-menu" bind:this={utilities}>
             <summary class="icon-button" aria-label="Utilities" title="Utilities"
@@ -117,8 +173,13 @@
             <div class="utility-menu-items">
               <span class="eyebrow">Utilities</span>
               {#each identity?.utilities ?? [] as utility}<a
-                  href={utility.href}
-                  onclick={closeMenu}
+                  href={utilityHref(utility)}
+                  onpointerdown={refreshSettingsLink}
+                  oncontextmenu={refreshSettingsLink}
+                  onclick={(event) => {
+                    refreshSettingsLink(event);
+                    closeMenu();
+                  }}
                   target={utility.new_tab ? '_blank' : undefined}
                   rel={utility.new_tab ? 'noopener' : undefined}
                   title={utility.new_tab ? 'Opens in a new tab' : undefined}

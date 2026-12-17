@@ -105,11 +105,13 @@ class ModWebDashboardBackend:
     def chat_relay(self) -> WebChatRelayPublisher | None:
         return self._chat_relay
 
-    def user_settings_for(self, *, user_id: int) -> ModWebUserSettings:
-        return self._user_settings.get(user_id=user_id)
+    def user_settings_for(self, *, user_id: int, refresh: bool = False) -> ModWebUserSettings:
+        return self._user_settings.get(user_id=user_id, refresh=refresh)
 
-    def save_user_settings(self, *, user_id: int, settings: ModWebUserSettings) -> bool:
-        return self._user_settings.set(user_id=user_id, settings=settings)
+    def save_user_settings(
+        self, *, user_id: int, settings: ModWebUserSettings, expected_revision: str | None = None,
+    ) -> bool:
+        return self._user_settings.set(user_id=user_id, settings=settings, expected_revision=expected_revision)
 
     def set_manager(self, manager: App_Manager) -> None:
         self._manager = manager

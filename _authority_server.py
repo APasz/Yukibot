@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -10,13 +11,24 @@ from aiohttp.web_app import Application
 
 import authority_service
 import config
-from _authority import AuthorityResource, read_json_object, write_json_object
+from _authority import AUTHORITY_HEALTH_PATH, AuthorityHealth, AuthorityResource, read_json_object, write_json_object
+from _async_utils import run_blocking, wait_with_deferred_cancellation
 from config import BotConfiguration, BotMetadataSnapshot
 from identity import Name_Cache
+from user_preferences import (
+    DEFAULT_USER_SETTINGS,
+    USER_SETTINGS_SCHEMA_VERSION,
+    ModWebUserSettings,
+    parse_user_settings_payload,
+    serialize_user_settings_payload,
+    user_settings_revision,
+    validate_user_settings_user_id,
+)
 
 log = logging.getLogger(__name__)
 
 RequestHandler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+_HEALTH_RESPONSE = AuthorityHealth(ready=True, user_settings_revision_checks=True).model_dump_json()
 
 
 def _json_object(value: object, *, label: str) -> dict[str, object]:
@@ -58,6 +70,7 @@ class AuthorityServer:
             raise ValueError("DATA_AUTHORITY_TOKEN must be set to run the authority server")
 
         app: Application = web.Application(middlewares=[self._auth_middleware])
+        _ = app.router.add_get(path=AUTHORITY_HEALTH_PATH, handler=self._handle_health)
         _ = app.router.add_get(path="/authority/bots", handler=self._handle_bots)
         _ = app.router.add_post(path="/authority/bots/sync", handler=self._handle_bots_sync)
         _ = app.router.add_get(path="/authority/users", handler=self._handle_users)
@@ -67,6 +80,9 @@ class AuthorityServer:
         _ = app.router.add_get(path="/authority/user-settings", handler=self._handle_user_settings)
         _ = app.router.add_post(path="/authority/user-settings/replace", handler=self._handle_user_settings_replace)
         _ = app.router.add_post(path="/authority/user-settings/mutate", handler=self._handle_user_settings_mutate)
+        _ = app.router.add_post(
+            path="/authority/user-settings/mutate-checked", handler=self._handle_user_settings_mutate_checked
+        )
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         self._site = web.TCPSite(
@@ -95,6 +111,10 @@ class AuthorityServer:
         if request.headers.get("Authorization") != expected:
             raise web.HTTPUnauthorized()
         return await handler(request)
+
+    async def _handle_health(self, request: web.Request) -> web.Response:
+        del request
+        return web.Response(text=_HEALTH_RESPONSE, content_type="application/json", headers={"Cache-Control": "no-store"})
 
     async def _handle_users(self, request: web.Request) -> web.Response:
         del request
@@ -142,27 +162,71 @@ class AuthorityServer:
         payload = await _request_json_object(request, label="payload")
         data = _json_object(payload.get("data"), label="payload.data")
 
-        write_json_object(path=config.USER_SETTINGS, payload=data)
+        task = asyncio.create_task(run_blocking(self._replace_user_settings, data))
+        if await wait_with_deferred_cancellation(task):
+            raise asyncio.CancelledError
         return web.json_response(data={"ok": True, "data": data})
 
-    async def _handle_user_settings_mutate(self, request: web.Request) -> web.Response:
+    @staticmethod
+    def _replace_user_settings(data: dict[str, object]) -> None:
+        with authority_service.user_settings_transaction(config.USER_SETTINGS):
+            write_json_object(path=config.USER_SETTINGS, payload=data)
+
+    async def _handle_user_settings_mutate_checked(self, request: web.Request) -> web.Response:
+        return await self._handle_user_settings_mutate(request, check_revision=True)
+
+    async def _handle_user_settings_mutate(self, request: web.Request, *, check_revision: bool = False) -> web.Response:
         """Atomically replace one user's settings while preserving every other user."""
         payload = await _request_json_object(request, label="payload")
-        raw_user_id = payload.get("user_id")
-        if isinstance(raw_user_id, bool) or not isinstance(raw_user_id, int) or raw_user_id <= 0:
-            raise web.HTTPBadRequest(text="payload.user_id must be a positive integer")
-        settings = _json_object(payload.get("settings"), label="payload.settings")
+        task = asyncio.create_task(run_blocking(self._mutate_user_settings, payload, check_revision=check_revision))
+        if await wait_with_deferred_cancellation(task):
+            raise asyncio.CancelledError
+        return web.json_response(data={"ok": True, "data": task.result()})
 
-        existing = read_json_object(path=config.USER_SETTINGS) if config.USER_SETTINGS.exists() else {}
-        raw_version = existing.get("version", 1)
-        if isinstance(raw_version, bool) or not isinstance(raw_version, int):
-            raise web.HTTPBadRequest(text="Stored user settings version must be an integer")
-        raw_users = existing.get("users", {})
-        users = _json_object(raw_users, label="Stored user settings users")
-        users[str(raw_user_id)] = settings
-        data: dict[str, object] = {"version": raw_version, "users": users}
-        write_json_object(path=config.USER_SETTINGS, payload=data)
-        return web.json_response(data={"ok": True, "data": data})
+    @staticmethod
+    def _mutate_user_settings(payload: dict[str, object], *, check_revision: bool) -> dict[str, object]:
+        try:
+            user_id = validate_user_settings_user_id(payload.get("user_id"))
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        settings = _json_object(payload.get("settings"), label="payload.settings")
+        requested: ModWebUserSettings | None = None
+        if check_revision:
+            try:
+                requested = ModWebUserSettings.model_validate(settings)
+            except ValueError as error:
+                raise web.HTTPBadRequest(text=str(error)) from error
+
+        with authority_service.user_settings_transaction(config.USER_SETTINGS):
+            existing = read_json_object(path=config.USER_SETTINGS) if config.USER_SETTINGS.exists() else {}
+            data: dict[str, object]
+            if requested is not None:
+                try:
+                    saved = parse_user_settings_payload(existing)
+                except ValueError as error:
+                    raise web.HTTPBadRequest(text=str(error)) from error
+                expected_revision = payload.get("expected_revision")
+                if not isinstance(expected_revision, str):
+                    raise web.HTTPBadRequest(text="payload.expected_revision must be a string")
+                current = saved.get(user_id, DEFAULT_USER_SETTINGS)
+                if user_settings_revision(user_id, current) != expected_revision:
+                    raise web.HTTPConflict(text="User settings have changed")
+                changed = current != requested
+                if changed:
+                    saved[user_id] = requested
+                data = serialize_user_settings_payload(saved)
+                if changed:
+                    write_json_object(path=config.USER_SETTINGS, payload=data)
+                return data
+
+            raw_version = existing.get("version", USER_SETTINGS_SCHEMA_VERSION)
+            if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+                raise web.HTTPBadRequest(text="Stored user settings version must be an integer")
+            users = _json_object(existing.get("users", {}), label="Stored user settings users")
+            users[str(user_id)] = settings
+            data = {"version": raw_version, "users": users}
+            write_json_object(path=config.USER_SETTINGS, payload=data)
+        return data
 
     async def _handle_names(self, request: web.Request) -> web.Response:
         del request

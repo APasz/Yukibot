@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from _security import Power_Level
+from web_api.browser import USER_SETTINGS_PATH
 
 from .user_settings import ModWebUserPlateAction
 
@@ -41,7 +42,7 @@ _USER_PLATE_ACTION_SPECS: tuple[UserPlateActionSpec, ...] = (
         "/mod-web/app-installer",
         Power_Level.sudo,
     ),
-    UserPlateActionSpec(ModWebUserPlateAction.SETTINGS, "Settings", "settings"),
+    UserPlateActionSpec(ModWebUserPlateAction.SETTINGS, "Settings", "settings", USER_SETTINGS_PATH),
     UserPlateActionSpec(
         ModWebUserPlateAction.NETWORK_DIAGNOSTICS,
         "Network Diagnostics",

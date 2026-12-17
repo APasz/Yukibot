@@ -166,6 +166,7 @@ h2 {
   align-items: center;
   min-height: 72px;
   gap: 20px;
+  flex-wrap: wrap;
 }
 .brand {
   display: flex;
@@ -189,6 +190,36 @@ h2 {
   align-items: center;
   gap: 12px;
   min-width: 0;
+}
+.account-nav {
+  flex-wrap: wrap;
+  justify-content: end;
+  flex: 1;
+}
+.account-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 6px;
+}
+.account-shortcuts a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 6px 10px;
+  border: 1px solid var(--mod-border-hot);
+  font-size: 0.75rem;
+}
+.account-shortcuts a[aria-current='page'] {
+  border-color: var(--mod-accent-border);
+  background: var(--mod-accent-wash);
+}
+@media (max-width: 760px) {
+  .account-shortcuts {
+    order: 3;
+    flex-basis: 100%;
+    padding-bottom: 8px;
+  }
 }
 .account-identity {
   margin-right: 12px;
