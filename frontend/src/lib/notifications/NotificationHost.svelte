@@ -8,9 +8,25 @@
     center,
     content,
     style,
-  }: { center: NotificationCenter; content?: Snippet<[NotificationView]>; style?: string } =
-    $props();
+    onBottomInsetChange,
+  }: {
+    center: NotificationCenter;
+    content?: Snippet<[NotificationView]>;
+    style?: string;
+    onBottomInsetChange?: (inset: number) => void;
+  } = $props();
   let layer: HTMLDivElement;
+  let stack = $state<HTMLElement>();
+  let stackHeight = $state(0);
+
+  $effect(() => {
+    const inset =
+      stack && $center.visible.length && $center.settings.position.startsWith('bottom')
+        ? stackHeight + parseFloat(getComputedStyle(stack).bottom)
+        : 0;
+    onBottomInsetChange?.(inset);
+    return () => onBottomInsetChange?.(0);
+  });
 
   $effect(() => {
     const current = center;
@@ -82,6 +98,8 @@
   </div>
   <section
     class="notification-stack"
+    bind:this={stack}
+    bind:clientHeight={stackHeight}
     data-position={$center.settings.position}
     aria-label="Notifications"
     tabindex="-1"

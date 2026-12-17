@@ -75,6 +75,49 @@ export type NoticeScenario = {
   };
 }[PreviewPage];
 
+export function previewFeedback(scenario: NoticeScenario): 'inline' | 'toast' | 'signin' {
+  switch (scenario.page) {
+    case 'network':
+      return scenario.state.needsLogin ? 'signin' : 'toast';
+    case 'aliases':
+      return scenario.state.needsLogin
+        ? 'signin'
+        : scenario.state.notification || scenario.state.draft.syncPending
+          ? 'toast'
+          : 'inline';
+    case 'mirrors':
+      return scenario.state.needsLogin
+        ? 'signin'
+        : scenario.state.notification || scenario.state.configurationError
+          ? 'toast'
+          : 'inline';
+    case 'installer':
+      return scenario.state.accessError === 'expired'
+        ? 'signin'
+        : scenario.state.releaseError ||
+            scenario.state.availabilityError ||
+            scenario.state.statusError
+          ? 'toast'
+          : 'inline';
+    case 'signin':
+      return scenario.state.configurationError || scenario.state.failureDetail ? 'toast' : 'inline';
+    case 'about':
+      return 'toast';
+  }
+}
+
+export function redirectedSigninPreview(page: PreviewPage): SigninPreview {
+  const paths: Readonly<Record<PreviewPage, string>> = {
+    network: '/mod-web/network',
+    aliases: '/aliases',
+    mirrors: '/mod-web/mirrors',
+    installer: '/mod-web/app-installer',
+    signin: '/auth/signin',
+    about: '/auth/about',
+  };
+  return { configuration: { ...signin, next_path: paths[page] } };
+}
+
 export const previewPageLabels: Readonly<Record<PreviewPage, string>> = {
   network: 'Network diagnostics',
   aliases: 'Aliases',
@@ -190,7 +233,8 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     id: 'network-session',
     page: 'network',
     label: 'Session expired',
-    description: 'A recording workspace needs the user to sign in again.',
+    description:
+      'An expired recording session redirects to sign-in, preserving the return URL and recording draft.',
     state: { configuration: network, error: expiredSession, needsLogin: true },
   },
   {
@@ -215,13 +259,14 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     id: 'aliases-sync',
     page: 'aliases',
     label: 'Sync pending',
-    description: 'Changes were saved locally and are awaiting synchronization.',
+    description:
+      'A persistent toast offers Retry while locally saved aliases await synchronization.',
     state: {
       configuration: aliases,
       draft: { ...aliasDraft(aliasProfile), syncPending: true },
       notice: {
         tone: 'warning',
-        text: 'Changes saved locally. Remote sync is pending; retry Save changes.',
+        text: 'Changes saved locally. Remote sync is pending.',
       },
     },
   },
@@ -287,7 +332,8 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     id: 'mirrors-error',
     page: 'mirrors',
     label: 'Status unavailable',
-    description: 'Previously loaded mirrors remain visible when refreshing their status fails.',
+    description:
+      'A persistent Retry toast keeps previously loaded mirrors visible when status refresh fails.',
     state: { configuration: mirrors, configurationError: serverError },
   },
   {
@@ -325,7 +371,7 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     id: 'installer-session',
     page: 'installer',
     label: 'Session expired',
-    description: 'The installer needs a fresh sign-in before continuing.',
+    description: 'An expired installer session redirects to sign-in with its return URL.',
     state: { configuration: installer, error: expiredSession, accessError: 'expired' },
   },
   {
@@ -355,7 +401,7 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     id: 'signin-oauth',
     page: 'signin',
     label: 'Discord sign-in failed',
-    description: 'A cancelled Discord login displays its failure details and retry links.',
+    description: 'A persistent toast shows Discord sign-in failure details and a Retry action.',
     state: { configuration: signin, failureDetail: 'Discord sign-in was cancelled.' },
   },
   {

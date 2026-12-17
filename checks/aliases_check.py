@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -547,7 +547,8 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             assert writes == [] and cache.by_id[42].nicknames == {"Old name"}
             page.route("**/api/aliases/users/7", lambda route: route.fulfill(status=503), times=1)
             page.get_by_label("Editing user").select_option("7")
-            expect(page.get_by_role("alert")).to_contain_text("HTTP 503")
+            toast = page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
+            expect(toast).to_contain_text("HTTP 503")
             expect(page.get_by_label("Editing user")).to_have_value("42")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("New display")
             page.get_by_label("Editing user").select_option("7")
@@ -588,13 +589,22 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             ):
                 page.get_by_role("textbox", name="Display name", exact=True).fill("Pending display")
                 page.get_by_role("button", name="Save changes", exact=True).click()
-                expect(page.get_by_role("button", name="Retry Save", exact=True)).to_be_enabled()
+                expect(toast.get_by_role("button", name="Retry", exact=True)).to_be_enabled()
+                page.get_by_role("textbox", name="Display name", exact=True).fill("Temporary edit")
+                expect(toast).to_have_count(0)
+                page.get_by_role("button", name="Discard changes", exact=True).click()
+                expect(toast.get_by_role("button", name="Retry", exact=True)).to_be_enabled()
+                page.route("**/api/aliases/users/7", lambda route: route.fulfill(status=503), times=1)
+                page.get_by_label("Editing user").select_option("7")
+                expect(toast.filter(has_text="HTTP 503")).to_be_visible()
+                expect(toast.filter(has_text="pending")).to_be_visible()
+                expect(page.get_by_label("Editing user")).to_have_value("42")
                 sync.side_effect = None
                 page.get_by_label("Editing user").select_option("7")
                 expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Changed elsewhere")
                 page.get_by_label("Editing user").select_option("42")
-                expect(page.get_by_role("button", name="Retry Save", exact=True)).to_be_enabled()
-                page.get_by_role("button", name="Retry Save", exact=True).click()
+                expect(toast.get_by_role("button", name="Retry", exact=True)).to_be_enabled()
+                toast.get_by_role("button", name="Retry", exact=True).click()
                 expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
                 assert sync.await_count == 2
             page.get_by_role("textbox", name="Display name", exact=True).fill("Stale draft")
@@ -664,6 +674,36 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             expect(page.get_by_text("Add user", exact=True)).to_have_count(0)
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 page.screenshot(path=str(Path(directory) / f"aliases-visitor-{width}.png"), full_page=True)
+            assert not errors
+            page.get_by_role('textbox', name='Display name', exact=True).fill('Preserved across sign-in')
+            page.get_by_role('textbox', name='General aliases', exact=True).fill('Kept alias')
+            page.route('**/api/aliases/users/42', lambda route: route.fulfill(status=401, json={'detail': 'Session expired.'}) if route.request.method == 'PUT' else route.continue_())
+            page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
+            page.get_by_role('button', name='Save changes', exact=True).click()
+            page.wait_for_url('**/auth/signin?*')
+            assert parse_qs(urlsplit(page.url).query)['next_path'] == ['/aliases']
+            assert cache.get_display_override(42) == 'Saved display'
+            page.unroute('**/api/aliases/users/42')
+            page.goto(f'http://127.0.0.1:{port}/aliases')
+            expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Preserved across sign-in')
+            expect(page.get_by_role('button', name='Remove Kept alias', exact=True)).to_be_visible()
+            if width == 320:
+                page.get_by_role('button', name='Discard changes', exact=True).click()
+                page.set_extra_http_headers({'x-test-level': 'sudo'})
+                return_path = f'http://127.0.0.1:{port}/aliases?user=7'
+                page.goto(return_path)
+                page.get_by_text('Add user', exact=True).click()
+                page.get_by_label('Discord user ID', exact=True).fill('777')
+                page.get_by_role('button', name='Open draft', exact=True).click()
+                page.get_by_role('textbox', name='Display name', exact=True).fill('Preserved manual draft')
+                page.route('**/api/aliases/users/777', lambda route: route.fulfill(status=401, json={'detail': 'Session expired.'}) if route.request.method == 'PUT' else route.continue_())
+                page.get_by_role('button', name='Save changes', exact=True).click()
+                page.wait_for_url('**/auth/signin?*')
+                assert parse_qs(urlsplit(page.url).query)['next_path'] == ['/aliases?user=7']
+                page.unroute('**/api/aliases/users/777')
+                page.goto(return_path)
+                expect(page.get_by_label('Editing user')).to_have_value('777')
+                expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Preserved manual draft')
             assert not errors
             page.close()
             browser.close()

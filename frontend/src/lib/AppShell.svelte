@@ -8,6 +8,7 @@
   let utilities = $state<HTMLDetailsElement>();
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
+  let notificationBottomInset = $state(0);
   const buildTooltipId = $props.id();
   let {
     identity,
@@ -77,7 +78,7 @@
 />
 
 <a class="skip-link" href="#main-content">Skip to content</a>
-<div class="app-shell">
+<div class="app-shell" style:padding-bottom={`${notificationBottomInset}px`}>
   {#if showHeader}
     <header class="site-header">
       <a class="brand" href="/mod-web"
@@ -163,7 +164,11 @@
     </footer>
   {/if}
 </div>
-{#key center}<NotificationHost {center} content={notificationContent} />{/key}
+{#key center}<NotificationHost
+    {center}
+    content={notificationContent}
+    onBottomInsetChange={(inset) => (notificationBottomInset = inset)}
+  />{/key}
 
 <style>
   .app-shell {

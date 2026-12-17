@@ -4,13 +4,38 @@ import type { Recording } from './types';
 let database: Promise<IDBDatabase> | undefined;
 
 function openDatabase(): Promise<IDBDatabase> {
-  return (database ??= new Promise((resolve, reject) => {
+  if (database) return database;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('yukibot-network-diagnostics', 1);
+    let blocked = false;
     request.onupgradeneeded = () => request.result.createObjectStore('drafts');
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const connection = request.result;
+      if (blocked) {
+        connection.close();
+        return;
+      }
+      const forget = (): void => {
+        if (database === opening) database = undefined;
+      };
+      connection.onclose = forget;
+      connection.onversionchange = () => {
+        connection.close();
+        forget();
+      };
+      resolve(connection);
+    };
     request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error('Browser storage is blocked by another open tab.'));
-  }));
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error('Browser storage is blocked by another open tab.'));
+    };
+  });
+  database = opening;
+  void opening.catch(() => {
+    if (database === opening) database = undefined;
+  });
+  return opening;
 }
 
 export async function readDraft(userId: string): Promise<Recording | null> {

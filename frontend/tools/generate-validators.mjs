@@ -112,3 +112,12 @@ await writeValidators(
   { validateRecording: 'NetworkReportInput' },
   { validateRecording: 'yukibot:recording' },
 );
+ajv.addSchema(
+  JSON.parse(await readFile(new URL('alias-profile.schema.json', generated), 'utf8')),
+  'yukibot:alias-profile',
+);
+await writeValidators(
+  'alias-validator',
+  { validateAliasProfile: 'AliasProfile' },
+  { validateAliasProfile: 'yukibot:alias-profile' },
+);

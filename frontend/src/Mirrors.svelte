@@ -5,9 +5,9 @@
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
   import MirrorFields from './lib/MirrorFields.svelte';
-  import { api, ApiError, errorMessage } from './lib/api';
-  import { signInHref } from './lib/signin';
-  import { notificationsFor, truncateMessage } from './lib/notifications';
+  import { api, ApiError, errorMessage, sessionExpired } from './lib/api';
+  import { redirectToSignIn } from './lib/signin';
+  import { notificationsFor, retryNotices, truncateMessage } from './lib/notifications';
   import {
     emptyMirrorDraft,
     mirrorData,
@@ -48,9 +48,8 @@
   const MAX_RETRY_EXPONENT = 4;
   let configuration = $state.raw<MirrorConfiguration | null>(preview?.configuration ?? null);
   let loading = $state(!preview);
-  let configurationError = $state<string | null>(preview?.configurationError ?? null);
   let accessError = $state<string | null>(null);
-  let needsLogin = $state(preview?.needsLogin ?? false);
+  let redirecting = false;
   let accessLost = $state(false);
   let panel = $state<MirrorPanel | null>(preview?.panel ?? null);
   let panelError = $state<string | null>(preview?.panelError ?? null);
@@ -77,8 +76,26 @@
   let pollFailures = 0;
   const projects = $derived(configuration?.projects ?? []);
   const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
+  const feedback = retryNotices(() => notifications, 'mirrors');
 
-  function notifyResult(project: Mirror, message: string, error: boolean): void {
+  async function retryProject(projectId: string, action: MirrorAction): Promise<void> {
+    const project = projects.find((project) => project.project_id === projectId);
+    if (!project) throw new Error('This mirror is no longer available.');
+    await act(project, action);
+  }
+
+  function notifyResult(
+    project: Mirror,
+    message: string,
+    error: boolean,
+    retry?: () => Promise<void>,
+  ): void {
+    const key = `project.${project.project_id}`;
+    if (error && retry) {
+      feedback.show(key, message, retry, { title: `Mirror: ${project.display_name}` });
+      return;
+    }
+    feedback.clear(key);
     notifications.notify({
       title: `Mirror: ${project.display_name}`,
       tone: error ? 'negative' : 'positive',
@@ -87,13 +104,14 @@
     });
   }
 
-  function fail(error: unknown, project?: Mirror): void {
+  function fail(error: unknown, project?: Mirror, retry?: () => Promise<void>): void {
     if (!alive) return;
     recordAccessError(error);
+    if (sessionExpired(error)) return;
     const message = errorMessage(error);
     if (!project) panelError = message;
     else if (accessLost) accessError = message;
-    else notifyResult(project, message, true);
+    else notifyResult(project, message, true, retry);
   }
 
   function recordAccessError(error: unknown, configurationRequest = false): void {
@@ -102,7 +120,10 @@
       !([401, 403].includes(error.status) || (configurationRequest && error.status === 404))
     )
       return;
-    needsLogin = error.status === 401;
+    if (sessionExpired(error)) {
+      redirecting = true;
+      redirectToSignIn();
+    }
     accessLost = true;
     projectsVersion++;
     clearTimeout(pollTimer);
@@ -190,8 +211,9 @@
     };
     notifyResult(
       result.project,
-      result.error ? `Mirror saved. Sync failed: ${result.error} Retry with Sync now.` : message,
+      result.error ? `Mirror saved. Sync failed: ${result.error}` : message,
       result.error != null,
+      () => retryProject(result.project.project_id, 'sync'),
     );
   }
 
@@ -324,7 +346,7 @@
       applyResult(result, ACTION_MESSAGES[action]);
       if (inPanel) closePanel();
     } catch (error) {
-      fail(error, inPanel ? undefined : project);
+      fail(error, inPanel ? undefined : project, () => retryProject(project.project_id, action));
     } finally {
       pending.delete(project.project_id);
       if (inPanel) {
@@ -385,16 +407,21 @@
       );
       if (!alive || signal.aborted || version !== projectsVersion) return;
       configuration = result;
-      configurationError = null;
+      feedback.clear('config');
       accessError = null;
-      needsLogin = false;
       accessLost = false;
       pollFailures = 0;
     } catch (error) {
       if (!alive || signal.aborted || version !== projectsVersion) return;
       pollFailures++;
-      configurationError = errorMessage(error);
       recordAccessError(error, true);
+      if (!sessionExpired(error))
+        feedback.show(
+          'config',
+          `${errorMessage(error)}${configuration ? ' Status may be out of date.' : ''}`,
+          retryConfiguration,
+          { title: 'Mirror status unavailable' },
+        );
     } finally {
       pollRunning = false;
       loading = false;
@@ -425,13 +452,22 @@
     if (!document.hidden) void pollConfiguration();
   }
 
-  function retryConfiguration(): void {
+  async function retryConfiguration(): Promise<void> {
     accessLost = false;
     pollFailures = 0;
-    refreshConfiguration();
+    configurationRequests.abort();
+    configurationRequests = new AbortController();
+    await pollConfiguration();
   }
 
   onMount(() => {
+    if (preview?.configurationError)
+      feedback.show(
+        'config',
+        `${preview.configurationError} Status may be out of date.`,
+        retryConfiguration,
+        { title: 'Mirror status unavailable' },
+      );
     if (preview?.notification) notifications.notify(preview.notification);
     if (!preview) {
       document.addEventListener('visibilitychange', refreshConfiguration);
@@ -451,7 +487,7 @@
 <svelte:head><title>Update Mirrors · Yukibot</title></svelte:head>
 <svelte:window
   onbeforeunload={(event) => {
-    if (panelSaving || pending.size > 0) event.preventDefault();
+    if (!redirecting && (panelSaving || pending.size > 0)) event.preventDefault();
   }}
 />
 <AppShell
@@ -477,22 +513,9 @@
         >
       </div>
     </header>
-    {#if configurationError}<div class="notice error" role="alert">
-        {configurationError}
-        {#if configuration}<span> Status may be out of date.</span>
-          <button type="button" onclick={retryConfiguration}
-            ><Icon name="refresh" />Retry refresh</button
-          >{/if}
-      </div>{/if}
     {#if accessError}<div class="notice error" role="alert">{accessError}</div>{/if}
-    {#if needsLogin}<a class="notice" href={signInHref('/mod-web/mirrors')}
-        >Sign in again to continue.</a
-      >{/if}
     {#if loading}<p role="status">Loading mirrors…</p>
-    {:else if !configuration}<button onclick={retryConfiguration}
-        ><Icon name="refresh" />Retry loading mirrors</button
-      >
-    {:else if projects.length === 0}<section class="panel">
+    {:else if configuration && projects.length === 0}<section class="panel">
         <h2>No mirrors yet</h2>
         <p class="muted">Link a public repository or upload a ZIP to get started.</p>
       </section>

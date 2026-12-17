@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "AliasRevision": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "AliasValues": {
+      "additionalProperties": false,
+      "properties": {
+        "display_name": {
+          "title": "Display Name",
+          "type": "string"
+        },
+        "general_aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "General Aliases",
+          "type": "array"
+        },
+        "app_aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "App Aliases",
+          "type": "object"
+        },
+        "steam_id": {
+          "title": "Steam Id",
+          "type": "string"
+        },
+        "minecraft_uuid": {
+          "title": "Minecraft Uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "display_name",
+        "general_aliases",
+        "app_aliases",
+        "steam_id",
+        "minecraft_uuid"
+      ],
+      "title": "AliasValues",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "user_id": {
+      "title": "User Id",
+      "type": "string"
+    },
+    "label": {
+      "title": "Label",
+      "type": "string"
+    },
+    "is_manual": {
+      "title": "Is Manual",
+      "type": "boolean"
+    },
+    "values": {
+      "$ref": "#/$defs/AliasValues"
+    },
+    "revision": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AliasRevision"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "user_id",
+    "label",
+    "is_manual",
+    "values",
+    "revision"
+  ],
+  "title": "AliasProfile",
+  "type": "object"
+}

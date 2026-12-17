@@ -125,11 +125,16 @@ def test_all_notice_scenarios_reset_and_never_call_live_apis(
                 for scenario_id in scenarios:
                     scenario_picker.select_option(scenario_id)
                     frame = page.frame_locator("iframe")
+                    presentation = scenario_picker.locator(f'option[value="{scenario_id}"]').get_attribute('data-feedback')
                     message = toast_messages.get(scenario_id)
-                    if message is not None:
+                    if presentation == 'signin':
+                        expect(frame.get_by_role('heading', name='Yukibot Login', exact=True)).to_be_visible()
+                    elif presentation == 'toast':
                         toast = frame.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
-                        expect(toast).to_contain_text(message)
-                        expect(frame.locator(".notice").filter(has_text=message)).to_have_count(0)
+                        expect(toast).to_be_visible()
+                        if message is not None:
+                            expect(toast).to_contain_text(message)
+                            expect(frame.locator(".notice").filter(has_text=message)).to_have_count(0)
                     else:
                         expect(frame.locator(".notice").first).to_be_visible()
                     layout = frame.locator("body").evaluate("""() => ({
@@ -149,11 +154,13 @@ def test_all_notice_scenarios_reset_and_never_call_live_apis(
             assert count >= 18
             page_picker.select_option("about")
             frame = page.frame_locator("iframe")
-            expect(frame.get_by_role("alert")).to_be_visible()
+            toast = frame.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
+            expect(toast).to_be_visible()
+            page.locator('iframe').scroll_into_view_if_needed()
             frame.get_by_role("button", name="Retry", exact=True).click()
-            expect(frame.get_by_role("alert")).to_have_count(0)
+            expect(toast).to_have_count(0)
             page.get_by_role("button", name="Reset preview").click()
-            expect(page.frame_locator("iframe").get_by_role("alert")).to_be_visible()
+            expect(page.frame_locator("iframe").get_by_role('region', name='Notifications', exact=True).get_by_role('article')).to_be_visible()
             if width == 1440:
                 page.get_by_role("combobox", name="Viewport", exact=True).select_option("phone")
                 assert page.frame_locator("iframe").locator("body").evaluate("innerWidth") == 390

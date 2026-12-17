@@ -6,6 +6,12 @@
   import { api, requireData } from './lib/api';
   import { pause, waitForVisible } from './lib/async';
   import { signInHref } from './lib/signin';
+  import {
+    notificationsFor,
+    retryNotices,
+    type MessagePatch,
+    type NotificationHandle,
+  } from './lib/notifications';
   import type { SigninPreview } from './lib/notice-previews';
 
   let { preview: initialPreview }: { preview?: SigninPreview } = $props();
@@ -35,11 +41,33 @@
   let configuration = $state.raw<Configuration | null>(preview?.configuration ?? null);
   let nodes = $state.raw<Node[] | null>(preview ? [] : null);
   let loading = $state(false);
-  let configurationError = $state(preview?.configurationError ?? false);
+  const notifications = notificationsFor(null);
+  const feedback = retryNotices(() => notifications, 'signin');
   let nodeError = $state(false);
   let remember = $state(query.get('remember') === 'true');
   let showApiActions = $state(false);
   let tooltipDismissed = $state(false);
+  let oauthNotice: NotificationHandle<MessagePatch> | undefined;
+
+  $effect(() => {
+    if (!oauthFailure || (oauthNotice && !notifications.hasNotification(oauthNotice.id))) return;
+    oauthNotice = notifications.notify({
+      id: oauthNotice?.id,
+      title: 'Discord sign-in failed',
+      tone: 'negative',
+      message: failureDetail,
+      preset: 'persistent',
+      actions: [
+        {
+          kind: 'link',
+          id: 'signin.retry',
+          label: 'Retry',
+          url: signInHref(configuration?.next_path ?? nextPath, remember),
+          new_tab: false,
+        },
+      ],
+    });
+  });
 
   function showNodeTooltip(): void {
     tooltipDismissed = false;
@@ -48,7 +76,6 @@
   async function loadConfiguration(): Promise<void> {
     if (loading || lifetime.signal.aborted) return;
     loading = true;
-    configurationError = false;
     try {
       const result = requireData(
         await api.GET('/api/signin/config', {
@@ -59,9 +86,15 @@
       if (!lifetime.signal.aborted) {
         configuration = result;
         showApiActions = result.show_api_actions;
+        feedback.clear('config');
       }
     } catch {
-      if (!lifetime.signal.aborted) configurationError = true;
+      if (!lifetime.signal.aborted)
+        feedback.show(
+          'config',
+          'Unable to load sign-in options. Please try again.',
+          loadConfiguration,
+        );
     } finally {
       if (!lifetime.signal.aborted) loading = false;
     }
@@ -107,11 +140,20 @@
   }
 
   onMount(() => {
+    if (preview?.configurationError)
+      feedback.show(
+        'config',
+        'Unable to load sign-in options. Please try again.',
+        loadConfiguration,
+      );
     if (!preview) {
       void loadConfiguration();
       void monitorNodes();
     }
-    return () => lifetime.abort();
+    return () => {
+      lifetime.abort();
+      oauthNotice?.dismiss();
+    };
   });
 </script>
 
@@ -133,20 +175,13 @@
   <img src={uri} alt="" width="34" height="34" loading="lazy" referrerpolicy="no-referrer" />
 {/snippet}
 
-<AppShell identity={null} currentPage="/auth/signin" showHeader={false}>
+<AppShell
+  identity={null}
+  currentPage="/auth/signin"
+  showHeader={false}
+  notificationCenter={notifications}
+>
   <div class="signin-page">
-    {#if oauthFailure}
-      <section class="notice error" role="alert" aria-labelledby="signin-failure">
-        <h2 id="signin-failure">Discord sign-in failed</h2>
-        <p>Yukibot could not complete the Discord sign-in flow.</p>
-        <p>{failureDetail}</p>
-        <div class="signin-links">
-          <a href={signInHref(configuration?.next_path ?? nextPath, remember)}>Try Again</a>
-          <a href="/">Home</a>
-        </div>
-      </section>
-    {/if}
-
     <section class="page-hero signin-panel" aria-labelledby="signin-title" aria-busy={loading}>
       <div class="signin-heading">
         <h1 id="signin-title">
@@ -161,15 +196,8 @@
         </p>
       </div>
 
-      {#if configurationError}
-        <div class="notice error" role="alert">
-          <p>Unable to load sign-in options. Please try again.</p>
-          <button onclick={loadConfiguration} disabled={loading}
-            ><Icon name="refresh" />Retry</button
-          >
-        </div>
-      {:else if !configuration}
-        <p role="status">Loading sign-in options…</p>
+      {#if !configuration}
+        {#if loading}<p role="status">Loading sign-in options…</p>{/if}
       {:else if configuration.mode === 'unavailable'}
         <div class="notice">
           <span class="badge">Setup Required</span>

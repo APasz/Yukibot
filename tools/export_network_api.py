@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from mod_web_theme import DEFAULT_MOD_WEB_THEME  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
 from web_api.aliases_routes import create_aliases_router  # noqa: E402
+from web_api.aliases_models import AliasProfile  # noqa: E402
 from web_api.about_routes import create_about_router  # noqa: E402
 from web_api.app_installer_routes import create_app_installer_router  # noqa: E402
 from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
@@ -67,6 +68,7 @@ def main() -> None:
     for name, schema in (
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),
+        ("alias-profile.schema.json", AliasProfile.model_json_schema()),
         ("notification.schema.json", NotificationPayload.model_json_schema(mode="serialization")),
         ("notification-event.schema.json", NotificationEvent.model_json_schema(mode="serialization")),
         ("notification-history.schema.json", NotificationHistory.model_json_schema(mode="serialization")),

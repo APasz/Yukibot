@@ -217,6 +217,10 @@ export class NotificationCenter {
     return this.actions.has(actionId);
   }
 
+  hasNotification(id: string): boolean {
+    return this.records.has(id);
+  }
+
   notify(input: MessageInput): NotificationHandle<MessagePatch> {
     const notification = parseNotification(
       structuredClone({

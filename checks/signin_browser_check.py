@@ -211,10 +211,10 @@ def test_layout_and_native_signin(
                     cookie = next(
                         cookie
                         for cookie in context.cookies()
-                        if cookie["name"] == _SESSION_COOKIE_NAME
+                        if cookie.get("name") == _SESSION_COOKIE_NAME
                     )
-                    assert cookie["httpOnly"] and cookie["sameSite"] == "Lax"
-                    assert cookie["expires"] > time.time() + 29 * 24 * 60 * 60
+                    assert cookie.get("httpOnly") and cookie.get("sameSite") == "Lax"
+                    assert cookie.get("expires", 0) > time.time() + 29 * 24 * 60 * 60
                     page.goto(f"{base_url}/auth/signin?next_path=%2F%3Freturned%3D1")
                     page.wait_for_url(f"{base_url}/?returned=1")
                 else:
@@ -511,7 +511,7 @@ def test_configuration_retry_and_error_text_are_safe(
             detail = '<img src=x onerror="window.compromised=true">'
             page.goto(f"{base_url}/auth/error?{urlencode({'detail': detail})}")
             expect(
-                page.get_by_role("alert").filter(
+                page.get_by_role('region', name='Notifications', exact=True).get_by_role('article').filter(
                     has_text="Unable to load sign-in options"
                 )
             ).to_be_visible()
@@ -521,15 +521,15 @@ def test_configuration_retry_and_error_text_are_safe(
             ).to_be_visible()
             assert attempts == 2
             expect(
-                page.get_by_role("alert").filter(has_text="Discord sign-in failed")
+                page.get_by_role('article', name='Discord sign-in failed', exact=True)
             ).to_contain_text(detail)
-            alert = page.get_by_role("alert").filter(has_text="Discord sign-in failed")
-            assert alert.locator("p").first.evaluate(
+            alert = page.get_by_role('article', name='Discord sign-in failed', exact=True)
+            assert alert.locator(".message").evaluate(
                 "element => getComputedStyle(element).color === getComputedStyle(element.parentElement).color"
             )
             assert page.locator("img[src=x]").count() == 0
             assert page.evaluate("window.compromised === undefined")
-            page.get_by_role("link", name="Try Again", exact=True).click()
+            page.get_by_role("link", name="Retry", exact=True).click()
             page.wait_for_url(f"{base_url}/auth/signin?next_path=%2F")
             expect(
                 page.get_by_role("heading", name="Discord sign-in failed", exact=True)
@@ -605,11 +605,22 @@ def test_error_retry_keeps_destination_before_configuration_loads(
             )
             expected = f"/auth/signin?{urlencode({'next_path': destination, 'remember': 'true'})}"
             expect(
-                page.get_by_role("link", name="Try Again", exact=True)
+                page.get_by_role("link", name="Retry", exact=True)
             ).to_have_attribute("href", expected)
             assert deferred
             deferred.pop().continue_()
             expect(page.get_by_label("Remember me", exact=True)).to_be_checked()
+            page.get_by_label("Remember me", exact=True).uncheck()
+            expect(page.get_by_role("link", name="Retry", exact=True)).to_have_attribute(
+                "href", f"/auth/signin?{urlencode({'next_path': destination})}"
+            )
+            page.get_by_role("button", name="Notification history", exact=True).click()
+            history = page.get_by_role("dialog", name="Notification history", exact=True)
+            history.get_by_role("button", name="Dismiss active", exact=True).click()
+            history.get_by_role("button", name="Clear history", exact=True).click()
+            history.get_by_role("button", name="Close dialog", exact=True).click()
+            page.get_by_label("Remember me", exact=True).check()
+            expect(page.get_by_role("region", name="Notifications").get_by_role("article")).to_have_count(0)
         finally:
             browser.close()
 

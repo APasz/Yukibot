@@ -4,8 +4,8 @@
   import type { components } from './generated/api';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
-  import Icon from './lib/Icon.svelte';
   import { api, errorMessage, requireData } from './lib/api';
+  import { notificationsFor, retryNotices } from './lib/notifications';
   import type { AboutPreview } from './lib/notice-previews';
 
   let { preview: initialPreview }: { preview?: AboutPreview } = $props();
@@ -14,23 +14,28 @@
     preview?.configuration ?? null,
   );
   let loading = $state(!preview);
-  let error = $state<string | null>(preview?.error ?? null);
+  const notifications = $derived(notificationsFor(configuration?.identity?.user_id ?? null));
+  const feedback = retryNotices(() => notifications, 'about');
 
   async function load(): Promise<void> {
     loading = true;
-    error = null;
     try {
       configuration = requireData(
         await api.GET('/api/about/config', { signal: AbortSignal.timeout(15_000) }),
       );
+      feedback.clear('config');
     } catch (cause) {
-      error = errorMessage(cause);
+      feedback.show('config', errorMessage(cause), load, {
+        title: 'About information unavailable',
+      });
     } finally {
       loading = false;
     }
   }
 
   onMount(() => {
+    if (preview?.error)
+      feedback.show('config', preview.error, load, { title: 'About information unavailable' });
     if (!preview) void load();
   });
 </script>
@@ -39,6 +44,7 @@
 
 <AppShell
   identity={configuration?.identity ?? null}
+  notificationCenter={notifications}
   deployment={configuration?.deployment ?? null}
   currentPage="/auth/about"
   signInHref={configuration && !configuration.identity ? signInHref('/auth/about') : undefined}
@@ -56,13 +62,6 @@
         >
       {/if}
     </div>
-
-    {#if error}
-      <div class="notice error" role="alert">
-        <span>{error}</span>
-        <button onclick={load}><Icon name="refresh" />Retry</button>
-      </div>
-    {/if}
 
     <div class="about-layout">
       <div class="panel about-details">
@@ -155,12 +154,6 @@
   }
   .about-apps .badge {
     white-space: normal;
-  }
-  .notice {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
   }
   @media (max-width: 760px) {
     .about-layout {

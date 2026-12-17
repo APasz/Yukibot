@@ -4,7 +4,7 @@ import os
 import json
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -137,6 +137,7 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
     preflights: list[dict[str, object]] = []
     submissions: list[dict[str, object]] = []
     source_available = True
+    sources_failed = False
     deferred_sources: list[Route] = []
     defer_sources = False
 
@@ -151,6 +152,9 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
         elif path.endswith("/apps/factorio"):
             route.fulfill(json=recipe.to_mapping())
         elif path.endswith("/factorio-credential-sources"):
+            if sources_failed:
+                route.fulfill(status=503, json={"detail": "Authentication sources unavailable"})
+                return
             if defer_sources:
                 deferred_sources.append(route)
                 return
@@ -162,10 +166,13 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
                 {"node_name": "offline", "label": "Offline", "sources": [], "unavailable_reason": "Node unavailable"},
             ])
         elif path.endswith("/preflight"):
-            preflights.append(route.request.post_data_json)
+            body = route.request.post_data_json
+            assert isinstance(body, dict)
+            preflights.append(body)
             route.fulfill(json={"node": "erin", "scope": "factorio", "message": "Ready."})
         elif path.endswith("/jobs"):
             body = route.request.post_data_json
+            assert isinstance(body, dict)
             submissions.append(body)
             if body.get("factorio_credential_source"):
                 route.fulfill(status=403, json={"detail": "Source server settings read access denied."})
@@ -253,6 +260,18 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             expect(source_select).to_be_enabled()
             expect(page.get_by_role("alert")).to_have_count(0)
             defer_sources = False
+            sources_failed = True
+            page.get_by_role("button", name="Refresh instances", exact=True).click()
+            toast = page.get_by_role("region", name="Notifications").get_by_role("article", name="Authentication sources unavailable")
+            expect(toast).to_be_visible()
+            expect(page.get_by_role("alert")).to_have_count(0)
+            sources_failed = False
+            next_step = page.get_by_role("button", name="Next", exact=True)
+            next_step.evaluate("element => element.scrollIntoView({block: 'center'})")
+            next_step.click()
+            toast.get_by_role("button", name="Retry", exact=True).click()
+            expect(toast).to_have_count(0)
+            expect(source_select).to_be_visible()
             source_available = False
             page.get_by_role("button", name="Refresh instances", exact=True).click()
             expect(page.get_by_role("alert")).to_contain_text("no longer available")
@@ -318,12 +337,15 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             route.fulfill(json=RECIPE.to_mapping())
         elif path.endswith("/preflight"):
             payload = route.request.post_data_json
+            assert isinstance(payload, dict)
             assert payload["inputs"] == {
                 "steam_game_server_login_token": "preflight-secret"
             }
             preflight_requests.append(route)
         elif path.endswith("/jobs"):
-            submissions.append(route.request.post_data_json)
+            payload = route.request.post_data_json
+            assert isinstance(payload, dict)
+            submissions.append(payload)
             route.fulfill(json=job_view())
         elif path.endswith("/cancel"):
             status = replace(
@@ -431,12 +453,13 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             expect(page.get_by_role("button", name="Cancel install")).to_be_visible()
             assert status_reads > 0
             status_failure = True
-            expect(page.get_by_role("alert")).to_contain_text(
+            toast = page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
+            expect(toast).to_contain_text(
                 "Node temporarily unavailable", timeout=10000
             )
             status_failure = False
-            page.get_by_role("button", name="Retry status").click()
-            expect(page.get_by_role("alert")).to_have_count(0)
+            toast.get_by_role("button", name="Retry", exact=True).click()
+            expect(toast).to_have_count(0)
             page.get_by_role("button", name="Cancel install").click()
             expect(
                 page.get_by_role("button", name="Cancellation requested…")
@@ -638,6 +661,21 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
                 page.get_by_role("button", name="Erin", exact=True)
             ).to_have_attribute("aria-pressed", "false")
             expect(page.locator(".wizard-header")).not_to_contain_text(recipe.label)
+            page.get_by_role("button", name="Erin", exact=True).click()
+            page.get_by_role("button", name=recipe.label, exact=True).click()
+            assert len(deferred) == 2
+            deferred[-1].fulfill(status=503, json={"detail": "Release options temporarily unavailable"})
+            toast = page.get_by_role("region", name="Notifications").get_by_role("article")
+            expect(toast).to_contain_text("using cached choices")
+            page.get_by_role("button", name="Next", exact=True).click()
+            expect(page.get_by_label("Server name")).to_be_visible()
+            toast.get_by_role("button", name="Retry", exact=True).click()
+            expect(header_status).to_have_text("Loading branches")
+            expect(selector).to_be_visible()
+            assert len(deferred) == 3
+            deferred[-1].fulfill(json=recipe.to_mapping())
+            expect(header_status).to_have_text("Branches loaded")
+            expect(toast).to_have_count(0)
             assert not errors
         finally:
             browser.close()
@@ -788,6 +826,8 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
                 + "/?page=installer&node=erin&job=job-1"
             )
             expect(page.get_by_text("Status read 1", exact=True)).to_be_visible()
+            page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
+            return_path = urlsplit(page.url).path + '?' + urlsplit(page.url).query
             assert availability_reads == 0
             if outcome == 200:
                 page.evaluate(
@@ -808,14 +848,18 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
             else:
                 response_code = outcome
                 page.clock.run_for(1500)
-                expect(page.get_by_role("alert")).to_contain_text(
-                    f"Monitor error {outcome}"
-                )
+                if outcome == 401:
+                    page.wait_for_url('**/auth/signin?*')
+                    assert parse_qs(urlsplit(page.url).query)['next_path'] == [return_path]
+                    assert availability_reads == 0
+                    return
+                error_notice = page.get_by_role('alert') if outcome == 403 else page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
+                expect(error_notice).to_contain_text(f"Monitor error {outcome}")
                 if outcome == 502:
                     page.clock.run_for(2999)
                     assert reads == 2
                     page.clock.run_for(1)
-                    expect(page.get_by_role("alert")).to_contain_text("(read 3)")
+                    expect(error_notice).to_contain_text("(read 3)")
                     assert reads == 3
                     response_code = 200
                     page.clock.run_for(6000)
@@ -830,10 +874,6 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
                 elif outcome == 404:
                     expect(
                         page.get_by_role("button", name="Back to installer")
-                    ).to_be_visible()
-                elif outcome == 401:
-                    expect(
-                        page.get_by_role("link", name="Sign in again")
                     ).to_be_visible()
             if finished:
                 expect(

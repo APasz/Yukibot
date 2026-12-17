@@ -5,3 +5,8 @@ export function signInHref(nextPath: string, remember = false): string {
   if (remember) query.set('remember', 'true');
   return `${SIGN_IN_PATH}?${query}`;
 }
+
+export function redirectToSignIn(): void {
+  const { pathname, search, hash } = window.location;
+  window.location.replace(signInHref(pathname + search + hash));
+}

@@ -6,17 +6,18 @@
   import PreviewFrame from './lib/PreviewFrame.svelte';
   import { api, errorMessage, requireData } from './lib/api';
   import { INLINE_PREVIEWS_PATH } from './lib/pages';
+  import { notificationsFor, retryNotices } from './lib/notifications';
 
   let configuration = $state.raw<components['schemas']['DevPreviewConfiguration'] | null>(null);
   let selectedUrl = $state('');
   let phone = $state(false);
   let loading = $state(false);
-  let error = $state<string | null>(null);
+  const notifications = notificationsFor(null);
+  const feedback = retryNotices(() => notifications, 'dev-previews');
   const selected = $derived(configuration?.errors.find((preview) => preview.url === selectedUrl));
 
   async function load(): Promise<void> {
     loading = true;
-    error = null;
     try {
       configuration = requireData(
         await api.GET('/api/dev/previews', { signal: AbortSignal.timeout(15000) }),
@@ -27,8 +28,9 @@
         : configuration.errors[0];
       if (!initial) throw new Error('The requested error preview is not configured.');
       selectedUrl = initial.url;
+      feedback.clear('config');
     } catch (cause) {
-      error = errorMessage(cause);
+      feedback.show('config', errorMessage(cause), load, { title: 'Previews unavailable' });
     } finally {
       loading = false;
     }
@@ -46,14 +48,11 @@
 </script>
 
 <svelte:head><title>Dev Previews · Yukibot</title></svelte:head>
-<AppShell identity={null}>
+<AppShell identity={null} notificationCenter={notifications}>
   <header class="page-hero">
     <h1>Dev Previews</h1>
     <p class="hero-description">Inspect notices and error states with sample data.</p>
   </header>
-  {#if error}<div class="notice error" role="alert">
-      {error} <button onclick={load} disabled={loading}>Retry</button>
-    </div>{/if}
   <div class="preview-links">
     <a
       class="panel preview-link"

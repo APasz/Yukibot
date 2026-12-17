@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -190,6 +190,8 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             errors: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.route("**/api/**", api_route)
+            if width == 320:
+                page.route("**/api/network/apps", lambda route: route.fulfill(status=503), times=1)
             page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
             expect(
                 page.get_by_role("heading", name="Ready when you are")
@@ -247,10 +249,16 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             expect(page.get_by_role("button", name="Run speed test")).to_be_visible()
             screenshot("speed")
             recording_tab.click()
+            if width == 320:
+                expect(page.get_by_role("region", name="Notifications").get_by_role("article")).to_contain_text("App list unavailable")
             page.get_by_role("button", name="Start recording", exact=True).click()
             expect(
                 page.get_by_role("button", name="Stop recording", exact=True)
             ).to_be_visible()
+            if width == 320:
+                toast = page.get_by_role("region", name="Notifications").get_by_role("article")
+                toast.get_by_role("button", name="Retry", exact=True).click()
+                expect(toast).to_have_count(0)
             expand_button = page.get_by_role(
                 "button", name="Expand connection timeline", exact=True
             )
@@ -423,5 +431,36 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
                 "element => element.getBoundingClientRect().width <= element.parentElement.clientWidth"
             )
             assert errors == []
+            if width == 320:
+                destination = urlsplit(page.url).path
+                page.evaluate("""() => {
+                    const transaction = IDBDatabase.prototype.transaction;
+                    window.blockDraftWrites = true;
+                    IDBDatabase.prototype.transaction = function (...args) {
+                        if (window.blockDraftWrites && args[1] === 'readwrite')
+                            throw new DOMException('Storage temporarily unavailable', 'InvalidStateError');
+                        return transaction.apply(this, args);
+                    };
+                }""")
+                page.get_by_role('textbox', name='Session notes').fill('Preserved before the sign-in redirect.')
+                sessions_tab.click()
+                page.route('**/api/network/reports', lambda route: route.fulfill(status=401, json={'detail': 'Session expired.'}))
+                page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
+                page.get_by_role('button', name='Refresh', exact=True).click()
+                toast = page.get_by_role("region", name="Notifications").get_by_role("article")
+                expect(toast).to_contain_text("before signing in")
+                recording_tab.click()
+                page.get_by_role("textbox", name="Session notes").fill("Preserved after storage recovery.")
+                page.clock.fast_forward(600)
+                expect(toast).to_have_count(1)
+                expect(toast).to_contain_text("before signing in")
+                page.evaluate("window.blockDraftWrites = false")
+                toast.get_by_role("button", name="Retry", exact=True).click()
+                page.wait_for_url('**/auth/signin?*')
+                assert parse_qs(urlsplit(page.url).query)['next_path'] == [destination]
+                page.unroute('**/api/network/reports')
+                page.goto(os.environ['YUKIBOT_FRONTEND_URL'])
+                expect(page.get_by_role('textbox', name='Session notes')).to_have_value('Preserved after storage recovery.')
+                assert errors == []
         finally:
             browser.close()

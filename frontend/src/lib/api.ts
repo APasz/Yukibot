@@ -16,6 +16,10 @@ export class ApiError extends Error {
   }
 }
 
+export function sessionExpired(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 401;
+}
+
 export function requireData<T>(
   result: { data?: T; response: Response },
   messages: Readonly<Partial<Record<number, string>>> = {},

@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { signInHref } from './lib/signin';
+  import { redirectToSignIn } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import AliasField from './lib/AliasField.svelte';
   import Icon from './lib/Icon.svelte';
-  import { api, ApiError, errorMessage, requireData } from './lib/api';
-  import { notificationsFor } from './lib/notifications';
+  import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
+  import { notificationsFor, retryNotices } from './lib/notifications';
+  import { restoreAliasDrafts, saveAliasDrafts } from './lib/alias-drafts';
   import {
     aliasDraft,
     aliasDraftDirty,
@@ -25,7 +26,7 @@
   let selectedId = $state(preview?.draft.profile.user_id ?? '');
   let loading = $state(!preview);
   let saving = $state(false);
-  let needsLogin = $state(preview?.needsLogin ?? false);
+  let redirecting = false;
   let notice = $state<AliasNotice | null>(preview?.notice ?? null);
   let manualId = $state('');
   let manualName = $state('');
@@ -33,9 +34,23 @@
   let noticeElement = $state<HTMLDivElement>();
   let saveBarHeight = $state(0);
   let identityRequest = 0;
+  let syncUserId: string | null = null;
+  const pendingSyncMessage = 'Alias changes are saved locally; remote synchronization is pending.';
+  let syncMessage = $state(preview?.notice?.text ?? pendingSyncMessage);
   const drafts = new SvelteMap<string, AliasDraft>();
   const dirty = $derived(draft !== null && aliasDraftDirty(draft));
   const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
+  const feedback = retryNotices(() => notifications, 'aliases');
+  $effect(() => {
+    const userId = draft?.profile.user_id ?? null;
+    if (syncUserId !== userId) {
+      feedback.clear('sync');
+      syncUserId = userId;
+    }
+    if (draft?.syncPending && !draft.conflicted && !dirty)
+      feedback.show('sync', syncMessage, save, { tone: 'warning' });
+    else feedback.clear('sync');
+  });
   const linkedAccounts: ReadonlyArray<{
     key: 'steam_id' | 'minecraft_uuid';
     label: string;
@@ -71,9 +86,28 @@
     );
   }
 
-  function fail(error: unknown): void {
+  function fail(error: unknown, retry?: () => Promise<void>): void {
+    if (sessionExpired(error)) {
+      try {
+        rememberDraft();
+        if (configuration) saveAliasDrafts(configuration.identity.user_id, selectedId, drafts);
+        redirecting = true;
+        redirectToSignIn();
+      } catch (cause) {
+        redirecting = false;
+        feedback.show(
+          'signin',
+          `Could not preserve your draft before signing in: ${errorMessage(cause)}`,
+          () => fail(error),
+        );
+      }
+      return;
+    }
+    if (retry) {
+      feedback.show('load', errorMessage(error), retry, { title: 'Alias profile unavailable' });
+      return;
+    }
     notice = { tone: 'error', text: errorMessage(error) };
-    if (error instanceof ApiError && error.status === 401) needsLogin = true;
     void tick().then(() => noticeElement?.focus());
   }
 
@@ -136,15 +170,16 @@
           ),
         );
       draft = next;
+      syncMessage = pendingSyncMessage;
       drafts.delete(userId);
       if (!draft.createManual) updateUserOption(draft.profile);
       selectedId = userId;
-      needsLogin = false;
+      feedback.clear('load');
       updateUserUrl(userId);
       if (draft.conflicted)
         notice = { tone: 'warning', text: 'This draft conflicts with a newer saved profile.' };
     } catch (error) {
-      fail(error);
+      fail(error, () => selectUser(userId, reload));
     } finally {
       loading = false;
     }
@@ -158,10 +193,28 @@
       configuration = aliasData(
         await api.GET('/api/aliases/config', { signal: AbortSignal.timeout(15000) }),
       );
+      let restored: ReturnType<typeof restoreAliasDrafts> = null;
+      try {
+        restored = restoreAliasDrafts(configuration.identity.user_id);
+        feedback.clear('drafts');
+      } catch (error) {
+        feedback.show(
+          'drafts',
+          `Could not restore alias drafts: ${errorMessage(error)}`,
+          initialize,
+        );
+      }
+      if (restored) for (const [id, draft] of restored.drafts) drafts.set(id, draft);
       const requested = new URLSearchParams(window.location.search).get('user');
       let userId = configuration.identity.user_id;
       let invalidUser = false;
-      if (requested && configuration.can_manage_users) {
+      if (
+        restored &&
+        drafts.has(restored.selectedId) &&
+        (configuration.can_manage_users || restored.selectedId === userId)
+      )
+        userId = restored.selectedId;
+      else if (requested && configuration.can_manage_users) {
         if (configuration.users.some((user) => user.user_id === requested)) userId = requested;
         else invalidUser = true;
       }
@@ -173,7 +226,7 @@
           message: 'The requested user is unavailable. Showing your profile.',
         });
     } catch (error) {
-      fail(error);
+      fail(error, initialize);
     } finally {
       loading = false;
     }
@@ -181,6 +234,9 @@
 
   onMount(() => {
     if (preview?.notification) notifications.notify(preview.notification);
+    if (preview?.draft.syncPending && preview.notice) {
+      notice = null;
+    }
     if (!preview) void initialize();
   });
 
@@ -216,11 +272,10 @@
         }),
       );
       draft = aliasDraft(result.profile);
-      needsLogin = false;
       draft.syncPending = result.sync_state === 'pending';
       drafts.delete(result.profile.user_id);
       updateUserOption(result.profile);
-      notice = result.sync_state === 'pending' ? { tone: 'warning', text: result.message } : null;
+      syncMessage = result.message;
       updateUserUrl(result.profile.user_id);
       if (result.profile.user_id === configuration?.identity.user_id) void refreshIdentity();
     } catch (error) {
@@ -239,7 +294,8 @@
       );
       if (request === identityRequest && configuration)
         configuration = { ...configuration, identity: latest.identity };
-    } catch {
+    } catch (error) {
+      if (sessionExpired(error)) fail(error);
       // A saved edit remains successful if refreshing the header is temporarily unavailable.
     }
   }
@@ -314,7 +370,7 @@
 <svelte:head><title>Identity &amp; Aliases · Yukibot</title></svelte:head>
 <svelte:window
   onbeforeunload={(event) => {
-    if (!preview && hasUnsavedChanges()) event.preventDefault();
+    if (!preview && !redirecting && hasUnsavedChanges()) event.preventDefault();
   }}
   onkeydown={(event) => {
     if (event.key === 'Escape' && manualPanel?.open) {
@@ -406,17 +462,11 @@
         role={notice.tone === 'error' ? 'alert' : 'status'}
       >
         {notice.text}
-        {#if needsLogin}<a href={signInHref(window.location.pathname + window.location.search)}
-            >Sign in again</a
-          >{/if}
       </div>
     {/if}
     {#if loading && !draft}<div class="panel alias-loading" role="status">
         Loading profile…
       </div>{/if}
-    {#if !loading && !draft}<button onclick={initialize}
-        ><Icon name="refresh" />Retry loading profile</button
-      >{/if}
 
     {#if configuration && draft}
       <form
@@ -535,12 +585,8 @@
             <button
               class="primary"
               type="submit"
-              disabled={saving || loading || draft.conflicted || (!dirty && !draft.syncPending)}
-              ><Icon name="save" />{saving
-                ? 'Saving…'
-                : draft.syncPending && !dirty
-                  ? 'Retry Save'
-                  : 'Save changes'}</button
+              disabled={saving || loading || draft.conflicted || !dirty}
+              ><Icon name="save" />{saving ? 'Saving…' : 'Save changes'}</button
             >
           </div>
         </footer>

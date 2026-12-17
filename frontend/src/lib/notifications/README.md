@@ -1,6 +1,6 @@
 # Svelte notification core
 
-`AppShell` mounts one `NotificationHost` for the current account. Get that same center with `notificationsFor(identity.user_id)`; use `null` for signed-out pages. Preview controls use a separate center and storage key. Real application sources and backend transports are intentionally left for subsequent integration.
+`AppShell` mounts one `NotificationHost` for the current account. Get that same center with `notificationsFor(identity.user_id)`; use `null` for signed-out pages. Preview controls use a separate center and storage key. Application feedback uses the shared center; backend notification transports are not connected yet.
 
 ```ts
 import { notificationsFor } from './lib/notifications';
@@ -34,7 +34,7 @@ operation.finish('succeeded', 'Installation complete.');
 
 Use `registerPreset(name, presentation)` for shared behavior, then specify `preset` on a notification. Built-ins are `default`, `detailed`, `persistent`, and `quiet`. Resolution is per-notification overrides → named preset → shared policy and center density. Replacing a preset requires `replace = true` and applies to subsequent notifications/updates.
 
-`NotificationHost` accepts an optional typed `content` Svelte snippet with the `NotificationView`. `AppShell` forwards `notificationContent`, and accepts a `notificationCenter` override for isolated surfaces. The host retains common actions, dismissal, and countdown rendering around custom content. CSS variables customize `--notification-width`, `--notification-gap`, `--notification-inset`, `--notification-padding`, `--notification-radius`, and `--notification-background`. Set them globally or through the host's `style` prop; the host moves into the active modal/body to avoid clipping and inert controls.
+`NotificationHost` accepts an optional typed `content` Svelte snippet with the `NotificationView`. `AppShell` forwards `notificationContent`, and accepts a `notificationCenter` override for isolated surfaces. The host retains common actions, dismissal, and countdown rendering around custom content. CSS variables customize `--notification-width`, `--notification-gap`, `--notification-inset`, `--notification-padding`, `--notification-radius`, and `--notification-background`. Set them globally or through the host's `style` prop; the host moves into the active modal/body to avoid clipping and inert controls. Its optional `onBottomInsetChange` callback reports the measured bottom stack clearance; `AppShell` reserves that scroll space so persistent toasts cannot trap controls at the bottom of a page.
 
 ## Actions
 
@@ -53,11 +53,13 @@ notifications.notify({
 
 Commands guard duplicate invocations, pause expiry while running, and expose errors on the card. Unregistered commands in old history are disabled. Link actions accept local paths and HTTP(S) URLs, with an explicit `new_tab` flag. All content renders as text; custom rendering stays in trusted Svelte snippets.
 
+`retryNotices(() => center, 'page-name')` owns persistent, dismissible Retry toasts and their command registrations for a Svelte page. Call `show(key, message, retry)` on failure and `clear(key)` only after recovery or a change of context. Repeated failures update the same entry, including after dismissal, so background polling does not replay a dismissed error even when its history is cleared. Clearing it permits a fresh notice and command for the next failure; earlier history cannot invoke the later recovery action. Page destruction dismisses its notices and unregisters its actions. Retry callbacks can handle errors themselves; recovery controls dismiss explicitly rather than assuming a resolved promise succeeded.
+
 ## History and backend boundary
 
 Recent history defaults to 100 entries for 24 hours in `sessionStorage`, partitioned by account and browser tab. Reload/navigation restores history without replaying toasts, commands, or operations. Resolved presentation is stored so archived entries survive changes to developer presets. Writes coalesce over 100 ms and flush on page exit, document hiding, and renderer detachment. A custom host must call `flushHistory()` before leaving. Storage failure does not interrupt delivery and is exposed in history. Active entries remain when clearing history; dismiss them separately.
 
-Python owns the contracts in `web_api/notification_models.py`. `pnpm api:generate` exports TypeScript definitions, JSON schemas, the shared policy catalog, and precompiled validators. Both backend producers and browser ingestion validate those contracts; the browser runs precompiled validators without `eval` or `new Function`. The same generation step precompiles the existing Network Diagnostics draft validator.
+Python owns the contracts in `web_api/notification_models.py`. `pnpm api:generate` exports TypeScript definitions, JSON schemas, the shared policy catalog, and precompiled validators. Both backend producers and browser ingestion validate those contracts; the browser runs precompiled validators without `eval` or `new Function`. The same generation step precompiles the Network Diagnostics and Aliases draft validators.
 
 `center.acceptEvent(unknown)` accepts version 1 `upsert` and `dismiss` envelopes. An upsert contains a complete notification plus `owner_id`, stable notification `id`, unique `event_id`, and increasing `revision`. Duplicate events and stale revisions are ignored; owner mismatch and invalid payloads throw. Dismissal requires a known notification; adapters must send its initial upsert first. Revisions retained in history continue rejecting stale updates after reload. Deduplication is bounded by retained history; a future reconnect adapter must reconcile a current snapshot rather than replay an unbounded event log.
 

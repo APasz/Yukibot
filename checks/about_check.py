@@ -265,9 +265,10 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             expect(chip).to_have_count(0)
             page.route("**/api/about/config", lambda route: route.fulfill(status=503), times=1)
             page.reload()
-            expect(page.get_by_role("alert")).to_contain_text("HTTP 503")
-            page.get_by_role("button", name="Retry", exact=True).click()
-            expect(page.get_by_role("alert")).to_have_count(0)
+            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            expect(toast).to_contain_text("HTTP 503")
+            toast.get_by_role("button", name="Retry", exact=True).click()
+            expect(toast).to_have_count(0)
             expect(page.get_by_text("Minecraft", exact=True)).to_be_visible()
             assert not errors
             assert not any("_nicegui" in url or "socket.io" in url for url in requests)

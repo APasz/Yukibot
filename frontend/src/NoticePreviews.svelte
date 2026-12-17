@@ -1,17 +1,23 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
   import type { Middleware } from 'openapi-fetch';
-  import Network from './App.svelte';
-  import Aliases from './Aliases.svelte';
-  import Mirrors from './Mirrors.svelte';
-  import AppInstaller from './AppInstaller.svelte';
-  import Signin from './Signin.svelte';
+  import { onDestroy } from 'svelte';
   import About from './About.svelte';
+  import Aliases from './Aliases.svelte';
+  import Network from './App.svelte';
+  import AppInstaller from './AppInstaller.svelte';
+  import Mirrors from './Mirrors.svelte';
+  import Signin from './Signin.svelte';
   import Icon from './lib/Icon.svelte';
   import PreviewFrame from './lib/PreviewFrame.svelte';
   import { api } from './lib/api';
+  import {
+      noticeScenarios,
+      previewFeedback,
+      previewPageLabels,
+      previewResponse,
+      redirectedSigninPreview,
+  } from './lib/notice-previews';
   import { INLINE_PREVIEWS_PATH } from './lib/pages';
-  import { noticeScenarios, previewPageLabels, previewResponse } from './lib/notice-previews';
 
   const query = new URLSearchParams(window.location.search);
   const frame = query.get('frame') === '1';
@@ -73,7 +79,10 @@
   </main>
 {:else if frame}
   {@const scenario = structuredClone(selected)}
-  {#if scenario.page === 'network'}<Network preview={scenario.state} />
+  {#if previewFeedback(scenario) === 'signin'}<Signin
+      preview={redirectedSigninPreview(scenario.page)}
+    />
+  {:else if scenario.page === 'network'}<Network preview={scenario.state} />
   {:else if scenario.page === 'aliases'}<Aliases preview={scenario.state} />
   {:else if scenario.page === 'mirrors'}<Mirrors preview={scenario.state} />
   {:else if scenario.page === 'installer'}<AppInstaller preview={scenario.state} />
@@ -86,9 +95,6 @@
       <div class="preview-heading">
         <div>
           <h1>Page notice previews</h1>
-          <p class="muted">
-            Inline notices and toasts in real page layouts. Preview actions stay in this sandbox.
-          </p>
         </div>
         <span class="badge">{noticeScenarios.length} scenarios</span>
       </div>
@@ -102,7 +108,9 @@
         <label
           >Scenario
           <select bind:value={scenarioId}>
-            {#each scenarios as scenario}<option value={scenario.id}>{scenario.label}</option
+            {#each scenarios as scenario}<option
+                value={scenario.id}
+                data-feedback={previewFeedback(scenario)}>{scenario.label}</option
               >{/each}
           </select>
         </label>

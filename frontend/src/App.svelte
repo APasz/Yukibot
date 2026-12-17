@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { signInHref } from './lib/signin';
+  import { redirectToSignIn } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import Timeline from './lib/Timeline.svelte';
   import ProbeSummary from './lib/ProbeSummary.svelte';
@@ -11,7 +11,8 @@
   import Tabs from './lib/Tabs.svelte';
   import Icon from './lib/Icon.svelte';
   import { runBandwidthTest, type BandwidthProgress } from './lib/bandwidth';
-  import { api, ApiError, errorMessage, requireData } from './lib/api';
+  import { api, errorMessage, requireData, sessionExpired } from './lib/api';
+  import { notificationsFor, retryNotices } from './lib/notifications';
   import { readDraft, writeDraft } from './lib/drafts';
   import { bandwidthSpeedGuide, dataSize, duration, probeLabel } from './lib/metrics';
   import { Recorder } from './lib/recorder';
@@ -46,13 +47,11 @@
   let targetId = $state('');
   let selectedOffset = $state<number | null>(null);
   let pending = $state<'save' | 'load' | 'refresh' | null>(null);
-  let pageError = $state<string | null>(preview?.error ?? null);
-  let needsLogin = $state(preview?.needsLogin ?? false);
+  let pageError = $state<string | null>(null);
   let saved = $state(false);
   let owner = $state<Pick<Identity, 'user_id' | 'display_name'> | null>(null);
   let apps = $state.raw<AppList | null>(null);
   let appsLoading = $state(false);
-  let appsError = $state<string | null>(null);
   let selectedAppKey = $state('');
   let includeBandwidth = $state(false);
   let bandwidthTargetId = $state('');
@@ -64,6 +63,10 @@
   let bandwidthAbort: AbortController | null = null;
   let recorder: Recorder | null = null;
   let draftPending: Promise<void> = Promise.resolve();
+  let draftError: unknown = null;
+  let redirecting = false;
+  let sessionInvalid = false;
+  let destroyed = false;
   let detailsTimer: ReturnType<typeof setTimeout> | undefined;
   type WorkspaceTab = 'recording' | 'speed' | 'sessions';
   let activeTab = $state<WorkspaceTab>('recording');
@@ -96,6 +99,8 @@
   );
   const owned = $derived(owner === null || owner.user_id === configuration?.identity.user_id);
   const selectedApp = $derived(apps?.apps.find((app) => appKey(app) === selectedAppKey) ?? null);
+  const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
+  const feedback = retryNotices(() => notifications, 'network');
   const bandwidthTargets = $derived(
     configuration?.targets.filter((target) =>
       configuration?.bandwidth_target_ids.includes(target.id),
@@ -107,24 +112,50 @@
   }
 
   async function refreshApps(): Promise<void> {
-    if (appsLoading || running) return;
+    if (appsLoading || destroyed) return;
     appsLoading = true;
     try {
       apps = requireData(
         await api.GET('/api/network/apps', { signal: AbortSignal.timeout(15000) }),
       );
-      appsError = null;
+      feedback.clear('apps');
     } catch (error) {
-      appsError = errorMessage(error);
-      if (error instanceof ApiError && error.status === 401) fail(error);
+      if (sessionExpired(error)) fail(error);
+      else feedback.show('apps', `App list unavailable: ${errorMessage(error)}`, refreshApps);
     } finally {
       appsLoading = false;
     }
   }
 
   function fail(error: unknown): void {
+    if (destroyed) return;
+    if (sessionExpired(error)) {
+      sessionInvalid = true;
+      void reauthenticate();
+      return;
+    }
     pageError = errorMessage(error);
-    if (error instanceof ApiError && error.status === 401) needsLogin = true;
+  }
+
+  async function reauthenticate(): Promise<void> {
+    if (redirecting || destroyed) return;
+    redirecting = true;
+    bandwidthAbort?.abort();
+    try {
+      await recorder?.stop();
+      keepDraft();
+      await draftPending;
+      if (draftError !== null) throw draftError;
+      if (!destroyed) redirectToSignIn();
+    } catch (error) {
+      redirecting = false;
+      feedback.clear('draft');
+      feedback.show(
+        'signin',
+        `Could not preserve this recording before signing in: ${errorMessage(error)}. Export it to keep a copy.`,
+        reauthenticate,
+      );
+    }
   }
 
   function keepDraft(): void {
@@ -134,9 +165,22 @@
     const userId = configuration.identity.user_id;
     const copy = structuredClone({ ...recording, title: title.trim() || recording.title, notes });
     draftPending = draftPending
-      .then(() => writeDraft(userId, copy))
+      .then(async () => {
+        await writeDraft(userId, copy);
+        draftError = null;
+        feedback.clear('draft');
+      })
       .catch((error: unknown) => {
-        pageError = `Draft save failed: ${errorMessage(error)}. Export to keep this recording.`;
+        draftError = error;
+        if (sessionInvalid) return;
+        feedback.show(
+          'draft',
+          `Draft save failed: ${errorMessage(error)}. Export to keep this recording.`,
+          async () => {
+            keepDraft();
+            await draftPending;
+          },
+        );
       });
   }
 
@@ -152,6 +196,7 @@
     reports = requireData(
       await api.GET('/api/network/reports', { signal: AbortSignal.timeout(15000) }),
     ).reports;
+    feedback.clear('reports');
   }
 
   async function refreshReports(): Promise<void> {
@@ -160,62 +205,81 @@
     try {
       await fetchReports();
     } catch (error) {
-      fail(error);
+      if (sessionExpired(error)) fail(error);
+      else
+        feedback.show(
+          'reports',
+          `Saved sessions unavailable: ${errorMessage(error)}`,
+          refreshReports,
+        );
     } finally {
       pending = null;
     }
   }
 
-  onMount(() => {
-    if (preview) return () => clearTimeout(detailsTimer);
-    let destroyed = false;
-    void (async () => {
+  async function initialize(): Promise<void> {
+    loading = true;
+    try {
+      const config = requireData(
+        await api.GET('/api/network/config', { signal: AbortSignal.timeout(15000) }),
+      );
+      if (destroyed) return;
+      configuration = config;
+      feedback.clear('config');
+      selectedIds = config.targets.map((target) => target.id);
+      bandwidthTargetId = config.bandwidth_target_ids[0] ?? '';
+      bandwidthSize =
+        config.bandwidth_sizes.find(
+          (size) => size === config.bandwidth_limits.max_bytes_per_direction,
+        ) ??
+        config.bandwidth_sizes[0] ??
+        null;
+      bandwidthDuration =
+        config.bandwidth_durations.find(
+          (duration) => duration === config.bandwidth_limits.transfer_duration_ms,
+        ) ??
+        config.bandwidth_durations[0] ??
+        null;
+      void refreshApps();
       try {
-        const config = requireData(
-          await api.GET('/api/network/config', { signal: AbortSignal.timeout(15000) }),
-        );
+        const draft = await readDraft(config.identity.user_id);
         if (destroyed) return;
-        configuration = config;
-        selectedIds = config.targets.map((target) => target.id);
-        bandwidthTargetId = config.bandwidth_target_ids[0] ?? '';
-        bandwidthSize =
-          config.bandwidth_sizes.find(
-            (size) => size === config.bandwidth_limits.max_bytes_per_direction,
-          ) ??
-          config.bandwidth_sizes[0] ??
-          null;
-        bandwidthDuration =
-          config.bandwidth_durations.find(
-            (duration) => duration === config.bandwidth_limits.transfer_duration_ms,
-          ) ??
-          config.bandwidth_durations[0] ??
-          null;
-        void refreshApps();
-        try {
-          const draft = await readDraft(config.identity.user_id);
-          if (destroyed) return;
-          if (draft) {
-            recording = draft;
-            owner = config.identity;
-            title = draft.title;
-            notes = draft.notes ?? '';
-            selectedAppKey = draft.monitored_app ? appKey(draft.monitored_app) : '';
-          }
-        } catch (error) {
-          fail(error);
+        if (draft) {
+          recording = draft;
+          owner = config.identity;
+          title = draft.title;
+          notes = draft.notes ?? '';
+          selectedAppKey = draft.monitored_app ? appKey(draft.monitored_app) : '';
         }
-        await refreshReports();
       } catch (error) {
         fail(error);
-      } finally {
-        if (!destroyed) loading = false;
       }
-    })();
+      await refreshReports();
+    } catch (error) {
+      if (sessionExpired(error)) fail(error);
+      else if (!destroyed)
+        feedback.show('config', errorMessage(error), initialize, {
+          title: 'Network configuration unavailable',
+        });
+    } finally {
+      if (!destroyed) loading = false;
+    }
+  }
+
+  onMount(() => {
+    if (preview) {
+      if (preview.error && !preview.needsLogin)
+        feedback.show('reports', preview.error, refreshReports, {
+          title: 'Saved sessions unavailable',
+        });
+      return () => clearTimeout(detailsTimer);
+    }
+    void initialize();
     const timer = setInterval(() => {
       if (running) keepDraft();
     }, 5000);
     const appsTimer = setInterval(() => {
-      if (configuration && !destroyed) void refreshApps();
+      if (configuration && !destroyed && !running) void refreshApps();
     }, 10000);
     return () => {
       destroyed = true;
@@ -247,13 +311,19 @@
       (next) => {
         recording = next;
       },
-      async (signal) =>
-        requireData(
-          await api.GET('/api/network/context', {
-            signal,
-            params: { query: app ? { node_name: app.target_id, app_name: app.app_name } : {} },
-          }),
-        ),
+      async (signal) => {
+        try {
+          return requireData(
+            await api.GET('/api/network/context', {
+              signal,
+              params: { query: app ? { node_name: app.target_id, app_name: app.app_name } : {} },
+            }),
+          );
+        } catch (error) {
+          if (sessionExpired(error)) fail(error);
+          throw error;
+        }
+      },
       () => {
         running = false;
         keepDraft();
@@ -317,7 +387,7 @@
       } else bandwidthResult = result;
     } catch (error) {
       if (!signal.aborted) {
-        if (error instanceof ApiError && error.status === 401) fail(error);
+        if (sessionExpired(error)) fail(error);
         else bandwidthError = errorMessage(error);
       }
     } finally {
@@ -413,7 +483,7 @@
 
 <svelte:head><title>Network Diagnostics · Yukibot</title></svelte:head>
 
-<AppShell identity={configuration?.identity ?? null}>
+<AppShell identity={configuration?.identity ?? null} notificationCenter={notifications}>
   <section class="page-hero">
     <div class="hero-main">
       <div class="hero-title">
@@ -448,10 +518,7 @@
     </div>
   </section>
 
-  {#if pageError}<div class="notice error" role="alert">
-      {pageError}{#if needsLogin}
-        <a href={signInHref('/mod-web/network')}>Sign in again</a>{/if}
-    </div>{/if}
+  {#if pageError}<div class="notice error" role="alert">{pageError}</div>{/if}
 
   {#if loading}<div class="panel empty-state">Loading…</div>
   {:else if configuration}
@@ -499,19 +566,11 @@
                   >{/each}
               </select>
             </label>
-            {#if appsError}<p class="caption bad">
-                App list unavailable: {appsError}
-                <button
-                  class="text-button"
-                  disabled={appsLoading || running || pending !== null}
-                  onclick={() => void refreshApps()}><Icon name="refresh" />Retry</button
-                >
-              </p>
-            {:else if apps === null}<p class="caption">Loading apps…</p>
-            {:else if apps.unavailable_nodes.length}<p class="caption">
+            {#if apps === null && appsLoading}<p class="caption">Loading apps…</p>
+            {:else if apps?.unavailable_nodes.length}<p class="caption">
                 Unavailable: {apps.unavailable_nodes.join(', ')}.
               </p>
-            {:else if !apps.apps.length}<p class="caption">No running apps.</p>{/if}
+            {:else if apps && !apps.apps.length}<p class="caption">No running apps.</p>{/if}
           </div>
         </div>
         <div class="session-controls">

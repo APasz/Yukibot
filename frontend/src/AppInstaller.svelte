@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { signInHref } from './lib/signin';
+  import { redirectToSignIn } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';
   import AppIcon from './lib/AppIcon.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
-  import { api, ApiError, errorMessage, requireData } from './lib/api';
+  import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
+  import { notificationsFor, retryNotices } from './lib/notifications';
   import {
     changeInstallProfile,
     changeFactorioAccess,
@@ -81,6 +82,8 @@
   const REQUEST_TIMEOUT_MS = 60000;
   const requests = new AbortController();
   const locked = $derived(pending === 'preflight' || pending === 'start' || !!job?.running);
+  const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
+  const feedback = retryNotices(() => notifications, 'installer');
   const steps = $derived(installerSteps(recipe));
   const node = $derived(configuration?.nodes.find((node) => node.node_name === nodeName));
   const profile = $derived(recipe && draft ? selectedProfile(recipe, draft) : null);
@@ -184,14 +187,27 @@
     });
   }
 
-  function fail(error: unknown, scope: 'installer' | 'selection' = 'installer'): void {
+  function fail(
+    error: unknown,
+    scope: 'installer' | 'selection' = 'installer',
+    retry?: () => Promise<void>,
+  ): void {
     if (destroyed) return;
+    if (sessionExpired(error)) {
+      accessError = 'expired';
+      clearTimeout(pollTimer);
+      requests.abort();
+      choiceRequests?.abort();
+      redirectToSignIn();
+      return;
+    }
+    if (retry) {
+      feedback.show(scope === 'installer' ? 'config' : 'choices', errorMessage(error), retry);
+      return;
+    }
     notice = errorMessage(error);
-    if (
-      error instanceof ApiError &&
-      (error.status === 401 || (error.status === 403 && scope === 'installer'))
-    ) {
-      accessError = error.status === 401 ? 'expired' : 'forbidden';
+    if (error instanceof ApiError && error.status === 403 && scope === 'installer') {
+      accessError = 'forbidden';
       clearTimeout(pollTimer);
     }
     void tick().then(() => noticeElement?.focus());
@@ -217,6 +233,9 @@
     choiceRequests?.abort();
     choiceRequests = null;
     if (next === 'node' || next === 'app') {
+      feedback.clear('releases');
+      feedback.clear('choices');
+      feedback.clear('credentials');
       recipe = null;
       draft = null;
       releaseError = null;
@@ -236,6 +255,8 @@
     draft = updated;
     notice = null;
     credentialError = null;
+    if (!updated.publicListing || updated.factorioAuthenticationSource !== 'existing')
+      feedback.clear('credentials');
   }
 
   async function loadCredentialSources(): Promise<void> {
@@ -251,6 +272,7 @@
       );
       if (destroyed || generation !== requestId) return;
       credentialNodes = result;
+      feedback.clear('credentials');
       if (draft?.factorioCredentialSource) {
         const reference = draft.factorioCredentialSource;
         const source = result
@@ -267,18 +289,33 @@
         }
       }
     } catch (error) {
-      if (!destroyed && generation === requestId) {
-        credentialError = errorMessage(error);
-        failAccess(error);
+      if (
+        !destroyed &&
+        generation === requestId &&
+        draft?.publicListing &&
+        draft.factorioAuthenticationSource === 'existing'
+      ) {
+        if (sessionExpired(error)) fail(error);
+        else
+          feedback.show('credentials', errorMessage(error), retryCredentialSources, {
+            title: 'Authentication sources unavailable',
+          });
       }
     } finally {
       credentialsLoading = false;
     }
   }
 
+  async function retryCredentialSources(): Promise<void> {
+    if (locked) return;
+    if (step !== 'requirements') goTo('requirements');
+    await loadCredentialSources();
+  }
+
   async function chooseNode(name: string): Promise<void> {
     if (locked) return;
-    goTo('app');
+    if (step !== 'app' || nodeName !== name) goTo('app');
+    else generation++;
     nodeName = name;
     catalog = null;
     recipe = null;
@@ -296,8 +333,9 @@
       );
       if (destroyed || generation !== requestId) return;
       catalog = result;
+      feedback.clear('choices');
     } catch (error) {
-      if (generation === requestId) fail(error);
+      if (generation === requestId) fail(error, 'selection', () => chooseNode(name));
     } finally {
       if (generation === requestId) pending = null;
     }
@@ -314,6 +352,7 @@
 
   async function refreshRecipe(): Promise<void> {
     if (!recipe || !draft || locked || pending === 'release') return;
+    if (step !== 'release') goTo('release');
     const scope = recipe.scope;
     const requestId = ++generation;
     pending = 'release';
@@ -328,10 +367,18 @@
       if (destroyed || generation !== requestId || !draft) return;
       draft = refreshInstallDraft(result, draft);
       recipe = result;
+      feedback.clear('releases');
     } catch (error) {
       if (!destroyed && generation === requestId) {
         releaseError = errorMessage(error);
         failAccess(error);
+        if (!accessError)
+          feedback.show(
+            'releases',
+            `Could not refresh release options; using cached choices. ${releaseError}`,
+            refreshRecipe,
+            { tone: 'warning' },
+          );
       }
     } finally {
       if (generation === requestId) pending = null;
@@ -420,6 +467,10 @@
       if (destroyed) return;
       job = result;
       jobId = result.status.job_id;
+      availabilityError = null;
+      feedback.clear('availability');
+      feedback.clear('releases');
+      feedback.clear('credentials');
       draft = clearInstallSecrets(recipe, draft);
       statusError = null;
       updateJobUrl();
@@ -444,6 +495,7 @@
         }),
       );
       statusError = null;
+      feedback.clear('status');
     } catch (error) {
       fail(error);
     } finally {
@@ -488,6 +540,7 @@
           if (!destroyed && requestGeneration === jobGeneration) {
             job = result;
             statusError = null;
+            feedback.clear('status');
           }
         } catch (error) {
           if (destroyed || requestGeneration !== jobGeneration) return;
@@ -500,21 +553,36 @@
           };
           if (error instanceof ApiError && error.status === 404) job = null;
           failAccess(error);
+          if (!accessError)
+            feedback.show(
+              'status',
+              `${statusError.message}${statusError.retryable ? ' Progress will reconnect automatically.' : ''}`,
+              poll,
+              { title: 'Install progress unavailable' },
+            );
         }
       } else {
+        const requestGeneration = jobGeneration;
         try {
           const result = installerData(
             await api.GET('/api/app-installer/availability', { signal: requestSignal() }),
           );
-          if (!destroyed) {
+          if (!destroyed && requestGeneration === jobGeneration) {
             availability = result;
             availabilityError = null;
+            feedback.clear('availability');
           }
         } catch (error) {
-          if (destroyed) return;
+          if (destroyed || requestGeneration !== jobGeneration) return;
           failed = true;
           availabilityError = errorMessage(error);
           failAccess(error);
+          if (!accessError)
+            feedback.show(
+              'availability',
+              `Install availability could not be checked: ${availabilityError}`,
+              poll,
+            );
         }
       }
     } finally {
@@ -537,6 +605,8 @@
     availability = null;
     availabilityError = null;
     pollFailures = 0;
+    feedback.clear('status');
+    feedback.clear('availability');
     goTo('node');
     updateJobUrl();
     void poll();
@@ -549,6 +619,8 @@
       configuration = installerData(
         await api.GET('/api/app-installer/config', { signal: requestSignal() }),
       );
+      feedback.clear('config');
+      accessError = null;
       availability = configuration.availability;
       const query = new URLSearchParams(window.location.search);
       jobId = query.get('job') ?? '';
@@ -560,13 +632,30 @@
       if (jobId) void poll();
       else schedulePoll();
     } catch (error) {
-      fail(error);
+      fail(error, 'installer', load);
     } finally {
       pending = null;
     }
   }
 
   onMount(() => {
+    if (preview?.releaseError)
+      feedback.show(
+        'releases',
+        `Could not refresh release options; using cached choices. ${preview.releaseError}`,
+        refreshRecipe,
+        { tone: 'warning' },
+      );
+    if (preview?.availabilityError)
+      feedback.show(
+        'availability',
+        `Install availability could not be checked: ${preview.availabilityError}`,
+        poll,
+      );
+    if (preview?.statusError)
+      feedback.show('status', preview.statusError.message, poll, {
+        title: 'Install progress unavailable',
+      });
     if (!preview) void load();
     const visibilityChanged = (): void => {
       if (document.hidden) clearTimeout(pollTimer);
@@ -601,7 +690,11 @@
   {/if}
 {/snippet}
 
-<AppShell identity={configuration?.identity ?? null} currentPage="/mod-web/app-installer">
+<AppShell
+  identity={configuration?.identity ?? null}
+  currentPage="/mod-web/app-installer"
+  notificationCenter={notifications}
+>
   <div class="installer">
     <header class="page-intro">
       <h1>App Installer</h1>
@@ -610,14 +703,10 @@
     {#if notice}
       <div class="notice error" role="alert" tabindex="-1" bind:this={noticeElement}>
         {notice}
-        {#if accessError === 'expired'}<a
-            href={signInHref(window.location.pathname + window.location.search)}>Sign in again</a
-          >{/if}
       </div>
     {/if}
     {#if pending === 'config'}<section class="panel" role="status">Loading installer…</section>
-    {:else if !configuration}<button onclick={load}><Icon name="refresh" />Retry</button>
-    {:else if jobId}
+    {:else if configuration && jobId}
       <section class="panel status-panel" aria-label="Install status">
         <div class="status-heading">
           <h2 class="selected-app">
@@ -625,15 +714,8 @@
           </h2>
           <span class="badge">{job?.status.state.replaceAll('_', ' ') ?? 'Connecting'}</span>
         </div>
-        {#if statusError && !accessError}<div class="notice error" role="alert">
-            {statusError.message}{#if statusError.retryable}
-              Progress will reconnect automatically.{/if}
-          </div>
-          <div class="actions">
-            <button class="secondary" onclick={poll}><Icon name="refresh" />Retry status</button>
-            {#if !job && !accessError}<button onclick={newInstall}
-                ><Icon name="arrow-left" />Back to installer</button
-              >{/if}
+        {#if statusError && !job && !accessError}<div class="actions">
+            <button onclick={newInstall}><Icon name="arrow-left" />Back to installer</button>
           </div>{/if}
         {#if job}
           <p role="status">{job.status.summary}</p>
@@ -679,14 +761,11 @@
           {:else}<button onclick={newInstall}><Icon name="plus" />Install another app</button>{/if}
         {:else if !statusError}<p role="status">Connecting to install…</p>{/if}
       </section>
-    {:else if !configuration.nodes.length}<section class="panel">
+    {:else if configuration && !configuration.nodes.length}<section class="panel">
         No app nodes are available.
       </section>
-    {:else}
-      {#if availabilityError && !accessError}<div class="notice error" role="status">
-          Install availability could not be checked: {availabilityError}
-        </div>
-      {:else if availability?.blocked}<div class="notice" role="status">
+    {:else if configuration}
+      {#if !availabilityError && availability?.blocked}<div class="notice" role="status">
           <p>Another app install is active. You can continue configuring this install.</p>
           {#if availability.recovering}<p>
               Portal is reconciling install state and waiting for all nodes to be reachable.
@@ -769,11 +848,7 @@
                     ><AppIcon scope={available.scope} /><strong>{available.label}</strong></span
                   ></button
                 >{/each}
-            </div>{:else if catalog}<p class="muted">
-              This node has no installable apps.
-            </p>{:else}<button class="secondary" onclick={() => chooseNode(nodeName)}
-              ><Icon name="refresh" />Retry app choices</button
-            >{/if}
+            </div>{:else if catalog}<p class="muted">This node has no installable apps.</p>{/if}
           <div class="actions">
             <button class="secondary" onclick={() => goTo('node')}
               ><Icon name="arrow-left" />Back</button
@@ -781,12 +856,6 @@
           </div>
         {:else if recipe && draft}
           {#if step === 'release'}
-            {#if releaseError}<div class="notice" role="status">
-                Could not refresh release options; using cached choices. {releaseError}<button
-                  class="secondary"
-                  onclick={refreshRecipe}><Icon name="refresh" />Retry releases</button
-                >
-              </div>{/if}
             <fieldset
               class="release-fields"
               class:two-columns={recipe.profiles.length > 1 && !profile?.steam_branch_id}

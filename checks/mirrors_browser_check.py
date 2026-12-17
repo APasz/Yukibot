@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import uvicorn
@@ -307,7 +308,7 @@ def test_closed_dialog_ignores_delayed_response_and_polling_pauses(
                 ),
             )
             page.clock.fast_forward(31000)
-            expect(page.get_by_role("alert")).to_contain_text("Access revoked.")
+            expect(page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')).to_contain_text("Access revoked.")
             expect(
                 page.get_by_role("button", name="Upload ZIP", exact=True)
             ).to_be_disabled()
@@ -410,11 +411,10 @@ def test_action_and_clipboard_toasts_preserve_inline_recovery(
                 "**/api/mirrors/projects/example/actions",
                 lambda route: route.fulfill(status=401, json={"detail": "Session expired."}),
             )
+            page.route('**/auth/signin?*', lambda route: route.fulfill(content_type='text/html', body='<h1>Sign in</h1>'))
             card.get_by_role("button", name="Sync now").click()
-            expect(page.get_by_role("alert")).to_contain_text("Session expired.")
-            expect(page.get_by_role("link", name="Sign in again to continue.")).to_be_visible()
-            expect(card.get_by_role("button", name="Sync now")).to_be_disabled()
-            expect(toast).to_have_count(0)
+            page.wait_for_url('**/auth/signin?*')
+            assert parse_qs(urlsplit(page.url).query)['next_path'] == ['/mod-web/mirrors']
             assert errors == []
         finally:
             browser.close()
@@ -529,10 +529,11 @@ def test_initial_load_recovers_without_stale_error_and_manual_retry_resumes_poll
             page.route("**/api/mirrors/config", configuration)
             page.clock.install()
             page.goto(base_url + "/mod-web/mirrors")
-            expect(page.get_by_role("alert")).to_contain_text("Temporary outage.")
-            page.get_by_role("button", name="Retry loading mirrors").click()
+            toast = page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
+            expect(toast).to_contain_text("Temporary outage.")
+            toast.get_by_role("button", name="Retry", exact=True).click()
             expect(page.get_by_role("heading", name="No mirrors yet")).to_be_visible()
-            expect(page.get_by_role("alert")).to_have_count(0)
+            expect(toast).to_have_count(0)
             count = calls
             page.clock.fast_forward(31000)
             expect(

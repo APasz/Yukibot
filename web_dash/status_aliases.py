@@ -163,7 +163,7 @@ class ModWebStatusAliasesMixin(ModWebServiceSupport):
                 changed=changed,
                 sync_state="pending" if pending else "synced",
                 message=(
-                    "Saved locally. Authority synchronisation is pending; retry Save to synchronise."
+                    "Saved locally. Authority synchronisation is pending."
                     if pending
                     else "Alias changes saved."
                     if changed
