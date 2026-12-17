@@ -17,6 +17,7 @@
     refresh: 'M20 8a8 8 0 0 0-14-2L3 9 M3 4v5h5 M4 16a8 8 0 0 0 14 2l3-3 M16 15h5v5',
     terminal: 'M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4',
     copy: 'M9 9h12v12H9z M15 9V3H3v12h6',
+    pipette: 'm14 5 5 5 M16 3l5 5-3 3-2-2-8 8-4 1 1-4 8-8-2-2z',
     upload: 'M12 16V3 M7 8l5-5 5 5 M4 15v6h16v-6',
     power: 'M12 3v9 M6.3 5.8a9 9 0 1 0 11.4 0',
     save: 'M3 3h14l4 4v14H3z M7 3v6h10V3 M7 21v-8h10v8',

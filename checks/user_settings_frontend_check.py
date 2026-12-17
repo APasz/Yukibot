@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -26,6 +27,9 @@ from web_dash.user_settings import (
     ModWebUserSettings,
     ModWebUserSettingsStore,
 )
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
 
 
 type SettingsFixture = tuple[TestClient, ModWebUserSettingsStore, ModWebService, Path]
@@ -308,6 +312,143 @@ def test_timezone_suggestions_reuse_the_supported_catalogue(
     assert client.get("/api/user-settings/timezones", headers=AUTH, params={"query": "x" * 129}).status_code == 422
 
 
+def check_colour_picker(page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    trigger = page.get_by_role("button", name="Edit Accent colour", exact=True)
+    trigger.click()
+    picker = page.get_by_role("dialog", name="Accent colour picker", exact=True)
+    expect(picker).to_be_visible()
+    expect(picker).to_be_in_viewport(ratio=1)
+    if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+        picker.screenshot(path=str(Path(directory) / f"colour-picker-open-{width}.png"))
+    expect(picker.get_by_label("Opacity", exact=True)).to_have_count(0)
+    code = picker.get_by_role("textbox", name="HEX colour code", exact=True)
+    code.fill("#12345680")
+    expect(code).to_have_attribute("aria-invalid", "true")
+    expect(picker).to_contain_text("must be opaque")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
+    code.fill("#00ff00")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#00FF00")
+    code.fill("not a colour")
+    expect(code).to_have_attribute("aria-invalid", "true")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#00FF00")
+    code.fill("rgb(1e308 0 0)")
+    expect(code).to_have_attribute("aria-invalid", "true")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#00FF00")
+    code.fill("#FF0000")
+    code.press("Enter")
+    expect(picker).to_be_visible()
+
+    picker.get_by_label("Colour format", exact=True).select_option("rgb")
+    red = picker.get_by_label("RGB Red", exact=True)
+    red.fill("0")
+    red.press("Tab")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#000000")
+    picker.get_by_label("Colour format", exact=True).select_option("hsl")
+    hue = picker.get_by_label("HSL Hue", exact=True)
+    hue.fill("240")
+    hue.press("Tab")
+    expect(picker.get_by_label("Hue", exact=True)).to_have_value("240")
+    picker.get_by_role("button", name="Saturation 0%, brightness 0%", exact=True).press("Shift+ArrowRight")
+    picker.get_by_role("button", name="Saturation 10%, brightness 0%", exact=True).press("Shift+ArrowUp")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#17171A")
+    picker.get_by_role("textbox", name="HSL colour code", exact=True).fill("hsl(240 100% 50%)")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#0000FF")
+    picker.get_by_label("Colour format", exact=True).select_option("oklch")
+    chroma = picker.get_by_label("OKLCH Chroma", exact=True)
+    chroma.fill("1e308")
+    chroma.press("Tab")
+    assert not chroma.evaluate("element => element.validity.valid")
+    picker.get_by_label("Colour format", exact=True).select_option("hsl")
+    assert picker.get_by_label("HSL Saturation", exact=True).evaluate("element => element.validity.valid")
+    picker.get_by_label("Colour format", exact=True).select_option("oklch")
+    chroma.fill("1e308")
+    chroma.press("Tab")
+    assert not chroma.evaluate("element => element.validity.valid")
+    code = picker.get_by_role("textbox", name="OKLCH colour code", exact=True)
+    code.fill("#0000FF")
+    assert chroma.evaluate("element => element.validity.valid")
+    code.fill("oklch(70% 0.4 150)")
+    expect(picker).to_contain_text("Outside sRGB; adjusted for this setting")
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    picker.get_by_role("button", name="Copy OKLCH colour code", exact=True).click()
+    expect(picker.get_by_role("status").filter(has_text="Copied.")).to_be_visible()
+    assert page.evaluate("navigator.clipboard.readText()") == code.input_value()
+
+    picker.get_by_label("Colour format", exact=True).select_option("hex")
+    code = picker.get_by_role("textbox", name="HEX colour code", exact=True)
+    code.fill("#000000")
+    picker.get_by_label("Hue", exact=True).press("End")
+    plane = picker.get_by_role("button", name="Saturation 0%, brightness 0%", exact=True)
+    plane.press("Shift+ArrowRight")
+    picker.get_by_role("button", name="Saturation 10%, brightness 0%", exact=True).press("Shift+ArrowUp")
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#1A1717")
+    plane = picker.locator(".color-plane")
+    bounds = plane.bounding_box()
+    assert bounds is not None
+    page.mouse.move(bounds["x"] + bounds["width"] * 0.25, bounds["y"] + bounds["height"] * 0.5)
+    page.mouse.down()
+    page.mouse.move(bounds["x"] + bounds["width"] * 0.75, bounds["y"] + bounds["height"] * 0.25, steps=5)
+    page.mouse.up()
+    expect(plane).to_have_attribute("aria-label", "Saturation 75%, brightness 75%")
+
+    picker.locator("summary").click()
+    picker.get_by_role("button", name="White", exact=True).click()
+    code.fill("#FFFFFF")
+    expect(picker.locator(".contrast-score")).to_contain_text("1.00:1")
+    expect(picker.locator(".contrast-checks [data-passes='false']")).to_have_count(3)
+    picker.get_by_role("button", name="Black", exact=True).click()
+    expect(picker.locator(".contrast-score")).to_contain_text("21.00:1")
+    expect(picker.locator(".contrast-checks [data-passes='true']")).to_have_count(3)
+    comparison = picker.get_by_role("textbox", name="Comparison background", exact=True)
+    comparison.fill("invalid")
+    picker.get_by_role("button", name="Black", exact=True).click()
+    expect(comparison).to_have_value("#000000")
+    expect(comparison).to_have_attribute("aria-invalid", "false")
+    assert picker.evaluate("element => element.scrollWidth <= element.clientWidth")
+    if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        picker.screenshot(path=str(Path(directory) / f"colour-picker-{width}.png"))
+    picker.get_by_role("button", name="Restore original colour", exact=True).click()
+    expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
+    code.fill("invalid")
+    picker.get_by_role("button", name="Restore original colour", exact=True).click()
+    expect(code).to_have_value("#8B5CF6")
+    expect(code).to_have_attribute("aria-invalid", "false")
+    page.keyboard.press("Escape")
+    expect(picker).not_to_be_visible()
+    expect(trigger).to_be_focused()
+    trigger.click()
+    picker.get_by_role("button", name="Done", exact=True).click()
+    expect(trigger).to_be_focused()
+    accent = page.get_by_label("Accent colour", exact=True)
+    accent.fill("#123456")
+    accent.fill("invalid")
+    trigger.click()
+    picker.get_by_role("button", name="Restore original colour", exact=True).click()
+    expect(accent).to_have_value("#123456")
+    expect(accent).to_have_attribute("aria-invalid", "false")
+    picker.get_by_role("button", name="Done", exact=True).click()
+    page.get_by_role("button", name="Discard changes", exact=True).click()
+    trigger.click()
+    page.get_by_role("heading", name="Settings", exact=True).click()
+    expect(picker).not_to_be_visible()
+    expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+    if width == 320:
+        page.set_viewport_size({"width": width, "height": 480})
+        trigger.click()
+        expect(picker).to_be_in_viewport(ratio=1)
+        plane = picker.locator(".color-plane")
+        bounds = plane.bounding_box()
+        assert bounds is not None
+        page.touchscreen.tap(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+        expect(plane).to_have_attribute("aria-label", "Saturation 50%, brightness 50%")
+        picker.get_by_role("button", name="Restore original colour", exact=True).click()
+        picker.get_by_role("button", name="Done", exact=True).click()
+        page.set_viewport_size({"width": width, "height": 1000})
+
+
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_SETTINGS_BROWSER"),
     reason="Opt-in Chromium integration check",
@@ -342,7 +483,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
-            page = browser.new_page(viewport={"width": width, "height": 1000}, extra_http_headers=AUTH)
+            page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 320, extra_http_headers=AUTH)
             page.set_default_timeout(8000)
 
             def set_accent(value: str) -> None:
@@ -380,6 +521,8 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
                 Path(directory).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(Path(directory) / f"settings-initial-{width}.png"), full_page=True)
             before = store.get(user_id=42)
+            check_colour_picker(page, width)
+            assert store.get(user_id=42) == before and writes == []
             set_accent("#22c55e")
             expect(page.get_by_label("Appearance preview")).to_contain_text("Accent")
             assert (
@@ -390,10 +533,10 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             )
             assert store.get(user_id=42) == before and writes == []
             page.get_by_role("button", name="Use default Accent colour", exact=True).click()
-            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8b5cf6")
+            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
             set_accent("#22c55e")
             page.get_by_role("button", name="Discard changes", exact=True).click()
-            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8b5cf6")
+            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
             set_accent("#22c55e")
             page.get_by_label("Touch tooltips above controls", exact=True).uncheck()
             page.get_by_label("Timezone", exact=True).fill("Melbourne")
@@ -434,8 +577,12 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.get_by_role("button", name="Reset appearance", exact=True).click()
             expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            page.get_by_label("Accent colour", exact=True).fill("#22C55E")
+            page.get_by_label("Accent colour", exact=True).fill("invalid")
             page.get_by_role("button", name="Reload saved settings").click()
             expect(page.get_by_label("Country", exact=True)).to_have_value("FR")
+            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#22C55E")
+            expect(page.get_by_label("Accent colour", exact=True)).to_have_attribute("aria-invalid", "false")
             page.get_by_label("Country", exact=True).select_option("JP")
             page.route("**/api/user-settings", lambda route: route.fulfill(status=401), times=1)
             page.get_by_role("button", name="Save changes", exact=True).click()

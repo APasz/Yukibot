@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import Icon from './lib/Icon.svelte';
+  import ColorPicker from './lib/ColorPicker.svelte';
   import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import {
@@ -24,6 +25,7 @@
   let conflicted = $state(false);
   let expired = $state(false);
   let saveBarHeight = $state(0);
+  let appearanceResetRevision = $state(0);
   let timezoneOptions = $state.raw<UserSettingsTimezoneOption[]>([]);
   let timezoneError = $state(false);
   let timezoneController: AbortController | null = null;
@@ -76,6 +78,7 @@
         }),
       );
       draft = structuredClone(configuration.profile.values);
+      appearanceResetRevision += 1;
       conflicted = false;
       expired = false;
       status = 'Saved';
@@ -126,6 +129,7 @@
   function discard(): void {
     if (!configuration || saving) return;
     draft = structuredClone(configuration.profile.values);
+    appearanceResetRevision += 1;
     error = null;
     expired = false;
     status = 'Discarded';
@@ -134,6 +138,7 @@
   function reset(section: SettingsSection): void {
     if (!configuration || !draft || saving) return;
     draft = resetSettingsSection($state.snapshot(draft), configuration.defaults, section);
+    if (section === 'appearance') appearanceResetRevision += 1;
     if (!conflicted && !expired) error = null;
   }
 
@@ -219,30 +224,20 @@
                     <label for={`settings-${option.key}`}
                       >{option.label.replace(' colour', '')}</label
                     >
-                    <div class="colour-control">
-                      <input
-                        type="color"
-                        id={`settings-${option.key}`}
-                        aria-label={option.label}
-                        value={effectiveColor(draft, option)}
-                        oninput={(event) => {
-                          if (draft)
-                            draft.appearance[option.key] = event.currentTarget.value.toUpperCase();
-                        }}
-                      />
-                      <output for={`settings-${option.key}`}>{effectiveColor(draft, option)}</output
-                      >
-                      <button
-                        type="button"
-                        class="default-colour"
-                        aria-label={`Use default ${option.label}`}
-                        title="Use default"
-                        disabled={draft.appearance[option.key] === null}
-                        onclick={() => {
-                          if (draft) draft.appearance[option.key] = null;
-                        }}><Icon name="refresh" /></button
-                      >
-                    </div>
+                    <ColorPicker
+                      id={`settings-${option.key}`}
+                      label={option.label}
+                      value={effectiveColor(draft, option)}
+                      disabled={saving || loading}
+                      isDefault={draft.appearance[option.key] === null}
+                      resetRevision={appearanceResetRevision}
+                      onchange={(value) => {
+                        if (draft) draft.appearance[option.key] = value;
+                      }}
+                      onreset={() => {
+                        if (draft) draft.appearance[option.key] = null;
+                      }}
+                    />
                   </div>
                 {/each}
               </div>
@@ -521,38 +516,6 @@
   }
   .colour-field label {
     color: var(--mod-text);
-  }
-  .colour-control {
-    display: grid;
-    grid-template-columns: 40px minmax(0, 1fr) 40px;
-    align-items: center;
-    gap: 4px;
-    border: 1px solid var(--mod-border-hot);
-    background: var(--mod-bg);
-  }
-  input[type='color'] {
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
-    padding: 4px;
-    border: 0;
-    cursor: pointer;
-  }
-  output {
-    font-size: 0.75rem;
-    font-variant-numeric: tabular-nums;
-  }
-  .default-colour {
-    width: 40px;
-    padding: 0;
-    border: 0;
-    border-left: 1px solid var(--mod-border);
-    background: transparent;
-    color: var(--mod-muted);
-  }
-  .default-colour :global(.icon) {
-    width: 14px;
-    height: 14px;
   }
   .checkbox-row {
     display: flex;
