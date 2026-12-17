@@ -36,9 +36,12 @@ export interface NotificationStorage {
 }
 export interface ResolvedPresentation extends DeliveryPolicy {
   density: Settings['density'];
+  variant: NonNullable<Presentation['variant']>;
+  color: NonNullable<Presentation['color']>;
 }
 export interface NotificationView extends DeepReadonly<HistoryEntry> {
   presentation: Readonly<ResolvedPresentation>;
+  update_sequence: number;
   remaining_ms: number;
   paused: boolean;
   busy_actions: readonly string[];
@@ -438,14 +441,39 @@ export class NotificationCenter {
     if (!policy || !preset)
       throw new Error(`Unknown notification preset or policy: ${notification.preset ?? tone}`);
     const presentation = notification.presentation;
+    const timeoutMs = presentation.timeout_ms ?? preset.timeout_ms ?? policy.timeout_ms;
+    const timed = timeoutMs > 0;
+    const interactive = notification.actions.length > 0 || notification.details !== null;
     const result: ResolvedPresentation = {
-      timeout_ms: presentation.timeout_ms ?? preset.timeout_ms ?? policy.timeout_ms,
-      dismissible: presentation.dismissible ?? preset.dismissible ?? policy.dismissible,
+      timeout_ms: timeoutMs,
+      dismissible: !timed && (presentation.dismissible ?? preset.dismissible ?? true),
       priority: presentation.priority ?? preset.priority ?? policy.priority,
       density: presentation.density ?? preset.density ?? this.settings.density,
       role: policy.role,
+      variant:
+        presentation.variant ??
+        preset.variant ??
+        (!timed ||
+        interactive ||
+        (notification.kind === 'operation' && notification.phase === 'running')
+          ? 'console'
+          : 'status'),
+      color: presentation.color ?? preset.color ?? 'accent',
     };
-    if (result.timeout_ms === 0 && !result.dismissible && !notification.actions.length)
+    // Earlier clients stored timed diagnostics as Status before expandable content selected Console.
+    if (
+      restored &&
+      result.variant === 'status' &&
+      timed &&
+      notification.actions.length === 0 &&
+      notification.details !== null
+    )
+      result.variant = 'console';
+    if (result.variant === 'status' && (!timed || interactive))
+      throw new Error(
+        'Status notifications must expire and cannot contain actions or expandable details.',
+      );
+    if (!timed && !result.dismissible && !notification.actions.length)
       throw new Error('Persistent notifications require a dismiss button or an action.');
     const ids = new Set<string>();
     for (const action of notification.actions) {
@@ -554,6 +582,7 @@ export class NotificationCenter {
     return {
       ...record.entry,
       presentation: record.presentation,
+      update_sequence: record.updateSequence,
       remaining_ms: record.remainingMs,
       paused:
         !this.attached ||
@@ -740,6 +769,7 @@ export class NotificationCenter {
       const entries = history.map(
         ({
           presentation,
+          update_sequence: _sequence,
           remaining_ms: _remaining,
           paused: _paused,
           busy_actions: _busy,
@@ -755,6 +785,8 @@ export class NotificationCenter {
               dismissible: presentation.dismissible,
               priority: presentation.priority,
               density: presentation.density,
+              variant: presentation.variant,
+              color: presentation.color,
             },
           },
         }),

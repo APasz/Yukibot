@@ -6,7 +6,13 @@ import {
   type NotificationSnapshot,
   type NotificationStorage,
 } from './center';
-import { commonInput, parseEvent, parseIdentifier, parseNotification } from './contracts';
+import {
+  commonInput,
+  parseEvent,
+  parseHistory,
+  parseIdentifier,
+  parseNotification,
+} from './contracts';
 
 const clock: NotificationClock = {
   now: () => Date.now(),
@@ -62,6 +68,174 @@ afterEach(() => {
 });
 
 describe('notification delivery', () => {
+  it('resolves toast layout independently from lifetime and colour', () => {
+    const { center, snapshot } = setup({ settings: { max_visible: 10 } });
+    const status = center.notify({ message: 'Transient' });
+    const persistent = center.notify({ message: 'Failure', tone: 'negative' });
+    const actionable = center.notify({
+      message: 'Undo this',
+      actions: [{ kind: 'command', id: 'undo', label: 'Undo', dismiss_on_success: false }],
+      presentation: { dismissible: true },
+    });
+    const console = center.notify({
+      message: 'A timed Console without actions',
+      presentation: { variant: 'console', color: 'semantic' },
+    });
+    const presentation = (id: string) =>
+      snapshot().visible.find((entry) => entry.id === id)?.presentation;
+    expect(presentation(status.id)).toMatchObject({
+      variant: 'status',
+      color: 'accent',
+      dismissible: false,
+    });
+    expect(presentation(persistent.id)).toMatchObject({
+      variant: 'console',
+      color: 'accent',
+      timeout_ms: 0,
+      dismissible: true,
+    });
+    expect(presentation(actionable.id)).toMatchObject({
+      variant: 'console',
+      timeout_ms: 5000,
+      dismissible: false,
+    });
+    expect(presentation(console.id)).toMatchObject({
+      variant: 'console',
+      color: 'semantic',
+      timeout_ms: 5000,
+      dismissible: false,
+    });
+    status.update({ presentation: { timeout_ms: 0 } });
+    expect(presentation(status.id)).toMatchObject({ variant: 'console', dismissible: true });
+  });
+
+  it('turns a resolved operation into Status and honours presentation presets and overrides', () => {
+    const { center, snapshot } = setup();
+    const operation = center.operation({ message: 'Working' });
+    expect(snapshot().visible[0]?.presentation.variant).toBe('console');
+    operation.finish('succeeded', 'Finished');
+    expect(snapshot().visible[0]?.presentation).toMatchObject({
+      variant: 'status',
+      color: 'accent',
+      dismissible: false,
+    });
+    center.registerPreset('console', { variant: 'console', color: 'semantic' });
+    const message = center.notify({ message: 'Preset', preset: 'console' });
+    expect(snapshot().visible.find(({ id }) => id === message.id)?.presentation).toMatchObject({
+      variant: 'console',
+      color: 'semantic',
+    });
+    message.update({ presentation: { variant: 'status', color: 'accent' } });
+    expect(snapshot().visible.find(({ id }) => id === message.id)?.presentation).toMatchObject({
+      variant: 'status',
+      color: 'accent',
+    });
+  });
+
+  it('rejects Status presentations that need an action or persistent delivery', () => {
+    const { center } = setup();
+    expect(() =>
+      center.notify({ message: 'Persistent', presentation: { variant: 'status', timeout_ms: 0 } }),
+    ).toThrow('Status notifications must expire');
+    expect(() =>
+      center.notify({
+        message: 'Actionable',
+        presentation: { variant: 'status' },
+        actions: [{ kind: 'command', id: 'undo', label: 'Undo', dismiss_on_success: false }],
+      }),
+    ).toThrow('cannot contain actions');
+  });
+
+  it('keeps expandable diagnostics in Console rather than a noninteractive Status', () => {
+    const { center, snapshot } = setup();
+    center.notify({ message: 'More information is available.', details: 'Diagnostic output' });
+    expect(snapshot().visible[0]?.presentation.variant).toBe('console');
+    expect(() =>
+      center.notify({
+        message: 'Diagnostics',
+        details: 'Diagnostic output',
+        presentation: { variant: 'status' },
+      }),
+    ).toThrow('expandable details');
+  });
+
+  it('restarts delivery with a new local sequence even when wall-clock time does not advance', () => {
+    const epoch = Date.now();
+    const { center, snapshot } = setup({ clock: { ...clock, epochMs: () => epoch } });
+    const handle = center.notify({ message: 'Initial' });
+    const initialSequence = snapshot().visible[0]!.update_sequence;
+    vi.advanceTimersByTime(2000);
+    handle.update({ message: 'Updated' });
+    expect(snapshot().visible[0]?.updated_at_ms).toBe(epoch);
+    expect(snapshot().visible[0]?.update_sequence).toBeGreaterThan(initialSequence);
+    expect(snapshot().visible[0]?.remaining_ms).toBe(5000);
+    vi.advanceTimersByTime(4999);
+    expect(snapshot().visible).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(snapshot().visible).toHaveLength(0);
+  });
+
+  it('restores history written before presentation variants and retains new presentation choices', () => {
+    const storage = memoryStorage();
+    const original = setup({ storage });
+    original.center.notify({
+      message: 'Stored',
+      presentation: { variant: 'console', color: 'semantic' },
+    });
+    original.center.flushHistory();
+    const key = 'yukibot-notifications:v1:account:123';
+    const saved = storage.getItem(key);
+    if (saved === null) throw new Error('History was not saved.');
+    const restored = setup({ storage });
+    expect(restored.snapshot().history[0]?.presentation).toMatchObject({
+      variant: 'console',
+      color: 'semantic',
+    });
+    const history = parseHistory(JSON.parse(saved));
+    storage.setItem(
+      key,
+      JSON.stringify({
+        ...history,
+        entries: history.entries.map((entry) => {
+          const {
+            variant: _variant,
+            color: _color,
+            ...presentation
+          } = entry.notification.presentation;
+          return { ...entry, notification: { ...entry.notification, presentation } };
+        }),
+      }),
+    );
+    const legacy = setup({ storage });
+    expect(legacy.snapshot().storage_error).toBeNull();
+    expect(legacy.snapshot().history[0]?.notification.message).toBe('Stored');
+    expect(legacy.snapshot().history[0]?.presentation).toMatchObject({
+      variant: 'status',
+      color: 'accent',
+    });
+    storage.setItem(
+      key,
+      JSON.stringify({
+        ...history,
+        entries: history.entries.map((entry) => ({
+          ...entry,
+          notification: {
+            ...entry.notification,
+            details: 'Previously saved diagnostics',
+            presentation: { ...entry.notification.presentation, variant: 'status' },
+          },
+        })),
+      }),
+    );
+    const diagnostics = setup({ storage });
+    expect(diagnostics.snapshot().storage_error).toBeNull();
+    expect(diagnostics.snapshot().visible).toHaveLength(0);
+    expect(diagnostics.snapshot().history[0]?.notification.details).toBe(
+      'Previously saved diagnostics',
+    );
+    expect(diagnostics.snapshot().history[0]?.presentation.variant).toBe('console');
+  });
+
   it('closes history when its renderer leaves and resumes timing on the next attachment', () => {
     const { center, snapshot, detach } = setup();
     center.notify({ message: 'Resume delivery' });

@@ -36,6 +36,14 @@ def test_catalog_reuses_existing_delivery_policy() -> None:
     }
 
 
+@pytest.mark.parametrize("field,value", [("variant", "unknown"), ("color", "purple")])
+def test_presentation_rejects_unknown_styles_and_colour_modes(field: str, value: str) -> None:
+    with pytest.raises(ValidationError):
+        NotificationPayload.model_validate_json(json.dumps({
+            "kind": "message", "message": "Feedback", "presentation": {field: value},
+        }))
+
+
 def test_operation_and_event_round_trip_without_python_callbacks() -> None:
     operation = OperationNotification(
         message="Installing sample files",

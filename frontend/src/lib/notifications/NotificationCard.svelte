@@ -1,12 +1,20 @@
 <script lang="ts" module>
   import type { IconName } from '../Icon.svelte';
   import type { Tone, OperationNotification } from './contracts';
+
   const icons: Record<Tone, IconName> = {
     positive: 'check',
     negative: 'alert',
     warning: 'alert',
     info: 'activity',
     ongoing: 'spinner',
+  };
+  const toneLabels: Record<Tone, string> = {
+    positive: 'Completed',
+    negative: 'Error',
+    warning: 'Warning',
+    info: 'Notice',
+    ongoing: 'In progress',
   };
   const operationLabels: Record<OperationNotification['phase'], string> = {
     running: 'In progress',
@@ -18,20 +26,24 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { fly, fade, slide } from 'svelte/transition';
   import Icon from '../Icon.svelte';
   import { notificationTone } from './contracts';
   import type { NotificationCenter, NotificationView } from './center';
   import { historyDateFormat, historyMessage, historyTime } from './history';
+  import { notificationMotion, reducedMotion } from './motion';
 
   let {
     notification,
     center,
+    enterFromTop = false,
     history = false,
     now = Date.now(),
     content,
   }: {
     notification: NotificationView;
     center: NotificationCenter;
+    enterFromTop?: boolean;
     history?: boolean;
     now?: number;
     content?: Snippet<[NotificationView]>;
@@ -54,7 +66,14 @@
   );
   const unavailableActions = $derived(actions.length < data.actions.length);
   const context = $derived([data.context.node, data.context.app].filter(Boolean).join(' / '));
+  const classification = $derived(
+    context || (data.kind === 'operation' ? operationLabels[data.phase] : toneLabels[tone]),
+  );
   const running = $derived(data.kind === 'operation' && data.phase === 'running');
+  const activeOperation = $derived(running && notification.status === 'active');
+  const dismissible = $derived(
+    (!history || notification.status === 'active') && notification.presentation.dismissible,
+  );
 
   function focusLeft(event: FocusEvent): void {
     if (history || !(event.currentTarget instanceof HTMLElement)) return;
@@ -66,14 +85,64 @@
   }
 </script>
 
+{#snippet actionControls()}
+  {#each actions as action (action.id)}
+    {#if action.kind === 'link'}
+      <a
+        href={action.url}
+        target={action.new_tab ? '_blank' : undefined}
+        rel={action.new_tab ? 'noopener noreferrer' : undefined}>{action.label}</a
+      >
+    {:else}
+      <button
+        type="button"
+        class:busy={notification.busy_actions.includes(action.id)}
+        disabled={!notification.available_actions.includes(action.id) ||
+          notification.busy_actions.includes(action.id)}
+        aria-busy={notification.busy_actions.includes(action.id)}
+        title={!notification.available_actions.includes(action.id)
+          ? 'This action is no longer available.'
+          : undefined}
+        onclick={() => {
+          void center.invoke(notification.id, action.id).catch(() => {
+            /* The card displays the action failure. */
+          });
+        }}
+        >{#if notification.busy_actions.includes(action.id)}<Icon
+            name="spinner"
+          />{/if}{action.label}</button
+      >
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet dismissControl()}
+  <button
+    class="dismiss"
+    type="button"
+    aria-label="Dismiss notification"
+    onclick={(event) => {
+      if (history) event.currentTarget.closest('article')?.focus();
+      center.dismiss(notification.id);
+    }}><Icon name="close" /></button
+  >
+{/snippet}
+
 <article
   class="notification-card"
   class:history
   class:comfortable={notification.presentation.density === 'comfortable'}
   data-tone={tone}
+  data-variant={notification.presentation.variant}
+  data-color={notification.presentation.color}
   data-notification-id={notification.id}
   aria-label={data.title ?? 'Notification'}
   tabindex="-1"
+  in:fly={{
+    y: 10 * (enterFromTop ? -1 : 1),
+    duration: history || reducedMotion.current ? 0 : notificationMotion.enter,
+  }}
+  out:fade={{ duration: history || reducedMotion.current ? 0 : notificationMotion.exit }}
   onpointerenter={() => {
     if (!history) center.pause(notification.id, 'pointer', true);
   }}
@@ -85,12 +154,47 @@
   }}
   onfocusout={focusLeft}
 >
-  <span class="tone-icon" class:running><Icon name={icons[tone]} /></span>
+  {#if history}
+    <span class="tone-icon" class:running={activeOperation}><Icon name={icons[tone]} /></span>
+  {:else}
+    <div class="notification-rail" aria-hidden="true">
+      {#if notification.presentation.timeout_ms > 0}
+        {#key `${notification.update_sequence}:${notification.remaining_ms}`}
+          <span
+            class="timeout"
+            style={`--remaining: ${notification.remaining_ms / notification.presentation.timeout_ms}; animation-duration: ${notification.remaining_ms}ms; animation-play-state: ${notification.paused ? 'paused' : 'running'}`}
+          ></span>
+        {/key}
+      {:else}<span class="persistent-rail"></span>{/if}
+    </div>
+    {#if notification.presentation.variant === 'console'}
+      <header
+        class="notification-chrome"
+        transition:slide={{ duration: reducedMotion.current ? 0 : notificationMotion.reflow }}
+      >
+        <div class="notification-class">
+          <span class="tone-icon" class:running={activeOperation}><Icon name={icons[tone]} /></span>
+          <span class="classification">{classification}</span>
+          {#if notification.occurrences > 1}<span class="occurrences"
+              >×{notification.occurrences}</span
+            >{/if}
+        </div>
+        {#if actions.length || dismissible}
+          <div class="notification-actions">
+            {@render actionControls()}
+            {#if dismissible}{@render dismissControl()}{/if}
+          </div>
+        {/if}
+      </header>
+    {/if}
+  {/if}
   <div class="notification-body">
     {#if content}
       {@render content(notification)}
     {:else}
-      {#if context}<p class="notification-context">{context}</p>{/if}
+      {#if context && (history || notification.presentation.variant === 'status')}
+        <p class="notification-context">{context}</p>
+      {/if}
       {#if data.title}<strong>{data.title}</strong>{/if}
       <p class="message">{preview}</p>
       {#if data.kind === 'operation'}<span class="phase"
@@ -101,45 +205,23 @@
       {#if running && data.kind === 'operation' && data.progress}
         {#if data.progress.kind === 'determinate'}
           <progress max="1" value={data.progress.value} aria-label="Operation progress"></progress>
-        {:else}<progress aria-label="Operation progress"></progress>{/if}
+        {:else}<div
+            class="indeterminate-progress"
+            class:running={activeOperation}
+            role="progressbar"
+            aria-label="Operation progress"
+          ></div>{/if}
       {/if}
       {#if data.details && !history}<details>
           <summary>Details</summary>
           <pre>{data.details}</pre>
         </details>{/if}
     {/if}
-    {#if notification.occurrences > 1}<span class="occurrences">×{notification.occurrences}</span
-      >{/if}
-    {#if actions.length}
-      <div class="notification-actions">
-        {#each actions as action (action.id)}
-          {#if action.kind === 'link'}
-            <a
-              href={action.url}
-              target={action.new_tab ? '_blank' : undefined}
-              rel={action.new_tab ? 'noopener noreferrer' : undefined}>{action.label}</a
-            >
-          {:else}
-            <button
-              type="button"
-              disabled={!notification.available_actions.includes(action.id) ||
-                notification.busy_actions.includes(action.id)}
-              aria-busy={notification.busy_actions.includes(action.id)}
-              title={!notification.available_actions.includes(action.id)
-                ? 'This action is no longer available.'
-                : undefined}
-              onclick={() => {
-                void center.invoke(notification.id, action.id).catch(() => {
-                  /* The card displays the action failure. */
-                });
-              }}
-              >{#if notification.busy_actions.includes(action.id)}<Icon
-                  name="spinner"
-                />{/if}{action.label}</button
-            >
-          {/if}
-        {/each}
-      </div>
+    {#if notification.occurrences > 1 && (history || notification.presentation.variant === 'status')}
+      <span class="occurrences">×{notification.occurrences}</span>
+    {/if}
+    {#if history && actions.length}
+      <div class="notification-actions">{@render actionControls()}</div>
     {/if}
     {#if notification.action_error}<p class="action-error" role="alert">
         {notification.action_error}
@@ -169,77 +251,107 @@
       </details>
     {/if}
   </div>
-  {#if (!history || notification.status === 'active') && notification.presentation.dismissible}
-    <button
-      class="dismiss"
-      type="button"
-      aria-label="Dismiss notification"
-      onclick={(event) => {
-        if (history) event.currentTarget.closest('article')?.focus();
-        center.dismiss(notification.id);
-      }}><Icon name="close" /></button
-    >
-  {/if}
-  {#if !history && notification.presentation.timeout_ms > 0}
-    {#key `${notification.updated_at_ms}:${notification.remaining_ms}`}
-      <span
-        class="timeout"
-        aria-hidden="true"
-        style={`--remaining: ${notification.remaining_ms / notification.presentation.timeout_ms}; animation-duration: ${notification.remaining_ms}ms; animation-play-state: ${notification.paused ? 'paused' : 'running'}`}
-      ></span>
-    {/key}
-  {/if}
+  {#if history && dismissible}{@render dismissControl()}{/if}
 </article>
 
 <style>
   .notification-card {
+    --notification-tone: var(--notification-accent, var(--mod-accent));
+    --notification-surface: var(
+      --notification-background,
+      color-mix(in srgb, var(--mod-card-2) 95%, var(--mod-text))
+    );
+    --notification-tone-text: color-mix(in srgb, var(--notification-tone) 36%, var(--mod-text));
     position: relative;
-    display: flex;
-    align-items: start;
-    gap: 10px;
     min-width: 0;
-    padding: var(--notification-padding, 12px);
     color: var(--mod-text);
-    background: var(--notification-background, var(--mod-card-2));
+    background: var(--notification-surface);
     border: 1px solid var(--mod-border-hot);
-    border-left: 2px solid var(--notification-tone);
+    border-top: 0;
     border-radius: var(--notification-radius, 0);
-    box-shadow: 0 8px 32px #0008;
+    box-shadow: 0 8px 24px #0006;
     font-size: 0.8rem;
+    overflow-wrap: anywhere;
     pointer-events: auto;
-    --notification-tone: var(--mod-info);
   }
-  .notification-card[data-tone='positive'] {
+  .notification-card[data-color='semantic'][data-tone='positive'] {
     --notification-tone: var(--mod-positive);
   }
-  .notification-card[data-tone='negative'] {
+  .notification-card[data-color='semantic'][data-tone='negative'] {
     --notification-tone: var(--mod-negative);
   }
-  .notification-card[data-tone='warning'] {
+  .notification-card[data-color='semantic'][data-tone='warning'] {
     --notification-tone: var(--mod-warning);
   }
-  .notification-card[data-tone='ongoing'] {
-    --notification-tone: var(--mod-accent);
+  .notification-card[data-color='semantic'][data-tone='info'] {
+    --notification-tone: var(--mod-info);
   }
-  .comfortable {
-    padding: var(--notification-padding, 18px);
-    gap: 14px;
+  .notification-rail {
+    height: 2px;
+    position: relative;
+    background: color-mix(in srgb, var(--notification-tone) 16%, var(--notification-surface));
+    border-radius: var(--notification-radius, 0) var(--notification-radius, 0) 0 0;
+    overflow: hidden;
+  }
+  [data-variant='console'] .notification-rail {
+    height: var(--notification-console-rail-height, 5px);
+  }
+  .timeout,
+  .persistent-rail {
+    position: absolute;
+    inset: 0;
+    background: var(--notification-tone);
+  }
+  .timeout {
+    transform-origin: left;
+    animation: countdown linear forwards;
+  }
+  .notification-chrome {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    background: color-mix(in srgb, var(--notification-tone) 6%, var(--notification-surface));
+    border-bottom: 1px solid var(--mod-border-hot);
+  }
+  .notification-class {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 96px;
+    min-width: 0;
+    padding: 8px 12px;
+  }
+  .classification {
+    min-width: 0;
+    color: var(--mod-muted);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.035em;
   }
   .tone-icon {
     display: flex;
-    color: var(--notification-tone);
-    padding-top: 2px;
+    flex-shrink: 0;
+    color: var(--notification-tone-text);
   }
-  .running :global(.icon) {
+  .tone-icon :global(.icon) {
+    width: 17px;
+    height: 17px;
+  }
+  .running :global(.icon),
+  .busy :global(.icon) {
     animation: spin 1s linear infinite;
   }
   .notification-body {
-    flex: 1;
     min-width: 0;
     display: grid;
     gap: 6px;
+    padding: var(--notification-padding, 14px 16px 18px);
+  }
+  .comfortable .notification-body {
+    padding: var(--notification-padding, 18px 20px 22px);
   }
   .message {
+    color: var(--mod-muted);
     white-space: pre-wrap;
   }
   .notification-context,
@@ -248,37 +360,63 @@
     color: var(--mod-muted);
     font-size: 0.68rem;
   }
+  .notification-actions {
+    display: flex;
+    align-items: stretch;
+    justify-content: flex-end;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+    margin-inline-start: auto;
+  }
+  .notification-actions button,
+  .notification-actions a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 36px;
+    padding: 7px 12px;
+    border: 0;
+    border-inline-start: 1px solid var(--mod-border-hot);
+    border-radius: 0;
+    background: transparent;
+    color: var(--notification-tone-text);
+    font-size: 0.75rem;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: normal;
+    text-align: start;
+    overflow-wrap: anywhere;
+    transition: background var(--mod-motion-fast) ease;
+  }
+  .notification-actions button:hover:enabled,
+  .notification-actions a:hover {
+    background: color-mix(in srgb, var(--notification-tone) 14%, var(--notification-surface));
+    color: var(--mod-text);
+  }
+  .notification-actions :focus-visible {
+    outline-offset: -3px;
+  }
   .dismiss {
     flex-shrink: 0;
-    width: 28px;
-    min-height: 28px;
-    margin: -4px -4px 0 0;
-    padding: 4px;
+    width: 36px;
+    min-height: 36px;
+    padding: 8px;
     border: 0;
     background: transparent;
     color: var(--mod-muted);
   }
-  .notification-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 12px;
+  .notification-actions .dismiss {
+    flex: 0 0 36px;
+    color: var(--mod-muted);
   }
-  .notification-actions button,
-  .notification-actions a {
-    min-height: 32px;
-    padding: 4px 0;
-    border: 0;
-    background: transparent;
-    color: var(--mod-accent-text);
-    font-size: 0.75rem;
-    text-decoration: underline;
-    white-space: normal;
-    text-align: start;
-  }
-  .notification-actions a {
-    display: inline-flex;
-    align-items: center;
+  .dismiss :global(.icon) {
+    width: 16px;
+    height: 16px;
   }
   .action-error {
     color: var(--mod-negative-text);
@@ -297,23 +435,31 @@
     margin: 8px 0 0;
     font-size: 0.7rem;
   }
-  progress {
+  progress,
+  .indeterminate-progress {
     width: 100%;
+    min-width: 0;
     height: 4px;
     accent-color: var(--notification-tone);
   }
-  .timeout {
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    width: 100%;
-    height: 2px;
+  .indeterminate-progress {
+    overflow: hidden;
+    background: color-mix(in srgb, var(--notification-tone) 16%, var(--notification-surface));
+  }
+  .indeterminate-progress::after {
+    content: '';
+    display: block;
+    height: 100%;
     background: var(--notification-tone);
-    opacity: 0.45;
     transform-origin: left;
-    animation: countdown linear forwards;
+    transform: translateX(35%) scaleX(0.3);
+  }
+  .indeterminate-progress.running::after {
+    animation: indeterminate 1s ease-in-out infinite alternate;
   }
   .history {
+    display: flex;
+    align-items: start;
     padding: 14px 0;
     gap: 10px;
     border: 0;
@@ -321,17 +467,27 @@
     background: transparent;
     box-shadow: none;
     border-radius: 0;
-    overflow-wrap: anywhere;
   }
   .history .notification-body {
+    flex: 1;
     gap: 4px;
+    padding: 0;
   }
-  .history .tone-icon :global(.icon) {
-    width: 16px;
-    height: 16px;
+  .history .tone-icon {
+    padding-top: 2px;
   }
-  .history .dismiss {
-    margin-right: 0;
+  .history .notification-actions {
+    justify-content: flex-start;
+    margin: 0;
+    gap: 6px 12px;
+  }
+  .history .notification-actions button,
+  .history .notification-actions a {
+    flex: 0 1 auto;
+    min-height: 32px;
+    padding: 4px 0;
+    border: 0;
+    text-decoration: underline;
   }
   .history-details summary {
     display: flex;
@@ -373,26 +529,41 @@
       transform: rotate(360deg);
     }
   }
+  @keyframes indeterminate {
+    from {
+      transform: translateX(0) scaleX(0.3);
+    }
+    to {
+      transform: translateX(70%) scaleX(0.3);
+    }
+  }
   @media (pointer: coarse) {
-    .history-details summary {
-      min-height: 44px;
-    }
-    .dismiss {
-      min-width: 44px;
-      min-height: 44px;
-    }
+    .history-details summary,
+    .dismiss,
     .notification-actions button,
     .notification-actions a {
       min-height: 44px;
     }
+    .dismiss {
+      width: 44px;
+    }
+    .notification-actions .dismiss {
+      flex-basis: 44px;
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     .running :global(.icon),
+    .busy :global(.icon),
+    .indeterminate-progress.running::after,
     .timeout {
       animation: none;
     }
     .timeout {
       transform: scaleX(var(--remaining));
+    }
+    .notification-actions button,
+    .notification-actions a {
+      transition: none;
     }
   }
 </style>

@@ -5491,6 +5491,36 @@
               }
             ],
             "title": "Density"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "status",
+                  "console"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variant"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "accent",
+                  "semantic"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
           }
         },
         "additionalProperties": false,
@@ -5499,7 +5529,9 @@
           "timeout_ms",
           "dismissible",
           "priority",
-          "density"
+          "density",
+          "variant",
+          "color"
         ],
         "title": "NotificationPresentation"
       },

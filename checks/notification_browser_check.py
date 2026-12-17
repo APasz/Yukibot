@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 from playwright.sync_api import Route, expect, sync_playwright
@@ -16,6 +16,223 @@ from web_dash.service import ModWebService
 pytestmark = pytest.mark.skipif(
     not os.environ.get("YUKIBOT_PREVIEW_BROWSER"), reason="Opt-in Chromium notification check"
 )
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+@pytest.mark.parametrize("reduced_motion", ["no-preference", "reduce"])
+def test_toast_motion_preserves_geometry_and_respects_reduced_motion(
+    browser_server: tuple[str, ModWebService], width: int,
+    reduced_motion: Literal["no-preference", "reduce"],
+) -> None:
+    base_url, _ = browser_server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 1000})
+            page.emulate_media(reduced_motion=reduced_motion)
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base_url + "/mod-web/dev/notifications")
+            page.get_by_role("checkbox", name="Keep until dismissed", exact=True).check()
+            problems = page.get_by_role("button", name="Show message", exact=True).evaluate("""async element => {
+                element.click();
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                const card = document.querySelector('.notification-stack article');
+                const animations = card.getAnimations();
+                const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+                const problems = [];
+                if (reduced ? animations.length !== 0 : animations.length === 0)
+                    problems.push('Entrance does not match the motion preference.');
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = Number(animation.effect.getTiming().duration) / 2;
+                }
+                await new Promise(requestAnimationFrame);
+                const bounds = card.getBoundingClientRect();
+                for (let parent = card.parentElement; parent; parent = parent.parentElement) {
+                    const style = getComputedStyle(parent);
+                    const clip = parent.getBoundingClientRect();
+                    if (style.overflowY !== 'visible' && (bounds.top < clip.top - 0.5 || bounds.bottom > clip.bottom + 0.5))
+                        problems.push('The entrance is vertically clipped.');
+                    if (style.overflowX !== 'visible' && (bounds.left < clip.left - 0.5 || bounds.right > clip.right + 0.5))
+                        problems.push('The entrance is horizontally clipped.');
+                }
+                for (const animation of animations) animation.finish();
+                return problems;
+            }""")
+            assert problems == []
+
+            page.get_by_role("checkbox", name="Indeterminate progress", exact=True).check()
+            page.get_by_role("button", name="Start operation", exact=True).click()
+            stack = page.get_by_role("region", name="Notifications", exact=True)
+            operation = stack.get_by_role("article", name="Sample operation", exact=True)
+            progress = operation.get_by_role("progressbar", name="Operation progress", exact=True)
+            expect(progress).to_be_visible()
+            assert not progress.evaluate("element => element.hasAttribute('aria-valuenow')")
+            assert progress.evaluate("element => element.getAnimations({subtree: true}).length") == (0 if reduced_motion == "reduce" else 1)
+            page.emulate_media(reduced_motion="reduce")
+            page.wait_for_function("document.querySelector('.indeterminate-progress').getAnimations({subtree: true}).length === 0", timeout=5000)
+            page.emulate_media(reduced_motion=reduced_motion)
+
+            problems = page.get_by_role("button", name="Succeed operation", exact=True).evaluate("""async element => {
+                element.click();
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                const stack = document.querySelector('.notification-stack');
+                const animations = stack.getAnimations({subtree: true}).filter(animation => !(animation instanceof CSSAnimation));
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = Number(animation.effect.getTiming().duration) / 2;
+                }
+                await new Promise(requestAnimationFrame);
+                const problems = [];
+                for (const card of stack.querySelectorAll('article')) {
+                    const transform = getComputedStyle(card.parentElement).transform;
+                    const matrix = new DOMMatrixReadOnly(transform === 'none' ? undefined : transform);
+                    if (Math.abs(matrix.a - 1) > 0.001 || Math.abs(matrix.d - 1) > 0.001)
+                        problems.push('Card resizing stretches its contents.');
+                }
+                for (const animation of animations) animation.finish();
+                return problems;
+            }""")
+            assert problems == []
+            expect(operation).to_have_attribute("data-variant", "status")
+            expect(operation.locator(".notification-chrome")).to_have_count(0)
+
+            page.get_by_role("button", name="Start operation", exact=True).click()
+            page.reload()
+            page.get_by_role("button", name="Open history", exact=True).click()
+            history = page.get_by_role("dialog", name="Notification history", exact=True)
+            restored = history.get_by_role("article", name="Sample operation", exact=True).filter(has_text="In progress at last update")
+            expect(restored.get_by_role("progressbar")).to_be_visible()
+            assert restored.evaluate("element => element.getAnimations({subtree: true}).length") == 0
+            assert errors == []
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+def test_toast_variants_use_full_width_and_configured_accents(
+    browser_server: tuple[str, ModWebService], width: int, tmp_path: Path,
+) -> None:
+    base_url, _ = browser_server
+    directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
+    directory.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 320, reduced_motion="reduce")
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base_url + "/mod-web/dev/notifications")
+            page.evaluate("""() => {
+                document.documentElement.style.setProperty('--mod-accent', '#22c55e');
+                document.documentElement.style.setProperty('--mod-negative', '#f97316');
+            }""")
+            show = page.get_by_role("button", name="Show message", exact=True)
+            stack = page.get_by_role("region", name="Notifications", exact=True)
+            page.get_by_role("textbox", name="Title", exact=True).fill("Settings saved")
+            page.get_by_role("textbox", name="Message", exact=True).fill("Your changes are ready to use.")
+            show.click()
+            status = stack.get_by_role("article", name="Settings saved", exact=True)
+            expect(status).to_have_attribute("data-variant", "status")
+            expect(status.get_by_role("button")).to_have_count(0)
+            expect(status.locator(".notification-chrome")).to_have_count(0)
+            expect(status.locator(".notification-rail")).to_have_css("height", "2px")
+
+            page.get_by_role("checkbox", name="Include actions", exact=True).check()
+            page.get_by_role("textbox", name="Title", exact=True).fill("Timed action")
+            page.get_by_role("textbox", name="Message", exact=True).fill("Configuration updated. " + "a" * 100)
+            show.click()
+            timed = stack.get_by_role("article", name="Timed action", exact=True)
+            expect(timed).to_have_attribute("data-variant", "console")
+            expect(timed.get_by_role("button", name="Run sample action", exact=True)).to_be_visible()
+            expect(timed.get_by_role("button", name="Dismiss notification", exact=True)).to_have_count(0)
+            expect(timed.locator(".notification-rail")).to_have_css("height", "5px")
+            action_bounds = timed.get_by_role("button", name="Run sample action", exact=True).bounding_box()
+            class_bounds = timed.locator(".notification-class").bounding_box()
+            timed_bounds = timed.bounding_box()
+            assert action_bounds is not None and class_bounds is not None and timed_bounds is not None
+            if action_bounds["y"] >= class_bounds["y"] + class_bounds["height"]:
+                assert abs(action_bounds["x"] - timed_bounds["x"] - 1) <= 1
+
+            page.get_by_role("checkbox", name="Include actions", exact=True).uncheck()
+            page.get_by_role("combobox", name="Tone", exact=True).select_option("negative")
+            page.get_by_role("textbox", name="Title", exact=True).fill("About information unavailable")
+            show.click()
+            persistent = stack.get_by_role("article", name="About information unavailable", exact=True)
+            expect(persistent).to_have_attribute("data-variant", "console")
+            expect(persistent.get_by_role("button", name="Dismiss notification", exact=True)).to_be_visible()
+            expect(persistent.locator(".timeout")).to_have_count(0)
+            expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(34, 197, 94)")
+            for card in (status, timed, persistent):
+                expect(card).to_be_visible()
+                bounds = card.bounding_box()
+                body = card.locator(".notification-body").bounding_box()
+                title = card.locator("strong").bounding_box()
+                assert bounds is not None and body is not None and title is not None
+                assert 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= width
+                assert 12 <= title["x"] - bounds["x"] <= 22
+                assert title["width"] >= bounds["width"] - 44
+                assert card.evaluate("element => element.scrollWidth <= element.clientWidth")
+            page.screenshot(path=str(directory / f"toast-family-{width}.png"))
+            page.get_by_role("button", name="Dismiss all", exact=True).click()
+            expect(stack.get_by_role("article")).to_have_count(0)
+            page.get_by_role("combobox", name="Colour", exact=True).select_option("semantic")
+            show.click()
+            expect(persistent).to_have_attribute("data-color", "semantic")
+            expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(249, 115, 22)")
+            page.get_by_role("button", name="Dismiss all", exact=True).click()
+            page.get_by_role("combobox", name="Tone", exact=True).select_option("info")
+            page.get_by_role("textbox", name="Details", exact=True).fill("Diagnostic output")
+            show.click()
+            expect(stack.get_by_role("article")).to_have_attribute("data-variant", "console")
+            expect(stack.get_by_text("Details", exact=True)).to_be_visible()
+            page.get_by_role("combobox", name="Toast style", exact=True).select_option("status")
+            show.click()
+            expect(page.get_by_role("alert")).to_contain_text("expandable details")
+            expect(stack.get_by_role("article")).to_have_count(1)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert errors == []
+        finally:
+            browser.close()
+
+
+def test_toast_scroll_boundary_handles_short_viewports(
+    browser_server: tuple[str, ModWebService],
+) -> None:
+    base_url, _ = browser_server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
+        )
+        try:
+            page = browser.new_page(viewport={"width": 320, "height": 360}, reduced_motion="reduce")
+            page.goto(base_url + "/mod-web/dev/notifications")
+            page.get_by_role("checkbox", name="Keep until dismissed", exact=True).check()
+            page.get_by_role("textbox", name="Message", exact=True).fill("A long notification that needs to remain readable. " * 15)
+            page.get_by_role("button", name="Show message", exact=True).evaluate("element => {element.click(); element.click(); element.click();}")
+            picker = page.get_by_role("combobox", name="Placement", exact=True)
+            positions = cast(list[str], picker.locator("option").evaluate_all("options => options.map(option => option.value)"))
+            stack = page.get_by_role("region", name="Notifications", exact=True)
+            for position in positions:
+                picker.select_option(position, force=True)
+                assert stack.evaluate("element => {const bounds = element.getBoundingClientRect(); return bounds.top >= 0 && bounds.bottom <= innerHeight;}")
+                scroll = stack.locator(".notification-scroll")
+                assert scroll.evaluate("element => element.scrollHeight > element.clientHeight")
+                scroll.evaluate("element => element.scrollTop = 0")
+                expect(stack.get_by_role("article").first).to_be_in_viewport()
+                scroll.evaluate("element => element.scrollTop = element.scrollHeight")
+                expect(stack.get_by_role("article").last).to_be_in_viewport()
+                assert stack.get_by_role("article").last.evaluate("element => element.getBoundingClientRect().bottom <= innerHeight")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize("width", [320, 1440])
@@ -260,8 +477,13 @@ def test_grouped_messages_restart_the_visual_countdown(
         )
         try:
             page = browser.new_page()
-            page.clock.install()
+            page.clock.install(time=datetime(2026, 12, 17, tzinfo=timezone.utc))
+            page.clock.pause_at(datetime(2026, 12, 17, 0, 0, 1, tzinfo=timezone.utc))
             page.goto(base_url + "/mod-web/dev/notifications")
+            page.evaluate("""() => {
+                const timestamp = Date.now();
+                Date.now = () => timestamp;
+            }""")
             grouped = page.get_by_role("button", name="Grouped message", exact=True)
             grouped.click()
             countdown = page.get_by_role("region", name="Notifications", exact=True).locator(".timeout")

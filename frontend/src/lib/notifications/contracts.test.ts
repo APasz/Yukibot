@@ -1,5 +1,95 @@
 import { describe, expect, it } from 'vitest';
-import { commonInput, parseNotification, textLimits, truncateMessage } from './contracts';
+import historySchema from '../../generated/notification-history.schema.json';
+import {
+  commonInput,
+  parseHistory,
+  parseNotification,
+  textLimits,
+  truncateMessage,
+} from './contracts';
+
+describe('stored notification presentation compatibility', () => {
+  it('rejects oversized snapshots before visiting their entries', () => {
+    let inspected = false;
+    const entry = {
+      get notification(): never {
+        inspected = true;
+        throw new Error('Oversized history entries must not be inspected.');
+      },
+    };
+    const entries = Array.from(
+      { length: historySchema.properties.entries.maxItems + 1 },
+      () => entry,
+    );
+    expect(() => parseHistory({ version: 1, owner_id: '123', entries })).toThrow(
+      'Invalid notification history',
+    );
+    expect(inspected).toBe(false);
+  });
+
+  it('adds only new defaults and still rejects malformed history', () => {
+    const notification = { ...commonInput({}), kind: 'message', tone: 'info', message: 'Stored' };
+    const { variant: _variant, color: _color, ...legacyPresentation } = notification.presentation;
+    const entry = {
+      id: 'saved',
+      notification: { ...notification, presentation: legacyPresentation },
+      occurrences: 1,
+      created_at_ms: 1000,
+      updated_at_ms: 1000,
+      backend_revision: 0,
+      source: 'local',
+      status: 'expired',
+    };
+    const history = { version: 1, owner_id: '123', entries: [entry] };
+    const restored = parseHistory(history);
+    expect(restored.entries[0]?.notification.presentation).toMatchObject({
+      variant: null,
+      color: null,
+    });
+    expect(parseHistory(restored)).toBe(restored);
+    expect(
+      parseHistory({
+        ...history,
+        entries: [
+          {
+            ...entry,
+            notification: {
+              ...commonInput({}),
+              kind: 'operation',
+              phase: 'running',
+              progress: null,
+              message: 'Working',
+              presentation: legacyPresentation,
+            },
+          },
+        ],
+      }).entries[0]?.notification.kind,
+    ).toBe('operation');
+    expect(() =>
+      parseHistory({
+        ...history,
+        entries: [
+          {
+            ...entry,
+            notification: {
+              ...notification,
+              presentation: { ...legacyPresentation, color: 'purple' },
+            },
+          },
+        ],
+      }),
+    ).toThrow('Invalid notification history');
+    const { density: _density, ...incompletePresentation } = legacyPresentation;
+    expect(() =>
+      parseHistory({
+        ...history,
+        entries: [
+          { ...entry, notification: { ...notification, presentation: incompletePresentation } },
+        ],
+      }),
+    ).toThrow('Invalid notification history');
+  });
+});
 
 describe('external notification text', () => {
   it('preserves text within the contract, including Unicode code points', () => {

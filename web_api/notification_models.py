@@ -89,6 +89,8 @@ class NotificationPresentation(NotificationModel):
     dismissible: bool | None = None
     priority: NotificationPriority | None = None
     density: Literal["compact", "comfortable"] | None = None
+    variant: Literal["status", "console"] | None = None
+    color: Literal["accent", "semantic"] | None = None
 
 
 class NotificationCommon(NotificationModel):

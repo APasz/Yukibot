@@ -16,7 +16,9 @@
       "timeout_ms": null,
       "dismissible": null,
       "priority": null,
-      "density": null
+      "density": null,
+      "variant": null,
+      "color": null
     },
     "actions": []
   },
@@ -71,25 +73,33 @@
       "timeout_ms": null,
       "dismissible": null,
       "priority": null,
-      "density": null
+      "density": null,
+      "variant": null,
+      "color": null
     },
     "detailed": {
       "timeout_ms": null,
       "dismissible": null,
       "priority": null,
-      "density": "comfortable"
+      "density": "comfortable",
+      "variant": null,
+      "color": null
     },
     "persistent": {
       "timeout_ms": 0,
       "dismissible": true,
       "priority": null,
-      "density": null
+      "density": null,
+      "variant": null,
+      "color": null
     },
     "quiet": {
       "timeout_ms": null,
       "dismissible": null,
       "priority": "low",
-      "density": null
+      "density": null,
+      "variant": null,
+      "color": null
     }
   }
 }

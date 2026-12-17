@@ -13,6 +13,7 @@
     textLimits,
     type MessageNotification,
     type MessagePatch,
+    type Presentation,
     type Settings,
   } from './lib/notifications/contracts';
   import settingsSchema from './generated/notification-settings.schema.json';
@@ -38,10 +39,14 @@
   let withActions = $state(false);
   let actionEnabled = $state(true);
   let persistent = $state(false);
+  let variant = $state<Presentation['variant']>(null);
+  let color = $state<Presentation['color']>('accent');
+  let previewError = $state<string | null>(null);
   let modal = $state(false);
   let operation = $state<OperationHandle | null>(null);
   let lastMessage = $state<NotificationHandle<MessagePatch> | null>(null);
   let progress = $state(0);
+  let indeterminate = $state(false);
   let actionCount = $state(0);
   let backendRevision = 0;
   const entries = $derived(historyEntries($center));
@@ -72,32 +77,42 @@
   );
 
   function showMessage(group = false): void {
-    lastMessage = center.notify({
-      message,
-      tone,
-      title: title || null,
-      details: details || null,
-      preset,
-      group_key: group ? 'preview-group' : null,
-      presentation: persistent ? { timeout_ms: 0, dismissible: true } : {},
-      actions: withActions
-        ? [
-            {
-              kind: 'command',
-              id: 'preview.retry',
-              label: 'Run sample action',
-              dismiss_on_success: false,
-            },
-            {
-              kind: 'link',
-              id: 'preview.docs',
-              label: 'Preview hub',
-              url: '/mod-web/dev/previews',
-              new_tab: false,
-            },
-          ]
-        : [],
-    });
+    previewError = null;
+    try {
+      lastMessage = center.notify({
+        message,
+        tone,
+        title: title || null,
+        details: details || null,
+        preset,
+        group_key: group ? 'preview-group' : null,
+        presentation: {
+          ...(persistent ? { timeout_ms: 0, dismissible: true } : {}),
+          variant,
+          color,
+        },
+        actions: withActions
+          ? [
+              {
+                kind: 'command',
+                id: 'preview.retry',
+                label: 'Run sample action',
+                dismiss_on_success: false,
+              },
+              {
+                kind: 'link',
+                id: 'preview.docs',
+                label: 'Preview hub',
+                url: '/mod-web/dev/previews',
+                new_tab: false,
+              },
+            ]
+          : [],
+      });
+    } catch (error) {
+      previewError =
+        error instanceof Error ? error.message : 'The notification could not be created.';
+    }
   }
   function startOperation(): void {
     progress = 0;
@@ -105,7 +120,9 @@
       message: 'Preparing the sample operation…',
       title: 'Sample operation',
       context: { node: 'Sample node', app: 'Sample app' },
-      progress: { kind: 'determinate', value: progress },
+      progress: indeterminate
+        ? { kind: 'indeterminate' }
+        : { kind: 'determinate', value: progress },
       actions: [
         {
           kind: 'command',
@@ -176,6 +193,19 @@
         ></label
       >
       <label
+        >Toast style<select bind:value={variant}>
+          <option value={null}>Automatic</option>
+          <option value="status">Status</option>
+          <option value="console">Console</option>
+        </select></label
+      >
+      <label
+        >Colour<select bind:value={color}>
+          <option value="accent">Configured accent</option>
+          <option value="semantic">Semantic colours</option>
+        </select></label
+      >
+      <label
         >Title<input
           bind:value={title}
           maxlength={textLimits.title}
@@ -216,6 +246,7 @@
       >
     </div>
     <p class="caption" aria-live="polite">Sample actions completed: {actionCount}</p>
+    {#if previewError}<p class="notice error" role="alert">{previewError}</p>{/if}
     <label class="check-label"
       ><input type="checkbox" bind:checked={actionEnabled} />Enable sample action</label
     >
@@ -226,6 +257,9 @@
       Progress and completion update one notification. Dismissing it does not cancel the sample
       operation.
     </p>
+    <label class="check-label"
+      ><input type="checkbox" bind:checked={indeterminate} />Indeterminate progress</label
+    >
     <div class="actions">
       <button onclick={startOperation}>Start operation</button>
       <button onclick={advanceOperation} disabled={!operationRunning || progress >= 1}

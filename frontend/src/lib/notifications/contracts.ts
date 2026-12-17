@@ -49,6 +49,10 @@ function freeze<T>(value: T): DeepReadonly<T> {
 
 export const catalog = freeze(parse(validateCatalog, catalogData, 'notification catalog'));
 export const textLimits = freeze(textLimitData);
+const legacyPresentationDefaults: Readonly<Pick<Presentation, 'variant' | 'color'>> = {
+  variant: catalog.common.presentation.variant,
+  color: catalog.common.presentation.color,
+};
 
 /** Explicitly bound external feedback while leaving notification validation strict. */
 export function truncateMessage(message: string): string {
@@ -68,8 +72,47 @@ export const parseNotification = (value: unknown): Notification =>
   parse(validatePayload, value, 'notification');
 export const parseEvent = (value: unknown): NotificationEvent =>
   parse(validateEvent, value, 'notification event');
-export const parseHistory = (value: unknown): NotificationHistory =>
-  parse(validateHistory, value, 'notification history');
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Supply the two presentation defaults absent from history written before toast variants. */
+export function parseHistory(value: unknown): NotificationHistory {
+  if (validateHistory(value)) return value;
+  const needsUpgrade =
+    validateHistory.errors?.some((error) => {
+      const missingProperty: unknown = error.params.missingProperty;
+      return (
+        error.keyword === 'required' &&
+        error.instancePath.endsWith('/presentation') &&
+        typeof missingProperty === 'string' &&
+        Object.hasOwn(legacyPresentationDefaults, missingProperty)
+      );
+    }) ?? false;
+  if (needsUpgrade && isObject(value) && value.version === 1 && Array.isArray(value.entries)) {
+    value = {
+      ...value,
+      entries: value.entries.map((entry: unknown) => {
+        if (!isObject(entry) || !isObject(entry.notification)) return entry;
+        const presentation = entry.notification.presentation;
+        if (!isObject(presentation)) return entry;
+        if (Object.hasOwn(presentation, 'variant') && Object.hasOwn(presentation, 'color'))
+          return entry;
+        return {
+          ...entry,
+          notification: {
+            ...entry.notification,
+            presentation: {
+              ...legacyPresentationDefaults,
+              ...presentation,
+            },
+          },
+        };
+      }),
+    };
+  }
+  return parse(validateHistory, value, 'notification history');
+}
 export const parseSettings = (value: unknown): Settings =>
   parse(validateSettings, value, 'notification settings');
 export const parsePresentation = (value: unknown): Presentation =>

@@ -2062,6 +2062,10 @@ export interface components {
             priority: components["schemas"]["NotificationPriority"] | null;
             /** Density */
             density: ("compact" | "comfortable") | null;
+            /** Variant */
+            variant: ("status" | "console") | null;
+            /** Color */
+            color: ("accent" | "semantic") | null;
         };
         /** @enum {string} */
         NotificationPriority: "low" | "normal" | "high";

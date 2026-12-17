@@ -3,6 +3,7 @@
   import NotificationCard from './NotificationCard.svelte';
   import NotificationHistory from './NotificationHistory.svelte';
   import type { NotificationCenter, NotificationView } from './center';
+  import { notificationReflow } from './motion';
 
   let {
     center,
@@ -18,6 +19,7 @@
   let layer: HTMLDivElement;
   let stack = $state<HTMLElement>();
   let stackHeight = $state(0);
+  const enterFromTop = $derived($center.settings.position.startsWith('top'));
 
   $effect(() => {
     const inset =
@@ -108,11 +110,13 @@
     aria-label="Notifications"
     tabindex="-1"
   >
-    {#each $center.history_open ? [] : $center.visible as notification (notification.id)}<NotificationCard
-        {center}
-        {notification}
-        {content}
-      />{/each}
+    <div class="notification-scroll">
+      {#each $center.history_open ? [] : $center.visible as notification (notification.id)}
+        <div animate:notificationReflow>
+          <NotificationCard {center} {notification} {content} {enterFromTop} />
+        </div>
+      {/each}
+    </div>
   </section>
 </div>
 {#if $center.history_open}<NotificationHistory {center} />{/if}
@@ -138,9 +142,9 @@
     background: transparent;
   }
   .notification-stack {
+    --notification-overflow-space: 16px;
     position: fixed;
     display: grid;
-    gap: var(--notification-gap, 8px);
     width: min(
       var(--notification-width, 420px),
       calc(
@@ -152,9 +156,19 @@
       100dvh - 2 * var(--notification-inset, 16px) - env(safe-area-inset-top, 0px) -
         env(safe-area-inset-bottom, 0px)
     );
+    outline: none;
+  }
+  .notification-scroll {
+    display: grid;
+    gap: var(--notification-gap, 8px);
+    min-height: 0;
+    max-height: inherit;
+    box-sizing: content-box;
+    /* Leave room for entrances and shadows inside the scroll boundary. */
+    margin: calc(-1 * var(--notification-overflow-space));
+    padding: var(--notification-overflow-space);
     overflow-y: auto;
     overscroll-behavior: contain;
-    outline: none;
   }
   .notification-stack[hidden] {
     display: none;

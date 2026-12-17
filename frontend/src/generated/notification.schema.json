@@ -163,7 +163,9 @@
             "timeout_ms": null,
             "dismissible": null,
             "priority": null,
-            "density": null
+            "density": null,
+            "variant": null,
+            "color": null
           }
         },
         "actions": {
@@ -421,13 +423,47 @@
           ],
           "default": null,
           "title": "Density"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "enum": [
+                "status",
+                "console"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Variant"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "enum": [
+                "accent",
+                "semantic"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
         }
       },
       "required": [
         "timeout_ms",
         "dismissible",
         "priority",
-        "density"
+        "density",
+        "variant",
+        "color"
       ],
       "title": "NotificationPresentation",
       "type": "object"
@@ -560,7 +596,9 @@
             "timeout_ms": null,
             "dismissible": null,
             "priority": null,
-            "density": null
+            "density": null,
+            "variant": null,
+            "color": null
           }
         },
         "actions": {
