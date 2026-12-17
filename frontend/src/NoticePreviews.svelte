@@ -62,7 +62,7 @@
   });
 </script>
 
-<svelte:head><title>Inline notice previews · Yukibot</title></svelte:head>
+<svelte:head><title>Page notice previews · Yukibot</title></svelte:head>
 <svelte:document onclickcapture={preventNavigation} onsubmitcapture={preventNavigation} />
 
 {#if !selected}
@@ -85,9 +85,9 @@
       <a class="text-button" href="/mod-web/dev/previews"><Icon name="arrow-left" />Dev Previews</a>
       <div class="preview-heading">
         <div>
-          <h1>Inline notice previews</h1>
+          <h1>Page notice previews</h1>
           <p class="muted">
-            Real page layouts with sample data. Preview actions stay in this sandbox.
+            Inline notices and toasts in real page layouts. Preview actions stay in this sandbox.
           </p>
         </div>
         <span class="badge">{noticeScenarios.length} scenarios</span>

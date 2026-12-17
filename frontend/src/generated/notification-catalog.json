@@ -1,0 +1,95 @@
+{
+  "common": {
+    "title": null,
+    "details": null,
+    "context": {
+      "node": null,
+      "app": null,
+      "operation_id": null
+    },
+    "scope": {
+      "kind": "global"
+    },
+    "group_key": null,
+    "preset": null,
+    "presentation": {
+      "timeout_ms": null,
+      "dismissible": null,
+      "priority": null,
+      "density": null
+    },
+    "actions": []
+  },
+  "settings": {
+    "position": "bottom-center",
+    "density": "compact",
+    "max_visible": 3,
+    "max_queued": 50,
+    "history_limit": 100,
+    "history_ttl_ms": 86400000
+  },
+  "policies": {
+    "positive": {
+      "timeout_ms": 4000,
+      "dismissible": false,
+      "role": "status",
+      "priority": "normal"
+    },
+    "negative": {
+      "timeout_ms": 0,
+      "dismissible": true,
+      "role": "alert",
+      "priority": "high"
+    },
+    "warning": {
+      "timeout_ms": 8000,
+      "dismissible": false,
+      "role": "alert",
+      "priority": "high"
+    },
+    "info": {
+      "timeout_ms": 5000,
+      "dismissible": false,
+      "role": "status",
+      "priority": "normal"
+    },
+    "ongoing": {
+      "timeout_ms": 0,
+      "dismissible": true,
+      "role": "status",
+      "priority": "normal"
+    }
+  },
+  "operation_tones": {
+    "running": "ongoing",
+    "succeeded": "positive",
+    "failed": "negative",
+    "cancelled": "info"
+  },
+  "presets": {
+    "default": {
+      "timeout_ms": null,
+      "dismissible": null,
+      "priority": null,
+      "density": null
+    },
+    "detailed": {
+      "timeout_ms": null,
+      "dismissible": null,
+      "priority": null,
+      "density": "comfortable"
+    },
+    "persistent": {
+      "timeout_ms": 0,
+      "dismissible": true,
+      "priority": null,
+      "density": null
+    },
+    "quiet": {
+      "timeout_ms": null,
+      "dismissible": null,
+      "priority": "low",
+      "density": null
+    }
+  }
+}

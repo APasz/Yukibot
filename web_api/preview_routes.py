@@ -13,6 +13,7 @@ from .status_models import StatusPageConfiguration
 DEV_PREVIEWS_PATH = "/mod-web/dev/previews"
 INLINE_PREVIEWS_PATH = "/mod-web/dev/inline-previews"
 TOAST_PREVIEWS_PATH = "/mod-web/dev/toasts"
+NOTIFICATION_PREVIEWS_PATH = "/mod-web/dev/notifications"
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +27,7 @@ class ErrorPagePreview:
 class DevPreviewConfiguration:
     errors: tuple[ErrorPagePreview, ...]
     inline_previews_href: str = INLINE_PREVIEWS_PATH
-    toast_previews_href: str = TOAST_PREVIEWS_PATH
+    toast_previews_href: str = NOTIFICATION_PREVIEWS_PATH
 
 
 def require_dev_previews() -> None:
@@ -44,6 +45,7 @@ def create_preview_router(
 
     @router.get(DEV_PREVIEWS_PATH, response_model=None, include_in_schema=False)
     @router.get(INLINE_PREVIEWS_PATH, response_model=None, include_in_schema=False)
+    @router.get(NOTIFICATION_PREVIEWS_PATH, response_model=None, include_in_schema=False)
     def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
         return frontend_page(
             request, authorize=None, title="Dev previews", frontend_root=frontend_root

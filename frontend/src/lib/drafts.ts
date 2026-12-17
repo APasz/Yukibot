@@ -1,9 +1,6 @@
-import Ajv from 'ajv/dist/2020';
-import reportSchema from '../generated/report.schema.json';
+import { validateRecording } from '../generated/recording-validator.js';
 import type { Recording } from './types';
 
-const ajv = new Ajv({ strict: false, validateFormats: false });
-const validateRecording = ajv.compile<Recording>(reportSchema);
 let database: Promise<IDBDatabase> | undefined;
 
 function openDatabase(): Promise<IDBDatabase> {

@@ -26,6 +26,7 @@ def previews(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
 @pytest.mark.parametrize("path", [
     "/mod-web/dev/previews",
     "/mod-web/dev/inline-previews?frame=1&scenario=aliases-conflict",
+    "/mod-web/dev/notifications",
     "/mod-web/dev/error/access-denied",
     "/mod-web/dev/error/config-failure",
     "/api/dev/previews",
@@ -43,7 +44,7 @@ def test_hub_inline_frames_and_all_error_urls_serve_standalone_svelte(
     previews: tuple[TestClient, ModWebService],
 ) -> None:
     client, service = previews
-    paths = ["/mod-web/dev/previews", "/mod-web/dev/inline-previews"]
+    paths = ["/mod-web/dev/previews", "/mod-web/dev/inline-previews", "/mod-web/dev/notifications"]
     paths.extend(preview.url for preview in service.dev_preview_configuration().errors)
     for path in paths:
         response = client.get(path)
@@ -62,6 +63,7 @@ def test_configuration_reuses_status_content_and_excludes_toast_pages(
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     payload = response.json()
+    assert payload["toast_previews_href"] == "/mod-web/dev/notifications"
     expected = service.dev_preview_configuration()
     assert [preview["url"] for preview in payload["errors"]] == [preview.url for preview in expected.errors]
     assert not any(preview["url"].endswith("/config-failure") for preview in payload["errors"])

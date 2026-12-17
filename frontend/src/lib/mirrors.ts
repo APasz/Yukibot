@@ -15,7 +15,6 @@ export type MirrorDraft = Pick<
 >;
 export type TrackingMode = GitSource['tracking_mode'];
 export type MirrorUploadQuery = operations['upload_mirror']['parameters']['query'];
-export type MirrorNotice = { error: boolean; text: string };
 export type MirrorPanel =
   | { kind: 'git' }
   | { kind: 'upload' }

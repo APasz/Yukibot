@@ -6,6 +6,7 @@
   import AliasField from './lib/AliasField.svelte';
   import Icon from './lib/Icon.svelte';
   import { api, ApiError, errorMessage, requireData } from './lib/api';
+  import { notificationsFor } from './lib/notifications';
   import {
     aliasDraft,
     aliasDraftDirty,
@@ -30,9 +31,11 @@
   let manualName = $state('');
   let manualPanel = $state<HTMLDetailsElement>();
   let noticeElement = $state<HTMLDivElement>();
+  let saveBarHeight = $state(0);
   let identityRequest = 0;
   const drafts = new SvelteMap<string, AliasDraft>();
   const dirty = $derived(draft !== null && aliasDraftDirty(draft));
+  const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
   const linkedAccounts: ReadonlyArray<{
     key: 'steam_id' | 'minecraft_uuid';
     label: string;
@@ -165,10 +168,10 @@
       loading = false;
       await selectUser(userId);
       if (invalidUser && draft)
-        notice = {
+        notifications.notify({
           tone: 'warning',
-          text: 'The requested user is unavailable. Showing your profile.',
-        };
+          message: 'The requested user is unavailable. Showing your profile.',
+        });
     } catch (error) {
       fail(error);
     } finally {
@@ -177,6 +180,7 @@
   }
 
   onMount(() => {
+    if (preview?.notification) notifications.notify(preview.notification);
     if (!preview) void initialize();
   });
 
@@ -324,7 +328,11 @@
   }}
 />
 
-<AppShell identity={configuration?.identity ?? null} currentPage="/aliases">
+<AppShell
+  identity={configuration?.identity ?? null}
+  currentPage="/aliases"
+  notificationCenter={notifications}
+>
   <div class="aliases-page">
     <header class="aliases-heading">
       <h1>Identity &amp; Aliases</h1>
@@ -413,6 +421,7 @@
     {#if configuration && draft}
       <form
         class="alias-editor"
+        style:--save-bar-height={`${saveBarHeight}px`}
         aria-label="Alias profile"
         onsubmit={(event) => {
           event.preventDefault();
@@ -497,7 +506,7 @@
             </section>
           </div>
         </fieldset>
-        <footer class="alias-save-bar">
+        <footer class="alias-save-bar" bind:offsetHeight={saveBarHeight}>
           <div class="alias-save-status" aria-live="polite">
             <span class:changed={dirty} class="alias-status-dot"></span>
             <span
@@ -600,6 +609,7 @@
     box-shadow: 0 16px 40px #000b;
   }
   .alias-editor {
+    --save-bar-inset: 12px;
     display: grid;
     gap: var(--layout-gap);
     min-width: 0;
@@ -607,7 +617,7 @@
   .alias-editor :global(input),
   .alias-editor :global(button) {
     /* Keep focused controls above the sticky save bar when the browser scrolls them into view. */
-    scroll-margin-block: 120px;
+    scroll-margin-block: calc(var(--save-bar-height) + var(--save-bar-inset) + var(--layout-gap));
   }
   fieldset {
     border: 0;
@@ -680,7 +690,7 @@
   }
   .alias-save-bar {
     position: sticky;
-    bottom: 12px;
+    bottom: var(--save-bar-inset);
     z-index: 4;
     display: flex;
     justify-content: space-between;
@@ -731,6 +741,9 @@
     }
   }
   @media (max-width: 480px) {
+    .alias-editor {
+      --save-bar-inset: 6px;
+    }
     .alias-section {
       padding: 16px;
     }
@@ -739,7 +752,6 @@
       flex-direction: column;
       align-items: stretch;
       gap: 10px;
-      bottom: 6px;
     }
     .alias-save-actions button {
       flex: 1;

@@ -1372,6 +1372,96 @@
           }
         }
       }
+    },
+    "/contracts/notifications/payload": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_notifications_payload_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPayload"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/notifications/event": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_notifications_event_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationEvent"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/notifications/history": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_notifications_history_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationHistory"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/notifications/catalog": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_notifications_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationCatalog"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/notifications/settings": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_notifications_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationCenterSettings"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1418,6 +1508,11 @@
           "repository_url"
         ],
         "title": "AboutConfiguration"
+      },
+      "ActionUrl": {
+        "type": "string",
+        "maxLength": 2048,
+        "pattern": "(?:^(?:/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?|https?://[^/?#\\s\\\\\\x00-\\x1f\\x7f]+(?:[/?#][^\\s\\\\\\x00-\\x1f\\x7f]*)?)$)(?![\\s\\S])"
       },
       "AliasConfiguration": {
         "properties": {
@@ -1835,6 +1930,29 @@
         ],
         "title": "DelayedProbe"
       },
+      "DeterminateNotificationProgress": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "determinate",
+            "title": "Kind",
+            "default": "determinate"
+          },
+          "value": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "DeterminateNotificationProgress"
+      },
       "DevPreviewConfiguration": {
         "properties": {
           "errors": {
@@ -1852,7 +1970,7 @@
           "toast_previews_href": {
             "type": "string",
             "title": "Toast Previews Href",
-            "default": "/mod-web/dev/toasts"
+            "default": "/mod-web/dev/notifications"
           }
         },
         "type": "object",
@@ -1860,6 +1978,26 @@
           "errors"
         ],
         "title": "DevPreviewConfiguration"
+      },
+      "DialogNotificationScope": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "dialog",
+            "title": "Kind",
+            "default": "dialog"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "DialogNotificationScope"
       },
       "ErrorPagePreview": {
         "properties": {
@@ -2138,6 +2276,22 @@
         "title": "GitRepositoryInspection",
         "description": "Provider metadata used to prefill the mirror configuration form."
       },
+      "GlobalNotificationScope": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "global",
+            "title": "Kind",
+            "default": "global"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "GlobalNotificationScope"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2150,6 +2304,27 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "Identifier": {
+        "type": "string",
+        "maxLength": 128,
+        "pattern": "(?:^[A-Za-z0-9][A-Za-z0-9._:/-]*$)(?![\\s\\S])"
+      },
+      "IndeterminateNotificationProgress": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "indeterminate",
+            "title": "Kind",
+            "default": "indeterminate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "IndeterminateNotificationProgress"
       },
       "InstallAvailability": {
         "properties": {
@@ -2375,6 +2550,11 @@
           "label"
         ],
         "title": "InstallerNode"
+      },
+      "LocalPath": {
+        "type": "string",
+        "maxLength": 2048,
+        "pattern": "(?:^/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?$)(?![\\s\\S])"
       },
       "MapAnnotation": {
         "properties": {
@@ -2809,6 +2989,114 @@
         ],
         "title": "MapZoomSettings"
       },
+      "MessageNotification": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "context": {
+            "$ref": "#/components/schemas/NotificationContext",
+            "default": {}
+          },
+          "scope": {
+            "$ref": "#/components/schemas/NotificationScope",
+            "default": {
+              "kind": "global"
+            }
+          },
+          "group_key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "presentation": {
+            "$ref": "#/components/schemas/NotificationPresentation",
+            "default": {}
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationAction"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Actions",
+            "default": []
+          },
+          "kind": {
+            "type": "string",
+            "const": "message",
+            "title": "Kind",
+            "default": "message"
+          },
+          "message": {
+            "$ref": "#/components/schemas/MessageText"
+          },
+          "tone": {
+            "$ref": "#/components/schemas/NotificationTone",
+            "default": "info"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "details",
+          "context",
+          "scope",
+          "group_key",
+          "preset",
+          "presentation",
+          "actions",
+          "kind",
+          "message",
+          "tone"
+        ],
+        "title": "MessageNotification"
+      },
+      "MessageText": {
+        "type": "string",
+        "maxLength": 4096,
+        "minLength": 1,
+        "pattern": "\\S"
+      },
       "MirrorAction": {
         "properties": {
           "action": {
@@ -3129,6 +3417,16 @@
           "projects"
         ],
         "title": "MirrorsConfiguration"
+      },
+      "ModWebNotificationType": {
+        "type": "string",
+        "enum": [
+          "positive",
+          "negative",
+          "warning",
+          "info",
+          "ongoing"
+        ]
       },
       "NetworkAppContext": {
         "properties": {
@@ -4587,6 +4885,893 @@
         ],
         "title": "NodeFactorioCredentialSource",
         "description": "Safe authentication metadata for one installed Factorio instance."
+      },
+      "NotificationAction": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NotificationLinkAction"
+          },
+          {
+            "$ref": "#/components/schemas/NotificationCommandAction"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "command": "#/components/schemas/NotificationCommandAction",
+            "link": "#/components/schemas/NotificationLinkAction"
+          }
+        }
+      },
+      "NotificationCatalog": {
+        "properties": {
+          "common": {
+            "$ref": "#/components/schemas/NotificationCommon",
+            "default": {
+              "context": {},
+              "scope": {
+                "kind": "global"
+              },
+              "presentation": {},
+              "actions": []
+            }
+          },
+          "settings": {
+            "$ref": "#/components/schemas/NotificationCenterSettings",
+            "default": {
+              "position": "bottom-center",
+              "density": "compact",
+              "max_visible": 3,
+              "max_queued": 50,
+              "history_limit": 100,
+              "history_ttl_ms": 86400000
+            }
+          },
+          "policies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NotificationDeliveryPolicy"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ModWebNotificationType"
+            },
+            "type": "object",
+            "title": "Policies"
+          },
+          "operation_tones": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ModWebNotificationType"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/OperationPhase"
+            },
+            "type": "object",
+            "title": "Operation Tones"
+          },
+          "presets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NotificationPresentation"
+            },
+            "type": "object",
+            "title": "Presets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "common",
+          "settings",
+          "policies",
+          "operation_tones",
+          "presets"
+        ],
+        "title": "NotificationCatalog"
+      },
+      "NotificationCenterSettings": {
+        "properties": {
+          "position": {
+            "$ref": "#/components/schemas/NotificationPosition",
+            "default": "bottom-center"
+          },
+          "density": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "comfortable"
+            ],
+            "title": "Density",
+            "default": "compact"
+          },
+          "max_visible": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Visible",
+            "default": 3
+          },
+          "max_queued": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Max Queued",
+            "default": 50
+          },
+          "history_limit": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "History Limit",
+            "default": 100
+          },
+          "history_ttl_ms": {
+            "type": "integer",
+            "maximum": 604800000.0,
+            "minimum": 1000.0,
+            "title": "History Ttl Ms",
+            "default": 86400000
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "position",
+          "density",
+          "max_visible",
+          "max_queued",
+          "history_limit",
+          "history_ttl_ms"
+        ],
+        "title": "NotificationCenterSettings"
+      },
+      "NotificationCommandAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "command",
+            "title": "Kind",
+            "default": "command"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "dismiss_on_success": {
+            "type": "boolean",
+            "title": "Dismiss On Success",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "label",
+          "dismiss_on_success"
+        ],
+        "title": "NotificationCommandAction"
+      },
+      "NotificationCommon": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "context": {
+            "$ref": "#/components/schemas/NotificationContext",
+            "default": {}
+          },
+          "scope": {
+            "$ref": "#/components/schemas/NotificationScope",
+            "default": {
+              "kind": "global"
+            }
+          },
+          "group_key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "presentation": {
+            "$ref": "#/components/schemas/NotificationPresentation",
+            "default": {}
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationAction"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Actions",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "details",
+          "context",
+          "scope",
+          "group_key",
+          "preset",
+          "presentation",
+          "actions"
+        ],
+        "title": "NotificationCommon"
+      },
+      "NotificationContext": {
+        "properties": {
+          "node": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node"
+          },
+          "app": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node",
+          "app",
+          "operation_id"
+        ],
+        "title": "NotificationContext"
+      },
+      "NotificationDefinition": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/MessageNotification"
+          },
+          {
+            "$ref": "#/components/schemas/OperationNotification"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "message": "#/components/schemas/MessageNotification",
+            "operation": "#/components/schemas/OperationNotification"
+          }
+        }
+      },
+      "NotificationDeliveryPolicy": {
+        "properties": {
+          "timeout_ms": {
+            "type": "integer",
+            "title": "Timeout Ms"
+          },
+          "dismissible": {
+            "type": "boolean",
+            "title": "Dismissible"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "status",
+              "alert"
+            ],
+            "title": "Role"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/NotificationPriority"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "timeout_ms",
+          "dismissible",
+          "role",
+          "priority"
+        ],
+        "title": "NotificationDeliveryPolicy"
+      },
+      "NotificationDismissEvent": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Version",
+            "default": 1
+          },
+          "event_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "owner_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/NotificationRevision"
+          },
+          "kind": {
+            "type": "string",
+            "const": "dismiss",
+            "title": "Kind",
+            "default": "dismiss"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "event_id",
+          "owner_id",
+          "id",
+          "revision",
+          "kind"
+        ],
+        "title": "NotificationDismissEvent"
+      },
+      "NotificationEvent": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NotificationUpsertEvent"
+          },
+          {
+            "$ref": "#/components/schemas/NotificationDismissEvent"
+          }
+        ],
+        "title": "NotificationEvent",
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "dismiss": "#/components/schemas/NotificationDismissEvent",
+            "upsert": "#/components/schemas/NotificationUpsertEvent"
+          }
+        }
+      },
+      "NotificationHistory": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Version",
+            "default": 1
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationHistoryEntry"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Entries"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "owner_id",
+          "entries"
+        ],
+        "title": "NotificationHistory"
+      },
+      "NotificationHistoryEntry": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "notification": {
+            "$ref": "#/components/schemas/NotificationDefinition"
+          },
+          "occurrences": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Occurrences"
+          },
+          "created_at_ms": {
+            "$ref": "#/components/schemas/NotificationTimestamp"
+          },
+          "updated_at_ms": {
+            "$ref": "#/components/schemas/NotificationTimestamp"
+          },
+          "backend_revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationRevision"
+              },
+              {
+                "type": "integer",
+                "const": 0
+              }
+            ],
+            "title": "Backend Revision",
+            "default": 0
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "local",
+              "backend"
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "$ref": "#/components/schemas/NotificationStatus"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "notification",
+          "occurrences",
+          "created_at_ms",
+          "updated_at_ms",
+          "backend_revision",
+          "source",
+          "status"
+        ],
+        "title": "NotificationHistoryEntry"
+      },
+      "NotificationLinkAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "link",
+            "title": "Kind",
+            "default": "link"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "url": {
+            "$ref": "#/components/schemas/ActionUrl"
+          },
+          "new_tab": {
+            "type": "boolean",
+            "title": "New Tab",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "label",
+          "url",
+          "new_tab"
+        ],
+        "title": "NotificationLinkAction"
+      },
+      "NotificationPayload": {
+        "$ref": "#/components/schemas/NotificationDefinition",
+        "title": "NotificationPayload"
+      },
+      "NotificationPosition": {
+        "type": "string",
+        "enum": [
+          "bottom-center",
+          "bottom-left",
+          "bottom-right",
+          "top-center",
+          "top-left",
+          "top-right"
+        ]
+      },
+      "NotificationPresentation": {
+        "properties": {
+          "timeout_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout Ms"
+          },
+          "dismissible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dismissible"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "density": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "compact",
+                  "comfortable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Density"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "timeout_ms",
+          "dismissible",
+          "priority",
+          "density"
+        ],
+        "title": "NotificationPresentation"
+      },
+      "NotificationPriority": {
+        "type": "string",
+        "enum": [
+          "low",
+          "normal",
+          "high"
+        ]
+      },
+      "NotificationProgress": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/IndeterminateNotificationProgress"
+          },
+          {
+            "$ref": "#/components/schemas/DeterminateNotificationProgress"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "determinate": "#/components/schemas/DeterminateNotificationProgress",
+            "indeterminate": "#/components/schemas/IndeterminateNotificationProgress"
+          }
+        }
+      },
+      "NotificationRevision": {
+        "type": "integer",
+        "maximum": 9007199254740991.0,
+        "minimum": 1.0
+      },
+      "NotificationScope": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/GlobalNotificationScope"
+          },
+          {
+            "$ref": "#/components/schemas/PageNotificationScope"
+          },
+          {
+            "$ref": "#/components/schemas/DialogNotificationScope"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "dialog": "#/components/schemas/DialogNotificationScope",
+            "global": "#/components/schemas/GlobalNotificationScope",
+            "page": "#/components/schemas/PageNotificationScope"
+          }
+        }
+      },
+      "NotificationStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "dismissed",
+          "expired",
+          "scope_closed",
+          "overflow",
+          "restored"
+        ]
+      },
+      "NotificationTimestamp": {
+        "type": "integer",
+        "maximum": 8640000000000000.0,
+        "minimum": 0.0
+      },
+      "NotificationTone": {
+        "type": "string",
+        "enum": [
+          "positive",
+          "negative",
+          "warning",
+          "info"
+        ]
+      },
+      "NotificationUpsertEvent": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Version",
+            "default": 1
+          },
+          "event_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "owner_id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/NotificationRevision"
+          },
+          "kind": {
+            "type": "string",
+            "const": "upsert",
+            "title": "Kind",
+            "default": "upsert"
+          },
+          "notification": {
+            "$ref": "#/components/schemas/NotificationDefinition"
+          },
+          "resurface": {
+            "type": "boolean",
+            "title": "Resurface",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "event_id",
+          "owner_id",
+          "id",
+          "revision",
+          "kind",
+          "notification",
+          "resurface"
+        ],
+        "title": "NotificationUpsertEvent"
+      },
+      "OperationNotification": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "context": {
+            "$ref": "#/components/schemas/NotificationContext",
+            "default": {}
+          },
+          "scope": {
+            "$ref": "#/components/schemas/NotificationScope",
+            "default": {
+              "kind": "global"
+            }
+          },
+          "group_key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Identifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "presentation": {
+            "$ref": "#/components/schemas/NotificationPresentation",
+            "default": {}
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationAction"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Actions",
+            "default": []
+          },
+          "kind": {
+            "type": "string",
+            "const": "operation",
+            "title": "Kind",
+            "default": "operation"
+          },
+          "message": {
+            "$ref": "#/components/schemas/MessageText"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/OperationPhase",
+            "default": "running"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": {
+              "kind": "indeterminate"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "details",
+          "context",
+          "scope",
+          "group_key",
+          "preset",
+          "presentation",
+          "actions",
+          "kind",
+          "message",
+          "phase",
+          "progress"
+        ],
+        "title": "OperationNotification"
+      },
+      "OperationPhase": {
+        "type": "string",
+        "enum": [
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "PageNotificationScope": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "page",
+            "title": "Kind",
+            "default": "page"
+          },
+          "path": {
+            "$ref": "#/components/schemas/LocalPath"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "PageNotificationScope"
       },
       "Percent": {
         "type": "integer",

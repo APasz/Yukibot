@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "NotificationPosition": {
+      "enum": [
+        "bottom-center",
+        "bottom-left",
+        "bottom-right",
+        "top-center",
+        "top-left",
+        "top-right"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "position": {
+      "$ref": "#/$defs/NotificationPosition",
+      "default": "bottom-center"
+    },
+    "density": {
+      "default": "compact",
+      "enum": [
+        "compact",
+        "comfortable"
+      ],
+      "title": "Density",
+      "type": "string"
+    },
+    "max_visible": {
+      "default": 3,
+      "maximum": 10,
+      "minimum": 1,
+      "title": "Max Visible",
+      "type": "integer"
+    },
+    "max_queued": {
+      "default": 50,
+      "maximum": 200,
+      "minimum": 0,
+      "title": "Max Queued",
+      "type": "integer"
+    },
+    "history_limit": {
+      "default": 100,
+      "maximum": 500,
+      "minimum": 1,
+      "title": "History Limit",
+      "type": "integer"
+    },
+    "history_ttl_ms": {
+      "default": 86400000,
+      "maximum": 604800000,
+      "minimum": 1000,
+      "title": "History Ttl Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "position",
+    "density",
+    "max_visible",
+    "max_queued",
+    "history_limit",
+    "history_ttl_ms"
+  ],
+  "title": "NotificationCenterSettings",
+  "type": "object"
+}

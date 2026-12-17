@@ -21,6 +21,14 @@ from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
 from web_api.preview_routes import create_preview_router  # noqa: E402
 from web_api.signin_routes import create_signin_router  # noqa: E402
+from web_api.notification_models import (  # noqa: E402
+    NotificationCatalog,
+    NotificationCenterSettings,
+    NotificationEvent,
+    NotificationHistory,
+    NotificationPayload,
+    notification_catalog,
+)
 from map_annotations import (  # noqa: E402
     MapAnnotationDraft,
     MapAnnotationList,
@@ -48,11 +56,23 @@ def main() -> None:
         ("tiles", MapTileIndexResponse), ("world", MapWorldSettings),
     ):
         application.add_api_route(f"/contracts/map/{name}", contract_only, response_model=model)
+    for name, model in (
+        ("payload", NotificationPayload), ("event", NotificationEvent),
+        ("history", NotificationHistory), ("catalog", NotificationCatalog),
+        ("settings", NotificationCenterSettings),
+    ):
+        application.add_api_route(f"/contracts/notifications/{name}", contract_only, response_model=model)
     destination = ROOT / "frontend" / "src" / "generated"
     destination.mkdir(parents=True, exist_ok=True)
     for name, schema in (
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),
+        ("notification.schema.json", NotificationPayload.model_json_schema(mode="serialization")),
+        ("notification-event.schema.json", NotificationEvent.model_json_schema(mode="serialization")),
+        ("notification-history.schema.json", NotificationHistory.model_json_schema(mode="serialization")),
+        ("notification-settings.schema.json", NotificationCenterSettings.model_json_schema(mode="serialization")),
+        ("notification-catalog.schema.json", NotificationCatalog.model_json_schema(mode="serialization")),
+        ("notification-catalog.json", notification_catalog().model_dump(mode="json")),
     ):
         (destination / name).write_text(
             json.dumps(schema, indent=2) + "\n", encoding="utf-8", newline="\n"

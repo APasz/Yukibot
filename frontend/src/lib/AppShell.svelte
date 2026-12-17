@@ -2,6 +2,9 @@
   import type { Snippet } from 'svelte';
   import type { Deployment, Identity } from './types';
   import Icon from './Icon.svelte';
+  import NotificationHost from './notifications/NotificationHost.svelte';
+  import { notificationsFor } from './notifications/runtime';
+  import type { NotificationCenter, NotificationView } from './notifications/center';
   let utilities = $state<HTMLDetailsElement>();
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
@@ -13,6 +16,8 @@
     currentPage = '/mod-web/network',
     signInHref,
     showHeader = true,
+    notificationCenter,
+    notificationContent,
   }: {
     identity: Identity | null;
     deployment?: Deployment | null;
@@ -20,7 +25,10 @@
     currentPage?: string;
     signInHref?: string;
     showHeader?: boolean;
+    notificationCenter?: NotificationCenter;
+    notificationContent?: Snippet<[NotificationView]>;
   } = $props();
+  const center = $derived(notificationCenter ?? notificationsFor(identity?.user_id ?? null));
   const deployedAt = $derived(
     deployment?.deployed_at
       ? new Date(deployment.deployed_at).toLocaleString(undefined, {
@@ -76,6 +84,12 @@
         ><span class="brand-symbol" aria-hidden="true">Y</span> Yukibot</a
       >
       <nav class="account-nav" aria-label="Account and utilities">
+        <button
+          class="icon-button"
+          aria-label="Notification history"
+          title="Notification history"
+          onclick={() => center.openHistory()}><Icon name="history" /></button
+        >
         {#if identity}
           <div class="account-identity">
             {#if identity.avatar_uri}<img
@@ -149,6 +163,7 @@
     </footer>
   {/if}
 </div>
+{#key center}<NotificationHost {center} content={notificationContent} />{/key}
 
 <style>
   .app-shell {

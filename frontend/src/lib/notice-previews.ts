@@ -7,13 +7,8 @@ import type {
   InstallerConfiguration,
   InstallerStep,
 } from './installer';
-import type {
-  Mirror,
-  MirrorConfiguration,
-  MirrorNotice,
-  MirrorPanel,
-  MirrorSetup,
-} from './mirrors';
+import type { Mirror, MirrorConfiguration, MirrorPanel, MirrorSetup } from './mirrors';
+import type { MessageInput } from './notifications';
 import type { StandalonePageName } from './pages';
 import type { Configuration, Identity } from './types';
 
@@ -27,16 +22,17 @@ export interface NetworkPreview {
 export interface AliasesPreview {
   configuration: AliasConfiguration;
   draft: AliasDraft;
-  notice: AliasNotice;
+  notice?: AliasNotice;
+  notification?: MessageInput;
   needsLogin?: boolean;
 }
 export interface MirrorsPreview {
   configuration: MirrorConfiguration;
-  notice?: MirrorNotice;
+  notification?: MessageInput;
   configurationError?: string;
   needsLogin?: boolean;
   panel?: MirrorPanel;
-  panelNotice?: MirrorNotice;
+  panelError?: string;
   setup?: MirrorSetup;
 }
 export interface InstallerPreview {
@@ -241,22 +237,39 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     },
   },
   {
+    id: 'aliases-fallback',
+    page: 'aliases',
+    label: 'Requested user unavailable',
+    description: 'A toast explains why the requested user was replaced with your own profile.',
+    state: {
+      configuration: aliases,
+      draft: aliasDraft(aliasProfile),
+      notification: {
+        tone: 'warning',
+        message: 'The requested user is unavailable. Showing your profile.',
+      },
+    },
+  },
+  {
     id: 'mirrors-saved',
     page: 'mirrors',
     label: 'Mirror published',
-    description: 'A successful publish is confirmed above the mirror list.',
-    state: { configuration: mirrors, notice: { error: false, text: 'Mirror published.' } },
+    description: 'A successful publish is confirmed with a bottom-centre toast.',
+    state: {
+      configuration: mirrors,
+      notification: { tone: 'positive', message: 'Mirror published.' },
+    },
   },
   {
     id: 'mirrors-copy',
     page: 'mirrors',
     label: 'Command copied',
-    description: 'Copy confirmation inside the installation instructions dialog.',
+    description: 'Copy confirmation appears as a toast above the installation instructions dialog.',
     state: {
       configuration: mirrors,
       panel: { kind: 'setup', project: mirror },
       setup: mirrorSetup,
-      panelNotice: { error: false, text: 'Copied.' },
+      notification: { tone: 'positive', message: 'Copied.' },
     },
   },
   {

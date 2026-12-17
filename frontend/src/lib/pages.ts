@@ -1,13 +1,16 @@
 import { SIGN_IN_PATH } from './signin';
 
 export const INLINE_PREVIEWS_PATH = '/mod-web/dev/inline-previews';
+export const NOTIFICATION_PREVIEWS_PATH = '/mod-web/dev/notifications';
 export type StandalonePageName =
   'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin';
-export type PageName = StandalonePageName | 'previews' | 'dev-previews' | 'error-preview';
+export type PageName =
+  StandalonePageName | 'previews' | 'dev-previews' | 'error-preview' | 'notification-preview';
 
 export function resolvePage(pathname: string, search: string): PageName {
   const path = pathname.replace(/\/+$/, '');
   if (path === INLINE_PREVIEWS_PATH) return 'previews';
+  if (path === NOTIFICATION_PREVIEWS_PATH) return 'notification-preview';
   if (path === '/mod-web/dev/previews') return 'dev-previews';
   if (path.startsWith('/mod-web/dev/error/')) return 'error-preview';
   if (path === SIGN_IN_PATH || path === '/auth/error') return 'signin';

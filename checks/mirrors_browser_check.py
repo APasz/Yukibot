@@ -21,6 +21,7 @@ from playwright.sync_api import Route, expect, sync_playwright
 from checks.mirrors_check import MirrorsFixture, PAYLOAD, USER, archive_bytes
 from checks.mirrors_check import mirrors as mirrors
 from mirror_models import MirrorError
+from web_api.mirrors_models import MirrorMutationResult
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("YUKIBOT_MIRRORS_BROWSER"),
@@ -105,9 +106,13 @@ def test_git_upload_recovery_branch_setup_disable_and_enable(
             ):
                 page.get_by_role("button", name="Create mirror").click()
                 expect(page.get_by_role("dialog")).to_have_count(0)
-                expect(page.get_by_role("alert")).to_contain_text(
+                failure = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+                expect(failure).to_contain_text(
                     "Mirror saved. Sync failed"
                 )
+                expect(failure).to_have_attribute("data-tone", "negative")
+                expect(page.locator(".notice")).to_have_count(0)
+                failure.get_by_role("button", name="Dismiss notification").click()
             card = page.get_by_role("article", name="<script>Example</script>")
             expect(card).to_be_visible()
             card.get_by_role("button", name="Sync now").click()
@@ -149,7 +154,8 @@ def test_git_upload_recovery_branch_setup_disable_and_enable(
                 card.get_by_role("button", name="ComputerCraft setup")
             ).to_be_focused()
             for timestamp in card.locator("time").all():
-                assert "UTC:" in timestamp.get_attribute("title")
+                title = timestamp.get_attribute("title")
+                assert title is not None and "UTC:" in title
             assert page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )
@@ -223,7 +229,7 @@ def test_git_upload_recovery_branch_setup_disable_and_enable(
             expect(card.get_by_role("status")).to_have_text("published")
             expect(card.get_by_text("Tracking develop", exact=True)).to_be_visible()
             expect(
-                page.get_by_role("status").filter(has_text="Mirror enabled.")
+                page.get_by_role("region", name="Notifications", exact=True).get_by_role("article").filter(has_text="Mirror enabled.").last
             ).to_be_visible()
             page.reload()
             expect(uploaded.get_by_role("status")).to_have_text("published")
@@ -309,6 +315,141 @@ def test_closed_dialog_ignores_delayed_response_and_polling_pauses(
             browser.close()
 
 
+@pytest.mark.parametrize("width", [320, 1440])
+def test_action_and_clipboard_toasts_preserve_inline_recovery(
+    browser_server: tuple[str, MirrorsFixture], width: int,
+) -> None:
+    base_url, (client, _, _) = browser_server
+    response = client.post("/api/mirrors/git", json=PAYLOAD, headers=USER)
+    assert response.status_code == 200
+    base_mirror_url = MirrorMutationResult.model_validate(response.json()).project.base_url
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 1000}, extra_http_headers=USER)
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {value: {
+                writeText: async text => {
+                    if (window.copyFails) throw new Error('Clipboard denied.');
+                    window.copiedText = text;
+                }
+            }});""")
+            page.clock.install()
+            page.goto(base_url + "/mod-web/mirrors")
+            card = page.get_by_role("article", name="Example", exact=True)
+            expect(card).to_be_visible()
+            stack = page.get_by_role("region", name="Notifications", exact=True)
+            toast = stack.get_by_role("article")
+            page.route(
+                "**/api/mirrors/projects/example/actions",
+                lambda route: route.fulfill(status=503, json={"detail": "Sync unavailable."}),
+            )
+            card.get_by_role("button", name="Sync now").click()
+            expect(toast).to_contain_text("Sync unavailable.")
+            expect(toast).to_have_attribute("data-tone", "negative")
+            expect(page.locator(".notice")).to_have_count(0)
+            expect(card.get_by_role("button", name="Sync now")).to_be_enabled()
+            toast.get_by_role("button", name="Dismiss notification").click()
+            page.unroute("**/api/mirrors/projects/example/actions")
+            card.get_by_role("button", name="Sync now").click()
+            expect(toast).to_contain_text("Mirror published.")
+            expect(toast).to_have_attribute("data-tone", "positive")
+            page.clock.fast_forward(4500)
+            expect(toast).to_have_count(0)
+
+            copy_url = card.get_by_role("button", name="Copy base URL")
+            copy_url.click()
+            expect(toast).to_contain_text("Copied.")
+            assert page.evaluate("window.copiedText") == base_mirror_url
+            copy_url.click()
+            expect(toast).to_have_count(1)
+            expect(toast).to_contain_text("×2")
+            page.evaluate("window.copyFails = true")
+            copy_url.click()
+            expect(toast).to_contain_text("Could not copy. Select the text and copy it manually.")
+            expect(toast).to_have_attribute("data-tone", "negative")
+            toast.get_by_role("button", name="Dismiss notification").click()
+
+            page.evaluate("window.copyFails = false")
+            card.get_by_role("button", name="ComputerCraft setup").click()
+            dialog = page.get_by_role("dialog")
+            copy_command = dialog.get_by_role("button", name="Copy recommended command")
+            copy_command.click()
+            expect(toast).to_contain_text("Copied.")
+            expect(copy_command).to_be_focused()
+            assert toast.evaluate("element => element.closest('dialog')?.open")
+            expect(dialog.locator(".notice").filter(has_text="Copied.")).to_have_count(0)
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+            expect(toast).to_be_visible()
+            page.clock.fast_forward(4500)
+            expect(toast).to_have_count(0)
+            page.reload()
+            expect(card).to_be_visible()
+            expect(toast).to_have_count(0)
+            page.get_by_role("button", name="Notification history", exact=True).click()
+            history = page.get_by_role("dialog", name="Notification history", exact=True)
+            expect(history.get_by_text("Mirror published.", exact=True)).to_be_visible()
+            expect(history.get_by_text("Sync unavailable.", exact=True)).to_be_visible()
+            history.get_by_role("button", name="Close dialog").click()
+
+            page.route(
+                "**/api/mirrors/inspect",
+                lambda route: route.fulfill(status=422, json={"detail": "Check the repository URL."}),
+            )
+            page.get_by_role("button", name="Link Git repository").click()
+            page.get_by_label("Repository URL").fill("https://github.com/example/project")
+            page.get_by_role("button", name="Fetch repository").click()
+            expect(dialog.get_by_role("alert")).to_contain_text("Check the repository URL.")
+            expect(toast).to_have_count(0)
+            page.keyboard.press("Escape")
+            page.route(
+                "**/api/mirrors/projects/example/actions",
+                lambda route: route.fulfill(status=401, json={"detail": "Session expired."}),
+            )
+            card.get_by_role("button", name="Sync now").click()
+            expect(page.get_by_role("alert")).to_contain_text("Session expired.")
+            expect(page.get_by_role("link", name="Sign in again to continue.")).to_be_visible()
+            expect(card.get_by_role("button", name="Sync now")).to_be_disabled()
+            expect(toast).to_have_count(0)
+            assert errors == []
+        finally:
+            browser.close()
+
+
+def test_long_provider_errors_still_deliver_action_feedback(
+    browser_server: tuple[str, MirrorsFixture],
+) -> None:
+    base_url, (client, _, _) = browser_server
+    assert client.post("/api/mirrors/git", json=PAYLOAD, headers=USER).status_code == 200
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(extra_http_headers=USER)
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route(
+                "**/api/mirrors/projects/example/actions",
+                lambda route: route.fulfill(status=503, json={"detail": "🦊" * 5000}),
+            )
+            page.goto(base_url + "/mod-web/mirrors")
+            card = page.get_by_role("article", name="Example", exact=True)
+            card.get_by_role("button", name="Sync now").click()
+            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            expect(toast).to_have_attribute("data-tone", "negative")
+            message = toast.locator(".message").inner_text()
+            assert message.endswith("…") and "🦊" in message
+            expect(card.get_by_role("button", name="Sync now")).to_be_enabled()
+            assert errors == []
+        finally:
+            browser.close()
+
+
 @pytest.mark.parametrize("action", ["sync", "enable"])
 def test_finishing_action_keeps_another_mirrors_confirmation_open(
     browser_server: tuple[str, MirrorsFixture],
@@ -354,7 +495,7 @@ def test_finishing_action_keeps_another_mirrors_confirmation_open(
             assert len(deferred) == 1
             deferred[0].fulfill(json=result)
             expect(
-                page.get_by_role("status").filter(
+                page.get_by_role("region", name="Notifications", exact=True).get_by_role("article").filter(
                     has_text="Mirror enabled."
                     if action == "enable"
                     else "Mirror published."
@@ -485,14 +626,18 @@ def test_failed_enable_keeps_the_mirror_disabled_and_allows_retry(
             expect(card.get_by_role("status")).to_have_text("Working…")
             assert len(deferred) == 1
             deferred[0].fulfill(status=503, json={"detail": "Temporary outage."})
-            expect(page.get_by_role("alert")).to_contain_text("Temporary outage.")
+            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            expect(toast).to_contain_text("Temporary outage.")
+            expect(toast).to_have_attribute("data-tone", "negative")
             expect(card.get_by_role("status")).to_have_text("disabled")
             expect(button).to_be_enabled()
             assert store.get_project("example") == disabled
             page.unroute(actions_url)
             button.click()
             expect(card.get_by_role("status")).to_have_text("published")
-            expect(page.get_by_role("alert")).to_have_count(0)
+            expect(toast).to_contain_text("Mirror enabled.")
+            expect(toast).to_have_attribute("data-tone", "positive")
+            expect(toast).not_to_contain_text("Temporary outage.")
             expect(card.get_by_text("Next check", exact=True)).to_be_visible()
             assert store.manifest_path("example") is not None
         finally:

@@ -1,0 +1,651 @@
+{
+  "$defs": {
+    "ActionUrl": {
+      "maxLength": 2048,
+      "pattern": "(?:^(?:/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?|https?://[^/?#\\s\\\\\\x00-\\x1f\\x7f]+(?:[/?#][^\\s\\\\\\x00-\\x1f\\x7f]*)?)$)(?![\\s\\S])",
+      "type": "string"
+    },
+    "DeterminateNotificationProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "determinate",
+          "default": "determinate",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "DeterminateNotificationProgress",
+      "type": "object"
+    },
+    "DialogNotificationScope": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "dialog",
+          "default": "dialog",
+          "title": "Kind",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "DialogNotificationScope",
+      "type": "object"
+    },
+    "GlobalNotificationScope": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "global",
+          "default": "global",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "GlobalNotificationScope",
+      "type": "object"
+    },
+    "Identifier": {
+      "maxLength": 128,
+      "pattern": "(?:^[A-Za-z0-9][A-Za-z0-9._:/-]*$)(?![\\s\\S])",
+      "type": "string"
+    },
+    "IndeterminateNotificationProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "indeterminate",
+          "default": "indeterminate",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "IndeterminateNotificationProgress",
+      "type": "object"
+    },
+    "LocalPath": {
+      "maxLength": 2048,
+      "pattern": "(?:^/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?$)(?![\\s\\S])",
+      "type": "string"
+    },
+    "MessageNotification": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "context": {
+          "$ref": "#/$defs/NotificationContext",
+          "default": {
+            "node": null,
+            "app": null,
+            "operation_id": null
+          }
+        },
+        "scope": {
+          "$ref": "#/$defs/NotificationScope",
+          "default": {
+            "kind": "global"
+          }
+        },
+        "group_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "presentation": {
+          "$ref": "#/$defs/NotificationPresentation",
+          "default": {
+            "timeout_ms": null,
+            "dismissible": null,
+            "priority": null,
+            "density": null
+          }
+        },
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NotificationAction"
+          },
+          "maxItems": 4,
+          "title": "Actions",
+          "type": "array"
+        },
+        "kind": {
+          "const": "message",
+          "default": "message",
+          "title": "Kind",
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/MessageText"
+        },
+        "tone": {
+          "$ref": "#/$defs/NotificationTone",
+          "default": "info"
+        }
+      },
+      "required": [
+        "title",
+        "details",
+        "context",
+        "scope",
+        "group_key",
+        "preset",
+        "presentation",
+        "actions",
+        "kind",
+        "message",
+        "tone"
+      ],
+      "title": "MessageNotification",
+      "type": "object"
+    },
+    "MessageText": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "NotificationAction": {
+      "discriminator": {
+        "mapping": {
+          "command": "#/$defs/NotificationCommandAction",
+          "link": "#/$defs/NotificationLinkAction"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/NotificationLinkAction"
+        },
+        {
+          "$ref": "#/$defs/NotificationCommandAction"
+        }
+      ]
+    },
+    "NotificationCommandAction": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "command",
+          "default": "command",
+          "title": "Kind",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "dismiss_on_success": {
+          "default": false,
+          "title": "Dismiss On Success",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label",
+        "dismiss_on_success"
+      ],
+      "title": "NotificationCommandAction",
+      "type": "object"
+    },
+    "NotificationContext": {
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
+        "app": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "App"
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "node",
+        "app",
+        "operation_id"
+      ],
+      "title": "NotificationContext",
+      "type": "object"
+    },
+    "NotificationDefinition": {
+      "discriminator": {
+        "mapping": {
+          "message": "#/$defs/MessageNotification",
+          "operation": "#/$defs/OperationNotification"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/MessageNotification"
+        },
+        {
+          "$ref": "#/$defs/OperationNotification"
+        }
+      ]
+    },
+    "NotificationLinkAction": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "link",
+          "default": "link",
+          "title": "Kind",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "url": {
+          "$ref": "#/$defs/ActionUrl"
+        },
+        "new_tab": {
+          "default": false,
+          "title": "New Tab",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label",
+        "url",
+        "new_tab"
+      ],
+      "title": "NotificationLinkAction",
+      "type": "object"
+    },
+    "NotificationPresentation": {
+      "additionalProperties": false,
+      "properties": {
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 86400000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Ms"
+        },
+        "dismissible": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dismissible"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationPriority"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "density": {
+          "anyOf": [
+            {
+              "enum": [
+                "compact",
+                "comfortable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Density"
+        }
+      },
+      "required": [
+        "timeout_ms",
+        "dismissible",
+        "priority",
+        "density"
+      ],
+      "title": "NotificationPresentation",
+      "type": "object"
+    },
+    "NotificationPriority": {
+      "enum": [
+        "low",
+        "normal",
+        "high"
+      ],
+      "type": "string"
+    },
+    "NotificationProgress": {
+      "discriminator": {
+        "mapping": {
+          "determinate": "#/$defs/DeterminateNotificationProgress",
+          "indeterminate": "#/$defs/IndeterminateNotificationProgress"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/IndeterminateNotificationProgress"
+        },
+        {
+          "$ref": "#/$defs/DeterminateNotificationProgress"
+        }
+      ]
+    },
+    "NotificationScope": {
+      "discriminator": {
+        "mapping": {
+          "dialog": "#/$defs/DialogNotificationScope",
+          "global": "#/$defs/GlobalNotificationScope",
+          "page": "#/$defs/PageNotificationScope"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/GlobalNotificationScope"
+        },
+        {
+          "$ref": "#/$defs/PageNotificationScope"
+        },
+        {
+          "$ref": "#/$defs/DialogNotificationScope"
+        }
+      ]
+    },
+    "NotificationTone": {
+      "enum": [
+        "positive",
+        "negative",
+        "warning",
+        "info"
+      ],
+      "type": "string"
+    },
+    "OperationNotification": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "context": {
+          "$ref": "#/$defs/NotificationContext",
+          "default": {
+            "node": null,
+            "app": null,
+            "operation_id": null
+          }
+        },
+        "scope": {
+          "$ref": "#/$defs/NotificationScope",
+          "default": {
+            "kind": "global"
+          }
+        },
+        "group_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "presentation": {
+          "$ref": "#/$defs/NotificationPresentation",
+          "default": {
+            "timeout_ms": null,
+            "dismissible": null,
+            "priority": null,
+            "density": null
+          }
+        },
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NotificationAction"
+          },
+          "maxItems": 4,
+          "title": "Actions",
+          "type": "array"
+        },
+        "kind": {
+          "const": "operation",
+          "default": "operation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/MessageText"
+        },
+        "phase": {
+          "$ref": "#/$defs/OperationPhase",
+          "default": "running"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": {
+            "kind": "indeterminate"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "details",
+        "context",
+        "scope",
+        "group_key",
+        "preset",
+        "presentation",
+        "actions",
+        "kind",
+        "message",
+        "phase",
+        "progress"
+      ],
+      "title": "OperationNotification",
+      "type": "object"
+    },
+    "OperationPhase": {
+      "enum": [
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "PageNotificationScope": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "page",
+          "default": "page",
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/$defs/LocalPath"
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "title": "PageNotificationScope",
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/NotificationDefinition",
+  "title": "NotificationPayload"
+}

@@ -7,6 +7,7 @@
   import MirrorFields from './lib/MirrorFields.svelte';
   import { api, ApiError, errorMessage } from './lib/api';
   import { signInHref } from './lib/signin';
+  import { notificationsFor, truncateMessage } from './lib/notifications';
   import {
     emptyMirrorDraft,
     mirrorData,
@@ -24,7 +25,6 @@
     type MirrorSetup,
     type ReferenceOption,
     type TrackingMode,
-    type MirrorNotice,
     type MirrorPanel,
   } from './lib/mirrors';
   import type { MirrorsPreview } from './lib/notice-previews';
@@ -49,11 +49,11 @@
   let configuration = $state.raw<MirrorConfiguration | null>(preview?.configuration ?? null);
   let loading = $state(!preview);
   let configurationError = $state<string | null>(preview?.configurationError ?? null);
-  let notice = $state<MirrorNotice | null>(preview?.notice ?? null);
+  let accessError = $state<string | null>(null);
   let needsLogin = $state(preview?.needsLogin ?? false);
   let accessLost = $state(false);
   let panel = $state<MirrorPanel | null>(preview?.panel ?? null);
-  let panelNotice = $state<MirrorNotice | null>(preview?.panelNotice ?? null);
+  let panelError = $state<string | null>(preview?.panelError ?? null);
   let panelTask = $state<'idle' | 'loading' | 'saving'>('idle');
   const panelBusy = $derived(panelTask !== 'idle');
   const panelSaving = $derived(panelTask === 'saving');
@@ -76,13 +76,24 @@
   let pollRunning = false;
   let pollFailures = 0;
   const projects = $derived(configuration?.projects ?? []);
+  const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
 
-  function fail(error: unknown, inPanel = false): void {
+  function notifyResult(project: Mirror, message: string, error: boolean): void {
+    notifications.notify({
+      title: `Mirror: ${project.display_name}`,
+      tone: error ? 'negative' : 'positive',
+      message: truncateMessage(message),
+      group_key: `mirrors.result:${project.project_id}`,
+    });
+  }
+
+  function fail(error: unknown, project?: Mirror): void {
     if (!alive) return;
-    const message = { error: true, text: errorMessage(error) };
-    if (inPanel) panelNotice = message;
-    else notice = message;
     recordAccessError(error);
+    const message = errorMessage(error);
+    if (!project) panelError = message;
+    else if (accessLost) accessError = message;
+    else notifyResult(project, message, true);
   }
 
   function recordAccessError(error: unknown, configurationRequest = false): void {
@@ -102,7 +113,7 @@
     panelRequests.abort();
     panelVersion++;
     panel = null;
-    panelNotice = null;
+    panelError = null;
     setup = null;
     selectedFiles = undefined;
   }
@@ -112,7 +123,7 @@
     panelRequests = new AbortController();
     panelVersion++;
     panel = next;
-    panelNotice = null;
+    panelError = null;
     panelTask = 'idle';
     draft = emptyMirrorDraft();
     repositoryUrl = '';
@@ -156,7 +167,7 @@
         setup = result;
       }
     } catch (error) {
-      if (version === panelVersion) fail(error, true);
+      if (version === panelVersion) fail(error);
     } finally {
       if (version === panelVersion) panelTask = 'idle';
     }
@@ -177,18 +188,17 @@
           a.display_name.localeCompare(b.display_name) || a.project_id.localeCompare(b.project_id),
       ),
     };
-    notice = {
-      error: result.error != null,
-      text: result.error
-        ? `Mirror saved. Sync failed: ${result.error} Retry with Sync now.`
-        : message,
-    };
+    notifyResult(
+      result.project,
+      result.error ? `Mirror saved. Sync failed: ${result.error} Retry with Sync now.` : message,
+      result.error != null,
+    );
   }
 
   async function inspectRepository(): Promise<void> {
     if (panelBusy || accessLost) return;
     panelTask = 'loading';
-    panelNotice = null;
+    panelError = null;
     const version = panelVersion;
     try {
       const result = mirrorData(
@@ -211,7 +221,7 @@
         publish_root: '',
       };
     } catch (error) {
-      if (version === panelVersion) fail(error, true);
+      if (version === panelVersion) fail(error);
     } finally {
       if (version === panelVersion) panelTask = 'idle';
     }
@@ -220,7 +230,7 @@
   async function changeMode(mode: TrackingMode): Promise<void> {
     if (!source || !inspection || panelBusy || accessLost || mode === source.tracking_mode) return;
     panelTask = 'loading';
-    panelNotice = null;
+    panelError = null;
     const version = panelVersion;
     const previous = source;
     cachedReferences[previous.tracking_mode] = { options, ref: previous.ref };
@@ -257,7 +267,7 @@
       options = referenceOptions(fetched, source);
       cachedReferences[mode] = { options, ref: source.ref };
     } catch (error) {
-      if (version === panelVersion) fail(error, true);
+      if (version === panelVersion) fail(error);
     } finally {
       if (version === panelVersion) panelTask = 'idle';
     }
@@ -268,7 +278,7 @@
     const current = panel;
     if (current.kind !== 'git' && current.kind !== 'upload') return;
     panelTask = 'saving';
-    panelNotice = null;
+    panelError = null;
     projectsVersion++;
     try {
       let result: MirrorResult;
@@ -285,7 +295,7 @@
       applyResult(result, 'Mirror published.');
       closePanel();
     } catch (error) {
-      fail(error, true);
+      fail(error);
     } finally {
       panelTask = 'idle';
     }
@@ -301,7 +311,6 @@
     const inPanel = action === 'disable';
     pending.add(project.project_id);
     projectsVersion++;
-    notice = null;
     if (inPanel) {
       panelTask = 'saving';
     }
@@ -315,7 +324,7 @@
       applyResult(result, ACTION_MESSAGES[action]);
       if (inPanel) closePanel();
     } catch (error) {
-      fail(error, inPanel);
+      fail(error, inPanel ? undefined : project);
     } finally {
       pending.delete(project.project_id);
       if (inPanel) {
@@ -327,7 +336,7 @@
   async function trackBranch(): Promise<void> {
     if (panel?.kind !== 'branch' || panelBusy || accessLost) return;
     panelTask = 'saving';
-    panelNotice = null;
+    panelError = null;
     projectsVersion++;
     try {
       const result = mirrorData(
@@ -339,7 +348,7 @@
       applyResult(result, `Tracking ${branch}. Sync now to publish it.`);
       closePanel();
     } catch (error) {
-      fail(error, true);
+      fail(error);
     } finally {
       panelTask = 'idle';
     }
@@ -350,11 +359,14 @@
     try {
       await navigator.clipboard.writeText(text);
       if (!alive || version !== panelVersion) return;
-      if (panel) panelNotice = { error: false, text: 'Copied.' };
-      else notice = { error: false, text: 'Copied.' };
+      notifications.notify({ tone: 'positive', message: 'Copied.', group_key: 'mirrors.copy' });
     } catch {
       if (!alive || version !== panelVersion) return;
-      fail(new Error('Could not copy. Select the text and copy it manually.'), panel !== null);
+      notifications.notify({
+        tone: 'negative',
+        message: 'Could not copy. Select the text and copy it manually.',
+        group_key: 'mirrors.copy',
+      });
     }
   }
 
@@ -374,6 +386,7 @@
       if (!alive || signal.aborted || version !== projectsVersion) return;
       configuration = result;
       configurationError = null;
+      accessError = null;
       needsLogin = false;
       accessLost = false;
       pollFailures = 0;
@@ -419,6 +432,7 @@
   }
 
   onMount(() => {
+    if (preview?.notification) notifications.notify(preview.notification);
     if (!preview) {
       document.addEventListener('visibilitychange', refreshConfiguration);
       void pollConfiguration();
@@ -440,7 +454,11 @@
     if (panelSaving || pending.size > 0) event.preventDefault();
   }}
 />
-<AppShell identity={configuration?.identity ?? null} currentPage="/mod-web/mirrors">
+<AppShell
+  identity={configuration?.identity ?? null}
+  currentPage="/mod-web/mirrors"
+  notificationCenter={notifications}
+>
   <div class="mirrors-page">
     <header class="section-heading page-heading">
       <div>
@@ -466,13 +484,7 @@
             ><Icon name="refresh" />Retry refresh</button
           >{/if}
       </div>{/if}
-    {#if notice}<div
-        class="notice"
-        class:error={notice.error}
-        role={notice.error ? 'alert' : 'status'}
-      >
-        {notice.text}
-      </div>{/if}
+    {#if accessError}<div class="notice error" role="alert">{accessError}</div>{/if}
     {#if needsLogin}<a class="notice" href={signInHref('/mod-web/mirrors')}
         >Sign in again to continue.</a
       >{/if}
@@ -625,13 +637,7 @@
     busy={panelSaving}
     onclose={closePanel}
   >
-    {#if panelNotice}<div
-        class="notice"
-        class:error={panelNotice.error}
-        role={panelNotice.error ? 'alert' : 'status'}
-      >
-        {panelNotice.text}
-      </div>{/if}
+    {#if panelError}<div class="notice error" role="alert">{panelError}</div>{/if}
     {#if panel.kind === 'git'}
       {#if !inspection}<form
           onsubmit={(event) => {
@@ -696,7 +702,7 @@
               onclick={() => {
                 inspection = null;
                 source = null;
-                panelNotice = null;
+                panelError = null;
               }}><Icon name="undo" />Change URL</button
             ><button class="primary" disabled={panelBusy || accessLost}
               ><Icon name="plus" />{panelBusy ? 'Creating…' : 'Create mirror'}</button

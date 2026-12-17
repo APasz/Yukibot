@@ -604,6 +604,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/contracts/notifications/payload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_notifications_payload_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/notifications/event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_notifications_event_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/notifications/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_notifications_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/notifications/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_notifications_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/notifications/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_notifications_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -617,6 +702,7 @@ export interface components {
             /** Repository Url */
             repository_url: string;
         };
+        ActionUrl: string;
         /** AliasConfiguration */
         AliasConfiguration: {
             identity: components["schemas"]["BrowserIdentity"];
@@ -768,6 +854,16 @@ export interface components {
              */
             status: "browser_delayed";
         };
+        /** DeterminateNotificationProgress */
+        DeterminateNotificationProgress: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "determinate";
+            /** Value */
+            value: number;
+        };
         /** DevPreviewConfiguration */
         DevPreviewConfiguration: {
             /** Errors */
@@ -779,9 +875,18 @@ export interface components {
             inline_previews_href: string;
             /**
              * Toast Previews Href
-             * @default /mod-web/dev/toasts
+             * @default /mod-web/dev/notifications
              */
             toast_previews_href: string;
+        };
+        /** DialogNotificationScope */
+        DialogNotificationScope: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "dialog";
+            id: components["schemas"]["Identifier"];
         };
         /** ErrorPagePreview */
         ErrorPagePreview: {
@@ -885,10 +990,27 @@ export interface components {
             /** Default Branch */
             default_branch: string;
         };
+        /** GlobalNotificationScope */
+        GlobalNotificationScope: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "global";
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        Identifier: string;
+        /** IndeterminateNotificationProgress */
+        IndeterminateNotificationProgress: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "indeterminate";
         };
         /** InstallAvailability */
         InstallAvailability: {
@@ -957,6 +1079,7 @@ export interface components {
             /** Color Hex */
             color_hex?: string | null;
         };
+        LocalPath: string;
         /** MapAnnotation */
         MapAnnotation: {
             /** Annotation Id */
@@ -1115,6 +1238,39 @@ export interface components {
             /** Extra */
             extra: number;
         };
+        /** MessageNotification */
+        MessageNotification: {
+            /** Title */
+            title: string | null;
+            /** Details */
+            details: string | null;
+            /** @default {} */
+            context: components["schemas"]["NotificationContext"];
+            /**
+             * @default {
+             *       "kind": "global"
+             *     }
+             */
+            scope: components["schemas"]["NotificationScope"];
+            group_key: components["schemas"]["Identifier"] | null;
+            preset: components["schemas"]["Identifier"] | null;
+            /** @default {} */
+            presentation: components["schemas"]["NotificationPresentation"];
+            /**
+             * Actions
+             * @default []
+             */
+            actions: components["schemas"]["NotificationAction"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "message";
+            message: components["schemas"]["MessageText"];
+            /** @default info */
+            tone: components["schemas"]["NotificationTone"];
+        };
+        MessageText: string;
         /** MirrorAction */
         MirrorAction: {
             /**
@@ -1216,6 +1372,8 @@ export interface components {
             /** Projects */
             projects: components["schemas"]["MirrorView"][];
         };
+        /** @enum {string} */
+        ModWebNotificationType: "positive" | "negative" | "warning" | "info" | "ongoing";
         /** NetworkAppContext */
         NetworkAppContext: {
             app: components["schemas"]["NetworkMonitoredApp"];
@@ -1690,6 +1848,303 @@ export interface components {
             credential_kinds: components["schemas"]["FactorioCredentialKind"][];
             /** Unavailable Reason */
             unavailable_reason?: string | null;
+        };
+        NotificationAction: components["schemas"]["NotificationLinkAction"] | components["schemas"]["NotificationCommandAction"];
+        /** NotificationCatalog */
+        NotificationCatalog: {
+            /**
+             * @default {
+             *       "context": {},
+             *       "scope": {
+             *         "kind": "global"
+             *       },
+             *       "presentation": {},
+             *       "actions": []
+             *     }
+             */
+            common: components["schemas"]["NotificationCommon"];
+            /**
+             * @default {
+             *       "position": "bottom-center",
+             *       "density": "compact",
+             *       "max_visible": 3,
+             *       "max_queued": 50,
+             *       "history_limit": 100,
+             *       "history_ttl_ms": 86400000
+             *     }
+             */
+            settings: components["schemas"]["NotificationCenterSettings"];
+            /** Policies */
+            policies: {
+                [key: string]: components["schemas"]["NotificationDeliveryPolicy"];
+            };
+            /** Operation Tones */
+            operation_tones: {
+                [key: string]: components["schemas"]["ModWebNotificationType"];
+            };
+            /** Presets */
+            presets: {
+                [key: string]: components["schemas"]["NotificationPresentation"];
+            };
+        };
+        /** NotificationCenterSettings */
+        NotificationCenterSettings: {
+            /** @default bottom-center */
+            position: components["schemas"]["NotificationPosition"];
+            /**
+             * Density
+             * @default compact
+             * @enum {string}
+             */
+            density: "compact" | "comfortable";
+            /**
+             * Max Visible
+             * @default 3
+             */
+            max_visible: number;
+            /**
+             * Max Queued
+             * @default 50
+             */
+            max_queued: number;
+            /**
+             * History Limit
+             * @default 100
+             */
+            history_limit: number;
+            /**
+             * History Ttl Ms
+             * @default 86400000
+             */
+            history_ttl_ms: number;
+        };
+        /** NotificationCommandAction */
+        NotificationCommandAction: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "command";
+            id: components["schemas"]["Identifier"];
+            /** Label */
+            label: string;
+            /**
+             * Dismiss On Success
+             * @default false
+             */
+            dismiss_on_success: boolean;
+        };
+        /** NotificationCommon */
+        NotificationCommon: {
+            /** Title */
+            title: string | null;
+            /** Details */
+            details: string | null;
+            /** @default {} */
+            context: components["schemas"]["NotificationContext"];
+            /**
+             * @default {
+             *       "kind": "global"
+             *     }
+             */
+            scope: components["schemas"]["NotificationScope"];
+            group_key: components["schemas"]["Identifier"] | null;
+            preset: components["schemas"]["Identifier"] | null;
+            /** @default {} */
+            presentation: components["schemas"]["NotificationPresentation"];
+            /**
+             * Actions
+             * @default []
+             */
+            actions: components["schemas"]["NotificationAction"][];
+        };
+        /** NotificationContext */
+        NotificationContext: {
+            /** Node */
+            node: string | null;
+            /** App */
+            app: string | null;
+            operation_id: components["schemas"]["Identifier"] | null;
+        };
+        NotificationDefinition: components["schemas"]["MessageNotification"] | components["schemas"]["OperationNotification"];
+        /** NotificationDeliveryPolicy */
+        NotificationDeliveryPolicy: {
+            /** Timeout Ms */
+            timeout_ms: number;
+            /** Dismissible */
+            dismissible: boolean;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "status" | "alert";
+            priority: components["schemas"]["NotificationPriority"];
+        };
+        /** NotificationDismissEvent */
+        NotificationDismissEvent: {
+            /**
+             * Version
+             * @default 1
+             * @constant
+             */
+            version: 1;
+            event_id: components["schemas"]["Identifier"];
+            owner_id: components["schemas"]["Identifier"];
+            id: components["schemas"]["Identifier"];
+            revision: components["schemas"]["NotificationRevision"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "dismiss";
+        };
+        /** NotificationEvent */
+        NotificationEvent: components["schemas"]["NotificationUpsertEvent"] | components["schemas"]["NotificationDismissEvent"];
+        /** NotificationHistory */
+        NotificationHistory: {
+            /**
+             * Version
+             * @default 1
+             * @constant
+             */
+            version: 1;
+            owner_id: components["schemas"]["Identifier"] | null;
+            /** Entries */
+            entries: components["schemas"]["NotificationHistoryEntry"][];
+        };
+        /** NotificationHistoryEntry */
+        NotificationHistoryEntry: {
+            id: components["schemas"]["Identifier"];
+            notification: components["schemas"]["NotificationDefinition"];
+            /** Occurrences */
+            occurrences: number;
+            created_at_ms: components["schemas"]["NotificationTimestamp"];
+            updated_at_ms: components["schemas"]["NotificationTimestamp"];
+            /**
+             * Backend Revision
+             * @default 0
+             */
+            backend_revision: components["schemas"]["NotificationRevision"] | 0;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "backend";
+            status: components["schemas"]["NotificationStatus"];
+        };
+        /** NotificationLinkAction */
+        NotificationLinkAction: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "link";
+            id: components["schemas"]["Identifier"];
+            /** Label */
+            label: string;
+            url: components["schemas"]["ActionUrl"];
+            /**
+             * New Tab
+             * @default false
+             */
+            new_tab: boolean;
+        };
+        /** NotificationPayload */
+        NotificationPayload: components["schemas"]["NotificationDefinition"];
+        /** @enum {string} */
+        NotificationPosition: "bottom-center" | "bottom-left" | "bottom-right" | "top-center" | "top-left" | "top-right";
+        /** NotificationPresentation */
+        NotificationPresentation: {
+            /** Timeout Ms */
+            timeout_ms: number | null;
+            /** Dismissible */
+            dismissible: boolean | null;
+            priority: components["schemas"]["NotificationPriority"] | null;
+            /** Density */
+            density: ("compact" | "comfortable") | null;
+        };
+        /** @enum {string} */
+        NotificationPriority: "low" | "normal" | "high";
+        NotificationProgress: components["schemas"]["IndeterminateNotificationProgress"] | components["schemas"]["DeterminateNotificationProgress"];
+        NotificationRevision: number;
+        NotificationScope: components["schemas"]["GlobalNotificationScope"] | components["schemas"]["PageNotificationScope"] | components["schemas"]["DialogNotificationScope"];
+        /** @enum {string} */
+        NotificationStatus: "active" | "dismissed" | "expired" | "scope_closed" | "overflow" | "restored";
+        NotificationTimestamp: number;
+        /** @enum {string} */
+        NotificationTone: "positive" | "negative" | "warning" | "info";
+        /** NotificationUpsertEvent */
+        NotificationUpsertEvent: {
+            /**
+             * Version
+             * @default 1
+             * @constant
+             */
+            version: 1;
+            event_id: components["schemas"]["Identifier"];
+            owner_id: components["schemas"]["Identifier"];
+            id: components["schemas"]["Identifier"];
+            revision: components["schemas"]["NotificationRevision"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "upsert";
+            notification: components["schemas"]["NotificationDefinition"];
+            /**
+             * Resurface
+             * @default false
+             */
+            resurface: boolean;
+        };
+        /** OperationNotification */
+        OperationNotification: {
+            /** Title */
+            title: string | null;
+            /** Details */
+            details: string | null;
+            /** @default {} */
+            context: components["schemas"]["NotificationContext"];
+            /**
+             * @default {
+             *       "kind": "global"
+             *     }
+             */
+            scope: components["schemas"]["NotificationScope"];
+            group_key: components["schemas"]["Identifier"] | null;
+            preset: components["schemas"]["Identifier"] | null;
+            /** @default {} */
+            presentation: components["schemas"]["NotificationPresentation"];
+            /**
+             * Actions
+             * @default []
+             */
+            actions: components["schemas"]["NotificationAction"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "operation";
+            message: components["schemas"]["MessageText"];
+            /** @default running */
+            phase: components["schemas"]["OperationPhase"];
+            /**
+             * @default {
+             *       "kind": "indeterminate"
+             *     }
+             */
+            progress: components["schemas"]["NotificationProgress"] | null;
+        };
+        /** @enum {string} */
+        OperationPhase: "running" | "succeeded" | "failed" | "cancelled";
+        /** PageNotificationScope */
+        PageNotificationScope: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "page";
+            path: components["schemas"]["LocalPath"];
         };
         Percent: number;
         /** RecordedContext */
@@ -2863,6 +3318,106 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MapWorldSettings"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_notifications_payload_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPayload"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_notifications_event_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationEvent"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_notifications_history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationHistory"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_notifications_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationCatalog"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_notifications_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationCenterSettings"];
                 };
             };
         };

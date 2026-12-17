@@ -81,12 +81,14 @@ Signed-out protected pages redirect to `/auth/signin` before creating a NiceGUI 
 
 Remote-node badges load independently of sign-in controls and reuse Portal-owned node monitors; Portal itself is omitted. Hidden tabs cancel in-flight status requests and refresh immediately when visible again; temporary failures back off and leave sign-in usable. Administrator contacts, About/GitHub/build links and development sign-in levels remain available. `/auth/error` uses the Svelte page for OAuth failures; missing OAuth configuration shows setup details.
 
-In `INDEV`, `/mod-web/dev/previews` is the Svelte preview hub. Existing `/mod-web/dev/error/...` links render Svelte error previews using the same status content and SVG illustrations as the NiceGUI error pages. `/mod-web/dev/inline-previews` offers a page/scenario picker, desktop and phone viewports, shareable scenario URLs, and reset controls. Inline previews mount the actual pages with isolated sample state; page actions use in-memory responses and never call live APIs. The existing NiceGUI toast controls remain available at `/mod-web/dev/toasts`. Preview pages and their configuration API return 404 outside development mode.
+In `INDEV`, `/mod-web/dev/previews` is the Svelte preview hub. Existing `/mod-web/dev/error/...` links render Svelte error previews using the same status content and SVG illustrations as the NiceGUI error pages. `/mod-web/dev/inline-previews` offers a page/scenario picker, desktop and phone viewports, shareable scenario URLs, and reset controls. Page notice previews include inline notices and converted toasts, mounting the actual pages with isolated sample state; page actions use in-memory responses and never call live APIs. `/mod-web/dev/notifications` exercises the Svelte notification core; the legacy NiceGUI controls remain available at `/mod-web/dev/toasts`. Preview pages and their configuration API return 404 outside development mode.
+
+The [Svelte notification core](frontend/src/lib/notifications/README.md) provides typed messages and operations, registered actions, grouping, bounded queues, developer presets, and account/tab history. Its shared shell host defaults to bottom-center on desktop and phones. Mirrors action and clipboard feedback and Aliases user-fallback notices use the shared account center. Python defines the generated contracts and delivery policies; live backend event transports are not connected yet.
 
 Build the frontend, then run the preview route and Chromium checks:
 
 ```bash
-BOT_PROFILE=yuki YUKIBOT_PREVIEW_BROWSER=1 uv run pytest checks/preview_check.py checks/preview_browser_check.py -q
+BOT_PROFILE=yuki YUKIBOT_PREVIEW_BROWSER=1 uv run pytest checks/preview_check.py checks/preview_browser_check.py checks/notification_check.py checks/notification_browser_check.py -q
 ```
 
 Sign-in omits the shared header branding. Centred node badges show bot avatars and fixed-size status icons; hover, focus, or tap a badge for its status tooltip. Only the left border uses error colour when down, warning colour for high latency, and info colour while connecting. Latency classifications reuse the dashboard's threshold and shared probe batches.

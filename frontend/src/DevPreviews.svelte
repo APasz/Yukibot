@@ -61,8 +61,8 @@
     >
       <Icon name="activity" />
       <div>
-        <h2>Inline notices</h2>
-        <p class="muted">Browse page and scenario combinations in their actual layouts.</p>
+        <h2>Page notices</h2>
+        <p class="muted">Inspect inline notices and converted toasts in their actual layouts.</p>
       </div>
       <Icon name="arrow-right" />
     </a>
@@ -71,7 +71,7 @@
         <Icon name="alert" />
         <div>
           <h2>Toast previews</h2>
-          <p class="muted">Open the existing NiceGUI notification controls.</p>
+          <p class="muted">Try Svelte messages, operations, actions, queues, and history.</p>
         </div>
         <Icon name="arrow-right" />
       </a>

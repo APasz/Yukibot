@@ -8,14 +8,17 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Route, expect, sync_playwright
 
+from checks.aliases_check import AliasesFixture
+from checks.aliases_check import aliases as aliases
 from checks.preview_check import previews as previews
 from web_dash.service import ModWebService
 
@@ -68,7 +71,7 @@ def test_hub_and_every_error_preview(browser_server: tuple[str, ModWebService], 
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/mod-web/dev/previews")
             expect(page.get_by_role("heading", name="Dev Previews", exact=True)).to_be_visible()
-            expect(page.get_by_role("link", name="Inline notices", exact=False)).to_be_visible()
+            expect(page.get_by_role("link", name="Page notices", exact=False)).to_be_visible()
             picker = page.get_by_role("combobox", name="Scenario", exact=True)
             try:
                 expect(picker).to_be_visible(timeout=5000)
@@ -90,7 +93,7 @@ def test_hub_and_every_error_preview(browser_server: tuple[str, ModWebService], 
 
 
 @pytest.mark.parametrize("width", [320, 1440])
-def test_all_inline_scenarios_reset_and_never_call_live_apis(
+def test_all_notice_scenarios_reset_and_never_call_live_apis(
     browser_server: tuple[str, ModWebService], width: int, tmp_path: Path
 ) -> None:
     base_url, _ = browser_server
@@ -110,6 +113,11 @@ def test_all_inline_scenarios_reset_and_never_call_live_apis(
             page_picker = page.get_by_role("combobox", name="Page", exact=True)
             scenario_picker = page.get_by_role("combobox", name="Scenario", exact=True)
             pages: list[str] = page_picker.locator("option").evaluate_all("options => options.map(option => option.value)")
+            toast_messages = {
+                "aliases-fallback": "The requested user is unavailable. Showing your profile.",
+                "mirrors-saved": "Mirror published.",
+                "mirrors-copy": "Copied.",
+            }
             count = 0
             for page_name in pages:
                 page_picker.select_option(page_name)
@@ -117,7 +125,13 @@ def test_all_inline_scenarios_reset_and_never_call_live_apis(
                 for scenario_id in scenarios:
                     scenario_picker.select_option(scenario_id)
                     frame = page.frame_locator("iframe")
-                    expect(frame.locator(".notice").first).to_be_visible()
+                    message = toast_messages.get(scenario_id)
+                    if message is not None:
+                        toast = frame.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+                        expect(toast).to_contain_text(message)
+                        expect(frame.locator(".notice").filter(has_text=message)).to_have_count(0)
+                    else:
+                        expect(frame.locator(".notice").first).to_be_visible()
                     layout = frame.locator("body").evaluate("""() => ({
                         width: innerWidth, scrollWidth: document.documentElement.scrollWidth,
                         overflow: Array.from(document.querySelectorAll('body *')).map(element => ({
@@ -146,6 +160,40 @@ def test_all_inline_scenarios_reset_and_never_call_live_apis(
                 page.screenshot(path=str(directory / "inline-phone.png"))
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert [url for url in requests if "/api/" in url] == []
+            assert errors == []
+        finally:
+            browser.close()
+
+
+def test_unavailable_alias_user_falls_back_with_a_toast(
+    browser_server: tuple[str, ModWebService], aliases: AliasesFixture,
+) -> None:
+    base_url, _ = browser_server
+    client, _, _ = aliases
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            def alias_api(route: Route) -> None:
+                response = client.get(urlsplit(route.request.url).path, headers={"x-test-level": "sudo"})
+                route.fulfill(status=response.status_code, body=response.content, content_type="application/json")
+
+            page.route("**/aliases?user=999", lambda route: route.fulfill(path=dist / "index.html", content_type="text/html"))
+            page.route("**/api/aliases/**", alias_api)
+            page.goto(base_url + "/aliases?user=999")
+            expect(page.get_by_role("combobox", name="Editing user")).to_have_value("42")
+            expect(page.get_by_role("form", name="Alias profile")).to_be_visible()
+            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            expect(toast).to_contain_text("The requested user is unavailable. Showing your profile.")
+            expect(toast).to_have_attribute("data-tone", "warning")
+            expect(page.locator(".notice")).to_have_count(0)
+            expect(page).to_have_url(base_url + "/aliases")
             assert errors == []
         finally:
             browser.close()
