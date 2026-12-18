@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Yukibot · The resident cat</title>
+  <link rel="stylesheet" href="live/cats.css" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101014;
+      --panel: #1c1b22;
+      --rule: #383644;
+      --fg: #f5f3ff;
+      --dim: #b2abca;
+      --accent: #c5b1ff;
+      --key: #322b48;
+      --hover: #262233;
+      --muted: #89849b;
+    }
+    :root.light {
+      color-scheme: light;
+      --bg: #f6f5fb;
+      --panel: #fff;
+      --rule: #d5cfe6;
+      --fg: #2b2539;
+      --dim: #645b78;
+      --accent: #6143ae;
+      --key: #ece5ff;
+      --hover: #eee9fa;
+      --muted: #746c87;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font:
+        15px/1.48 system-ui,
+        sans-serif;
+    }
+    main {
+      width: min(1120px, 94%);
+      margin: auto;
+      padding: 32px 0 52px;
+    }
+    header,
+    footer,
+    .section-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header {
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 18px;
+    }
+    header img {
+      width: 50px;
+    }
+    header b {
+      color: var(--accent);
+      font-size: 15px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(20px, 3.5vw, 32px);
+      line-height: 1.18;
+      letter-spacing: -0.9px;
+    }
+    h2 {
+      font-size: 22px;
+      letter-spacing: -0.7px;
+    }
+    h3 {
+      font-size: 18px;
+      letter-spacing: -0.4px;
+    }
+    p,
+    footer {
+      color: var(--dim);
+      font-size: 14px;
+    }
+    button:not(.yb-head, .yb-toy) {
+      border: 1px solid transparent;
+      background: var(--key);
+      color: var(--accent);
+      font:
+        600 14px system-ui,
+        sans-serif;
+      border-radius: 9px;
+      padding: 10px 17px;
+      cursor: pointer;
+      min-height: 42px;
+    }
+    button:not(.yb-head, .yb-toy):hover {
+      border-color: var(--accent);
+    }
+    #theme {
+      margin-left: auto;
+      white-space: nowrap;
+    }
+    .stages {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px;
+      max-width: 905px;
+      margin: 0 auto;
+    }
+    .stage {
+      padding-top: 143px;
+    }
+    .dialog {
+      max-width: 360px;
+      margin: auto;
+      position: relative;
+      background: var(--panel);
+      box-shadow:
+        inset 0 0 0 1px var(--rule),
+        0 7px 20px #0b061313;
+      text-align: center;
+      border-radius: 14px;
+      padding: 28px 15px 19px;
+    }
+    .dialog p {
+      margin: 5px 0 14px;
+    }
+    .hint {
+      padding: 12px 4px 0;
+      max-width: 350px;
+      margin: auto;
+      text-align: center;
+      font-size: 13px;
+    }
+    section {
+      margin: 40px 0 0;
+    }
+    .section-head {
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 10px;
+      justify-content: space-between;
+    }
+    .section-head span {
+      font-weight: 500;
+      font-size: 13px;
+      color: var(--dim);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      padding-top: 12px;
+      gap: 7px;
+    }
+    .grid a {
+      color: var(--dim);
+      text-decoration: none;
+      display: flex;
+      align-items: center;
+      justify-content: end;
+      flex-direction: column;
+      border-radius: 10px;
+      padding: 14px 0 10px;
+      gap: 13px;
+      min-width: 0;
+    }
+    .grid a:hover,
+    .grid a:focus-visible {
+      background: var(--hover);
+      color: var(--fg);
+    }
+    .grid img {
+      width: min(100%, 118px);
+      height: auto;
+      display: block;
+    }
+    .grid code {
+      font:
+        12px/1.45 ui-monospace,
+        monospace;
+      overflow-wrap: anywhere;
+      text-align: center;
+    }
+    .states {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+    .faces img {
+      width: min(80%, 65px);
+    }
+    .perches,
+    .cable {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .perches img {
+      width: min(100%, 210px);
+    }
+    .cable img {
+      width: min(100%, 320px);
+    }
+    .ledge {
+      isolation: isolate;
+      position: relative;
+      width: 96%;
+      display: flex;
+      justify-content: center;
+    }
+    .ledge:before {
+      position: absolute;
+      content: '';
+      z-index: -1;
+      top: 82.5%;
+      bottom: 0;
+      border-top: 1px solid var(--rule);
+      background: var(--panel);
+      border-radius: 10px 10px 0 0;
+      left: 1%;
+      right: 1%;
+    }
+    .cable .ledge:before {
+      top: 83.33333%;
+    }
+    footer {
+      margin-top: 34px;
+      padding-top: 14px;
+      border-top: 1px solid var(--rule);
+    }
+    @media (max-width: 900px) {
+      .grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .states {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+      .cable {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 710px) {
+      .stages {
+        grid-template-columns: 1fr;
+        gap: 0;
+      }
+      .states,
+      .perches {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .cable {
+        grid-template-columns: 1fr;
+      }
+      main {
+        width: 92%;
+        padding-top: 18px;
+      }
+      .section-head {
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      header img {
+        width: 35px;
+      }
+      header {
+        gap: 8px;
+      }
+      #theme {
+        font-size: 12px;
+        padding: 9px;
+      }
+      .grid code {
+        font-size: 11px;
+      }
+      .grid a {
+        gap: 6px;
+      }
+      .grid {
+        gap: 2px;
+      }
+      .stage {
+        padding-top: 130px;
+      }
+    }
+    @media (max-width: 445px) {
+      .grid:not(.faces, .cable) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      header img {
+        display: none;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <img src="faces/sleepy.svg" alt="" />
+      <div>
+        <b>Yukibot</b>
+        <h1>The resident cat</h1>
+      </div>
+      <button id="theme" type="button">Light mode</button>
+    </header>
+    <div class="stages">
+      <div class="stage">
+        <div class="dialog" id="perch">
+          <h3 id="quiet">Notifications on</h3>
+          <p id="note" aria-live="polite">Someone is definitely listening.</p>
+          <button type="button" id="nap">Snooze</button>
+        </div>
+        <p class="hint">Pat the cat or nudge the star.</p>
+      </div>
+      <div class="stage">
+        <div class="dialog" id="line">
+          <h3 id="status">Connection lost</h3>
+          <p id="detail" aria-live="polite">The dashboard can’t reach Yukibot.</p>
+          <button type="button" id="retry">Try again</button>
+        </div>
+        <p class="hint">Tap the plug, then pat the cat during repairs.</p>
+      </div>
+    </div>
+    <div id="gallery"></div>
+    <footer>Choose a cat to download its SVG. The controls above only affect this preview.</footer>
+    <noscript>Open the folders beside this file to view the individual SVGs.</noscript>
+  </main>
+  <script src="live/art.js"></script>
+  <script src="live/cats.js"></script>
+  <script src="source/index.js"></script>
+  <script>
+    const el = (id) => document.getElementById(id);
+    el('theme').onclick = () => {
+      const light = document.documentElement.classList.toggle('light');
+      el('theme').textContent = light ? 'Dark mode' : 'Light mode';
+    };
+    let snooze = false,
+      connected = false;
+    const friend = YukibotCats.mount(el('perch'));
+    el('nap').onclick = () => {
+      snooze = !snooze;
+      friend.setAsleep(snooze);
+      el('quiet').textContent = snooze ? 'Notifications snoozed' : 'Notifications on';
+      el('note').textContent = snooze
+        ? 'It’s very quiet around here.'
+        : 'Someone is definitely listening.';
+      el('nap').textContent = snooze ? 'Wake up' : 'Snooze';
+    };
+    function update(value) {
+      connected = value;
+      el('status').textContent = value ? 'Back online' : 'Connection lost';
+      el('detail').textContent = value
+        ? 'The dashboard is connected again.'
+        : 'The dashboard can’t reach Yukibot.';
+      el('retry').textContent = value ? 'Replay' : 'Try again';
+    }
+    const trouble = YukibotCats.mount(el('line'), {
+      scene: 'cable',
+      allowUnplug: true,
+      onUnplug: () => update(false),
+    });
+    el('retry').onclick = () => {
+      update(!connected);
+      trouble.setOnline(connected);
+    };
+    const groups = [
+      ['pages', 'Page illustrations', 'Six original filenames'],
+      ['states', 'More states', 'Status and reactions'],
+      ['faces', 'Small faces', 'Compact icons'],
+      ['perches', 'On the edge', 'Dialogs and toasts'],
+      ['cable', 'The cable incident', 'Six moments'],
+      ['animated', 'In motion', 'Respects reduced motion'],
+    ];
+    for (const [folder, title, sub] of groups) {
+      const section = document.createElement('section');
+      const row = document.createElement('div');
+      row.className = 'section-head';
+      const heading = document.createElement('h2');
+      heading.textContent = title;
+      const info = document.createElement('span');
+      info.textContent = sub;
+      row.append(heading, info);
+      section.append(row);
+      const grid = document.createElement('div');
+      grid.className = 'grid ' + folder;
+      for (const asset of catFiles.filter((f) => f.folder === folder)) {
+        const name = asset.name + '.svg',
+          src = folder + '/' + name;
+        const a = document.createElement('a');
+        a.href = src;
+        a.download = name;
+        const img = document.createElement('img');
+        img.src = src;
+        img.alt = asset.label;
+        const code = document.createElement('code');
+        code.textContent = name;
+        if (folder === 'perches' || folder === 'cable' || asset.name === 'perch') {
+          const ledge = document.createElement('span');
+          ledge.className = 'ledge';
+          ledge.append(img);
+          a.append(ledge);
+        } else a.append(img);
+        a.append(code);
+        grid.append(a);
+      }
+      section.append(grid);
+      el('gallery').append(section);
+    }
+  </script>
+</html>

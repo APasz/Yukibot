@@ -191,6 +191,17 @@ def test_frontend_access_denied_uses_shared_content(tmp_path: Path) -> None:
     assert page.icon_markup is not None and "<svg" in page.icon_markup
 
 
+def test_offline_nodes_share_the_framework_disconnection_illustration() -> None:
+    page = ModWebService()._remote_node_error_config(
+        node_name="Erin", exception=ConnectionError("offline"),
+    )
+    framework_page = http_error_configuration(status_code=503, exception=ConnectionError("offline"))
+
+    assert page.title == "Node unavailable"
+    assert page.icon_markup == framework_page.icon_markup
+    assert page.icon_markup != ModWebService._generic_error_icon_markup()
+
+
 def test_missing_build_retry_preserves_query_parameters(tmp_path: Path) -> None:
     request = Request({
         "type": "http", "method": "GET", "path": "/auth/signin", "headers": [],

@@ -216,7 +216,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
 
     @staticmethod
     def _remote_node_unavailable_icon_markup() -> str:
-        return _status_svg_markup("remote_node_unavailable.svg", fallback_name="generic_error.svg")
+        return _status_svg_markup("framework_error.svg", fallback_name="generic_error.svg")
 
     @staticmethod
     def _generic_error_icon_markup() -> str:

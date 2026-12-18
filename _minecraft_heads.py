@@ -27,7 +27,9 @@ class MinecraftDefaultSkin(enum.StrEnum):
 
 
 _DEFAULT_SKIN_DIRECTORY: Path = Path(__file__).resolve().parent / "resources" / "minecraft_default_skins"
-_DEFAULT_SKIN_HEAD_SVG_TEMPLATE_PATH: Path = Path(__file__).resolve().parent / "resources" / "svg" / "minecraft" / "default_skin_head.svg"
+_DEFAULT_SKIN_HEAD_SVG_TEMPLATE_PATH: Path = (
+    Path(__file__).resolve().parent / "resources" / "artwork" / "minecraft" / "default_skin_head.svg"
+)
 _DEFAULT_SKIN_DOWNLOAD_BASE_URL: str = (
     "https://assets.mcasset.cloud/latest/assets/minecraft/textures/entity/player/wide"
 )

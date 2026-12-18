@@ -1,0 +1,21 @@
+# Yukibot artwork
+
+Keep artwork organised by its role rather than its file format.
+
+| Folder | Purpose |
+| --- | --- |
+| [cats](cats/README.md) | Yukibot's mascot illustrations, compact faces, perches, cable scenes, optional animation, preview and generator |
+| avatars | User avatar fallback SVG template and its PNG reference; account-specific accents are applied by `web_dash/avatars.py` |
+| minecraft | Default skin head SVG template; skin textures remain in `resources/minecraft_default_skins` |
+
+Publisher-provided app branding lives in [resources/app-icons](../app-icons/README.md).
+Local power-level avatar overrides remain in `resources/icon`.
+
+The application uses the static files in `cats/pages`. `web_api/status_content.py`
+loads status illustrations, and `frontend/src/About.svelte` imports the About
+illustration. Offline nodes share `cats/pages/framework_error.svg`; do not add a
+duplicate node-offline asset.
+
+Use [the cat preview](cats/preview.html) to browse all 40 variants. Optional animated
+and interactive assets are available for future use and are not mounted by the
+application. Toolbar and action glyphs remain in `frontend/src/lib/Icon.svelte`.

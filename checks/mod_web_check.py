@@ -5623,21 +5623,21 @@ class ModWebTests(unittest.TestCase):
 
         self.assertIn("<svg", svg_markup)
         self.assertIn('viewBox="0 0 80 80"', svg_markup)
-        self.assertIn("M54 18h11l5 5v14H54Z", svg_markup)
+        self.assertIn('data-part="missing-page"', svg_markup)
 
     def test_error_page_icon_markup_uses_chat_specific_icon(self) -> None:
         svg_markup = ModWebService()._error_page_icon_markup("Chat unavailable")
 
         self.assertIn("<svg", svg_markup)
         self.assertIn('viewBox="0 0 80 80"', svg_markup)
-        self.assertIn("M55.5 23h10.5", svg_markup)
+        self.assertIn('data-part="muted-chat"', svg_markup)
 
     def test_error_page_icon_markup_falls_back_to_generic_icon(self) -> None:
-        svg_markup = ModWebService()._error_page_icon_markup("Page unavailable")
+        svg_markup = ModWebService()._error_page_icon_markup("Unexpected error")
 
         self.assertIn("<svg", svg_markup)
         self.assertIn('viewBox="0 0 80 80"', svg_markup)
-        self.assertIn("M24 30 30 14l8 12", svg_markup)
+        self.assertEqual(svg_markup, ModWebService._generic_error_icon_markup())
 
     def test_user_avatar_markup_renders_avatar_image_tag(self) -> None:
         markup = ModWebService._user_avatar_markup(
@@ -8751,7 +8751,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertIn("<svg", svg_markup)
         self.assertIn('viewBox="0 0 80 80"', svg_markup)
-        self.assertIn("M60 18.5 65 20.6", svg_markup)
+        self.assertIn('data-part="lock"', svg_markup)
 
     def test_framework_http_error_config_formats_not_found_page(self) -> None:
         from fastapi import HTTPException

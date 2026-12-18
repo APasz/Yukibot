@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import aboutIllustration from '../../resources/svg/web_dash/about.svg?url';
+  import aboutIllustration from '../../resources/artwork/cats/pages/about.svg?url';
   import type { components } from './generated/api';
   import { signInHref } from './lib/signin';
   import AppShell from './lib/AppShell.svelte';

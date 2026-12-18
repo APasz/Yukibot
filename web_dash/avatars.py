@@ -6,7 +6,7 @@ _DISCORD_AVATAR_SIZE_PIXELS = 128
 
 _USER_AVATAR_ICON_DIRECTORY: Path = Path(__file__).resolve().parent.parent / "resources" / "icon"
 _USER_AVATAR_SVG_TEMPLATE_PATH: Path = (
-    Path(__file__).resolve().parent.parent / "resources" / "svg" / "web_dash" / "user_avatar_fallback.svg"
+    Path(__file__).resolve().parent.parent / "resources" / "artwork" / "avatars" / "user_avatar_fallback.svg"
 )
 _USER_AVATAR_ICON_PATH_BY_LEVEL: dict[Power_Level, Path] = {
     Power_Level.guest: _USER_AVATAR_ICON_DIRECTORY / "guest.jpg",

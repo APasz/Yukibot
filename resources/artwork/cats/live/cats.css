@@ -1,0 +1,70 @@
+/* Mount inside a positioned element with visible overflow. No layout height. */
+.yb-friend {
+  position: absolute;
+  top: 0;
+  left: var(--yb-left, 50%);
+  display: block;
+  max-width: 100%;
+  pointer-events: none;
+  z-index: var(--yb-layer, 1);
+}
+.yb-friend.yb-cord {
+  width: var(--yb-width, 360px);
+  aspect-ratio: 2;
+  transform: translate(-50%, -83.333333%);
+}
+.yb-friend.yb-star {
+  width: var(--yb-width, 224px);
+  aspect-ratio: 3/2;
+  transform: translate(-50%, -82.5%);
+}
+.yb-friend .yb-drawing,
+.yb-friend .yb-drawing > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.yb-friend > button {
+  appearance: none;
+  position: absolute;
+  pointer-events: auto;
+  display: block;
+  cursor: pointer;
+  touch-action: manipulation;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border-radius: 40px;
+  box-shadow: none;
+  min-height: 44px;
+  min-width: 44px;
+}
+.yb-friend > button:focus-visible {
+  outline: 2px dashed #9474e8;
+  outline-offset: 1px;
+}
+.yb-star .yb-head {
+  left: 25%;
+  top: 23%;
+  width: 50%;
+  height: 69%;
+}
+.yb-star .yb-toy {
+  left: 75%;
+  bottom: 10%;
+  width: 24%;
+  height: 31%;
+}
+.yb-cord .yb-head {
+  left: 23%;
+  top: 22%;
+  width: 34%;
+  height: 68%;
+}
+.yb-cord .yb-toy {
+  left: 57%;
+  bottom: 11%;
+  width: 33%;
+  height: 31%;
+}

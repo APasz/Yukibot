@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from mod_web_theme import BadgeTone
 from .status_models import StatusPageConfiguration, StatusPageLink
 
-_ILLUSTRATIONS = Path(__file__).resolve().parents[1] / "resources" / "svg" / "web_dash"
+_ILLUSTRATIONS = Path(__file__).resolve().parents[1] / "resources" / "artwork" / "cats" / "pages"
 
 
 @lru_cache(maxsize=None)
