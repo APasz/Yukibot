@@ -4,6 +4,7 @@ import os
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -27,6 +28,26 @@ from web_api.app_installer_routes import (
     InstallJob,
 )
 from web_api.browser import BrowserDeployment, BrowserIdentity
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
+
+
+def _check_secret_visibility(page: "Page", label: str, value: str) -> None:
+    from playwright.sync_api import expect
+
+    control = page.get_by_label(label, exact=True)
+    expect(control).to_have_attribute("type", "password")
+    toggle = page.get_by_role("button", name=f"Show {label}", exact=True)
+    control_id = control.get_attribute("id")
+    assert control_id is not None
+    expect(toggle).to_have_attribute("aria-controls", control_id)
+    toggle.press("Enter")
+    expect(control).to_have_attribute("type", "text")
+    expect(control).to_have_value(value)
+    page.get_by_role("button", name=f"Hide {label}", exact=True).press("Space")
+    expect(control).to_have_attribute("type", "password")
+    expect(control).to_have_value(value)
 
 
 def _configuration(*nodes: str) -> InstallerConfiguration:
@@ -55,11 +76,17 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
         replace(RECIPE, scope="minecraft", label="Minecraft"),
         replace(RECIPE, scope="custom_app", label="Custom app"),
     )
+    configuration = _configuration("erin").model_copy(
+        update={"nodes": (InstallerNode(
+            node_name="erin", label="Erin",
+            avatar_uri="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='36' height='360'/>",
+        ),)},
+    )
 
     def route_api(route: Route) -> None:
         path = urlsplit(route.request.url).path
         if path.endswith("/config"):
-            route.fulfill(json=_configuration("erin").model_dump(mode="json"))
+            route.fulfill(json=configuration.model_dump(mode="json"))
         elif path.endswith("/availability"):
             route.fulfill(json={"blocked": False, "recovering": False})
         elif path.endswith("/catalog"):
@@ -82,7 +109,15 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
             page.goto(
                 os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
             )
-            page.get_by_role("button", name="Erin", exact=True).click()
+            node = page.get_by_role("button", name="Erin", exact=True)
+            avatar = node.locator("img")
+            expect(avatar).not_to_have_js_property("naturalWidth", 0)
+            node_bounds = node.bounding_box()
+            avatar_bounds = avatar.bounding_box()
+            assert node_bounds is not None and avatar_bounds is not None
+            assert avatar_bounds["height"] == pytest.approx(avatar_bounds["width"])
+            assert avatar_bounds["height"] == pytest.approx(node_bounds["height"])
+            node.click()
             game = page.get_by_role("button", name="Garry's Mod", exact=True)
             expect(game.locator(".app-icon img")).to_be_visible()
             expect(
@@ -164,6 +199,11 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
                     "credential_kinds": ["factorio_token", "factorio_password"],
                 }] if source_available else []},
                 {"node_name": "offline", "label": "Offline", "sources": [], "unavailable_reason": "Node unavailable"},
+                {"node_name": "empty", "label": "Empty", "sources": []},
+                {"node_name": "unconfigured", "label": "Unconfigured", "sources": [{
+                    "app_name": "factorio_empty", "label": "Unconfigured Factory", "username": None,
+                    "credential_kinds": [], "unavailable_reason": "No saved username and token or password.",
+                }]},
             ])
         elif path.endswith("/preflight"):
             body = route.request.post_data_json
@@ -197,7 +237,7 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             expect(page.get_by_label("Server listing")).to_have_value("direct")
             expect(page.get_by_label("Factorio username")).to_have_count(0)
             page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_text("your real world is created", exact=False)).to_be_visible()
+            expect(page.get_by_text("Installation checks a disposable world.", exact=True)).to_be_visible()
             page.get_by_role("button", name="Review install", exact=True).click()
             expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
             assert preflights[-1]["public_listing"] is False and preflights[-1]["inputs"] == {}
@@ -214,11 +254,13 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             page.get_by_label("Authentication", exact=True).select_option("factorio_token")
             expect(page.get_by_label("Factorio token", exact=True)).to_have_value("")
             page.get_by_label("Factorio token", exact=True).fill("secret-token")
-            assert page.get_by_label("Factorio token", exact=True).get_attribute("type") == "password"
+            _check_secret_visibility(page, "Factorio token", "secret-token")
+            expect(page.get_by_role("button", name="Show Factorio username", exact=True)).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             screenshot_directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
             screenshot_directory.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(screenshot_directory / f"factorio-public-{width}.png"), full_page=True)
+            page.get_by_role("button", name="Show Factorio token", exact=True).click()
             page.get_by_role("button", name="Next", exact=True).click()
             page.get_by_role("button", name="Review install", exact=True).click()
             expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
@@ -228,9 +270,20 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             assert "secret-token" not in page.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
             page.get_by_role("button", name="Back", exact=True).click()
             page.get_by_role("button", name="Back", exact=True).click()
+            expect(page.get_by_label("Factorio token", exact=True)).to_have_attribute("type", "password")
             page.get_by_label("Authentication source", exact=True).select_option("existing")
             source_select = page.get_by_label("Existing Factorio instance", exact=True)
             expect(source_select).to_be_enabled()
+            groups = source_select.locator("optgroup")
+            assert groups.evaluate_all("groups => groups.map(group => group.label)") == [
+                "Nova", "Unconfigured",
+            ]
+            expect(source_select.get_by_role("option", name="Unconfigured Factory", exact=False)).to_be_disabled()
+            option_background = source_select.locator("option").first.evaluate(
+                "element => getComputedStyle(element).backgroundColor"
+            )
+            for group in groups.all():
+                assert group.evaluate("element => getComputedStyle(element).backgroundColor") == option_background
             expect(page.get_by_label("Factorio username", exact=True)).to_have_count(0)
             expect(page.get_by_label("Factorio token", exact=True)).to_have_count(0)
             page.get_by_role("button", name="Next", exact=True).click()
@@ -247,7 +300,9 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             expect(page.locator(".wizard-header").get_by_role("status")).to_have_text("Ready to install")
             assert preflights[-1]["inputs"] == {}
             assert preflights[-1]["factorio_credential_source"] == {"node_name": "nova", "app_name": "factorio_alpha", "kind": "factorio_password"}
-            expect(page.get_by_text("Authentication: Nova / Existing Factory · Account password", exact=True)).to_be_visible()
+            expect(page.get_by_text("Authentication", exact=True).locator("..").locator("dd")).to_have_text(
+                "Nova / Existing Factory · Account password"
+            )
             page.get_by_role("button", name="Back", exact=True).click()
             page.get_by_role("button", name="Back", exact=True).click()
             defer_sources = True
@@ -292,9 +347,9 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
             page.get_by_label("Factorio account password", exact=True).fill("   ")
             page.get_by_role("button", name="Next", exact=True).click()
             page.get_by_role("button", name="Review install", exact=True).click()
-            expect(page.get_by_text("Factorio account password: ready", exact=True)).to_be_visible()
+            expect(page.get_by_text("Factorio account password", exact=True).locator("..").locator("dd")).to_have_text("ready")
             expect(page.get_by_role("button", name="Install", exact=True)).to_be_enabled()
-            page.get_by_role("button", name="Install", exact=True).click()
+            page.locator(".wizard-header").get_by_role("button", name="Install", exact=True).click()
             expect(page.get_by_role("region", name="Install status")).to_be_visible()
             assert submissions[-1]["inputs"] == {"factorio_username": "factory", "factorio_password": "   "}
             assert "factorio_credential_source" not in submissions[-1]
@@ -395,15 +450,27 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             page.get_by_role("button", name="Next", exact=True).click()
             expect(page.get_by_role("alert")).to_contain_text("GSLT is required")
             page.get_by_label("GSLT", exact=True).fill("write-only-secret")
+            _check_secret_visibility(page, "GSLT", "write-only-secret")
             page.get_by_role("button", name="Next", exact=True).click()
-            expect(page.get_by_label("Server name")).to_have_value("Garry's Mod Server")
+            expect(page.get_by_label("Server name")).to_have_value("Garry's Mod")
+            page.get_by_label("Server name").fill("")
+            page.get_by_role("button", name="Review install", exact=True).click()
+            assert not preflight_requests
+            assert not page.get_by_label("Server name").evaluate("element => element.validity.valid")
+            page.get_by_label("Server name").fill("  Garry's Mod  ")
+            page.get_by_label("Game port").fill("00027015")
+            server_field_height = page.get_by_label("Server name").locator("..").evaluate(
+                "element => element.getBoundingClientRect().height"
+            )
             page.get_by_role("button", name="Show advanced settings").click()
             expect(page.get_by_label("Instance ID")).to_have_value("alpha")
             page.get_by_label("Instance ID").fill("beta")
             page.get_by_label("Install folder").fill("gmod-beta")
-            page.get_by_role("button", name="Review install").click()
+            page.get_by_label("Install folder").press("Enter")
             header_status = page.locator(".wizard-header").get_by_role("status")
             expect(header_status).to_have_text("Checking setup")
+            expect(page.get_by_role("button", name="Review install", exact=True)).to_be_disabled()
+            expect(page.get_by_role("button", name="Back", exact=True)).to_be_disabled()
             assert len(preflight_requests) == 1
             preflight_requests[0].fulfill(
                 json={
@@ -419,6 +486,12 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             expect(
                 page.get_by_role("heading", name="Review install", exact=True)
             ).to_be_visible()
+            review_field = page.locator("dl").get_by_text("Server name", exact=True).locator("..")
+            assert review_field.evaluate(
+                "element => element.getBoundingClientRect().height"
+            ) == pytest.approx(server_field_height)
+            assert review_field.locator("dd").text_content() == "Garry's Mod"
+            expect(page.locator("dl").get_by_text("Game port", exact=True).locator("..").locator("dd")).to_have_text("27015")
             expect(page.locator("body")).not_to_contain_text("write-only-secret")
             assert page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
@@ -603,6 +676,13 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
             assert len(deferred) == 1
             deferred[0].fulfill(json=recipe.to_mapping())
             expect(header_status).to_have_text("Branches loaded")
+            assert header_status.locator(".status-message").evaluate("""element =>
+                [...element.children].every(child => {
+                    const style = getComputedStyle(child);
+                    const parent = getComputedStyle(element);
+                    return style.color === parent.color && style.fontSize === parent.fontSize;
+                })
+            """)
             selector = page.get_by_role(
                 "combobox", name="Release branch", exact=True
             )
@@ -649,6 +729,13 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
                         "img", name="Pinned to a specific version branch.", exact=True
                     )
                 ).to_be_visible()
+                page.get_by_role("button", name="Next", exact=True).click()
+                expect(page.get_by_label("Server name", exact=True)).to_have_value("7D2D Undead Legacy")
+                page.get_by_role("button", name="Back", exact=True).click()
+                page.get_by_role("combobox", name="Installation", exact=True).select_option("standard")
+                page.get_by_role("button", name="Next", exact=True).click()
+                expect(page.get_by_label("Server name", exact=True)).to_have_value(recipe.label)
+                page.get_by_role("button", name="Back", exact=True).click()
             assert page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )

@@ -177,13 +177,13 @@ h2 {
   align-items: center;
   min-height: 72px;
   gap: 20px;
-  flex-wrap: wrap;
   border-bottom: 1px solid var(--mod-border);
 }
 .brand {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
   font-size: 1rem;
   font-weight: 850;
 }
@@ -196,6 +196,11 @@ h2 {
   background: var(--mod-accent-dark);
   border: 1px solid var(--mod-accent-border);
 }
+@media (max-width: 600px) {
+  .brand-name {
+    display: none;
+  }
+}
 .account-nav,
 .account-identity {
   display: flex;
@@ -204,57 +209,47 @@ h2 {
   min-width: 0;
 }
 .account-nav {
-  flex-wrap: wrap;
   justify-content: end;
   flex: 1;
-  gap: 0;
+  gap: 4px;
 }
 .account-shortcuts {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: end;
-  gap: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 4px;
 }
-.account-shortcuts a {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: var(--control-height);
-  padding: 6px 10px;
-  border: 0;
-  font-size: 0.75rem;
-}
-.account-shortcuts a[aria-current='page'] {
-  box-shadow: inset 0 2px var(--mod-accent);
-  background: var(--mod-accent-wash);
-}
-@media (max-width: 760px) {
-  .account-shortcuts {
-    order: 3;
-    flex-basis: 100%;
-    padding-bottom: 8px;
-  }
+.account-shortcuts:not(:has(a:not([hidden]))) {
+  display: none;
 }
 .account-identity {
-  padding-inline: 12px;
+  flex: none;
+  max-width: min(220px, calc(100% - 2 * var(--control-height) - 24px));
+  gap: 8px;
+  margin-inline-end: 8px;
+  padding-inline-end: 12px;
+  border-inline-end: 1px solid var(--mod-border);
 }
 .account-avatar {
   width: 36px;
   height: 36px;
+  flex-shrink: 0;
   object-fit: cover;
   border: 1px solid var(--mod-border-hot);
 }
 .account-details {
   display: grid;
-  justify-items: start;
-  gap: 4px;
+  justify-items: end;
+  gap: 2px;
   min-width: 0;
 }
-.account-name {
-  max-width: 200px;
+.account-details > * {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.account-name {
   font-size: 0.8rem;
   line-height: 1.1;
 }
@@ -279,12 +274,45 @@ h2 {
   background: var(--mod-accent-wash);
   border-color: var(--mod-accent-border);
 }
-.header-control {
+.account-shortcuts a,
+.account-nav .header-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-width: var(--control-height);
+  height: var(--control-height);
+  padding: 0;
+  color: var(--mod-muted);
   background: transparent;
   border: 0;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.account-shortcuts a:not(.icon-button) {
+  padding-inline: 10px;
+}
+.account-nav .header-control:hover,
+.account-shortcuts a:hover,
+.utility-menu[open] > summary,
+.account-shortcuts a[aria-current='page'] {
+  background: var(--mod-accent-faint);
+  color: var(--mod-text);
+}
+.account-shortcuts a[aria-current='page'] {
+  box-shadow: inset 0 2px var(--mod-accent);
+}
+.account-nav .utility-menu[open] > summary {
+  background: var(--mod-accent-wash);
+}
+.account-nav :is(a, button, summary):focus-visible {
+  outline: 2px solid var(--mod-accent);
+  outline-offset: -2px;
 }
 .utility-menu {
   position: relative;
+  flex: none;
   padding: 0;
   border: 0;
 }
@@ -293,12 +321,6 @@ h2 {
 }
 .utility-menu > summary::-webkit-details-marker {
   display: none;
-}
-.header-control:not(:disabled):hover,
-.utility-menu[open] > summary {
-  border-color: var(--mod-border);
-  box-shadow: inset var(--menu-edge, 0 2px) var(--mod-accent);
-  color: var(--mod-accent-text);
 }
 .utility-menu-items {
   position: absolute;
@@ -982,7 +1004,7 @@ summary {
 [data-menu-side='west'] {
   --menu-open-edge: 2px 0;
 }
-[data-menu-side]:not(:disabled):hover {
+[data-menu-side]:not(:disabled):hover:where(:not(.header-control)) {
   box-shadow: inset var(--menu-edge, 0 2px) var(--mod-accent);
 }
 [data-menu-side][aria-expanded='true'],
@@ -1065,16 +1087,6 @@ button.text-button {
   .site-header {
     min-height: 68px;
     gap: 12px;
-  }
-  .account-nav {
-    gap: 0;
-  }
-  .account-identity {
-    gap: 8px;
-    margin-right: 0;
-  }
-  .account-name {
-    max-width: 120px;
   }
   .hero-main {
     align-items: flex-start;

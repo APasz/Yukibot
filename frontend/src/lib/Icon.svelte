@@ -1,8 +1,12 @@
 <script lang="ts" module>
   const refreshPath = 'M20 8a8 8 0 0 0-14-2L3 9 M3 4v5h5 M4 16a8 8 0 0 0 14 2l3-3 M16 15h5v5';
+  const eyePath =
+    'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0';
   const paths = {
     menu: 'M4 6h16 M4 12h16 M4 18h16',
     'chevron-down': 'm6 9 6 6 6-6',
+    eye: eyePath,
+    'eye-off': `${eyePath} M3 3l18 18`,
     activity: 'M3 12h4l3-8 4 16 3-8h4',
     speed: 'M4 19a10 10 0 1 1 16 0 M12 14l5-7 M7 19h10',
     history: 'M3 4v6h6 M3 10a9 9 0 1 1 1 8 M12 7v5l3 2',

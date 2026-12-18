@@ -402,6 +402,88 @@ def check_regional_controls(page: Page, width: int) -> None:
     expect(popup).not_to_be_visible()
 
 
+def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> None:
+    from playwright.sync_api import expect
+
+    _, store, service, _ = settings
+    saved = store.get(user_id=42)
+    store.set(
+        user_id=42,
+        settings=saved.model_copy(update={
+            "user_plate": saved.user_plate.model_copy(update={"visible_actions": tuple(ModWebUserPlateAction)}),
+        }),
+    )
+    try:
+        with (
+            patch.object(service, "_web_display_name", return_value="Finch with a long account display name"),
+            patch.object(
+                service,
+                "_user_avatar_uri",
+                return_value="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='36' height='36'/>",
+            ),
+        ):
+            page.reload()
+            expect(page.locator(".account-name")).to_have_text("Finch with a long account display name")
+            nav = page.get_by_role("navigation", name="Account and utilities", exact=True)
+            history = nav.get_by_role("button", name="Notification history", exact=True)
+            menu = nav.get_by_label("Utilities", exact=True)
+            for viewport_width in (width, 1440, 320):
+                page.set_viewport_size({"width": viewport_width, "height": 1000})
+                expect(menu).to_be_in_viewport(ratio=1)
+                if viewport_width == 320:
+                    expect(nav.locator(".account-shortcuts a[hidden]").first).to_be_attached()
+                else:
+                    expect(nav.locator(".account-shortcuts a:not([hidden])").first).to_be_visible()
+                page.wait_for_function("""() => {
+                    const nav = document.querySelector('.account-nav');
+                    const history = nav.querySelector('button');
+                    const menu = nav.querySelector('summary');
+                    const pins = [...nav.querySelectorAll('.account-shortcuts a:not([hidden])')];
+                    const items = [history, ...pins, menu].map(item => item.getBoundingClientRect());
+                    const bounds = nav.getBoundingClientRect();
+                    return items.every(item => Math.abs(item.top - items[0].top) < 1 &&
+                        item.height === items[0].height && item.right <= bounds.right + 1) &&
+                        document.documentElement.scrollWidth <= innerWidth;
+                }""")
+                history.focus()
+                for pin in nav.locator(".account-shortcuts a:not([hidden])").all():
+                    page.keyboard.press("Tab")
+                    expect(pin).to_be_focused()
+                page.keyboard.press("Tab")
+                expect(menu).to_be_focused()
+                menu.press("Enter")
+                for pin in nav.locator(".account-shortcuts a").all():
+                    if pin.get_attribute("hidden") is None:
+                        continue
+                    link = nav.locator(".utility-menu-items").get_by_role("link", name=pin.inner_text(), exact=True)
+                    expect(link).to_be_visible()
+                    href = pin.get_attribute("href")
+                    assert href is not None
+                    expect(link).to_have_attribute("href", href)
+                page.keyboard.press("Escape")
+                expect(menu).to_be_focused()
+                expect(nav.locator(".utility-menu")).to_have_js_property("open", False)
+                if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                    Path(directory).mkdir(parents=True, exist_ok=True)
+                    nav.screenshot(path=str(Path(directory) / f"account-toolbar-{viewport_width}.png"))
+
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            expect(nav.locator(".account-shortcuts a:not([hidden])").first).to_be_visible()
+            last_visible = nav.locator(".account-shortcuts a:not([hidden])").last
+            last_visible.focus()
+            page.set_viewport_size({"width": 320, "height": 1000})
+            expect(menu).to_be_focused()
+            history.click()
+            expect(page.get_by_role("dialog", name="Notification history", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(history).to_be_focused()
+    finally:
+        store.set(user_id=42, settings=saved)
+        page.set_viewport_size({"width": width, "height": 1000})
+        page.reload()
+        expect(page.locator(".account-name")).to_have_text("Finch")
+
+
 def check_colour_picker(page: Page, width: int) -> None:
     from playwright.sync_api import expect
 
@@ -679,10 +761,10 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(page.get_by_role("link", name="Back", exact=True)).to_have_attribute(
                 "href", "/mod-web?node=erin#apps"
             )
-            expect(
-                page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)
-            ).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
-            settings_link = page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)
+            settings_link = page.get_by_label("Pinned actions").get_by_role(
+                "link", name="Settings", exact=True, include_hidden=True,
+            )
+            expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
             expect(settings_link.locator("svg")).to_have_count(1)
             original_url = page.url
             page.evaluate("history.replaceState(null, '', '/aliases?user=99#profile')")
@@ -691,6 +773,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.evaluate("url => history.replaceState(null, '', url)", original_url)
             settings_link.dispatch_event("contextmenu")
             expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
+            check_account_toolbar(page, width, settings)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             pinned_actions = page.get_by_role("group", name="Pinned actions", exact=True)
             expect(pinned_actions.locator("svg")).to_have_count(len(ModWebUserPlateAction))
@@ -749,15 +832,17 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
             assert store.get(user_id=42).timestamp.format_template == "<t:{}:F>"
-            about_link = page.get_by_label("Pinned actions").get_by_role("link", name="About", exact=True)
-            expect(about_link).to_be_visible()
+            about_link = page.get_by_label("Pinned actions").get_by_role(
+                "link", name="About", exact=True, include_hidden=True,
+            )
+            expect(about_link).to_be_attached()
             expect(about_link).to_have_text("")
             expect(about_link).to_have_attribute("title", "About")
             page.get_by_role("button", name="Reset pinned actions", exact=True).click()
             expect(pin_display).to_have_attribute("aria-pressed", "false")
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
-            expect(page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)).to_have_text("Settings")
+            expect(settings_link).to_have_text("Settings")
             assert not store.get(user_id=42).user_plate.icon_only
             page.get_by_role("button", name="Reset regional", exact=True).click()
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("UTC")

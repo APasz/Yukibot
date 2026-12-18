@@ -7,6 +7,8 @@
   import type { NotificationCenter, NotificationView } from './notifications/center';
   import { USER_SETTINGS_PATH, settingsHref } from './user-settings';
   import type { components } from '../generated/api';
+  let accountNav = $state<HTMLElement>();
+  let shortcuts = $state<HTMLDivElement>();
   let utilities = $state<HTMLDetailsElement>();
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
@@ -57,6 +59,49 @@
         if (value) style.setProperty(name, value, priority);
         else style.removeProperty(name);
       }
+    };
+  });
+
+  $effect(() => {
+    identity?.pinned_utilities;
+    identity?.pinned_utilities_icon_only;
+    const nav = accountNav;
+    const pinned = shortcuts;
+    if (!nav || !pinned) return;
+    const links = Array.from(pinned.querySelectorAll<HTMLAnchorElement>('a'));
+    let frame = 0;
+    let active = true;
+
+    const fitShortcuts = (): void => {
+      frame = 0;
+      const focused = document.activeElement;
+      // Measure the full row before hiding overflow so shortcuts can return after a resize.
+      for (const link of links) link.hidden = false;
+      const right = pinned.getBoundingClientRect().right;
+      const overflow = links.map((link) => ({
+        link,
+        hidden: link.getBoundingClientRect().right > right + 0.5,
+      }));
+      overflow.forEach(({ link, hidden }) => {
+        link.hidden = hidden;
+        if (link.hidden && link === focused) utilities?.querySelector('summary')?.focus();
+      });
+    };
+
+    function schedule(): void {
+      if (active && !frame) frame = requestAnimationFrame(fitShortcuts);
+    }
+
+    const observer = new ResizeObserver(schedule);
+    observer.observe(nav);
+    const account = nav.querySelector('.account-identity');
+    if (account) observer.observe(account);
+    void document.fonts.ready.then(schedule);
+    fitShortcuts();
+    return () => {
+      active = false;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
     };
   });
 
@@ -122,24 +167,14 @@
 <div class="app-shell" style:padding-bottom={`${notificationBottomInset}px`}>
   {#if showHeader}
     <header class="site-header">
-      <a class="brand" href="/mod-web"
-        ><span class="brand-symbol" aria-hidden="true">Y</span> Yukibot</a
+      <a class="brand" href="/mod-web" aria-label="Yukibot"
+        ><span class="brand-symbol" aria-hidden="true">Y</span><span class="brand-name"
+          >Yukibot</span
+        ></a
       >
-      <nav class="account-nav" aria-label="Account and utilities">
-        <button
-          class="icon-button header-control"
-          aria-label="Notification history"
-          title="Notification history"
-          onclick={() => center.openHistory()}><Icon name="history" /></button
-        >
+      <nav class="account-nav" aria-label="Account and utilities" bind:this={accountNav}>
         {#if identity}
           <div class="account-identity">
-            {#if identity.avatar_uri}<img
-                class="account-avatar"
-                src={identity.avatar_uri}
-                alt={`${identity.display_name} avatar`}
-                referrerpolicy="no-referrer"
-              />{/if}
             <div class="account-details">
               <span class="account-name">{identity.display_name}</span>
               {#if identity.level_label}<span
@@ -147,11 +182,23 @@
                   >{identity.level_label}</span
                 >{/if}
             </div>
+            {#if identity.avatar_uri}<img
+                class="account-avatar"
+                src={identity.avatar_uri}
+                alt={`${identity.display_name} avatar`}
+                referrerpolicy="no-referrer"
+              />{/if}
           </div>
         {/if}
         {#if !identity && signInHref}<a class="sign-in-link" href={signInHref}>Sign in</a>{/if}
+        <button
+          class="icon-button header-control"
+          aria-label="Notification history"
+          title="Notification history"
+          onclick={() => center.openHistory()}><Icon name="history" /></button
+        >
         {#if identity?.pinned_utilities?.length}
-          <div class="account-shortcuts" aria-label="Pinned actions">
+          <div class="account-shortcuts" aria-label="Pinned actions" bind:this={shortcuts}>
             {#each identity.pinned_utilities as utility}
               {@const iconOnly =
                 identity.pinned_utilities_icon_only === true && utility.icon != null}

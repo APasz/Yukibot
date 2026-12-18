@@ -89,7 +89,7 @@ describe('installer drafts', () => {
     expect(installDraft(recipe)).toMatchObject({
       instanceKey: 'beta',
       subfolder: 'sevendays-beta',
-      friendlyName: '7 Days to Die Server',
+      friendlyName: '7 Days to Die',
       port: '26900',
     });
     expect(installerSteps(recipe)).toContain('requirements');
@@ -125,6 +125,7 @@ describe('installer drafts', () => {
     expect(refreshInstallDraft(recipe, draft)).toMatchObject({
       branch: 'v2.6',
       archiveSource: '/archives/ul.zip',
+      friendlyName: '7D2D Undead Legacy',
     });
     expect(
       refreshInstallDraft(
@@ -135,16 +136,23 @@ describe('installer drafts', () => {
       profile: 'standard',
       branch: 'public',
       archiveSource: '',
-      friendlyName: '7 Days to Die Server',
+      friendlyName: '7 Days to Die',
     });
     expect(changeInstallProfile(recipe, draft, 'standard')).toMatchObject({
-      friendlyName: '7 Days to Die Server',
+      friendlyName: '7 Days to Die',
       branch: 'public',
       archiveSource: '',
     });
     expect(
       changeInstallProfile(recipe, { ...draft, friendlyName: 'Custom name' }, 'standard')
         .friendlyName,
+    ).toBe('Custom name');
+    expect(
+      changeInstallProfile(
+        recipe,
+        { ...installDraft(recipe), friendlyName: 'Custom name' },
+        'undead_legacy',
+      ).friendlyName,
     ).toBe('Custom name');
   });
 

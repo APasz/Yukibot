@@ -319,9 +319,14 @@
                   </select>
                 </label>
                 <div class="regional-field">
-                  <label class="regional-label" id="settings-timezone-label" for="settings-timezone"
-                    >Timezone</label
-                  >
+                  <div class="regional-label timezone-heading">
+                    <label id="settings-timezone-label" for="settings-timezone">Timezone</label>
+                    <span class="hint" id="timezone-hint"
+                      >{currentTimezones?.error
+                        ? 'Suggestions unavailable. Enter a timezone.'
+                        : 'City, abbreviation or UTC offset.'}</span
+                    >
+                  </div>
                   <TimezoneInput
                     id="settings-timezone"
                     labelledby="settings-timezone-label"
@@ -335,11 +340,6 @@
                         : 'ready'}
                     disabled={saving || loading}
                   />
-                  <span class="hint" id="timezone-hint"
-                    >{currentTimezones?.error
-                      ? 'Suggestions unavailable. Enter a timezone.'
-                      : 'City, abbreviation or UTC offset.'}</span
-                  >
                 </div>
                 <label class="regional-field">
                   <span class="regional-label" id="settings-time-format-label">Time format</span>
@@ -546,6 +546,16 @@
   .regional-label {
     padding: 8px 12px 0;
   }
+  .timezone-heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 8px;
+  }
+  .timezone-heading .hint {
+    margin-inline-start: auto;
+    text-align: right;
+  }
   .regional-field :global(input),
   .regional-field select {
     padding: 4px 12px 8px;
@@ -555,9 +565,6 @@
   .regional-field option {
     color: var(--mod-text);
     background: var(--mod-card);
-  }
-  .regional-field .hint {
-    padding: 0 12px 8px;
   }
   .regional-field:has(:global(input:enabled), select:enabled):hover,
   .regional-field:focus-within {

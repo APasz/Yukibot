@@ -80,10 +80,14 @@ export function installerSteps(recipe: InstallRecipe | null): InstallerStep[] {
   ];
 }
 
+function defaultServerName(recipe: InstallRecipe, profile: InstallProfile = 'standard'): string {
+  return profile === 'undead_legacy' ? '7D2D Undead Legacy' : recipe.label;
+}
+
 export function installDraft(recipe: InstallRecipe): InstallDraft {
   return {
     instanceKey: recipe.default_instance_key,
-    friendlyName: `${recipe.label} Server`,
+    friendlyName: defaultServerName(recipe),
     subfolder: recipe.default_subfolder,
     port: recipe.default_port === null ? '' : String(recipe.default_port),
     branch: recipe.default_branch_id,
@@ -133,18 +137,13 @@ export function changeInstallProfile(
   profile: InstallProfile,
 ): InstallDraft {
   const selection = selectedProfile(recipe, { ...draft, profile });
-  const automaticName = [
-    `${recipe.label} Server`,
-    `${recipe.label} [Undead Legacy] Server`,
-  ].includes(draft.friendlyName);
+  const automaticName = draft.friendlyName === defaultServerName(recipe, draft.profile);
   return {
     ...draft,
     profile,
     branch: selection.steam_branch_id ?? recipe.default_branch_id,
     archiveSource: '',
-    friendlyName: automaticName
-      ? `${recipe.label}${profile === 'undead_legacy' ? ' [Undead Legacy]' : ''} Server`
-      : draft.friendlyName,
+    friendlyName: automaticName ? defaultServerName(recipe, profile) : draft.friendlyName,
   };
 }
 
