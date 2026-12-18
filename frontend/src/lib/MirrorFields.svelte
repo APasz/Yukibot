@@ -2,11 +2,12 @@
   import type { MirrorDraft } from './mirrors';
   let { draft = $bindable(), disabled = false }: { draft: MirrorDraft; disabled?: boolean } =
     $props();
-  const helpId = $props.id();
+  const rootId = $props.id();
+  const helpId = `${rootId}-help`;
 </script>
 
-<div class="control-grid">
-  <label
+<div class="field-grid">
+  <label class="field-cell"
     ><span class="field-label">Mirror ID</span><input
       required
       bind:value={draft.project_id}
@@ -15,7 +16,7 @@
       placeholder="my-program"
     /></label
   >
-  <label
+  <label class="field-cell"
     ><span class="field-label">Display name</span><input
       required
       bind:value={draft.display_name}
@@ -23,30 +24,17 @@
       autocomplete="off"
     /></label
   >
-</div>
-<div>
-  <label
-    ><span class="field-label">Publish root (optional)</span><input
+  <div class="field-cell field-cell-wide">
+    <label class="field-label" for={rootId}>Publish root (optional)</label><input
+      id={rootId}
       bind:value={draft.publish_root}
       {disabled}
       aria-describedby={helpId}
       placeholder="release"
       autocomplete="off"
-    /></label
-  >
-  <p class="field-help muted" id={helpId}>
-    Folder inside the repository or ZIP. Leave blank for all files.
-  </p>
+    />
+    <span class="field-note" id={helpId}>
+      Folder inside the repository or ZIP. Leave blank for all files.
+    </span>
+  </div>
 </div>
-
-<style>
-  .field-help {
-    margin: 6px 0 0;
-    font-size: 0.75rem;
-  }
-  @media (max-width: 600px) {
-    .control-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>

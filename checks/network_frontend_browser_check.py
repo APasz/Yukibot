@@ -266,6 +266,9 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             before_expansion = page.evaluate("window.scrollY")
             expand_button.click()
             live_dialog = page.get_by_role("dialog", name="Connection timeline")
+            assert live_dialog.evaluate("element => element.getBoundingClientRect().top") == pytest.approx(
+                min(24, max(12, width * 0.03)), abs=1
+            )
             page.wait_for_function(
                 "document.querySelectorAll('dialog .timeline circle').length >= 3"
             )
@@ -321,6 +324,10 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             page.mouse.wheel(0, 500)
             assert page.evaluate("window.scrollY") == scroll_position
             expect(dialog.locator(".individual-probes")).to_have_attribute("open", "")
+            top = dialog.evaluate("element => element.getBoundingClientRect().top")
+            for _ in range(2):
+                dialog.locator(".individual-probes > summary").click()
+                assert dialog.evaluate("element => element.getBoundingClientRect().top") == pytest.approx(top, abs=1)
             screenshot("expanded")
             dialog.get_by_role("combobox").select_option("erin")
             expect(dialog.locator(".chart-legend")).to_contain_text("Erin")

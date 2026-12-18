@@ -39,6 +39,7 @@
   let originalIsDefault = $state(false);
   let background = $state('');
   let localResetRevision = $state(0);
+  let anchorTopOffset: number | null = null;
   const codeRevision = $derived(resetRevision + localResetRevision);
 
   function reset(): void {
@@ -62,14 +63,18 @@
         ? (width - bounds.width) / 2
         : Math.min(anchor.left - offsetLeft, width - bounds.width - gutter);
     const below = anchor.bottom + 8 - offsetTop;
-    const top =
-      width <= 520
-        ? height - bounds.height - gutter
-        : below + bounds.height <= height - gutter
-          ? below
-          : anchor.top - offsetTop - bounds.height - 8;
+    const preferredTop =
+      anchorTopOffset !== null
+        ? anchor.top - offsetTop + anchorTopOffset
+        : width <= 520
+          ? height - bounds.height - gutter
+          : below + bounds.height <= height - gutter
+            ? below
+            : anchor.top - offsetTop - bounds.height - 8;
+    const top = Math.max(gutter, Math.min(preferredTop, height - bounds.height - gutter));
+    anchorTopOffset = top - (anchor.top - offsetTop);
     popover.style.left = `${offsetLeft + Math.max(gutter, left)}px`;
-    popover.style.top = `${offsetTop + Math.max(gutter, Math.min(top, height - bounds.height - gutter))}px`;
+    popover.style.top = `${offsetTop + top}px`;
     popover.style.visibility = 'visible';
   }
 
@@ -130,6 +135,7 @@
   onbeforetoggle={(event) => {
     if (event.newState === 'open') {
       popover.style.visibility = 'hidden';
+      anchorTopOffset = null;
       original = value;
       originalIsDefault = isDefault;
       background = formatColor(

@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import AppShell from './lib/AppShell.svelte';
   import Dialog from './lib/Dialog.svelte';
-  import Icon from './lib/Icon.svelte';
+  import Icon, { type IconName } from './lib/Icon.svelte';
   import MirrorFields from './lib/MirrorFields.svelte';
   import { api, ApiError, errorMessage, sessionExpired } from './lib/api';
   import { redirectToSignIn } from './lib/signin';
@@ -56,6 +56,7 @@
   let panelTask = $state<'idle' | 'loading' | 'saving'>('idle');
   const panelBusy = $derived(panelTask !== 'idle');
   const panelSaving = $derived(panelTask === 'saving');
+  const panelLocked = $derived(panelBusy || accessLost);
   let draft = $state<MirrorDraft>(emptyMirrorDraft());
   let repositoryUrl = $state('');
   let inspection = $state.raw<MirrorReferences | null>(null);
@@ -392,8 +393,8 @@
     }
   }
 
-  async function pollConfiguration(): Promise<void> {
-    if (pollRunning || !alive || document.hidden || accessLost) return;
+  async function pollConfiguration(recoverAccess = false): Promise<void> {
+    if (pollRunning || !alive || document.hidden || (accessLost && !recoverAccess)) return;
     clearTimeout(pollTimer);
     pollRunning = true;
     if (!configuration) loading = true;
@@ -453,11 +454,10 @@
   }
 
   async function retryConfiguration(): Promise<void> {
-    accessLost = false;
     pollFailures = 0;
     configurationRequests.abort();
     configurationRequests = new AbortController();
-    await pollConfiguration();
+    await pollConfiguration(true);
   }
 
   onMount(() => {
@@ -497,7 +497,7 @@
   notificationCenter={notifications}
 >
   <div class="mirrors-page">
-    <div class="section-heading page-toolbar">
+    <div class="panel page-toolbar">
       <p class="muted">Publish ComputerCraft programs from GitHub, GitLab or ZIP.</p>
       <div class="mirror-actions action-group">
         <button
@@ -521,56 +521,92 @@
       <div class="mirror-grid">
         {#each projects as project (project.project_id)}
           {@const git = 'repository' in project.source ? project.source : null}
+          {@const tracksBranch = git?.tracking_mode === 'branch'}
+          {@const isDisabled = project.sync_state === 'disabled'}
           {@const busy = pending.has(project.project_id) || project.sync_state === 'publishing'}
-          {@const disabled = project.sync_state === 'disabled' || busy || accessLost}
+          {@const disabled = isDisabled || busy || accessLost}
           <article
-            class="panel mirror-card"
+            class="panel panel-stack mirror-card"
             aria-labelledby={`mirror-${project.project_id}`}
             aria-busy={busy}
           >
             <div class="card-heading panel-heading">
-              <div>
-                <h2 id={`mirror-${project.project_id}`}>{project.display_name}</h2>
-                <p class="muted source-description">
-                  {git
-                    ? `${git.host === 'github' ? 'GitHub' : 'GitLab'} · ${git.repository}`
-                    : 'original_filename' in project.source
-                      ? `Uploaded ZIP · ${project.source.original_filename}`
-                      : ''}
-                </p>
-                {#if git}<p class="muted source-description">
-                    {git.tracking_mode === 'branch'
-                      ? `Tracking ${git.ref}`
-                      : `Pinned ${git.ref.slice(0, 12)}`}
-                  </p>{/if}
-              </div>
+              <h2 id={`mirror-${project.project_id}`}>{project.display_name}</h2>
               <span
                 class="mirror-state heading-meta"
-                class:failed={project.sync_state === 'failed'}
+                data-state={busy ? 'publishing' : project.sync_state}
                 role="status">{busy ? 'Working…' : project.sync_state}</span
               >
             </div>
-            <dl>
+            <dl class="mirror-metadata">
+              <div class="mirror-source-field">
+                <dt class="sr-only">Source</dt>
+                <dd>
+                  {#if 'repository' in project.source}
+                    <a
+                      class="mirror-source repository-link muted"
+                      href={`https://${project.source.host}.com/${project.source.repository}`}
+                      target="_blank"
+                      rel="noopener"
+                    >
+                      <span
+                        >{project.source.host === 'github' ? 'GitHub' : 'GitLab'} · {project.source
+                          .repository}</span
+                      >
+                      <span>
+                        {project.source.tracking_mode === 'branch'
+                          ? `Tracking ${project.source.ref}`
+                          : `Pinned ${project.source.ref.slice(0, 12)}`}
+                      </span>
+                    </a>
+                  {:else}
+                    <div class="mirror-source muted">
+                      Uploaded ZIP · {project.source.original_filename}
+                    </div>
+                  {/if}
+                </dd>
+              </div>
+              {@render timestampCell('Published', project.published_at, 'Not published')}
               <div>
                 <dt>ID</dt>
                 <dd>{project.project_id}</dd>
               </div>
-              {#if project.published_revision}<div>
-                  <dt>Revision</dt>
-                  <dd>
+              <div class="metadata-action-cell">
+                <dt>Revision</dt>
+                <dd>
+                  {#if project.published_revision}
                     <code title={project.published_revision}
                       >{project.published_revision.slice(0, 12)}</code
                     >
-                  </dd>
-                </div>{/if}
-              {#each [['Published', project.published_at], ['Last check', project.last_checked_at], ['Next check', project.next_check_at]] as [label, timestamp]}
-                {#if timestamp}{@const time = mirrorTimestamp(timestamp)}
-                  <div>
-                    <dt>{label}</dt>
-                    <dd><time datetime={timestamp} title={time.title}>{time.text}</time></dd>
-                  </div>{/if}
-              {/each}
-              {#if project.publish_root}<div>
+                  {:else}<span class="muted">Not published</span>{/if}
+                  {#if git && !isDisabled}
+                    {@render cellAction(
+                      tracksBranch ? 'Pin current' : 'Track branch…',
+                      tracksBranch ? 'pin' : 'branch',
+                      disabled || (tracksBranch && !project.published_revision),
+                      () =>
+                        tracksBranch ? act(project, 'pin') : openPanel({ kind: 'branch', project }),
+                    )}
+                  {/if}
+                </dd>
+              </div>
+              {#snippet syncAction()}
+                {@render cellAction(
+                  isDisabled ? 'Enable mirror' : 'Sync now',
+                  isDisabled ? 'power' : 'refresh',
+                  busy || accessLost,
+                  () => act(project, isDisabled ? 'enable' : 'sync'),
+                  true,
+                )}
+              {/snippet}
+              {@render timestampCell(
+                'Next check',
+                project.next_check_at,
+                'Not scheduled',
+                syncAction,
+              )}
+              {@render timestampCell('Last check', project.last_checked_at, 'Not checked')}
+              {#if project.publish_root}<div class="publish-root">
                   <dt>Publish root</dt>
                   <dd>{project.publish_root}</dd>
                 </div>{/if}
@@ -581,41 +617,20 @@
               >
                 {project.status_detail}
               </p>{/if}
-            {#if project.sync_state === 'disabled'}<div class="card-controls">
-                <div class="mirror-actions action-group">
-                  <button
-                    class="primary"
-                    disabled={busy || accessLost}
-                    onclick={() => act(project, 'enable')}
-                    ><Icon name="power" />Enable mirror</button
-                  >
-                </div>
-              </div>{:else}<div class="card-controls">
-                <div class="mirror-actions action-group">
-                  <button class="primary" {disabled} onclick={() => act(project, 'sync')}
-                    ><Icon name="refresh" />Sync now</button
-                  >
+            {#if !isDisabled}
+              <div class="card-controls">
+                <div class="mirror-actions utility-actions action-group">
                   {#if project.snapshot_available}<button
+                      class="setup-action"
                       disabled={accessLost}
                       aria-label="ComputerCraft setup"
                       onclick={() => openPanel({ kind: 'setup', project })}
                       ><Icon name="terminal" />Set up…</button
                     >{/if}
-                </div>
-                <div class="mirror-actions utility-actions action-group">
-                  {#if git}{#if git.tracking_mode === 'branch'}<button
-                        disabled={disabled || !project.published_revision}
-                        onclick={() => act(project, 'pin')}><Icon name="pin" />Pin current</button
-                      >{:else}<button
-                        {disabled}
-                        onclick={() => openPanel({ kind: 'branch', project })}
-                        ><Icon name="branch" />Track branch…</button
-                      >{/if}{/if}
                   <button onclick={() => copy(project.base_url)}
                     ><Icon name="copy" />Copy base URL</button
                   >
                   {#if project.snapshot_available}<a
-                      class="mirror-link"
                       href={`${project.base_url}/manifest.json`}
                       target="_blank"
                       rel="noopener">Manifest ↗</a
@@ -627,7 +642,8 @@
                     ><Icon name="power" />Disable</button
                   >
                 </div>
-              </div>{/if}
+              </div>
+            {/if}
           </article>
         {/each}
       </div>
@@ -635,12 +651,46 @@
   </div>
 </AppShell>
 
+{#snippet timestampCell(
+  label: string,
+  timestamp: string | null,
+  unavailable: string,
+  action?: Snippet,
+)}
+  <div class="metadata-action-cell">
+    <dt>{label}</dt>
+    <dd>
+      {#if timestamp}
+        {@const time = mirrorTimestamp(timestamp)}
+        <time datetime={timestamp} title={time.title}>{time.text}</time>
+      {:else}<span class="muted">{unavailable}</span>{/if}
+      {@render action?.()}
+    </dd>
+  </div>
+{/snippet}
+
+{#snippet cellAction(
+  label: string,
+  icon: IconName,
+  disabled: boolean,
+  onclick: () => void | Promise<void>,
+  primary = false,
+)}
+  <div class="cell-action action-group">
+    <button type="button" aria-label={label} title={label} class:primary {disabled} {onclick}>
+      <Icon name={icon} />
+    </button>
+  </div>
+{/snippet}
+
 {#snippet commandBlock(command: string, accessibleLabel: string, label = 'Copy command')}
   <div class="command-block">
     <pre>{command}</pre>
-    <button aria-label={accessibleLabel} onclick={() => copy(command)}
-      ><Icon name="copy" />{label}</button
-    >
+    <div class="action-group">
+      <button aria-label={accessibleLabel} onclick={() => copy(command)}
+        ><Icon name="copy" />{label}</button
+      >
+    </div>
   </div>
 {/snippet}
 
@@ -658,223 +708,256 @@
             ? 'Disable mirror'
             : 'ComputerCraft setup'}
     busy={panelSaving}
+    expandable={panel.kind === 'setup'}
     onclose={closePanel}
   >
-    {#if panelError}<div class="notice error" role="alert">{panelError}</div>{/if}
-    {#if panel.kind === 'git'}
-      {#if !inspection}<form
-          onsubmit={(event) => {
-            event.preventDefault();
-            void inspectRepository();
-          }}
-        >
-          <p class="muted">Use a public GitHub or GitLab repository, branch or commit URL.</p>
-          <label
-            ><span class="field-label">Repository URL</span><input
-              required
-              type="url"
-              bind:value={repositoryUrl}
-              disabled={panelBusy || accessLost}
-              placeholder="https://github.com/owner/repository"
-            /></label
-          ><button class="primary" disabled={panelBusy || accessLost}
-            ><Icon name="download" />{panelBusy
-              ? 'Fetching repository…'
-              : 'Fetch repository'}</button
+    <div class="mirror-dialog">
+      {#if panelError}<div class="notice error" role="alert">{panelError}</div>{/if}
+      {#if panel.kind === 'git'}
+        {#if !inspection}<form
+            onsubmit={(event) => {
+              event.preventDefault();
+              void inspectRepository();
+            }}
           >
-        </form>
-      {:else if source}<form
+            <p class="form-intro muted">
+              Use a public GitHub or GitLab repository, branch or commit URL.
+            </p>
+            <div class="field-grid">
+              <label class="field-cell field-cell-wide"
+                ><span class="field-label">Repository URL</span><input
+                  required
+                  type="url"
+                  bind:value={repositoryUrl}
+                  disabled={panelLocked}
+                  placeholder="https://github.com/owner/repository"
+                /></label
+              >
+            </div>
+            <div class="dialog-footer action-group">
+              <button class="primary" disabled={panelLocked}
+                ><Icon name="download" />{panelBusy
+                  ? 'Fetching repository…'
+                  : 'Fetch repository'}</button
+              >
+            </div>
+          </form>
+        {:else if source}<form
+            onsubmit={(event) => {
+              event.preventDefault();
+              void createMirror();
+            }}
+          >
+            <p class="form-intro muted">
+              {source.repository} · Default branch: {inspection.inspection.default_branch}
+            </p>
+            <MirrorFields bind:draft disabled={panelLocked} />
+            <div class="field-grid">
+              <label class="field-cell"
+                ><span class="field-label">Source mode</span><select
+                  value={source.tracking_mode}
+                  disabled={panelLocked}
+                  onchange={(event) => {
+                    const value = event.currentTarget.value;
+                    if (source) event.currentTarget.value = source.tracking_mode;
+                    if (value === 'branch' || value === 'pinned_commit') void changeMode(value);
+                  }}
+                  ><option value="branch">Track branch</option><option value="pinned_commit"
+                    >Pin exact commit</option
+                  ></select
+                ></label
+              ><label class="field-cell"
+                ><span class="field-label">Branch or commit</span><select
+                  bind:value={source.ref}
+                  disabled={panelLocked}
+                  >{#each options as option}<option value={option.ref}
+                      >{referenceLabel(option)}</option
+                    >{/each}</select
+                ></label
+              >
+            </div>
+            <p class="form-intro muted">Branches check daily. Pinned commits stay fixed.</p>
+            <div class="dialog-footer action-group">
+              <button
+                type="button"
+                disabled={panelLocked}
+                onclick={() => {
+                  inspection = null;
+                  source = null;
+                  panelError = null;
+                }}><Icon name="undo" />Change URL</button
+              ><button class="primary" disabled={panelLocked}
+                ><Icon name="plus" />{panelBusy ? 'Creating…' : 'Create mirror'}</button
+              >
+            </div>
+          </form>{/if}
+      {:else if panel.kind === 'upload'}
+        <form
           onsubmit={(event) => {
             event.preventDefault();
             void createMirror();
           }}
         >
-          <p class="muted">
-            {source.repository} · Default branch: {inspection.inspection.default_branch}
+          <p class="form-intro muted">
+            Publish a fixed snapshot. To replace it, create a new mirror. ZIP limit:
+            {Math.round((configuration?.archive_max_bytes ?? 0) / 1024 / 1024)} MiB.
           </p>
-          <MirrorFields bind:draft disabled={panelBusy || accessLost} />
-          <div class="control-grid">
-            <label
-              ><span class="field-label">Source mode</span><select
-                value={source.tracking_mode}
-                disabled={panelBusy || accessLost}
-                onchange={(event) => {
-                  const value = event.currentTarget.value;
-                  if (source) event.currentTarget.value = source.tracking_mode;
-                  if (value === 'branch' || value === 'pinned_commit') void changeMode(value);
-                }}
-                ><option value="branch">Track branch</option><option value="pinned_commit"
-                  >Pin exact commit</option
-                ></select
-              ></label
-            ><label
-              ><span class="field-label">Branch or commit</span><select
-                bind:value={source.ref}
-                disabled={panelBusy || accessLost}
+          <MirrorFields bind:draft disabled={panelLocked} />
+          <div class="field-grid">
+            <label class="field-cell field-cell-wide"
+              ><span class="field-label">ZIP archive</span><input
+                required
+                type="file"
+                accept=".zip"
+                bind:files={selectedFiles}
+                disabled={panelLocked}
+              /></label
+            >
+          </div>
+          <div class="dialog-footer action-group">
+            <button class="primary" disabled={panelLocked}
+              ><Icon name="upload" />{panelBusy
+                ? 'Uploading and publishing…'
+                : 'Publish ZIP'}</button
+            >
+          </div>
+        </form>
+      {:else if panel.kind === 'branch'}
+        <form
+          onsubmit={(event) => {
+            event.preventDefault();
+            void trackBranch();
+          }}
+        >
+          <p class="form-intro muted">
+            Track a branch for <strong>{panel.project.display_name}</strong>. The default branch is
+            preselected. Sync afterwards to publish it.
+          </p>
+          <div class="field-grid">
+            <label class="field-cell field-cell-wide"
+              ><span class="field-label">Branch</span><select
+                bind:value={branch}
+                disabled={panelLocked || options.length === 0}
                 >{#each options as option}<option value={option.ref}
                     >{referenceLabel(option)}</option
                   >{/each}</select
               ></label
             >
           </div>
-          <p class="field-help muted">Branches check daily. Pinned commits stay fixed.</p>
-          <div class="mirror-actions action-group">
-            <button
-              type="button"
-              disabled={panelBusy || accessLost}
-              onclick={() => {
-                inspection = null;
-                source = null;
-                panelError = null;
-              }}><Icon name="undo" />Change URL</button
-            ><button class="primary" disabled={panelBusy || accessLost}
-              ><Icon name="plus" />{panelBusy ? 'Creating…' : 'Create mirror'}</button
+          <div class="dialog-footer action-group">
+            <button class="primary" disabled={panelLocked || !branch}
+              ><Icon name="branch" />{panelSaving
+                ? 'Saving…'
+                : panelBusy
+                  ? 'Loading branches…'
+                  : 'Track selected branch'}</button
             >
           </div>
-        </form>{/if}
-    {:else if panel.kind === 'upload'}
-      <form
-        onsubmit={(event) => {
-          event.preventDefault();
-          void createMirror();
-        }}
-      >
-        <p class="muted">
-          Publish a fixed snapshot. To replace it, create a new mirror. ZIP limit:
-          {Math.round((configuration?.archive_max_bytes ?? 0) / 1024 / 1024)} MiB.
-        </p>
-        <MirrorFields bind:draft disabled={panelBusy || accessLost} /><label
-          ><span class="field-label">ZIP archive</span><input
-            required
-            type="file"
-            accept=".zip"
-            bind:files={selectedFiles}
-            disabled={panelBusy || accessLost}
-          /></label
-        ><button class="primary" disabled={panelBusy || accessLost}
-          ><Icon name="upload" />{panelBusy ? 'Uploading and publishing…' : 'Publish ZIP'}</button
-        >
-      </form>
-    {:else if panel.kind === 'branch'}
-      <form
-        onsubmit={(event) => {
-          event.preventDefault();
-          void trackBranch();
-        }}
-      >
-        <p class="muted">
-          Track a branch for <strong>{panel.project.display_name}</strong>. The default branch is
-          preselected. Sync afterwards to publish it.
-        </p>
-        <label
-          ><span class="field-label">Branch</span><select
-            bind:value={branch}
-            disabled={panelBusy || accessLost || options.length === 0}
-            >{#each options as option}<option value={option.ref}>{referenceLabel(option)}</option
-              >{/each}</select
-          ></label
-        ><button class="primary" disabled={panelBusy || !branch || accessLost}
-          ><Icon name="branch" />{panelSaving
-            ? 'Saving…'
-            : panelBusy
-              ? 'Loading branches…'
-              : 'Track selected branch'}</button
-        >
-      </form>
-    {:else if panel.kind === 'disable'}
-      <p>
-        Stop public downloads and scheduled checks for <strong>{panel.project.display_name}</strong
-        >? You can enable this mirror again from its card.
-      </p>
-      <button
-        class="stop"
-        disabled={panelBusy || accessLost}
-        onclick={() => {
-          if (panel?.kind === 'disable') void act(panel.project, 'disable');
-        }}><Icon name="power" />{panelSaving ? 'Disabling…' : 'Disable mirror'}</button
-      >
-    {:else if setup}
-      <div class="setup-content">
-        <p class="muted">
-          Run once in the ComputerCraft terminal to install <strong
+        </form>
+      {:else if panel.kind === 'disable'}
+        <p class="form-intro">
+          Stop public downloads and scheduled checks for <strong
             >{panel.project.display_name}</strong
-          >
-          in <code>/{panel.project.project_id}</code>.
+          >? You can enable this mirror again from its card.
         </p>
-        {#if setup.has_startup}
-          <section class="setup-section">
-            <h3>Install and start on boot</h3>
-            <p class="muted">
-              Checks for updates at each boot, then runs startup.lua. Starts the installed copy if
-              Yukibot is unreachable.
+        <div class="dialog-footer action-group">
+          <button
+            class="stop"
+            disabled={panelLocked}
+            onclick={() => {
+              if (panel?.kind === 'disable') void act(panel.project, 'disable');
+            }}><Icon name="power" />{panelSaving ? 'Disabling…' : 'Disable mirror'}</button
+          >
+        </div>
+      {:else if setup}
+        <div class="setup-content">
+          <p class="form-intro muted">
+            Run once in the ComputerCraft terminal to install <strong
+              >{panel.project.display_name}</strong
+            >
+            in <code>/{panel.project.project_id}</code>.
+          </p>
+          {#if setup.has_startup}
+            <section class="setup-section">
+              <h3>Install and start on boot</h3>
+              <p class="muted">
+                Checks for updates at each boot, then runs startup.lua. Starts the installed copy if
+                Yukibot is unreachable.
+              </p>
+              {@render commandBlock(setup.automatic_command, 'Copy recommended command')}
+            </section>
+            <details>
+              <summary>Use an existing startup.lua</summary>
+              <div class="setup-section">
+                <p class="muted">
+                  Add this at the top of your startup.lua to update all Yukibot programs and start
+                  this one.
+                </p>
+                {@render commandBlock(
+                  setup.startup_snippet,
+                  'Copy startup snippet',
+                  'Copy snippet',
+                )}
+              </div>
+            </details>
+            <details>
+              <summary>Install without automatic updates</summary>
+              <div class="setup-section">
+                {@render commandBlock(setup.manual_command, 'Copy manual command')}
+              </div>
+            </details>
+          {:else}
+            <p class="notice">
+              This snapshot has no top-level startup.lua. Install it, then run your program
+              manually.
             </p>
-            {@render commandBlock(setup.automatic_command, 'Copy recommended command')}
-          </section>
+            {@render commandBlock(setup.manual_command, 'Copy manual command')}
+          {/if}
           <details>
-            <summary>Use an existing startup.lua</summary>
+            <summary>Startup layout and storage</summary>
             <div class="setup-section">
               <p class="muted">
-                Add this at the top of your startup.lua to update all Yukibot programs and start
-                this one.
+                For automatic start-up, put startup.lua directly in the published root.
               </p>
-              {@render commandBlock(setup.startup_snippet, 'Copy startup snippet', 'Copy snippet')}
+              <pre>startup.lua{'\n'}example/{'\n'}  example.lua</pre>
+              <p class="muted">
+                Yukibot only changes files it installed. Update state is stored in <code
+                  >{setup.state_root}</code
+                >.
+              </p>
             </div>
           </details>
-          <details>
-            <summary>Install without automatic updates</summary>
-            <div class="setup-section">
-              {@render commandBlock(setup.manual_command, 'Copy manual command')}
-            </div>
-          </details>
-        {:else}
-          <p class="notice">
-            This snapshot has no top-level startup.lua. Install it, then run your program manually.
-          </p>
-          {@render commandBlock(setup.manual_command, 'Copy manual command')}
-        {/if}
-        <details>
-          <summary>Startup layout and storage</summary>
-          <div class="setup-section">
-            <p class="muted">
-              For automatic start-up, put startup.lua directly in the published root.
-            </p>
-            <pre>startup.lua{'\n'}example/{'\n'}  example.lua</pre>
-            <p class="muted">
-              Yukibot only changes files it installed. Update state is stored in <code
-                >{setup.state_root}</code
-              >.
-            </p>
-          </div>
-        </details>
-      </div>
-    {:else if panelBusy}<p role="status">Loading setup…</p>{/if}
+        </div>
+      {:else if panelBusy}<p class="form-intro" role="status">Loading setup…</p>{/if}
+    </div>
   </Dialog>
 {/if}
 
 <style>
   .mirrors-page {
+    --panel-padding: 12px;
     display: grid;
     gap: var(--layout-gap);
-  }
-  h2 {
-    margin: 0;
-    font-size: 1.1rem;
+    min-width: 0;
+    padding-bottom: 12px;
   }
   h3 {
     margin: 0;
-    font-size: 0.95rem;
-  }
-  p {
-    margin: 8px 0;
+    font-size: 0.85rem;
   }
   .page-toolbar {
-    margin: 0;
+    display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    padding: 0;
   }
   .page-toolbar > p {
-    margin: 0;
-    max-width: 650px;
+    flex: 1;
+    min-width: 0;
+    padding: 8px 12px;
+  }
+  .page-toolbar > .action-group {
+    align-self: stretch;
+    border-width: 0 0 0 1px;
   }
   .mirror-grid {
     display: grid;
@@ -882,112 +965,170 @@
     align-items: start;
     gap: var(--layout-gap);
   }
+  .mirror-card {
+    gap: 0;
+    padding: 0;
+  }
   .card-heading {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 0;
+    margin: 0;
   }
-  .card-heading > div,
-  dl > div {
+  .mirror-metadata > div {
     min-width: 0;
+    padding: 8px 12px;
+    border-top: 1px solid var(--mod-border);
   }
-  .source-description {
-    margin: 4px 0 0;
+  .mirror-metadata > div:nth-child(odd) {
+    border-inline-end: 1px solid var(--mod-border);
+  }
+  .mirror-metadata > div:nth-child(-n + 2) {
+    border-top: 0;
+  }
+  .mirror-metadata > div.mirror-source-field {
+    display: grid;
+    padding: 0;
+  }
+  .mirror-source-field > dd {
+    display: grid;
+    margin: 0;
+  }
+  .mirror-metadata > div.publish-root {
+    grid-column: 1 / -1;
+    border-inline-end: 0;
+  }
+  .mirror-source {
+    display: grid;
+    align-content: start;
+    gap: 4px;
+    padding: 8px 12px;
+    font-size: 0.75rem;
+  }
+  .metadata-action-cell {
+    position: relative;
+  }
+  .mirror-metadata > div.metadata-action-cell:has(.cell-action) {
+    padding-inline-end: calc(var(--control-height) + 12px);
+  }
+  .cell-action {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: var(--control-height);
+    border-width: 0 0 0 1px;
+  }
+  .cell-action > button {
+    padding: 0;
+  }
+  .repository-link:hover {
+    color: var(--mod-accent-text);
+    background: var(--mod-card-2);
+    box-shadow: inset 0 2px var(--mod-accent);
+  }
+  .repository-link:focus-visible {
+    outline-offset: -2px;
   }
   .card-controls {
     display: grid;
-    margin: 12px calc(-1 * var(--panel-padding)) calc(-1 * var(--panel-padding));
     border-top: 1px solid var(--mod-border);
   }
   .card-controls > .mirror-actions {
     border: 0;
   }
-  .card-controls > .utility-actions {
-    border-top: 1px solid var(--mod-border);
-  }
   .mirror-state {
     color: var(--mod-muted);
-    font-size: 0.7rem;
+    font-size: 0.75rem;
   }
-  .utility-actions button,
-  .mirror-link {
-    min-height: var(--control-height);
-    padding: 8px 10px;
-    border: 0;
-    border-inline-start: 1px solid var(--mod-border);
-    background: transparent;
+  .mirror-state[data-state='published'] {
+    color: var(--mod-positive-text);
+  }
+  .utility-actions > :is(button, a) {
+    font-weight: 500;
     color: var(--mod-muted);
-    font-size: 0.8rem;
-    font-weight: 400;
   }
-  .mirror-link {
-    display: inline-flex;
-    align-items: center;
-  }
-  .utility-actions button:hover:enabled,
-  .mirror-link:hover {
+  .utility-actions > .setup-action {
     color: var(--mod-text);
-    border-color: var(--mod-border-hot);
-    background: var(--mod-card-2);
+    font-weight: 700;
   }
-  .utility-actions .disable-action {
-    margin-left: auto;
+  .utility-actions {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
   }
   .utility-actions .disable-action,
   .utility-actions .disable-action:hover:enabled {
     color: var(--mod-negative-text);
   }
-  dl {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px 20px;
-    margin: 12px 0;
-    font-size: 0.8rem;
+  .mirror-metadata {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+    gap: 0;
   }
   dt {
+    margin: 0;
     color: var(--mod-muted);
     font-size: 0.7rem;
   }
   dd {
-    margin: 3px 0 0;
-    font-size: 0.8rem;
+    margin: 4px 0 0;
+    font-size: 0.75rem;
   }
   .status-detail {
     margin: 0;
+    padding: 8px 12px;
+    border-top: 1px solid var(--mod-border);
     color: var(--mod-muted);
+    font-size: 0.75rem;
+  }
+  .mirror-state[data-state='failed'],
+  .status-detail.failed {
+    color: var(--mod-negative-text);
+  }
+  .status-detail.failed {
+    box-shadow: inset 0 2px var(--mod-negative);
+    background: var(--mod-negative-surface);
+  }
+  .mirror-dialog {
+    margin: calc(-1 * var(--panel-padding));
     font-size: 0.8rem;
   }
-  .failed {
-    border-color: var(--mod-negative-border);
-    color: var(--mod-negative-text);
+  .mirror-dialog > .notice,
+  .setup-content > .notice {
+    margin: 12px;
   }
   form,
   .setup-content {
     display: grid;
-    gap: 14px;
+    gap: 0;
+    min-width: 0;
   }
-  form > p,
-  .setup-content p {
-    margin: 0;
-  }
-  form > button {
-    justify-self: start;
-  }
-  .field-help {
+  .form-intro {
+    padding: 12px;
     font-size: 0.8rem;
+  }
+  .mirror-dialog :global(.field-grid),
+  .dialog-footer,
+  .command-block,
+  .setup-content > .setup-section {
+    border-top: 1px solid var(--mod-border);
+  }
+  .dialog-footer {
+    border-width: 1px 0 0;
   }
   .setup-section,
   .command-block {
     display: grid;
-    gap: 8px;
-  }
-  .command-block {
     gap: 0;
   }
-  .command-block > button {
-    justify-self: stretch;
-    border-top: 0;
+  .setup-section > h3 {
+    padding: 12px 12px 0;
+  }
+  .setup-section > p {
+    padding: 8px 12px 12px;
+  }
+  .command-block > .action-group {
+    border-width: 1px 0 0;
   }
   .setup-content details {
     padding: 0;
@@ -995,29 +1136,50 @@
     border-top: 1px solid var(--mod-border);
   }
   .setup-content summary {
-    padding: 10px 0;
+    padding: 12px;
+    background: var(--mod-card-2);
     cursor: pointer;
-    font-size: 0.85rem;
+    font-size: 0.75rem;
     font-weight: 700;
   }
   .setup-content summary:hover {
     color: var(--mod-accent-text);
   }
-  .setup-content details .setup-section {
-    padding-bottom: 4px;
+  .setup-content details[open] > summary {
+    box-shadow: inset 0 2px var(--mod-accent);
+  }
+  .setup-content details[open] > .setup-section {
+    border-top: 1px solid var(--mod-border);
   }
   pre {
     margin: 0;
     padding: 12px;
     background: var(--mod-bg);
-    border: 1px solid var(--mod-border);
-    font-size: 0.8rem;
+    font-size: 0.75rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   @media (max-width: 600px) {
-    .control-grid {
-      grid-template-columns: 1fr;
+    .page-toolbar {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .page-toolbar > .action-group {
+      border-width: 1px 0 0;
+    }
+    .utility-actions {
+      grid-auto-flow: row;
+      grid-auto-columns: auto;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .utility-actions > :nth-child(odd) {
+      border-inline-start: 0;
+    }
+    .utility-actions > :nth-child(n + 3) {
+      border-top: 1px solid var(--mod-border);
+    }
+    .utility-actions > :last-child:nth-child(odd) {
+      grid-column: 1 / -1;
     }
   }
 </style>

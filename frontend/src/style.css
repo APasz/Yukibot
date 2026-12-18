@@ -629,6 +629,60 @@ main {
 .control-group > :focus-visible {
   outline-offset: -3px;
 }
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  min-width: 0;
+  background: var(--mod-border);
+}
+.field-cell {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 0;
+  color: var(--mod-muted);
+  background: var(--mod-card);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.field-cell-wide {
+  grid-column: 1 / -1;
+}
+.field-cell > .field-label {
+  padding: 8px 12px 0;
+}
+.field-cell > :is(input, select) {
+  border: 0;
+  padding: 8px 12px;
+  background: transparent;
+}
+.field-cell > select option {
+  color: var(--mod-text);
+  background: var(--mod-card);
+}
+.field-cell > .field-note {
+  padding: 0 12px 8px;
+  color: var(--mod-muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+.field-cell:has(:is(input, select):enabled):hover,
+.field-cell:focus-within {
+  background: var(--mod-card-2);
+}
+.field-cell:has(:focus-visible) {
+  outline: 2px solid var(--mod-accent);
+  outline-offset: -2px;
+}
+.field-cell > :focus-visible {
+  outline: none;
+}
+@media (max-width: 600px) {
+  .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .save-bar {
   position: sticky;
   bottom: calc(var(--save-bar-inset, 8px) + env(safe-area-inset-bottom, 0px));
@@ -753,6 +807,7 @@ main {
   width: calc(100% - 2 * var(--layout-gutter));
   max-width: 1800px;
   max-height: calc(100dvh - 2 * var(--layout-gutter));
+  margin: var(--layout-gutter) auto auto;
   color: var(--mod-text);
   overflow-y: auto;
   overscroll-behavior: contain;

@@ -2,7 +2,9 @@
 
 import os
 import re
+from base64 import b64encode
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal, cast
 
@@ -440,9 +442,14 @@ def test_notification_timers_pause_for_pointer_and_keyboard_without_runtime_comp
 
             def restrict_compilation(route: Route) -> None:
                 response = route.fetch()
+                startup_hashes = " ".join(
+                    f"'sha256-{b64encode(sha256(script.encode()).digest()).decode()}'"
+                    for script in re.findall(r"<script>(.*?)</script>", response.text(), re.DOTALL)
+                )
+                assert startup_hashes, "The frontend startup guard is missing."
                 route.fulfill(response=response, headers={
                     **response.headers,
-                    "Content-Security-Policy": "script-src 'self'; style-src 'self' 'unsafe-inline'",
+                    "Content-Security-Policy": f"script-src 'self' {startup_hashes}; style-src 'self' 'unsafe-inline'",
                 })
 
             page.route("**/mod-web/dev/notifications", restrict_compilation)

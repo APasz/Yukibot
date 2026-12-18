@@ -6,6 +6,7 @@
     title,
     busy = false,
     layout = 'modal',
+    expandable = false,
     closeOnBackdrop = false,
     headerActions,
     onclose,
@@ -14,6 +15,7 @@
     title: string;
     busy?: boolean;
     layout?: 'modal' | 'drawer';
+    expandable?: boolean;
     closeOnBackdrop?: boolean;
     headerActions?: Snippet;
     onclose: () => void;
@@ -35,7 +37,18 @@
   }
 
   onMount(() => {
+    const opener = document.activeElement;
     dialog.showModal();
+    return () => {
+      dialog.close();
+      // Removing an open dialog can discard the browser's saved focus target.
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        document.activeElement === document.body
+      )
+        opener.focus({ preventScroll: true });
+    };
   });
 </script>
 
@@ -50,6 +63,7 @@
 <dialog
   bind:this={dialog}
   class:drawer={layout === 'drawer'}
+  class:expandable
   aria-labelledby={titleId}
   aria-busy={busy}
   onpointerdown={(event) => {
@@ -93,6 +107,10 @@
   }
   dialog::backdrop {
     background: rgb(0 0 0 / 72%);
+  }
+  dialog.expandable:not(.drawer),
+  dialog:not(.drawer):has(.dialog-body :global(details)) {
+    margin-block: 12px auto;
   }
   .dialog-heading {
     display: flex;

@@ -514,9 +514,36 @@ def check_colour_picker(page: Page, width: int) -> None:
     trigger = page.get_by_role("button", name="Edit Accent colour", exact=True)
     trigger.click()
     picker = page.get_by_role("dialog", name="Accent colour picker", exact=True)
+
+    def assert_minimal_vertical_movement(previous_top: float) -> float:
+        page.wait_for_function("""async previousTop => {
+            for (let frame = 0; frame < 3; frame++) {
+                await new Promise(requestAnimationFrame);
+                const picker = document.querySelector('.color-popover:popover-open');
+                if (!picker) return false;
+                const bounds = picker.getBoundingClientRect();
+                const viewport = window.visualViewport;
+                const top = viewport?.offsetTop ?? 0;
+                const height = viewport?.height ?? innerHeight;
+                const expected = Math.max(top + 12, Math.min(previousTop, top + height - bounds.height - 12));
+                if (Math.abs(bounds.top - expected) > 1) return false;
+            }
+            return true;
+        }""", arg=previous_top)
+        return picker.evaluate("element => element.getBoundingClientRect().top")
+
     expect(picker).to_be_visible()
     expect(picker).to_be_in_viewport(ratio=1)
     expect(picker.locator("summary .contrast-score")).to_be_visible()
+    top = picker.evaluate("""async element => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        return element.getBoundingClientRect().top;
+    }""")
+    picker.locator("summary").click()
+    top = assert_minimal_vertical_movement(top)
+    picker.locator("summary").click()
+    assert_minimal_vertical_movement(top)
     if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
         picker.screenshot(path=str(Path(directory) / f"colour-picker-open-{width}.png"))
     expect(picker.get_by_label("Opacity", exact=True)).to_have_count(0)
@@ -689,22 +716,29 @@ def check_colour_picker(page: Page, width: int) -> None:
         page.touchscreen.tap(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
         expect(plane).to_have_attribute("aria-label", "Saturation 50%, brightness 50%")
         picker.get_by_role("button", name="Restore original colour", exact=True).click()
+    top = picker.evaluate("element => element.getBoundingClientRect().top")
     picker.locator("summary").click()
+    assert_minimal_vertical_movement(top)
     assert plane.evaluate("element => element.getBoundingClientRect().width") == plane_width
     scroller = picker.locator(".editor-scroll")
     assert scroller.evaluate("element => element.scrollHeight > element.clientHeight")
     scroller.evaluate("element => element.scrollTop = 0")
     scroll_bounds = scroller.bounding_box()
-    frame_bounds = picker.locator(".editor").bounding_box()
-    header_bounds = picker.locator("header").bounding_box()
-    assert scroll_bounds is not None and frame_bounds is not None
-    assert header_bounds is not None
-    assert scroll_bounds["y"] == pytest.approx(frame_bounds["y"])
-    assert scroll_bounds["height"] == pytest.approx(frame_bounds["height"])
+    assert scroll_bounds is not None
+    assert picker.evaluate("""picker => {
+        const scroll = picker.querySelector('.editor-scroll').getBoundingClientRect();
+        const frame = picker.querySelector('.editor').getBoundingClientRect();
+        return Math.abs(scroll.top - frame.top) <= 1 && Math.abs(scroll.height - frame.height) <= 1;
+    }""")
     scrollbar_width = scroller.evaluate("element => element.offsetWidth - element.clientWidth")
     if scrollbar_width > 0:
-        scrollbar_x = scroll_bounds["x"] + scroll_bounds["width"] - scrollbar_width / 2
-        assert scrollbar_x > header_bounds["x"] + header_bounds["width"]
+        assert picker.evaluate("""picker => {
+            const scroller = picker.querySelector('.editor-scroll');
+            const scroll = scroller.getBoundingClientRect();
+            const header = picker.querySelector('header').getBoundingClientRect();
+            const rail = scroller.offsetWidth - scroller.clientWidth;
+            return scroll.right - rail / 2 > header.right;
+        }""")
         scroller.click(
             position={"x": scroll_bounds["width"] - scrollbar_width / 2, "y": scroll_bounds["height"] - 4}
         )
