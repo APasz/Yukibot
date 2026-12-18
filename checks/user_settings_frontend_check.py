@@ -825,12 +825,28 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             check_account_toolbar(page, width, settings)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             pinned_actions = page.get_by_role("group", name="Pinned actions", exact=True)
-            expect(pinned_actions.locator("svg")).to_have_count(len(ModWebUserPlateAction))
+            expect(pinned_actions.locator(".action-choice > svg")).to_have_count(len(ModWebUserPlateAction))
             about_pin = pinned_actions.get_by_role("checkbox", name="About", exact=True)
+            about_cell = pinned_actions.locator(".action-choice").filter(
+                has=page.get_by_role("checkbox", name="About", exact=True)
+            )
+            expect(about_cell).to_have_css("font-weight", "500")
+            expect(about_cell.locator(".selection-check")).not_to_be_visible()
+            original_bounds = about_cell.bounding_box()
+            assert original_bounds is not None
             pinned_actions.get_by_text("About", exact=True).click()
             expect(about_pin).to_be_checked()
+            expect(about_cell).to_have_css("font-weight", "700")
+            expect(about_cell.locator(".selection-check")).to_be_visible()
+            checked_bounds = about_cell.bounding_box()
+            assert checked_bounds is not None
+            assert (checked_bounds["width"], checked_bounds["height"]) == pytest.approx(
+                (original_bounds["width"], original_bounds["height"]), abs=0.1
+            )
             about_pin.press("Space")
             expect(about_pin).not_to_be_checked()
+            expect(about_cell).to_have_css("font-weight", "500")
+            expect(about_cell.locator(".selection-check")).not_to_be_visible()
             expect(about_pin).to_be_focused()
             pin_display = page.get_by_role("button", name="Icon only for pinned actions", exact=True)
             expect(pin_display).to_have_attribute("aria-pressed", "false")

@@ -945,20 +945,6 @@
     margin: 0;
     font-size: 0.85rem;
   }
-  .page-toolbar {
-    display: flex;
-    align-items: center;
-    padding: 0;
-  }
-  .page-toolbar > p {
-    flex: 1;
-    min-width: 0;
-    padding: 8px 12px;
-  }
-  .page-toolbar > .action-group {
-    align-self: stretch;
-    border-width: 0 0 0 1px;
-  }
   .mirror-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));

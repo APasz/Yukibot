@@ -1,0 +1,238 @@
+<div id="network-motion-ideas" role="group" aria-label="Speed test animation concepts">
+  <div class="viz-carousel viz-dotted-background" aria-label="Speed test animation ideas">
+    <section data-variant="Packet stream" aria-label="Packet stream animation">
+      <div class="net-stage" data-concept="packets">
+        <div class="net-art net-packets" aria-hidden="true">
+          <div class="net-endpoint">
+            <svg viewBox="0 0 32 32"><path d="M5 6h22v16H5z M2 26h28 M11 22v4 M21 22v4"/></svg>
+            <span>Browser</span>
+          </div>
+          <div class="net-channel">
+            <span class="net-direction">Erin → browser</span>
+            <div class="net-lanes"></div>
+          </div>
+          <div class="net-endpoint">
+            <svg viewBox="0 0 32 32"><path d="M6 5h20v9H6z M6 18h20v9H6z M10 9.5h1 M10 22.5h1 M16 9.5h6 M16 22.5h6"/></svg>
+            <span>Erin</span>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section data-variant="Probe terminal" aria-label="Probe terminal animation" hidden>
+      <div class="net-stage" data-concept="terminal">
+        <div class="net-art net-terminal" aria-hidden="true">
+          <div class="net-terminal-line"><span class="net-prompt">›</span> link to erin <span class="net-terminal-dim">established</span></div>
+          <div class="net-terminal-line"><span class="net-prompt">›</span> <span class="net-terminal-operation">receive channels</span><span class="net-terminal-bars"></span></div>
+          <div class="net-terminal-line"><span class="net-prompt">›</span> <span class="net-terminal-task">sampling throughput</span><span class="net-caret net-moving"></span></div>
+        </div>
+      </div>
+    </section>
+    <section data-variant="Signal matrix" aria-label="Signal matrix animation" hidden>
+      <div class="net-stage" data-concept="matrix">
+        <div class="net-art net-matrix-art" aria-hidden="true">
+          <div class="net-bus-label"><span class="net-bus-direction">RX</span><span>DATA BUS</span></div>
+          <div class="net-matrix"></div>
+          <div class="net-bus-label"><span>LINK ACTIVE</span><span class="net-indicator net-moving"></span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <template id="network-motion-shell">
+    <section class="net-panel">
+      <header class="net-heading"><h3>Speed test</h3><span class="net-phase" aria-live="polite">Downloading…</span></header>
+      <div class="net-animation"></div>
+      <footer class="net-footer"><span class="net-status">Receiving test data</span><span class="net-preview">Animation concept</span></footer>
+    </section>
+  </template>
+</div>
+
+<style>
+  #network-motion-ideas {
+    --net-bg: light-dark(#faf9fc, #09090b);
+    --net-heading: light-dark(#f0eef4, #111114);
+    --net-fg: light-dark(#25212c, #f0edf4);
+    --net-muted: light-dark(#625b6e, #aaa3b4);
+    --net-border: light-dark(#ded9e5, #2a2531);
+    --net-accent: light-dark(#7040d6, #a884ff);
+    --net-track: light-dark(#e8e1f3, #21182e);
+    --net-cycle: 2s;
+    --net-play-state: running;
+    color: var(--net-fg);
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+  #network-motion-ideas .net-stage {
+    display: flex;
+    align-items: center;
+    min-height: 256px;
+    padding: 24px 16px;
+  }
+  #network-motion-ideas .net-panel {
+    width: 100%;
+    min-width: 0;
+    border: 1px solid var(--net-border);
+    background: var(--net-bg);
+  }
+  #network-motion-ideas .net-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--net-border);
+    background: var(--net-heading);
+  }
+  #network-motion-ideas h3 { margin: 0; font-size: 14px; font-weight: 700; }
+  #network-motion-ideas .net-phase { color: var(--net-accent); font-size: 12px; }
+  #network-motion-ideas .net-animation { padding: 16px 20px; }
+  #network-motion-ideas .net-art { min-height: 84px; }
+  #network-motion-ideas .net-footer {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--net-border);
+    color: var(--net-muted);
+    font-size: 11px;
+  }
+  #network-motion-ideas .net-preview { font-style: italic; }
+  #network-motion-ideas .net-packets { display: flex; align-items: center; gap: 18px; }
+  #network-motion-ideas .net-endpoint { display: grid; flex: none; justify-items: center; gap: 6px; font-size: 11px; }
+  #network-motion-ideas .net-endpoint svg { width: 30px; height: 30px; fill: none; stroke: var(--net-muted); stroke-width: 1.5; }
+  #network-motion-ideas .net-channel { flex: 1; min-width: 0; }
+  #network-motion-ideas .net-direction { display: block; margin-bottom: 10px; color: var(--net-muted); text-align: center; font: 10px ui-monospace, monospace; letter-spacing: 0.04em; }
+  #network-motion-ideas .net-lanes { display: grid; gap: 8px; }
+  #network-motion-ideas .net-lane { position: relative; height: 2px; background: var(--net-track); }
+  #network-motion-ideas .net-packet {
+    position: absolute;
+    inset-block-start: -2px;
+    inset-inline-start: 0;
+    width: 11px;
+    height: 6px;
+    color: var(--net-accent);
+    background: currentColor;
+    animation: net-packet-flow var(--net-cycle) linear infinite;
+  }
+  #network-motion-ideas[data-phase="upload"] .net-packet { animation-direction: reverse; }
+  #network-motion-ideas[data-phase="idle"] .net-packet { animation-direction: alternate; width: 5px; }
+  #network-motion-ideas .net-terminal { display: grid; align-content: center; gap: 10px; font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; }
+  #network-motion-ideas .net-terminal-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; line-height: 1.4; }
+  #network-motion-ideas .net-prompt { color: var(--net-accent); }
+  #network-motion-ideas .net-terminal-dim { margin-inline-start: auto; color: var(--net-muted); font-size: 11px; }
+  #network-motion-ideas .net-terminal-bars { display: flex; flex: 1; justify-content: flex-end; gap: 3px; min-width: 70px; }
+  #network-motion-ideas .net-terminal-bars i { width: 5px; height: 12px; background: var(--net-accent); animation: net-byte-activity calc(var(--net-cycle) * 0.8) ease-in-out infinite; }
+  #network-motion-ideas .net-caret { width: 7px; height: 13px; background: var(--net-accent); animation: net-caret 1.4s step-end infinite; }
+  #network-motion-ideas .net-matrix-art { display: grid; grid-template-columns: 60px minmax(0, 1fr) 80px; align-items: center; gap: 16px; }
+  #network-motion-ideas .net-bus-label { display: grid; align-content: center; gap: 8px; color: var(--net-muted); font: 9px ui-monospace, monospace; letter-spacing: 0.08em; }
+  #network-motion-ideas .net-bus-direction { color: var(--net-accent); font-size: 18px; }
+  #network-motion-ideas .net-matrix { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 4px; }
+  #network-motion-ideas .net-matrix i { aspect-ratio: 1.2; min-height: 3px; background: var(--net-accent); animation: net-matrix-scan calc(var(--net-cycle) * 1.4) ease-in-out infinite; }
+  #network-motion-ideas .net-indicator { width: 5px; height: 5px; background: var(--net-accent); animation: net-byte-activity var(--net-cycle) ease-in-out infinite; }
+  #network-motion-ideas .net-panel .net-moving { animation-play-state: var(--net-play-state); }
+  @keyframes net-packet-flow {
+    0% { inset-inline-start: calc(100% - 11px); opacity: 0; }
+    12%, 85% { opacity: 0.9; }
+    100% { inset-inline-start: 0; opacity: 0; }
+  }
+  @keyframes net-byte-activity { 0%, 100% { opacity: 0.15; } 45%, 65% { opacity: 0.95; } }
+  @keyframes net-caret { 0%, 65% { opacity: 0.9; } 66%, 100% { opacity: 0; } }
+  @keyframes net-matrix-scan { 0%, 100% { opacity: 0.08; } 30% { opacity: 0.16; } 48% { opacity: 0.9; } 65% { opacity: 0.12; } }
+  @media (max-width: 440px) {
+    #network-motion-ideas .net-stage { min-height: 280px; padding: 16px 8px; }
+    #network-motion-ideas .net-animation { padding: 16px 12px; }
+    #network-motion-ideas .net-packets { gap: 10px; }
+    #network-motion-ideas .net-matrix-art { grid-template-columns: 36px minmax(0, 1fr); gap: 10px; }
+    #network-motion-ideas .net-matrix-art > :last-child { display: none; }
+    #network-motion-ideas .net-matrix { gap: 3px; }
+    #network-motion-ideas .net-terminal { font-size: 11px; }
+    #network-motion-ideas .net-terminal-dim { margin-inline-start: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #network-motion-ideas .net-panel .net-moving { animation: none; opacity: 0.7; }
+  }
+</style>
+
+<script>
+(() => {
+  const root = document.getElementById('network-motion-ideas');
+  const shell = document.getElementById('network-motion-shell');
+  const phases = ['Idle latency', 'Download', 'Upload'];
+  const state = { phase: 'Download', motion: true, tempo: 1 };
+
+  root.querySelectorAll('.net-stage').forEach(stage => {
+    const art = stage.querySelector('.net-art');
+    const panel = shell.content.cloneNode(true);
+    panel.querySelector('.net-animation').append(art);
+    stage.append(panel);
+  });
+  const lanes = root.querySelector('.net-lanes');
+  for (let lane = 0; lane < 4; lane++) {
+    const track = document.createElement('div');
+    track.className = 'net-lane';
+    for (let packet = 0; packet < 2; packet++) {
+      const mark = document.createElement('i');
+      mark.className = 'net-packet net-moving';
+      mark.style.animationDelay = `${-(lane * 0.31 + packet)}s`;
+      track.append(mark);
+    }
+    lanes.append(track);
+  }
+  const terminalBars = root.querySelector('.net-terminal-bars');
+  for (let index = 0; index < 16; index++) {
+    const mark = document.createElement('i');
+    mark.className = 'net-moving';
+    mark.style.animationDelay = `${-index * 0.17}s`;
+    terminalBars.append(mark);
+  }
+  const matrix = root.querySelector('.net-matrix');
+  for (let index = 0; index < 64; index++) {
+    const mark = document.createElement('i');
+    mark.className = 'net-moving';
+    mark.style.animationDelay = `${-((index % 16) * 0.12 + Math.floor(index / 16) * 0.18)}s`;
+    matrix.append(mark);
+  }
+
+  function restore(saved) {
+    const values = saved?.modelContent;
+    if (!values || typeof values !== 'object') return;
+    if (phases.includes(values.phase)) state.phase = values.phase;
+    if (typeof values.motion === 'boolean') state.motion = values.motion;
+    if (typeof values.tempo === 'number' && values.tempo >= 0.5 && values.tempo <= 2) state.tempo = values.tempo;
+  }
+  function render() {
+    const phase = state.phase === 'Upload' ? 'upload' : state.phase === 'Download' ? 'download' : 'idle';
+    const copy = {
+      idle: ['Measuring latency…', 'Sending small probes', 'Round trip', 'probe channel', 'waiting for replies', 'PING'],
+      download: ['Downloading…', 'Receiving test data', 'Erin → browser', 'receive channels', 'sampling throughput', 'RX'],
+      upload: ['Uploading…', 'Sending test data', 'Browser → Erin', 'transmit channels', 'sampling throughput', 'TX']
+    }[phase];
+    root.dataset.phase = phase;
+    root.style.setProperty('--net-cycle', `${2 / state.tempo}s`);
+    root.style.setProperty('--net-play-state', state.motion ? 'running' : 'paused');
+    root.querySelectorAll('.net-phase').forEach(node => { node.textContent = copy[0]; });
+    root.querySelectorAll('.net-status').forEach(node => { node.textContent = copy[1]; });
+    root.querySelector('.net-direction').textContent = copy[2];
+    root.querySelector('.net-terminal-operation').textContent = copy[3];
+    root.querySelector('.net-terminal-task').textContent = copy[4];
+    root.querySelector('.net-bus-direction').textContent = copy[5];
+  }
+  function changed() {
+    render();
+    window.openai?.setWidgetState?.({ modelContent: { ...state }, privateContent: null }).catch(() => {});
+  }
+  restore(window.openai?.widgetState);
+  render();
+  window.addEventListener('openai:set_globals', event => {
+    restore(event.detail?.globals?.widgetState);
+    render();
+  });
+  if (globalThis.Tweak) {
+    const tweak = new Tweak({ container: root, onChange: changed });
+    tweak.addSelect(state, 'phase', { label: 'Test phase', options: phases });
+    tweak.addToggle(state, 'motion', { label: 'Animate' });
+    tweak.addSlider(state, 'tempo', { label: 'Animation speed', min: 0.5, max: 2, step: 0.1 });
+  }
+})();
+</script>

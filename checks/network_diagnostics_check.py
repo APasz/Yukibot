@@ -137,7 +137,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     assets = tmp_path / "frontend"
     (assets / "assets").mkdir(parents=True)
     (assets / "index.html").write_text(
-        '<html><script type="module" src="/mod-web/frontend/assets/app-hash.js"></script></html>'
+        '<html><div id="app"></div><script type="module" src="/mod-web/frontend/assets/app-hash.js"></script></html>'
     )
     (assets / "assets" / "app-hash.js").write_text("export const standalone = true;")
     (assets / "private.txt").write_text("not a public asset")

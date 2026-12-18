@@ -3,6 +3,7 @@
   import AppShell from './lib/AppShell.svelte';
   import ColorPicker from './lib/ColorPicker.svelte';
   import Icon from './lib/Icon.svelte';
+  import SelectionLabel from './lib/SelectionLabel.svelte';
   import TimezoneInput from './lib/TimezoneInput.svelte';
   import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
   import { redirectToSignIn, signInHref } from './lib/signin';
@@ -236,7 +237,7 @@
                   class="sr-only"
                   bind:checked={draft.appearance.tooltip_above_on_touch_device}
                 />
-                <span>Touch tooltips above controls</span>
+                <SelectionLabel text="Touch tooltips above controls" />
               </label>
             </fieldset>
           </section>
@@ -279,7 +280,7 @@
                       bind:group={draft.user_plate.visible_actions}
                     />
                     <Icon name={option.icon} />
-                    <span>{option.label}</span>
+                    <SelectionLabel text={option.label} />
                   </label>
                 {/each}
               </div>
@@ -473,20 +474,6 @@
     color: var(--mod-text);
     font-weight: 500;
   }
-  .selection-row {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: var(--control-height);
-    padding: 6px 8px;
-    color: var(--mod-text);
-    background: var(--mod-card);
-    font-size: 0.75rem;
-    font-weight: 500;
-    line-height: 1.35;
-    cursor: pointer;
-  }
   .action-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
@@ -494,21 +481,6 @@
   }
   .action-choice {
     box-shadow: inset -1px -1px var(--mod-border);
-  }
-  .selection-row:has(input:enabled):hover {
-    background: var(--mod-card-2);
-  }
-  .selection-row:has(input:checked) {
-    background: var(--mod-accent-wash);
-    font-weight: 700;
-  }
-  .selection-row:has(input:focus-visible) {
-    outline: 2px solid var(--mod-accent);
-    outline-offset: -2px;
-  }
-  .selection-row:has(input:disabled) {
-    cursor: default;
-    opacity: 0.65;
   }
   .regional-grid {
     display: grid;
@@ -544,10 +516,6 @@
     padding: 4px 12px 8px;
     border: 0;
     background: transparent;
-  }
-  .regional-field option {
-    color: var(--mod-text);
-    background: var(--mod-card);
   }
   .regional-field:has(:global(input:enabled), select:enabled):hover,
   .regional-field:focus-within {

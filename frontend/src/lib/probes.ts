@@ -1,5 +1,16 @@
 import type { Probe, Target } from './types';
 
+export const VISIBLE_PROBE_LIMIT = 100;
+
+export function latestProbes(probes: readonly Probe[], targetId: string | null): Probe[] {
+  const latest: Probe[] = [];
+  for (let index = probes.length - 1; index >= 0 && latest.length < VISIBLE_PROBE_LIMIT; index--) {
+    const probe = probes[index];
+    if (probe && (targetId === null || probe.target_id === targetId)) latest.push(probe);
+  }
+  return latest;
+}
+
 export interface ProbeTiming {
   target_id: string;
   offset_ms: number;

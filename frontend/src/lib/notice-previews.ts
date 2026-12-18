@@ -118,7 +118,7 @@ export function redirectedSigninPreview(page: PreviewPage): SigninPreview {
 }
 
 export const previewPageLabels: Readonly<Record<PreviewPage, string>> = {
-  network: 'Network diagnostics',
+  network: 'Network',
   aliases: 'Aliases',
   mirrors: 'Mirrors',
   installer: 'App Installer',

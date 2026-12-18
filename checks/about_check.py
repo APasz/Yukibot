@@ -108,7 +108,7 @@ def test_about_keeps_authorized_account_navigation(about: AboutFixture, level: P
     assert utilities["Discord Time"]["new_tab"]
     assert ("Install App" in utilities) == (level >= Power_Level.sudo)
     assert ("Aliases" in utilities) == (level >= Power_Level.visitor)
-    assert ("Network Diagnostics" in utilities) == (level >= Power_Level.visitor)
+    assert ("Network" in utilities) == (level >= Power_Level.visitor)
 
 
 def test_showing_a_guest_account_does_not_grant_private_page_access(about: AboutFixture) -> None:

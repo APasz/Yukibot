@@ -45,7 +45,7 @@ _USER_PLATE_ACTION_SPECS: tuple[UserPlateActionSpec, ...] = (
     UserPlateActionSpec(ModWebUserPlateAction.SETTINGS, "Settings", "settings", USER_SETTINGS_PATH),
     UserPlateActionSpec(
         ModWebUserPlateAction.NETWORK_DIAGNOSTICS,
-        "Network Diagnostics",
+        "Network",
         "network_check",
         "/mod-web/network",
         Power_Level.visitor,

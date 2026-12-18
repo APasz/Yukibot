@@ -22950,7 +22950,7 @@ class ModWebTests(unittest.TestCase):
                 "Clear Transfers",
                 "Install App",
                 "Settings",
-                "Network Diagnostics",
+                "Network",
                 "Standard drinks",
                 "Currency",
                 "Discord Time",
@@ -22965,7 +22965,7 @@ class ModWebTests(unittest.TestCase):
             [
                 {"icon": "download", "flat": True, "aria-label": "Install App"},
                 {"icon": "settings", "flat": True, "aria-label": "Settings"},
-                {"icon": "network_check", "flat": True, "aria-label": "Network Diagnostics"},
+                {"icon": "network_check", "flat": True, "aria-label": "Network"},
                 {"icon": "currency_exchange", "flat": True, "aria-label": "Currency"},
                 {"icon": "info", "flat": True, "aria-label": "About"},
                 {"icon": "menu", "flat": True, "aria-label": "Utilities"},
@@ -22973,7 +22973,7 @@ class ModWebTests(unittest.TestCase):
         )
         self.assertEqual(
             ui.tooltips,
-            ["Install App", "Settings", "Network Diagnostics", "Currency", "About", "Utilities"],
+            ["Install App", "Settings", "Network", "Currency", "About", "Utilities"],
         )
         self.assertEqual(
             ui.icons,
@@ -22992,7 +22992,7 @@ class ModWebTests(unittest.TestCase):
         )
         for label, destination in (
             ("Install App", "/mod-web/app-installer"),
-            ("Network Diagnostics", "/mod-web/network"),
+            ("Network", "/mod-web/network"),
             ("About", "/auth/about"),
         ):
             with self.subTest(destination=destination):

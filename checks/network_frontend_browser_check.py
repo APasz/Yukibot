@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -14,6 +15,8 @@ from web_api.network_models import (
     NETWORK_LIMITS,
     NetworkConfiguration,
     NetworkAppList,
+    NetworkBandwidthEndpoint,
+    NetworkBandwidthGrant,
     NetworkContext,
     NetworkMarker,
     NetworkMonitoredApp,
@@ -31,7 +34,7 @@ from web_api.network_models import (
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
-@pytest.mark.parametrize("width", [320, 360, 390, 768, 1920])
+@pytest.mark.parametrize("width", [320, 360, 390, 601, 768, 1920])
 def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> None:
     from playwright.sync_api import Route, expect, sync_playwright
 
@@ -200,6 +203,9 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
             expect(page.get_by_role("link", name="Home", exact=True)).to_have_count(0)
             expect(page.get_by_text(identity.display_name, exact=True)).to_be_visible()
+            expect(
+                page.get_by_role("heading", name="Network", exact=True, level=1)
+            ).to_be_visible()
             expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
             expect(page.get_by_text("Root", exact=True)).to_be_visible()
             expect(
@@ -243,18 +249,51 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             recording_tab = page.get_by_role("tab", name="Recording", exact=True)
             speed_tab = page.get_by_role("tab", name="Speed test", exact=True)
             sessions_tab = page.get_by_role("tab", name="Saved sessions", exact=False)
+            destinations = page.get_by_role("group", name="Destinations", exact=True)
+            portal = destinations.get_by_role("checkbox", name="Portal", exact=True)
+            speed_cell = page.locator(".bandwidth-opt-in")
+            include_speed = speed_cell.get_by_role("checkbox", name="Speed test at start", exact=True)
+            expect(speed_cell).to_have_css("font-weight", "500")
+            expect(speed_cell.locator(".selection-check")).not_to_be_visible()
+            original_bounds = speed_cell.bounding_box()
+            assert original_bounds is not None
+            include_speed.focus()
+            include_speed.press("Space")
+            expect(speed_cell).to_have_css("font-weight", "700")
+            expect(speed_cell.locator(".selection-check")).to_be_visible()
+            checked_bounds = speed_cell.bounding_box()
+            assert checked_bounds is not None
+            assert (checked_bounds["width"], checked_bounds["height"]) == pytest.approx(
+                (original_bounds["width"], original_bounds["height"]), abs=0.1
+            )
+            include_speed.press("Space")
+            expect(include_speed).not_to_be_checked()
+            expect(portal).to_be_checked()
+            portal.focus()
+            portal.press("Space")
+            expect(portal).not_to_be_checked()
             recording_tab.focus()
             page.keyboard.press("ArrowRight")
             expect(speed_tab).to_be_focused()
             expect(page.get_by_role("button", name="Run speed test")).to_be_visible()
             screenshot("speed")
             recording_tab.click()
+            expect(portal).not_to_be_checked()
+            portal.focus()
+            portal.press("Space")
+            expect(portal).to_be_checked()
             if width == 320:
                 expect(page.get_by_role("region", name="Notifications").get_by_role("article")).to_contain_text("App list unavailable")
             page.get_by_role("button", name="Start recording", exact=True).click()
             expect(
                 page.get_by_role("button", name="Stop recording", exact=True)
             ).to_be_visible()
+            expect(portal).to_be_disabled()
+            speed_tab.click()
+            expect(page.locator(".session-status")).to_contain_text("Recording")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.get_by_role("button", name="View recording", exact=True).click()
+            expect(recording_tab).to_have_attribute("aria-selected", "true")
             if width == 320:
                 toast = page.get_by_role("region", name="Notifications").get_by_role("article")
                 toast.get_by_role("button", name="Retry", exact=True).click()
@@ -304,7 +343,9 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             )
             expect(page.locator(".chart-marker")).to_have_count(1)
             disclosures = page.locator(".individual-probes")
+            expect(disclosures.locator("tbody tr")).to_have_count(0)
             disclosures.locator("summary").click()
+            expect(disclosures.locator("tbody tr")).to_have_count(100)
             slider = page.get_by_role("slider", name="Inspect timeline")
             slider.focus()
             slider.press("Home")
@@ -345,6 +386,7 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             expect(slider).to_have_value("0")
             expect(disclosures).to_have_attribute("open", "")
             disclosures.locator("summary").click()
+            expect(disclosures.locator("tbody tr")).to_have_count(0)
             page.get_by_role(
                 "combobox", name="Destination", exact=True
             ).first.select_option("")
@@ -469,5 +511,212 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
                 page.goto(os.environ['YUKIBOT_FRONTEND_URL'])
                 expect(page.get_by_role('textbox', name='Session notes')).to_have_value('Preserved after storage recovery.')
                 assert errors == []
+        finally:
+            browser.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
+)
+@pytest.mark.parametrize("width", [320, 768, 1280])
+def test_speed_test_activity_tracks_real_progress_and_cleans_up(width: int) -> None:
+    from playwright.sync_api import Route, expect, sync_playwright
+
+    target = NetworkTarget(
+        id="erin",
+        label="Erin" + ("_long_node_name" * 6 if width == 320 else ""),
+        url="/api/probe/erin",
+        kind="node",
+    )
+    configuration = NetworkConfiguration(
+        identity=BrowserIdentity(
+            user_id="speed-preview", display_name="APasz", is_admin=True
+        ),
+        targets=[target],
+        bandwidth_target_ids=[target.id],
+        limits=NETWORK_LIMITS,
+    )
+    endpoint = NetworkBandwidthEndpoint(
+        target_id=target.id,
+        url="/api/test-bandwidth",
+        grant=NetworkBandwidthGrant(
+            token="preview-transfer-only-token-12345678",
+            limits=configuration.bandwidth_limits.model_copy(
+                update={
+                    "max_bytes_per_direction": 2 * 64 * 1024,
+                    "max_request_bytes": 64 * 1024,
+                    "parallel_requests": 1,
+                }
+            ),
+        ),
+    )
+    grant_requests: list[Route] = []
+    downloads: list[Route] = []
+    uploads: list[Route] = []
+
+    def api_route(route: Route) -> None:
+        path = urlsplit(route.request.url).path
+        match path:
+            case "/api/network/config":
+                body = configuration.model_dump_json()
+            case "/api/network/apps":
+                body = NetworkAppList(apps=[], unavailable_nodes=[]).model_dump_json()
+            case "/api/network/reports":
+                body = NetworkReportList(reports=[]).model_dump_json()
+            case "/api/network/context":
+                body = NetworkContext(
+                    observed_at_ms=1800000000000, nodes=[]
+                ).model_dump_json()
+            case "/api/network/bandwidth/erin":
+                grant_requests.append(route)
+                return
+            case "/api/test-bandwidth/download":
+                downloads.append(route)
+                return
+            case "/api/test-bandwidth/upload":
+                uploads.append(route)
+                return
+            case "/api/probe/erin" | "/api/test-bandwidth/finish":
+                route.fulfill(status=204)
+                return
+            case _:
+                raise AssertionError(
+                    f"Unexpected API request: {route.request.method} {path}"
+                )
+        route.fulfill(content_type="application/json", body=body)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        )
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 1000})
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("**/api/**", api_route)
+            page.goto(os.environ["YUKIBOT_FRONTEND_URL"])
+            expect(
+                page.get_by_role("heading", name="Ready when you are")
+            ).to_be_visible()
+            page.clock.install()
+            speed_tab = page.get_by_role("tab", name="Speed test", exact=True)
+            recording_tab = page.get_by_role("tab", name="Recording", exact=True)
+            speed_tab.click()
+            run = page.get_by_role("button", name="Run speed test", exact=True)
+            activity = page.get_by_role(
+                "region", name="Speed test progress", exact=True
+            )
+            with page.expect_request("**/api/network/bandwidth/erin"):
+                run.click()
+            expect(activity).to_have_attribute("data-phase", "connecting")
+            expect(activity.get_by_role("status")).to_contain_text(target.label)
+            page.get_by_role("button", name="Cancel test", exact=True).click()
+            expect(activity).to_have_count(0)
+            expect(run).to_be_enabled()
+            grant_requests.clear()
+
+            with page.expect_request("**/api/network/bandwidth/erin"):
+                run.click()
+            page.evaluate("""() => {
+                Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            expect(activity).to_have_count(0, timeout=1500)
+            expect(run).to_be_enabled()
+            page.evaluate("""() => {
+                delete document.hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            grant_requests.clear()
+
+            def phase_is(
+                phase: Literal["connecting", "idle", "download", "upload"],
+            ) -> None:
+                expect(activity).to_have_attribute("data-phase", phase)
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+                if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                    Path(directory).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(
+                        path=str(Path(directory) / f"speed-{phase}-{width}.png"),
+                        full_page=True,
+                    )
+
+            with page.expect_request("**/api/network/bandwidth/erin"):
+                run.click()
+            grant_requests.pop().fulfill(
+                content_type="application/json", body=endpoint.model_dump_json()
+            )
+            phase_is("idle")
+            with page.expect_request("**/api/test-bandwidth/download?*"):
+                page.clock.fast_forward(endpoint.grant.limits.idle_duration_ms)
+            phase_is("download")
+            download_direction = activity.locator(".packet").first.evaluate(
+                "element => getComputedStyle(element).animationDirection"
+            )
+            page.emulate_media(reduced_motion="reduce")
+            expect(activity.locator(".probe")).to_have_css("animation-name", "none")
+            expect(activity.locator(".caret")).not_to_be_visible()
+            page.emulate_media(reduced_motion="no-preference")
+            for index in range(2):
+                request = downloads.pop(0)
+                size = int(parse_qs(urlsplit(request.request.url).query)["size"][0])
+                with page.expect_request(
+                    "**/api/test-bandwidth/download?*"
+                    if index == 0
+                    else "**/api/test-bandwidth/upload"
+                ):
+                    request.fulfill(
+                        content_type="application/octet-stream", body=b"x" * size
+                    )
+                if index == 0:
+                    expect(activity.locator(".transfer-count")).to_have_text(
+                        "0.1 MiB received"
+                    )
+            phase_is("upload")
+            upload_direction = activity.locator(".packet").first.evaluate(
+                "element => getComputedStyle(element).animationDirection"
+            )
+            assert upload_direction != download_direction
+            for index in range(2):
+                request = uploads.pop(0)
+                payload = request.request.post_data_buffer
+                assert payload is not None
+                if index == 0:
+                    with page.expect_request("**/api/test-bandwidth/upload"):
+                        request.fulfill(json={"received_bytes": len(payload)})
+                    expect(activity.locator(".transfer-count")).to_have_text(
+                        "0.1 MiB sent"
+                    )
+                else:
+                    request.fulfill(json={"received_bytes": len(payload)})
+            expect(activity).to_have_count(0)
+            expect(page.get_by_text("Complete", exact=True)).to_be_visible()
+            expect(
+                page.get_by_role("button", name="Export test", exact=True)
+            ).to_be_visible()
+
+            with page.expect_request("**/api/network/bandwidth/erin"):
+                run.click()
+            grant_requests.pop().fulfill(status=503)
+            expect(activity).to_have_count(0)
+            expect(page.get_by_role("alert")).to_contain_text("Speed test unavailable")
+
+            recording_tab.click()
+            include_speed = page.get_by_role(
+                "checkbox", name="Speed test at start", exact=True
+            )
+            include_speed.focus()
+            include_speed.press("Space")
+            with page.expect_request("**/api/network/bandwidth/erin"):
+                page.get_by_role("button", name="Start recording", exact=True).click()
+            phase_is("connecting")
+            speed_tab.click()
+            expect(activity).to_have_count(1)
+            recording_tab.click()
+            page.get_by_role("button", name="Stop recording", exact=True).click()
+            expect(activity).to_have_count(0)
+            assert errors == []
         finally:
             browser.close()

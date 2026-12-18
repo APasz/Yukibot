@@ -22,6 +22,8 @@
     branch: 'M6 3v18 M6 15c0-5 12-1 12-7V3 M3 3h6 M3 21h6 M15 3h6',
     refresh: refreshPath,
     terminal: 'M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4',
+    monitor: 'M3 3h18v14H3z M8 21h8 M12 17v4',
+    server: 'M4 3h16v7H4z M4 14h16v7H4z M7 6.5h.01 M7 17.5h.01 M12 6.5h5 M12 17.5h5',
     copy: 'M9 9h12v12H9z M15 9V3H3v12h6',
     pipette: 'm14 5 5 5 M16 3l5 5-3 3-2-2-8 8-4 1 1-4 8-8-2-2z',
     upload: 'M12 16V3 M7 8l5-5 5 5 M4 15v6h16v-6',

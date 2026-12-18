@@ -60,7 +60,7 @@ uv run python main.py
 
 ### Svelte frontend
 
-Sign-in (`/auth/signin`), Network Diagnostics (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), App Installer (`/app-installer`, also `/mod-web/app-installer`), Settings (`/mod-web/settings`), and Mirrors (`/mod-web/mirrors`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Diagnostics, Aliases, App Installer, Settings and Mirrors use the existing Discord session and ACL; Sign-in and About remain public.
+Sign-in (`/auth/signin`), Network (`/mod-web/network`), Aliases (`/aliases`, also `/mod-web/aliases`), About (`/auth/about`), App Installer (`/app-installer`, also `/mod-web/app-installer`), Settings (`/mod-web/settings`), and Mirrors (`/mod-web/mirrors`) use standalone Svelte + TypeScript pages. Python hosts them alongside the NiceGUI pages without creating a NiceGUI client or Socket.IO connection. Network, Aliases, App Installer, Settings and Mirrors use the existing Discord session and ACL; Sign-in and About remain public.
 
 Build the browser assets with Node.js 22 and pnpm:
 
@@ -168,9 +168,11 @@ About keeps project credits and links and lists supported applications from Pyth
 BOT_PROFILE=yuki YUKIBOT_FRONTEND_URL=http://127.0.0.1:5173/mod-web/frontend/ uv run pytest checks/about_check.py -q
 ```
 
-#### Network diagnostics
+#### Network
 
 Recording controls and the connection timeline share a workspace, with separate speed-test and saved-session tabs. Switching tabs preserves the current recording and notes. Timeline inspection supports pointers, touch and a keyboard-accessible slider; the expanded view preserves the selected time.
+
+Active speed tests show packet flow and a small terminal status line driven by the real connection, latency, download and upload phases. Upload reverses the flow; reduced-motion preferences keep the diagram static. The same activity appears when a recording includes a speed test.
 
 With Vite running, the opt-in browser checks exercise mobile, tablet and desktop layouts using mocked API responses:
 

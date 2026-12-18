@@ -7,15 +7,18 @@
   import ServerContext from './lib/ServerContext.svelte';
   import ProcessTelemetry from './lib/ProcessTelemetry.svelte';
   import BandwidthResults from './lib/BandwidthResults.svelte';
+  import BandwidthActivity from './lib/BandwidthActivity.svelte';
   import ExpandablePanel from './lib/ExpandablePanel.svelte';
   import Tabs from './lib/Tabs.svelte';
   import Icon from './lib/Icon.svelte';
+  import SelectionLabel from './lib/SelectionLabel.svelte';
   import { runBandwidthTest, type BandwidthProgress } from './lib/bandwidth';
   import { api, errorMessage, requireData, sessionExpired } from './lib/api';
   import { notificationsFor, retryNotices } from './lib/notifications';
   import { readDraft, writeDraft } from './lib/drafts';
   import { bandwidthSpeedGuide, dataSize, duration, probeLabel } from './lib/metrics';
   import { Recorder } from './lib/recorder';
+  import { latestProbes, VISIBLE_PROBE_LIMIT } from './lib/probes';
   import type { NetworkPreview } from './lib/notice-previews';
   import type {
     AppList,
@@ -37,7 +40,7 @@
   let running = $state(false);
   let recording = $state.raw<Recording | null>(null);
   let comparison = $state.raw<Report | null>(null);
-  let reports = $state<ReportSummary[]>([]);
+  let reports = $state.raw<ReportSummary[]>([]);
   let selectedIds = $state<string[]>(
     preview?.configuration.targets.map((target) => target.id) ?? [],
   );
@@ -45,6 +48,7 @@
   let notes = $state('');
   let markerLabel = $state('Interaction delayed');
   let targetId = $state('');
+  let probesExpanded = $state(false);
   let selectedOffset = $state<number | null>(null);
   let pending = $state<'save' | 'load' | 'refresh' | null>(null);
   let pageError = $state<string | null>(null);
@@ -57,7 +61,7 @@
   let bandwidthTargetId = $state('');
   let bandwidthSize = $state<BandwidthSize | null>(null);
   let bandwidthDuration = $state<BandwidthDuration | null>(null);
-  let bandwidthProgress = $state<BandwidthProgress | null>(null);
+  let bandwidthProgress = $state.raw<BandwidthProgress | null>(null);
   let bandwidthResult = $state.raw<BandwidthTest | null>(null);
   let bandwidthError = $state<string | null>(null);
   let bandwidthAbort: AbortController | null = null;
@@ -91,20 +95,31 @@
         ]
       : [],
   );
-  const visibleProbes = $derived(
-    recording?.probes
-      .filter((probe) => !targetId || probe.target_id === targetId)
-      .slice(-100)
-      .reverse() ?? [],
+  const visibleProbes = $derived(latestProbes(recording?.probes ?? [], targetId || null));
+  const recordingTargets = $derived(recording?.targets);
+  const targetLabels = $derived(
+    new Map(recordingTargets?.map((target) => [target.id, target.label])),
   );
   const owned = $derived(owner === null || owner.user_id === configuration?.identity.user_id);
   const selectedApp = $derived(apps?.apps.find((app) => appKey(app) === selectedAppKey) ?? null);
+  const appListNote = $derived(
+    apps === null && appsLoading
+      ? 'Loading apps…'
+      : apps?.unavailable_nodes.length
+        ? `Unavailable: ${apps.unavailable_nodes.join(', ')}.`
+        : apps && !apps.apps.length
+          ? 'No running apps.'
+          : null,
+  );
   const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
   const feedback = retryNotices(() => notifications, 'network');
   const bandwidthTargets = $derived(
     configuration?.targets.filter((target) =>
       configuration?.bandwidth_target_ids.includes(target.id),
     ) ?? [],
+  );
+  const bandwidthTarget = $derived(
+    bandwidthTargets.find((target) => target.id === bandwidthTargetId) ?? null,
   );
 
   function appKey(app: MonitoredApp): string {
@@ -337,7 +352,7 @@
   async function speedTest(activeRecorder: Recorder | null): Promise<void> {
     if (!configuration || bandwidthProgress || bandwidthSize === null || bandwidthDuration === null)
       return;
-    const target = bandwidthTargets.find((item) => item.id === bandwidthTargetId);
+    const target = bandwidthTarget;
     if (!target) return;
     try {
       activeRecorder?.requireBandwidthCapacity(configuration.bandwidth_limits);
@@ -481,16 +496,22 @@
   }
 </script>
 
-<svelte:head><title>Network Diagnostics · Yukibot</title></svelte:head>
+<svelte:head><title>Network · Yukibot</title></svelte:head>
+<svelte:document
+  onvisibilitychange={() => {
+    // The transfer helper handles visibility after the connection grant arrives.
+    if (document.hidden && bandwidthProgress?.phase === 'connecting') bandwidthAbort?.abort();
+  }}
+/>
 
 <AppShell
   identity={configuration?.identity ?? null}
   notificationCenter={notifications}
-  pageTitle="Network diagnostics"
+  pageTitle="Network"
 >
-  <section class="page-hero">
-    <div class="hero-main">
-      <p class="hero-description">Track connection delays alongside game and server activity.</p>
+  <div class="network-page">
+    <div class="panel page-toolbar network-toolbar">
+      <p class="muted">Track connection delays alongside game and server activity.</p>
       <div class="session-status">
         <span class="status-label" role="status"
           ><span class:recording={running} class="status-dot"></span>{running
@@ -500,84 +521,80 @@
               : 'Ready'}</span
         >
         <strong>{recording ? duration(recording.duration_ms) : '0:00'}</strong>
-        {#if running && activeTab !== 'recording'}<button
-            class="text-button"
-            onclick={() => void showWorkspace('recording')}
-            ><Icon name="activity" />View recording</button
-          >{/if}
       </div>
-    </div>
-    <div class="hero-meta">
-      <span class="badge">Browser → servers</span>
-      {#if configuration}<span class="badge"
-          >{Math.round(configuration.limits.max_duration_ms / 60000)} min limit</span
-        >{/if}
-      {#if recording}<span class="badge">{recording.targets.length} destinations</span>{/if}
-      {#if recording?.monitored_app}<span class="badge accent-badge"
-          >{recording.monitored_app.label} · {recording.monitored_app.node_label}</span
-        >{/if}
-    </div>
-  </section>
-
-  {#if pageError}<div class="notice error" role="alert">{pageError}</div>{/if}
-
-  {#if loading}<div class="panel empty-state">Loading…</div>
-  {:else if configuration}
-    <Tabs
-      id="network"
-      label="Diagnostics workspace"
-      tabs={workspaceTabs}
-      active={activeTab}
-      onselect={(tab) => (activeTab = tab)}
-    />
-    <div
-      class="workspace"
-      id="network-recording-panel"
-      role="tabpanel"
-      aria-labelledby="network-recording-tab"
-      hidden={activeTab !== 'recording'}
-      tabindex="0"
-    >
-      <section class="panel session-panel" aria-label="Recording controls">
-        <div class="section-heading panel-heading">
-          <h2>{running ? 'Recording session' : recording ? 'Session setup' : 'New session'}</h2>
-          {#if !recording || running}<span class="muted heading-meta"
-              >Keep this tab open while recording.</span
-            >
-          {:else if owned && !saved}<span class="heading-meta accent-badge">Unsaved draft</span>
-          {:else if saved}<span class="muted heading-meta">Saved report</span>{/if}
-          <div class="panel-actions action-group">
-            <button
-              class="primary"
-              class:stop={running}
-              disabled={!running &&
-                (pending !== null ||
-                  bandwidthProgress !== null ||
-                  !selectedIds.length ||
-                  !title.trim() ||
-                  Boolean(selectedAppKey && !selectedApp))}
-              onclick={() => (running ? void recorder?.stop() : start())}
-              ><Icon name={running ? 'stop' : 'activity'} />{running
-                ? 'Stop recording'
-                : recording
-                  ? 'New recording'
-                  : 'Start recording'}</button
-            >
-          </div>
-        </div>
-        <div class="control-grid">
-          <label
-            >Session name<input
-              value={title}
-              oninput={(event) => updateDetails('title', event.currentTarget.value)}
-              maxlength="120"
-              disabled={running || pending !== null}
-            /></label
+      {#if running && activeTab !== 'recording'}<div class="action-group">
+          <button onclick={() => void showWorkspace('recording')}
+            ><Icon name="activity" />View recording</button
           >
-          <div class="app-field">
-            <label
-              >{recording && !running ? 'App for next recording' : 'App to monitor'}
-              <select bind:value={selectedAppKey} disabled={running || pending !== null}>
+        </div>{/if}
+    </div>
+
+    {#if pageError}<div class="notice error" role="alert">{pageError}</div>{/if}
+
+    {#if loading}<div class="panel" role="status">Loading diagnostics…</div>
+    {:else if configuration}
+      <Tabs
+        id="network"
+        label="Diagnostics workspace"
+        tabs={workspaceTabs}
+        active={activeTab}
+        onselect={(tab) => (activeTab = tab)}
+      />
+      <div
+        class="workspace"
+        id="network-recording-panel"
+        role="tabpanel"
+        aria-labelledby="network-recording-tab"
+        hidden={activeTab !== 'recording'}
+        tabindex="0"
+      >
+        <section class="panel flush-panel session-panel" aria-label="Recording controls">
+          <div class="section-heading panel-heading">
+            <h2>{running ? 'Recording session' : recording ? 'Session setup' : 'New session'}</h2>
+            {#if !recording || running}<span class="muted heading-meta"
+                >{Math.round(configuration.limits.max_duration_ms / 60000)} min limit · Keep this tab
+                open.</span
+              >
+            {:else if owned && !saved}<span class="heading-meta accent-badge">Unsaved draft</span>
+            {:else if saved}<span class="muted heading-meta">Saved report</span>{/if}
+            <div class="panel-actions action-group">
+              <button
+                class="primary"
+                class:stop={running}
+                disabled={!running &&
+                  (pending !== null ||
+                    bandwidthProgress !== null ||
+                    !selectedIds.length ||
+                    !title.trim() ||
+                    Boolean(selectedAppKey && !selectedApp))}
+                onclick={() => (running ? void recorder?.stop() : start())}
+                ><Icon name={running ? 'stop' : 'activity'} />{running
+                  ? 'Stop recording'
+                  : recording
+                    ? 'New recording'
+                    : 'Start recording'}</button
+              >
+            </div>
+          </div>
+          <div class="field-grid">
+            <label class="field-cell"
+              ><span class="field-label">Session name</span><input
+                value={title}
+                oninput={(event) => updateDetails('title', event.currentTarget.value)}
+                maxlength="120"
+                disabled={running || pending !== null}
+              /></label
+            >
+            <div class="field-cell">
+              <label class="field-label" for="network-app"
+                >{recording && !running ? 'App for next recording' : 'App to monitor'}</label
+              >
+              <select
+                id="network-app"
+                aria-describedby={appListNote ? 'network-app-note' : undefined}
+                bind:value={selectedAppKey}
+                disabled={running || pending !== null}
+              >
                 <option value="">Network only</option>
                 {#if selectedAppKey && !selectedApp}<option value={selectedAppKey} disabled
                     >{recording?.monitored_app?.label ?? 'Selected app'} · unavailable</option
@@ -586,361 +603,482 @@
                     >{app.label} · {app.node_label}</option
                   >{/each}
               </select>
-            </label>
-            {#if apps === null && appsLoading}<p class="caption">Loading apps…</p>
-            {:else if apps?.unavailable_nodes.length}<p class="caption">
-                Unavailable: {apps.unavailable_nodes.join(', ')}.
-              </p>
-            {:else if apps && !apps.apps.length}<p class="caption">No running apps.</p>{/if}
+              {#if appListNote}<p class="field-note" id="network-app-note">{appListNote}</p>{/if}
+            </div>
           </div>
-        </div>
-        <div class="session-controls">
-          <fieldset class="target-picker">
-            <legend class="field-label">Destinations</legend>
-            <div>
-              {#each configuration.targets as target}<label class="check-label"
-                  ><input
-                    type="checkbox"
-                    bind:group={selectedIds}
-                    value={target.id}
-                    disabled={running || pending !== null}
-                  />{target.label}</label
-                >{/each}
-            </div>
-          </fieldset>
-          <label class="check-label bandwidth-opt-in"
-            ><input
-              type="checkbox"
-              bind:checked={includeBandwidth}
-              disabled={running ||
-                bandwidthProgress !== null ||
-                pending !== null ||
-                !bandwidthTargets.length}
-            />Speed test at start</label
-          >
-        </div>
-        {#if recording && !running && owned && !saved}<p class="caption">
-            A new recording replaces this draft.
-          </p>{/if}
-        {#if running}<div class="marker-controls control-group">
-            <label class="sr-only" for="marker-label">Event description</label><input
-              id="marker-label"
-              bind:value={markerLabel}
-              maxlength="200"
-              placeholder="Describe the problem"
-            /><button onclick={mark}><Icon name="marker" />Mark event</button>
-          </div>{/if}
-      </section>
-
-      {#if recording}
-        <ExpandablePanel title="Connection timeline">
-          {#snippet tools()}
-            <label class="compact-label"
-              ><span class="sr-only">Destination</span>
-              <select bind:value={targetId}>
-                <option value="">All destinations</option>
-                {#each recording?.targets ?? [] as target}<option value={target.id}
-                    >{target.label}</option
+          <div class="session-controls">
+            <fieldset class="target-picker">
+              <legend class="field-label">Destinations</legend>
+              <div class="target-options">
+                {#each configuration.targets as target (target.id)}<label class="selection-row"
+                    ><input
+                      type="checkbox"
+                      class="sr-only"
+                      bind:group={selectedIds}
+                      value={target.id}
+                      disabled={running || pending !== null}
+                    /><SelectionLabel text={target.label} /></label
                   >{/each}
-              </select>
-            </label>
-          {/snippet}
-          {#if comparison}<div class="comparison-note">
-              {comparison.summary.owner_name} · {comparison.summary.title} · aligned by clock time
-              <button class="text-button" onclick={() => (comparison = null)}
-                ><Icon name="close" />Remove</button
-              >
+              </div>
+            </fieldset>
+            <label class="selection-row bandwidth-opt-in"
+              ><input
+                type="checkbox"
+                class="sr-only"
+                bind:checked={includeBandwidth}
+                disabled={running ||
+                  bandwidthProgress !== null ||
+                  pending !== null ||
+                  !bandwidthTargets.length}
+              /><Icon name="speed" /><SelectionLabel text="Speed test at start" /></label
+            >
+          </div>
+          {#if recording && !running && owned && !saved}<p class="panel-note muted">
+              A new recording replaces this draft.
+            </p>{/if}
+          {#if running}<div class="panel-body">
+              <div class="control-group">
+                <label class="sr-only" for="marker-label">Event description</label><input
+                  id="marker-label"
+                  bind:value={markerLabel}
+                  maxlength="200"
+                  placeholder="Describe the problem"
+                /><button onclick={mark}><Icon name="marker" />Mark event</button>
+              </div>
             </div>{/if}
-          <Timeline
-            recordings={plotted}
-            {targetId}
-            offset={selectedOffset}
-            onseek={(offset) => (selectedOffset = offset)}
-          />
-          <ProbeSummary {recording} />
-          <p class="caption">HTTP probes · failures are not game packet loss.</p>
-          {#each recording.bandwidth_tests ?? [] as item}
-            <details class="bandwidth-recorded">
-              <summary>Speed test · {item.test.target.label} · +{duration(item.offset_ms)}</summary>
-              <BandwidthResults test={item.test} />
-            </details>
-          {/each}
-          <details class="individual-probes">
-            <summary>Individual probes <span class="muted">· latest 100</span></summary>
-            <div class="table-scroll probe-table">
-              <table>
-                <thead
-                  ><tr><th>Time</th><th>Destination</th><th>Result</th><th>Browser state</th></tr
-                  ></thead
-                >
-                <tbody>
-                  {#each visibleProbes as probe}<tr>
-                      <td>+{duration(probe.offset_ms)}</td>
-                      <td
-                        >{recording.targets.find((target) => target.id === probe.target_id)
-                          ?.label ?? probe.target_id}</td
-                      >
-                      <td class:bad={probe.status !== 'ok' && probe.status !== 'browser_delayed'}
-                        >{probeLabel(probe)}</td
-                      >
-                      <td
-                        >{probe.hidden ? 'Background' : 'Visible'}{probe.browser_delay_ms > 0
-                          ? ` · ${probe.browser_delay_ms} ms late`
-                          : ''}</td
-                      >
-                    </tr>{/each}
-                </tbody>
-              </table>
+          {#if bandwidthProgress && bandwidthTarget && activeTab === 'recording'}
+            <div class="panel-body">
+              <BandwidthActivity target={bandwidthTarget} progress={bandwidthProgress} />
             </div>
-          </details>
-        </ExpandablePanel>
+          {/if}
+        </section>
 
-        {#if recording.monitored_app}<section class="panel" aria-label="Game process telemetry">
-            <ProcessTelemetry {recording} offset={selectedOffset} />
-          </section>{/if}
-        <section class="panel"><ServerContext {recording} offset={selectedOffset} /></section>
+        {#if recording}
+          <ExpandablePanel title="Connection timeline">
+            {#snippet tools()}
+              <label class="compact-label"
+                ><span class="sr-only">Destination</span>
+                <select bind:value={targetId}>
+                  <option value="">All destinations</option>
+                  {#each recording?.targets ?? [] as target}<option value={target.id}
+                      >{target.label}</option
+                    >{/each}
+                </select>
+              </label>
+            {/snippet}
+            {#if comparison}<div class="comparison-note">
+                {comparison.summary.owner_name} · {comparison.summary.title} · aligned by clock time
+                <button class="text-button" onclick={() => (comparison = null)}
+                  ><Icon name="close" />Remove</button
+                >
+              </div>{/if}
+            <Timeline
+              recordings={plotted}
+              {targetId}
+              offset={selectedOffset}
+              onseek={(offset) => (selectedOffset = offset)}
+            />
+            <ProbeSummary {recording} />
+            <p class="caption">HTTP probes · failures are not game packet loss.</p>
+            {#each recording.bandwidth_tests ?? [] as item}
+              <details class="bandwidth-recorded">
+                <summary
+                  >Speed test · {item.test.target.label} · +{duration(item.offset_ms)}</summary
+                >
+                <BandwidthResults test={item.test} />
+              </details>
+            {/each}
+            <details class="individual-probes" bind:open={probesExpanded}>
+              <summary
+                >Individual probes <span class="muted">· latest {VISIBLE_PROBE_LIMIT}</span
+                ></summary
+              >
+              {#if probesExpanded}<div class="table-scroll probe-table">
+                  <table>
+                    <thead
+                      ><tr
+                        ><th>Time</th><th>Destination</th><th>Result</th><th>Browser state</th></tr
+                      ></thead
+                    >
+                    <tbody>
+                      {#each visibleProbes as probe}<tr>
+                          <td>+{duration(probe.offset_ms)}</td>
+                          <td>{targetLabels.get(probe.target_id) ?? probe.target_id}</td>
+                          <td
+                            class:bad={probe.status !== 'ok' && probe.status !== 'browser_delayed'}
+                            >{probeLabel(probe)}</td
+                          >
+                          <td
+                            >{probe.hidden ? 'Background' : 'Visible'}{probe.browser_delay_ms > 0
+                              ? ` · ${probe.browser_delay_ms} ms late`
+                              : ''}</td
+                          >
+                        </tr>{/each}
+                    </tbody>
+                  </table>
+                </div>{/if}
+            </details>
+          </ExpandablePanel>
 
-        <section class="panel">
+          {#if recording.monitored_app}<section class="panel" aria-label="Game process telemetry">
+              <ProcessTelemetry {recording} offset={selectedOffset} />
+            </section>{/if}
+          <section class="panel"><ServerContext {recording} offset={selectedOffset} /></section>
+
+          <section class="panel">
+            <div class="section-heading panel-heading">
+              <h2>Events &amp; notes</h2>
+              <div class="panel-actions action-group">
+                {#if owned}<button
+                    class="primary"
+                    aria-live="polite"
+                    disabled={running || pending !== null || !title.trim() || saved}
+                    onclick={() => void save()}
+                    ><Icon name={saved ? 'check' : 'save'} />{pending === 'save'
+                      ? 'Saving…'
+                      : saved
+                        ? 'Saved'
+                        : 'Save report'}</button
+                  >{/if}
+                <button disabled={running} onclick={exportReport}
+                  ><Icon name="download" />Export JSON</button
+                >
+              </div>
+            </div>
+            <p class="section-description">
+              {owner?.display_name ?? configuration.identity.display_name} · {new Date(
+                recording.started_at_ms,
+              ).toLocaleString()}
+            </p>
+            {#if recording.markers.length}<div class="event-list">
+                {#each recording.markers as marker}<button
+                    class="event-pill"
+                    onclick={() => (selectedOffset = marker.offset_ms)}
+                  >
+                    <time>+{duration(marker.offset_ms)}</time>{marker.label}</button
+                  >{/each}
+              </div>{/if}
+            <label class="notes-field"
+              ><span class="sr-only">Session notes</span><textarea
+                value={notes}
+                maxlength="2000"
+                rows="2"
+                disabled={!owned || pending !== null}
+                placeholder="Notes"
+                oninput={(event) => updateDetails('notes', event.currentTarget.value)}
+              ></textarea></label
+            >
+            <p class="caption">Owner &amp; admins · {configuration.limits.retention_days} days</p>
+          </section>
+        {:else}
+          <section class="panel empty-timeline" aria-label="Connection timeline">
+            <Icon name="activity" />
+            <h2>Ready when you are</h2>
+            <p class="muted">Start a recording to see connection and server activity.</p>
+            <button onclick={() => void showWorkspace('sessions')}
+              ><Icon name="history" />Browse saved sessions</button
+            >
+          </section>
+        {/if}
+      </div>
+
+      <div
+        class="workspace"
+        id="network-speed-panel"
+        role="tabpanel"
+        aria-labelledby="network-speed-tab"
+        hidden={activeTab !== 'speed'}
+        tabindex="0"
+      >
+        <section class="panel flush-panel" aria-label="Speed test">
           <div class="section-heading panel-heading">
-            <h2>Events &amp; notes</h2>
+            <h2>Speed test</h2>
+            <span class="muted heading-meta">Browser ↔ server</span>
             <div class="panel-actions action-group">
-              {#if owned}<button
-                  class="primary"
-                  aria-live="polite"
-                  disabled={running || pending !== null || !title.trim() || saved}
-                  onclick={() => void save()}
-                  ><Icon name={saved ? 'check' : 'save'} />{pending === 'save'
-                    ? 'Saving…'
-                    : saved
-                      ? 'Saved'
-                      : 'Save report'}</button
-                >{/if}
-              <button disabled={running} onclick={exportReport}
-                ><Icon name="download" />Export JSON</button
+              <button
+                class:primary={!bandwidthProgress}
+                disabled={!bandwidthProgress &&
+                  (!bandwidthTargetId ||
+                    bandwidthSize === null ||
+                    bandwidthDuration === null ||
+                    pending !== null)}
+                onclick={() =>
+                  bandwidthProgress
+                    ? bandwidthAbort?.abort()
+                    : void speedTest(running ? recorder : null)}
+                ><Icon name={bandwidthProgress ? 'close' : 'speed'} />{bandwidthProgress
+                  ? 'Cancel test'
+                  : 'Run speed test'}</button
+              >
+            </div>
+          </div>
+          <p class="panel-note muted">
+            Test download, upload and latency under load. Results join any active recording.
+          </p>
+          <div class="field-grid bandwidth-fields">
+            <label class="field-cell"
+              ><span class="field-label">Destination</span><select
+                bind:value={bandwidthTargetId}
+                disabled={bandwidthProgress !== null}
+              >
+                {#each bandwidthTargets as target}<option value={target.id}>{target.label}</option
+                  >{/each}
+              </select></label
+            >
+            <label class="field-cell"
+              ><span class="field-label">Data cap / direction</span><select
+                bind:value={bandwidthSize}
+                disabled={bandwidthProgress !== null}
+              >
+                {#each configuration.bandwidth_sizes as size}<option value={size}
+                    >{dataSize(size)} · ~{bandwidthSpeedGuide(
+                      size,
+                      bandwidthDuration ?? configuration.bandwidth_limits.transfer_duration_ms,
+                    )} Mbps</option
+                  >{/each}
+              </select></label
+            >
+            <label class="field-cell"
+              ><span class="field-label">Time cap / direction</span><select
+                bind:value={bandwidthDuration}
+                disabled={bandwidthProgress !== null}
+              >
+                {#each configuration.bandwidth_durations as duration}<option value={duration}
+                    >{duration / 1000} s</option
+                  >{/each}
+              </select></label
+            >
+          </div>
+          <div class="panel-body">
+            <p class="muted">
+              ~{Math.ceil(
+                (configuration.bandwidth_limits.idle_duration_ms + 2 * (bandwidthDuration ?? 0)) /
+                  1000,
+              )} s · up to {dataSize(2 * (bandwidthSize ?? 0))} total · loads connection
+            </p>
+            {#if bandwidthProgress && bandwidthTarget && activeTab === 'speed'}
+              <BandwidthActivity target={bandwidthTarget} progress={bandwidthProgress} />
+            {/if}
+            {#if bandwidthError}<p class="caption bad" role="alert">{bandwidthError}</p>{/if}
+            {#if bandwidthResult}
+              <BandwidthResults test={bandwidthResult} />
+              <div class="actions action-group">
+                <button
+                  onclick={() =>
+                    bandwidthResult &&
+                    exportJson(
+                      bandwidthResult,
+                      `yukibot-speed-${bandwidthResult.started_at_ms}.json`,
+                    )}><Icon name="download" />Export test</button
+                >
+              </div>
+            {/if}
+          </div>
+        </section>
+      </div>
+
+      <div
+        class="workspace"
+        id="network-sessions-panel"
+        role="tabpanel"
+        aria-labelledby="network-sessions-tab"
+        hidden={activeTab !== 'sessions'}
+        tabindex="0"
+      >
+        <section class="panel report-library">
+          <div class="section-heading panel-heading">
+            <h2>{configuration.identity.is_admin ? 'Player sessions' : 'Saved sessions'}</h2>
+            <div class="panel-actions action-group">
+              <button disabled={pending !== null} onclick={() => void refreshReports()}
+                ><Icon name="refresh" />Refresh</button
               >
             </div>
           </div>
           <p class="section-description">
-            {owner?.display_name ?? configuration.identity.display_name} · {new Date(
-              recording.started_at_ms,
-            ).toLocaleString()}
+            {configuration.identity.is_admin
+              ? 'All players’ saved sessions, kept for'
+              : 'Saved for'}
+            {configuration.limits.retention_days} days.
           </p>
-          {#if recording.markers.length}<div class="event-list">
-              {#each recording.markers as marker}<button
-                  class="event-pill"
-                  onclick={() => (selectedOffset = marker.offset_ms)}
-                >
-                  <time>+{duration(marker.offset_ms)}</time>{marker.label}</button
-                >{/each}
-            </div>{/if}
-          <label class="notes-field"
-            ><span class="sr-only">Session notes</span><textarea
-              value={notes}
-              maxlength="2000"
-              rows="2"
-              disabled={!owned || pending !== null}
-              placeholder="Notes"
-              oninput={(event) => updateDetails('notes', event.currentTarget.value)}
-            ></textarea></label
-          >
-          <p class="caption">Owner &amp; admins · {configuration.limits.retention_days} days</p>
-        </section>
-      {:else}
-        <section class="panel empty-timeline" aria-label="Connection timeline">
-          <Icon name="activity" />
-          <h2>Ready when you are</h2>
-          <p class="muted">Start a recording to see connection and server activity.</p>
-          <button onclick={() => void showWorkspace('sessions')}
-            ><Icon name="history" />Browse saved sessions</button
-          >
-        </section>
-      {/if}
-    </div>
-
-    <div
-      class="workspace"
-      id="network-speed-panel"
-      role="tabpanel"
-      aria-labelledby="network-speed-tab"
-      hidden={activeTab !== 'speed'}
-      tabindex="0"
-    >
-      <section class="panel" aria-label="Speed test">
-        <div class="section-heading panel-heading">
-          <h2>Speed test</h2>
-          <span class="muted heading-meta">Browser ↔ server</span>
-          <div class="panel-actions action-group">
-            <button
-              disabled={!bandwidthProgress &&
-                (!bandwidthTargetId ||
-                  bandwidthSize === null ||
-                  bandwidthDuration === null ||
-                  pending !== null)}
-              onclick={() =>
-                bandwidthProgress
-                  ? bandwidthAbort?.abort()
-                  : void speedTest(running ? recorder : null)}
-              ><Icon name={bandwidthProgress ? 'close' : 'speed'} />{bandwidthProgress
-                ? 'Cancel test'
-                : 'Run speed test'}</button
-            >
-          </div>
-        </div>
-        <p class="section-description">
-          Test download, upload and latency under load. Results join any active recording.
-        </p>
-        <div class="bandwidth-controls">
-          <label
-            >Destination<select
-              bind:value={bandwidthTargetId}
-              disabled={bandwidthProgress !== null}
-            >
-              {#each bandwidthTargets as target}<option value={target.id}>{target.label}</option
-                >{/each}
-            </select></label
-          >
-          <label
-            >Data cap / direction<select
-              bind:value={bandwidthSize}
-              disabled={bandwidthProgress !== null}
-            >
-              {#each configuration.bandwidth_sizes as size}<option value={size}
-                  >{dataSize(size)} · ~{bandwidthSpeedGuide(
-                    size,
-                    bandwidthDuration ?? configuration.bandwidth_limits.transfer_duration_ms,
-                  )} Mbps</option
-                >{/each}
-            </select></label
-          >
-          <label
-            >Time cap / direction<select
-              bind:value={bandwidthDuration}
-              disabled={bandwidthProgress !== null}
-            >
-              {#each configuration.bandwidth_durations as duration}<option value={duration}
-                  >{duration / 1000} s</option
-                >{/each}
-            </select></label
-          >
-        </div>
-        <p class="caption">
-          ~{Math.ceil(
-            (configuration.bandwidth_limits.idle_duration_ms + 2 * (bandwidthDuration ?? 0)) / 1000,
-          )} s · up to {dataSize(2 * (bandwidthSize ?? 0))} total · loads connection
-        </p>
-        {#if bandwidthProgress}<p class="caption" role="status">
-            {(
-              {
-                connecting: 'Connecting…',
-                idle: 'Measuring idle latency…',
-                download: 'Downloading…',
-                upload: 'Uploading…',
-              } as const
-            )[bandwidthProgress.phase]}{#if bandwidthProgress.transferred_bytes}
-              {dataSize(bandwidthProgress.transferred_bytes)}{/if}
-          </p>{/if}
-        {#if bandwidthError}<p class="caption bad" role="alert">{bandwidthError}</p>{/if}
-        {#if bandwidthResult}
-          <BandwidthResults test={bandwidthResult} />
-          <button
-            onclick={() =>
-              bandwidthResult &&
-              exportJson(bandwidthResult, `yukibot-speed-${bandwidthResult.started_at_ms}.json`)}
-            ><Icon name="download" />Export test</button
-          >
-        {/if}
-      </section>
-    </div>
-
-    <div
-      class="workspace"
-      id="network-sessions-panel"
-      role="tabpanel"
-      aria-labelledby="network-sessions-tab"
-      hidden={activeTab !== 'sessions'}
-      tabindex="0"
-    >
-      <section class="panel report-library">
-        <div class="section-heading panel-heading">
-          <h2>{configuration.identity.is_admin ? 'Player sessions' : 'Saved sessions'}</h2>
-          <div class="panel-actions action-group">
-            <button disabled={pending !== null} onclick={() => void refreshReports()}
-              ><Icon name="refresh" />Refresh</button
-            >
-          </div>
-        </div>
-        <p class="section-description">
-          {configuration.identity.is_admin ? 'All players’ saved sessions, kept for' : 'Saved for'}
-          {configuration.limits.retention_days} days.
-        </p>
-        {#if reports.length}<div class="report-list">
-            {#each reports as report}<article class="report-card">
-                <div class="report-identity">
-                  <h3>{report.title}</h3>
-                  <p class="muted">
-                    {#if configuration.identity.is_admin}{report.owner_name} ·
-                    {/if}{new Date(report.started_at_ms).toLocaleString()}
-                  </p>
-                </div>
-                <dl class="report-stats">
-                  <div>
-                    <dt>Duration</dt>
-                    <dd>{duration(report.duration_ms)}</dd>
+          {#if reports.length}<div class="report-list">
+              {#each reports as report (report.id)}<article class="report-card">
+                  <div class="report-identity">
+                    <h3>{report.title}</h3>
+                    <p class="muted">
+                      {#if configuration.identity.is_admin}{report.owner_name} ·
+                      {/if}{new Date(report.started_at_ms).toLocaleString()}
+                    </p>
                   </div>
-                  <div>
-                    <dt>Probes</dt>
-                    <dd>{report.probe_count}</dd>
+                  <dl class="report-stats">
+                    <div>
+                      <dt>Duration</dt>
+                      <dd>{duration(report.duration_ms)}</dd>
+                    </div>
+                    <div>
+                      <dt>Probes</dt>
+                      <dd>{report.probe_count}</dd>
+                    </div>
+                  </dl>
+                  <div class="row-actions action-group">
+                    <button
+                      class="primary"
+                      disabled={running || pending !== null}
+                      onclick={() => void loadReport(report)}><Icon name="folder" />Open</button
+                    >
+                    {#if recording}<button
+                        disabled={running || pending !== null || report.id === recording.id}
+                        onclick={() => void loadReport(report, true)}
+                        ><Icon name="compare" />Compare</button
+                      >{/if}
                   </div>
-                </dl>
-                <div class="row-actions action-group">
-                  <button
-                    class="primary"
-                    disabled={running || pending !== null}
-                    onclick={() => void loadReport(report)}><Icon name="folder" />Open</button
-                  >
-                  {#if recording}<button
-                      disabled={running || pending !== null || report.id === recording.id}
-                      onclick={() => void loadReport(report, true)}
-                      ><Icon name="compare" />Compare</button
-                    >{/if}
-                </div>
-              </article>{/each}
-          </div>{:else}<p class="empty-state">
-            No saved sessions. Record and save a session to see it here.
-          </p>{/if}
-        {#if running}<p class="caption">Stop recording to open or compare sessions.</p>{/if}
-      </section>
-    </div>
+                </article>{/each}
+            </div>{:else}<p class="empty-state">
+              No saved sessions. Record and save a session to see it here.
+            </p>{/if}
+          {#if running}<p class="caption">Stop recording to open or compare sessions.</p>{/if}
+        </section>
+      </div>
 
-    <details class="panel interpretation">
-      <summary>About measurements</summary>
-      <dl class="measurement-guide">
-        <div>
-          <dt>Timeline</dt>
-          <dd>
-            Dashed lines mark events; missing RTTs stay blank. Browser scheduling delays are
-            excluded from latency statistics.
-          </dd>
-        </div>
-        <div>
-          <dt>Variation</dt>
-          <dd>Mean absolute change between consecutive successful RTTs.</dd>
-        </div>
-        <div>
-          <dt>Processes</dt>
-          <dd>
-            Totals include child processes. 100% CPU = one logical core. RSS may double-count shared
-            memory; disk I/O is OS-reported.
-          </dd>
-        </div>
-        <div>
-          <dt>Limits</dt>
-          <dd>
-            Shared hosts are one reference. These measurements cannot locate ISP faults or establish
-            game tick health.
-          </dd>
-        </div>
-      </dl>
-    </details>
-  {/if}
+      <details class="panel interpretation">
+        <summary>About measurements</summary>
+        <dl class="measurement-guide">
+          <div>
+            <dt>Timeline</dt>
+            <dd>
+              Dashed lines mark events; missing RTTs stay blank. Browser scheduling delays are
+              excluded from latency statistics.
+            </dd>
+          </div>
+          <div>
+            <dt>Variation</dt>
+            <dd>Mean absolute change between consecutive successful RTTs.</dd>
+          </div>
+          <div>
+            <dt>Processes</dt>
+            <dd>
+              Totals include child processes. 100% CPU = one logical core. RSS may double-count
+              shared memory; disk I/O is OS-reported.
+            </dd>
+          </div>
+          <div>
+            <dt>Limits</dt>
+            <dd>
+              Shared hosts are one reference. These measurements cannot locate ISP faults or
+              establish game tick health.
+            </dd>
+          </div>
+        </dl>
+      </details>
+    {/if}
+  </div>
 </AppShell>
+
+<style>
+  .network-page {
+    --panel-padding: 12px;
+    display: grid;
+    gap: var(--layout-gap);
+    min-width: 0;
+    padding-bottom: 12px;
+  }
+  .network-toolbar {
+    align-items: stretch;
+  }
+  .session-status {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    border-inline-start: 1px solid var(--mod-border);
+  }
+  .session-status .status-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .session-status strong {
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    background: var(--mod-dim);
+  }
+  .status-dot.recording {
+    background: var(--mod-accent);
+  }
+  .flush-panel {
+    padding: 0;
+  }
+  .flush-panel > .panel-heading {
+    margin: 0;
+  }
+  .panel-body,
+  .panel-note {
+    padding: var(--panel-padding);
+  }
+  .panel-body,
+  .panel-note,
+  .session-controls {
+    border-top: 1px solid var(--mod-border);
+  }
+  .panel-heading + .panel-note {
+    border-top: 0;
+  }
+  .session-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .target-picker {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .target-picker legend {
+    padding: 8px 12px 0;
+  }
+  .target-options {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .target-options > .selection-row {
+    flex: 1;
+    padding-inline: 12px;
+    box-shadow: inset -1px 0 var(--mod-border);
+  }
+  .bandwidth-opt-in {
+    padding: 8px 12px;
+    border-inline-start: 1px solid var(--mod-border);
+  }
+  .bandwidth-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-top: 1px solid var(--mod-border);
+  }
+  @media (max-width: 600px) {
+    .network-toolbar {
+      flex-wrap: wrap;
+    }
+    .network-toolbar > p {
+      flex-basis: 100%;
+    }
+    .session-status {
+      flex: 1;
+      border-inline-start: 0;
+      border-top: 1px solid var(--mod-border);
+    }
+    .network-toolbar > .action-group {
+      border-top-width: 1px;
+    }
+    .session-controls,
+    .bandwidth-fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .bandwidth-opt-in {
+      border-width: 1px 0 0;
+      border-style: solid;
+      border-color: var(--mod-border);
+    }
+  }
+</style>
