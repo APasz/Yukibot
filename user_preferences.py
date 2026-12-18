@@ -88,9 +88,10 @@ class ModWebUserPlateAction(StrEnum):
 
 
 class ModWebUserPlateSettings(_UserSettingsModel):
-    """Saved selection of utility actions visible on the user plate."""
+    """Saved selection and presentation of utility actions on the user plate."""
 
     visible_actions: tuple[ModWebUserPlateAction, ...] = (ModWebUserPlateAction.SETTINGS,)
+    icon_only: bool = False
 
     @field_validator("visible_actions")
     @classmethod

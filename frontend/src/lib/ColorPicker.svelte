@@ -4,12 +4,14 @@
   import ColorEditor from './ColorEditor.svelte';
   import Icon from './Icon.svelte';
   import { formatColor, requireColor } from './color';
+  import { observePopoverPosition } from './popover';
 
   let {
     id,
     label,
     value,
     disabled = false,
+    embedded = false,
     allowAlpha = false,
     resetRevision = 0,
     isDefault,
@@ -20,6 +22,7 @@
     label: string;
     value: string;
     disabled?: boolean;
+    embedded?: boolean;
     allowAlpha?: boolean;
     resetRevision?: number;
     isDefault: boolean;
@@ -72,29 +75,7 @@
 
   $effect(() => {
     if (!open) return;
-    let frame = 0;
-    const schedule = (): void => {
-      if (!frame)
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          position();
-        });
-    };
-    const observer = new ResizeObserver(schedule);
-    observer.observe(popover);
-    window.addEventListener('resize', schedule);
-    window.addEventListener('scroll', schedule, { capture: true, passive: true });
-    window.visualViewport?.addEventListener('resize', schedule);
-    window.visualViewport?.addEventListener('scroll', schedule);
-    position();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener('resize', schedule);
-      window.removeEventListener('scroll', schedule, true);
-      window.visualViewport?.removeEventListener('resize', schedule);
-      window.visualViewport?.removeEventListener('scroll', schedule);
-    };
+    return observePopoverPosition(popover, trigger, position);
   });
 
   $effect(() => {
@@ -107,7 +88,7 @@
   }
 </script>
 
-<div class="color-control">
+<div class="color-control" class:embedded>
   <button
     bind:this={trigger}
     type="button"
@@ -187,14 +168,19 @@
 
 <style>
   .color-control {
+    --focus-outline-offset: -3px;
     display: grid;
-    grid-template-columns: 40px minmax(0, 1fr) 40px;
+    grid-template-columns: var(--control-height) minmax(0, 1fr) var(--control-height);
     align-items: stretch;
     border: 1px solid var(--mod-border-hot);
     background: var(--mod-bg);
   }
+  .color-control.embedded {
+    border: 0;
+    background: transparent;
+  }
   .swatch {
-    width: 40px;
+    width: var(--control-height);
     height: 100%;
     min-height: var(--control-height);
     padding: 0;
@@ -207,12 +193,16 @@
       repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
   }
   .default-color {
-    width: 40px;
+    width: var(--control-height);
     padding: 0;
     border: 0;
     border-left: 1px solid var(--mod-border);
     background: transparent;
     color: var(--mod-muted);
+  }
+  .default-color:hover:enabled {
+    border-color: var(--mod-border);
+    box-shadow: inset 0 2px var(--mod-accent);
   }
   .default-color :global(.icon) {
     width: 14px;
@@ -225,11 +215,13 @@
     padding: 0;
     width: min(380px, calc(100vw - 24px));
     max-height: calc(100dvh - 24px);
-    overflow: auto;
-    overscroll-behavior: contain;
+    overflow: visible;
     color: var(--mod-text);
-    background: var(--mod-card);
-    border: 1px solid var(--mod-border-hot);
-    box-shadow: 0 16px 48px rgb(0 0 0 / 45%);
+    background: transparent;
+    border: 0;
+  }
+  .color-popover:popover-open {
+    display: flex;
+    flex-direction: column;
   }
 </style>

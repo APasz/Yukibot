@@ -66,7 +66,7 @@
 >
   <div class="dialog-heading">
     <h2 id={titleId}>{title}</h2>
-    <div class="dialog-actions">
+    <div class="dialog-actions action-group">
       {@render headerActions?.()}
       <button type="button" aria-label="Close dialog" disabled={busy} onclick={() => dialog.close()}
         ><Icon name="close" />{#if layout === 'modal'}Close{/if}</button
@@ -96,12 +96,12 @@
   }
   .dialog-heading {
     display: flex;
-    align-items: start;
+    align-items: stretch;
     justify-content: space-between;
-    gap: 16px;
+    flex-wrap: wrap;
     flex-shrink: 0;
-    padding: var(--panel-padding);
     border-bottom: 1px solid var(--mod-border);
+    background: var(--mod-card-2);
   }
   .dialog-body {
     min-height: 0;
@@ -109,13 +109,18 @@
     padding: var(--panel-padding);
   }
   h2 {
+    flex: 1 1 8rem;
+    min-width: 0;
     margin: 0;
+    padding: 12px var(--panel-padding);
     font-size: 1.2rem;
   }
   .dialog-actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
+    margin-left: auto;
+    border-width: 0 0 0 1px;
+  }
+  .dialog-actions > :global(button) {
+    flex: 1;
   }
   .drawer {
     position: fixed;
@@ -133,9 +138,6 @@
   .drawer .dialog-heading {
     position: relative;
     z-index: 2;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 16px;
   }
   .drawer h2 {
     font-size: 1rem;
@@ -145,7 +147,6 @@
     height: 44px;
     padding: 0;
     background: transparent;
-    border-color: transparent;
     color: var(--mod-muted);
   }
   .drawer .dialog-body {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import {
     MAX_COLOR_CODE_LENGTH,
@@ -17,7 +18,9 @@
     allowAlpha = false,
     disabled = false,
     compact = false,
+    embedded = false,
     copyable = false,
+    prefix,
     resetRevision = 0,
     onchange,
   }: {
@@ -28,7 +31,9 @@
     allowAlpha?: boolean;
     disabled?: boolean;
     compact?: boolean;
+    embedded?: boolean;
     copyable?: boolean;
+    prefix?: Snippet;
     resetRevision?: number;
     onchange: (color: Rgba, gamutMapped: boolean) => void;
   } = $props();
@@ -39,6 +44,7 @@
   let text = $state('');
   let error = $state<string | null>(null);
   let copyStatus = $state<'idle' | 'copied' | 'unavailable'>('idle');
+  let copyRevision = 0;
   let lastValue: string | undefined;
   let lastFormat: ColorFormat | undefined;
   let lastResetRevision = -1;
@@ -50,14 +56,19 @@
       lastFormat = format;
       lastResetRevision = resetRevision;
       error = null;
-      copyStatus = 'idle';
+      invalidateCopy();
       input.setCustomValidity('');
     }
   });
 
+  function invalidateCopy(): void {
+    copyRevision += 1;
+    copyStatus = 'idle';
+  }
+
   function edit(): void {
     const result = parseColor(input.value, allowAlpha);
-    copyStatus = 'idle';
+    invalidateCopy();
     error = result.ok ? null : result.error;
     input.setCustomValidity(error ?? '');
     if (result.ok) {
@@ -71,19 +82,27 @@
   }
 
   async function copy(): Promise<void> {
+    const revision = ++copyRevision;
+    const codeInput = input;
+    let copied: boolean;
     try {
       await navigator.clipboard.writeText(formatColor(requireColor(value, allowAlpha), format));
-      copyStatus = 'copied';
+      copied = true;
     } catch {
-      copyStatus = 'unavailable';
-      input.focus();
-      input.select();
+      copied = false;
+    }
+    if (revision !== copyRevision || !codeInput.isConnected) return;
+    copyStatus = copied ? 'copied' : 'unavailable';
+    if (!copied) {
+      codeInput.focus();
+      codeInput.select();
     }
   }
 </script>
 
-<div class="color-code" class:compact>
+<div class="color-code" class:compact class:embedded>
   <div class="code-entry">
+    {#if prefix}{@render prefix()}{/if}
     <input
       bind:this={input}
       {id}
@@ -153,6 +172,18 @@
     background: transparent;
     font-size: 0.7rem;
   }
+  .embedded input,
+  .embedded button {
+    border: 0;
+    background: var(--mod-card);
+  }
+  .embedded button {
+    border-inline-start: 1px solid var(--mod-border);
+  }
+  .embedded button:hover:enabled {
+    background: var(--mod-accent-wash);
+    box-shadow: inset 0 2px var(--mod-accent);
+  }
   .code-error,
   .copy-status {
     display: block;
@@ -165,5 +196,10 @@
   }
   .copy-status {
     color: var(--mod-muted);
+  }
+  .embedded .code-error,
+  .embedded .copy-status {
+    margin: 0;
+    padding: 6px 12px;
   }
 </style>

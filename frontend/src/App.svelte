@@ -538,11 +538,31 @@
       tabindex="0"
     >
       <section class="panel session-panel" aria-label="Recording controls">
-        <div class="section-heading">
+        <div class="section-heading panel-heading">
           <h2>{running ? 'Recording session' : recording ? 'Session setup' : 'New session'}</h2>
-          {#if !recording || running}<span class="muted">Keep this tab open while recording.</span>
-          {:else if owned && !saved}<span class="badge accent-badge">Unsaved draft</span>
-          {:else if saved}<span class="badge">Saved report</span>{/if}
+          {#if !recording || running}<span class="muted heading-meta"
+              >Keep this tab open while recording.</span
+            >
+          {:else if owned && !saved}<span class="heading-meta accent-badge">Unsaved draft</span>
+          {:else if saved}<span class="muted heading-meta">Saved report</span>{/if}
+          <div class="panel-actions action-group">
+            <button
+              class="primary"
+              class:stop={running}
+              disabled={!running &&
+                (pending !== null ||
+                  bandwidthProgress !== null ||
+                  !selectedIds.length ||
+                  !title.trim() ||
+                  Boolean(selectedAppKey && !selectedApp))}
+              onclick={() => (running ? void recorder?.stop() : start())}
+              ><Icon name={running ? 'stop' : 'activity'} />{running
+                ? 'Stop recording'
+                : recording
+                  ? 'New recording'
+                  : 'Start recording'}</button
+            >
+          </div>
         </div>
         <div class="control-grid">
           <label
@@ -597,27 +617,11 @@
                 !bandwidthTargets.length}
             />Speed test at start</label
           >
-          <button
-            class="primary"
-            class:stop={running}
-            disabled={!running &&
-              (pending !== null ||
-                bandwidthProgress !== null ||
-                !selectedIds.length ||
-                !title.trim() ||
-                Boolean(selectedAppKey && !selectedApp))}
-            onclick={() => (running ? void recorder?.stop() : start())}
-            ><Icon name={running ? 'stop' : 'activity'} />{running
-              ? 'Stop recording'
-              : recording
-                ? 'New recording'
-                : 'Start recording'}</button
-          >
         </div>
         {#if recording && !running && owned && !saved}<p class="caption">
             A new recording replaces this draft.
           </p>{/if}
-        {#if running}<div class="marker-controls">
+        {#if running}<div class="marker-controls control-group">
             <label class="sr-only" for="marker-label">Event description</label><input
               id="marker-label"
               bind:value={markerLabel}
@@ -696,14 +700,30 @@
         <section class="panel"><ServerContext {recording} offset={selectedOffset} /></section>
 
         <section class="panel">
-          <div class="section-heading">
+          <div class="section-heading panel-heading">
             <h2>Events &amp; notes</h2>
-            <span class="muted"
-              >{owner?.display_name ?? configuration.identity.display_name} · {new Date(
-                recording.started_at_ms,
-              ).toLocaleString()}</span
-            >
+            <div class="panel-actions action-group">
+              {#if owned}<button
+                  class="primary"
+                  aria-live="polite"
+                  disabled={running || pending !== null || !title.trim() || saved}
+                  onclick={() => void save()}
+                  ><Icon name={saved ? 'check' : 'save'} />{pending === 'save'
+                    ? 'Saving…'
+                    : saved
+                      ? 'Saved'
+                      : 'Save report'}</button
+                >{/if}
+              <button disabled={running} onclick={exportReport}
+                ><Icon name="download" />Export JSON</button
+              >
+            </div>
           </div>
+          <p class="section-description">
+            {owner?.display_name ?? configuration.identity.display_name} · {new Date(
+              recording.started_at_ms,
+            ).toLocaleString()}
+          </p>
           {#if recording.markers.length}<div class="event-list">
               {#each recording.markers as marker}<button
                   class="event-pill"
@@ -722,25 +742,7 @@
               oninput={(event) => updateDetails('notes', event.currentTarget.value)}
             ></textarea></label
           >
-          <div class="actions">
-            {#if owned}<button
-                class="primary"
-                aria-live="polite"
-                disabled={running || pending !== null || !title.trim() || saved}
-                onclick={() => void save()}
-                ><Icon name={saved ? 'check' : 'save'} />{pending === 'save'
-                  ? 'Saving…'
-                  : saved
-                    ? 'Saved'
-                    : 'Save report'}</button
-              >{/if}
-            <button disabled={running} onclick={exportReport}
-              ><Icon name="download" />Export JSON</button
-            >
-            <span class="muted"
-              >Owner &amp; admins · {configuration.limits.retention_days} days</span
-            >
-          </div>
+          <p class="caption">Owner &amp; admins · {configuration.limits.retention_days} days</p>
         </section>
       {:else}
         <section class="panel empty-timeline" aria-label="Connection timeline">
@@ -763,9 +765,25 @@
       tabindex="0"
     >
       <section class="panel" aria-label="Speed test">
-        <div class="section-heading">
+        <div class="section-heading panel-heading">
           <h2>Speed test</h2>
-          <span class="muted">Browser ↔ server</span>
+          <span class="muted heading-meta">Browser ↔ server</span>
+          <div class="panel-actions action-group">
+            <button
+              disabled={!bandwidthProgress &&
+                (!bandwidthTargetId ||
+                  bandwidthSize === null ||
+                  bandwidthDuration === null ||
+                  pending !== null)}
+              onclick={() =>
+                bandwidthProgress
+                  ? bandwidthAbort?.abort()
+                  : void speedTest(running ? recorder : null)}
+              ><Icon name={bandwidthProgress ? 'close' : 'speed'} />{bandwidthProgress
+                ? 'Cancel test'
+                : 'Run speed test'}</button
+            >
+          </div>
         </div>
         <p class="section-description">
           Test download, upload and latency under load. Results join any active recording.
@@ -802,20 +820,6 @@
                   >{duration / 1000} s</option
                 >{/each}
             </select></label
-          >
-          <button
-            disabled={!bandwidthProgress &&
-              (!bandwidthTargetId ||
-                bandwidthSize === null ||
-                bandwidthDuration === null ||
-                pending !== null)}
-            onclick={() =>
-              bandwidthProgress
-                ? bandwidthAbort?.abort()
-                : void speedTest(running ? recorder : null)}
-            ><Icon name={bandwidthProgress ? 'close' : 'speed'} />{bandwidthProgress
-              ? 'Cancel test'
-              : 'Run speed test'}</button
           >
         </div>
         <p class="caption">
@@ -856,11 +860,13 @@
       tabindex="0"
     >
       <section class="panel report-library">
-        <div class="section-heading">
+        <div class="section-heading panel-heading">
           <h2>{configuration.identity.is_admin ? 'Player sessions' : 'Saved sessions'}</h2>
-          <button disabled={pending !== null} onclick={() => void refreshReports()}
-            ><Icon name="refresh" />Refresh</button
-          >
+          <div class="panel-actions action-group">
+            <button disabled={pending !== null} onclick={() => void refreshReports()}
+              ><Icon name="refresh" />Refresh</button
+            >
+          </div>
         </div>
         <p class="section-description">
           {configuration.identity.is_admin ? 'All players’ saved sessions, kept for' : 'Saved for'}
@@ -885,7 +891,7 @@
                     <dd>{report.probe_count}</dd>
                   </div>
                 </dl>
-                <div class="row-actions">
+                <div class="row-actions action-group">
                   <button
                     class="primary"
                     disabled={running || pending !== null}

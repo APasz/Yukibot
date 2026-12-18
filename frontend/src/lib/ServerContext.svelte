@@ -8,11 +8,11 @@
   const snapshot = $derived(context?.snapshot);
 </script>
 
-<div class="section-heading">
+<div class="section-heading panel-heading">
   <div>
     <h2>Servers</h2>
   </div>
-  <span class="muted"
+  <span class="muted heading-meta"
     >{context ? `+${(context.offset_ms / 1000).toFixed(0)}s` : 'Waiting for sample'}</span
   >
 </div>

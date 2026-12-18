@@ -91,7 +91,9 @@
   {#snippet headerActions()}
     {#if $center.has_archived || $center.storage_error || hasActive}
       <details class="history-options" bind:this={options}>
-        <summary aria-label="History options" title="History options"><Icon name="more" /></summary>
+        <summary data-menu-side="south" aria-label="History options" title="History options"
+          ><Icon name="more" /></summary
+        >
         <div class="options-list">
           {#if $center.has_archived || $center.storage_error}<button
               type="button"

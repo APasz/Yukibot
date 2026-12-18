@@ -24,9 +24,9 @@
 
 {#if recording.monitored_app}
   <article class="process-card">
-    <div class="context-title">
+    <div class="panel-heading">
       <h2>{recording.monitored_app.label} · {recording.monitored_app.node_label}</h2>
-      <span class="status-label" class:bad={sample?.state === 'stopped'}>
+      <span class="status-label heading-meta" class:bad={sample?.state === 'stopped'}>
         {sample ? `${sample.state}${stale ? ' · stale' : ''}` : 'No sample'}
       </span>
     </div>

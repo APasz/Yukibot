@@ -707,14 +707,16 @@
     {/if}
     {#if pending === 'config'}<section class="panel" role="status">Loading installer…</section>
     {:else if configuration && jobId}
-      <section class="panel status-panel" aria-label="Install status">
-        <div class="status-heading">
+      <section class="panel panel-stack status-panel" aria-label="Install status">
+        <div class="status-heading panel-heading">
           <h2 class="selected-app">
             {#if job}<AppIcon scope={job.status.scope} size="small" />{/if}Install status
           </h2>
-          <span class="badge">{job?.status.state.replaceAll('_', ' ') ?? 'Connecting'}</span>
+          <span class="heading-meta muted"
+            >{job?.status.state.replaceAll('_', ' ') ?? 'Connecting'}</span
+          >
         </div>
-        {#if statusError && !job && !accessError}<div class="actions">
+        {#if statusError && !job && !accessError}<div class="actions action-group">
             <button onclick={newInstall}><Icon name="arrow-left" />Back to installer</button>
           </div>{/if}
         {#if job}
@@ -743,13 +745,13 @@
                 value={installLog}
               ></textarea>
             </details>{/if}
-          <div class="actions">
+          <div class="actions action-group">
             <a href={job.operation_url}>View operation</a>{#if job.app_url}<a href={job.app_url}
                 >Open app</a
               >{/if}
           </div>
           {#if job.running}<button
-              class="secondary"
+              class="danger"
               disabled={pending === 'cancel' ||
                 job.status.state === 'cancel_requested' ||
                 accessError !== null}
@@ -778,22 +780,22 @@
             ? 'Waiting for all nodes to be reachable before making the installer available.'
             : 'The installer will be available when the active install finishes.'}
         </p>
-        {#if availability.operation_url}<div class="actions">
+        {#if availability.operation_url}<div class="actions action-group">
             <a href={availability.operation_url}>View active install</a>
           </div>{/if}
       </section>
     {:else if configuration}
-      <ol class="steps" aria-label="Installation steps">
-        {#each steps as item, index}<li
-            class:current={step === item}
-            class:complete={index < steps.indexOf(step)}
-            aria-current={step === item ? 'step' : undefined}
-          >
-            <span>{index + 1}</span>{stepLabels[item]}
-          </li>{/each}
-      </ol>
-      <section class="panel wizard" aria-busy={pending !== null}>
-        <div class="wizard-header">
+      <section class="panel panel-stack wizard" aria-busy={pending !== null}>
+        <ol class="steps" aria-label="Installation steps">
+          {#each steps as item, index}<li
+              class:current={step === item}
+              class:complete={index < steps.indexOf(step)}
+              aria-current={step === item ? 'step' : undefined}
+            >
+              <span>{index + 1}</span>{stepLabels[item]}
+            </li>{/each}
+        </ol>
+        <div class="wizard-header panel-heading">
           <div>
             <span class="eyebrow">Step {steps.indexOf(step) + 1} of {steps.length}</span>
             <h2 bind:this={heading} tabindex="-1">
@@ -811,7 +813,7 @@
                 <AppIcon scope={recipe.scope} size="small" />{node?.label} · {recipe.label}
               </p>{/if}
           </div>
-          <div class="wizard-status" role="status" aria-atomic="true">
+          <div class="wizard-status heading-meta" role="status" aria-atomic="true">
             {#if headerStatus}
               <span
                 class="status-message"
@@ -859,7 +861,7 @@
                   ></button
                 >{/each}
             </div>{:else if catalog}<p class="muted">This node has no installable apps.</p>{/if}
-          <div class="actions">
+          <div class="actions action-group">
             <button class="secondary" onclick={() => goTo('node')}
               ><Icon name="arrow-left" />Back</button
             >
@@ -913,7 +915,7 @@
                 </div>
               {/if}
             </fieldset>
-            <div class="actions">
+            <div class="actions action-group">
               <button class="secondary" onclick={() => goTo('app')}
                 ><Icon name="arrow-left" />Back</button
               ><button disabled={pending === 'release'} onclick={nextFromRelease}
@@ -1083,7 +1085,7 @@
                     rel="noopener noreferrer">{field.action_label}</a
                   >{/if}
               </div>{/each}
-            <div class="actions">
+            <div class="actions action-group">
               <button class="secondary" onclick={() => goTo('release')}
                 ><Icon name="arrow-left" />Back</button
               ><button
@@ -1154,7 +1156,7 @@
                         }
                       }}><Icon name="undo" />Reset suggested IDs</button
                     >{/if}{/if}
-                <div class="actions">
+                <div class="actions action-group">
                   <button
                     class="secondary"
                     type="button"
@@ -1195,10 +1197,11 @@
                   ? 'ready'
                   : 'not supplied'}
               </p>{/each}
-            <div class="actions">
+            <div class="actions action-group">
               <button class="secondary" disabled={locked} onclick={() => goTo('server')}
                 ><Icon name="arrow-left" />Back</button
               ><button
+                class="primary"
                 disabled={locked ||
                   accessError !== null ||
                   !availability ||
@@ -1221,9 +1224,10 @@
   .wizard-header {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: stretch;
     justify-content: space-between;
-    gap: 12px;
+    gap: 0;
+    margin-block-start: 0;
   }
   .wizard-status {
     margin-left: auto;
@@ -1318,8 +1322,9 @@
     display: flex;
     flex-wrap: wrap;
     padding: 0;
-    margin: 0;
-    gap: 12px 24px;
+    margin: calc(-1 * var(--panel-padding)) calc(-1 * var(--panel-padding))
+      calc(-1 * var(--layout-gap));
+    gap: 0;
     list-style: none;
     color: var(--mod-muted);
     font-size: 0.8rem;
@@ -1328,28 +1333,44 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 10px 12px;
+    border-inline-end: 1px solid var(--mod-border);
+    border-bottom: 1px solid var(--mod-border);
   }
   .steps li > span {
     display: grid;
     place-items: center;
     width: 26px;
     height: 26px;
-    border: 1px solid var(--mod-border-hot);
+    color: var(--mod-muted);
   }
   .steps .current {
     color: var(--mod-accent-text);
     font-weight: 700;
+    background: var(--mod-accent-wash);
+    box-shadow: inset 0 2px var(--mod-accent);
   }
-  .steps .current > span,
   .steps .complete > span {
-    border-color: var(--mod-accent-border);
-    background: var(--mod-accent-dark);
+    color: var(--mod-accent-text);
+  }
+  .choices {
+    border: 1px solid var(--mod-border);
+  }
+  .choices > button {
+    border: 0;
+    box-shadow: inset -1px -1px var(--mod-border);
+    background: transparent;
   }
   .choices,
   .fields {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
+  }
+  .choices {
+    gap: 0;
   }
   .choice {
     display: flex;
@@ -1378,19 +1399,16 @@
     object-fit: cover;
   }
   .choice[aria-pressed='true'] {
-    border-color: var(--mod-accent-border);
+    background: var(--mod-accent-wash);
+    box-shadow:
+      inset 0 2px var(--mod-accent),
+      inset -1px -1px var(--mod-border);
   }
   fieldset {
     border: 0;
     margin: 0;
     padding: 0;
     min-width: 0;
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 16px;
   }
   .actions a,
   .requirement a {
@@ -1400,7 +1418,6 @@
   .requirement {
     gap: 6px;
   }
-  .status-heading,
   .progress-row {
     display: flex;
     justify-content: space-between;
@@ -1452,9 +1469,6 @@
     .fields,
     .release-fields.two-columns {
       grid-template-columns: 1fr;
-    }
-    .steps {
-      gap: 8px 12px;
     }
     dl > div {
       grid-template-columns: 1fr;

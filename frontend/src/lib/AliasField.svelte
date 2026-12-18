@@ -26,12 +26,11 @@
   <label for={id}
     >{#if appScope}<AppIcon scope={appScope} size="small" />{/if}{label}</label
   >
-  <div class="alias-field-control">
+  <div class="control-group">
     <input
       {id}
       bind:this={input}
       bind:value
-      class:has-value={value !== ''}
       {placeholder}
       {inputmode}
       autocomplete="off"
@@ -61,25 +60,14 @@
     gap: 8px;
     min-width: 0;
   }
-  .alias-field-control {
-    position: relative;
-  }
   label {
     display: flex;
     align-items: center;
     gap: 8px;
   }
-  input.has-value {
-    padding-right: calc(var(--control-height) + 4px);
-  }
   .alias-clear {
-    position: absolute;
-    inset: 0 1px 0 auto;
-    margin-block: auto;
     width: var(--control-height);
-    height: var(--control-height);
     padding: 0;
-    border: 0;
     background: transparent;
     color: var(--mod-muted);
     font-size: 1.2rem;

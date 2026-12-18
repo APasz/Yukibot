@@ -127,7 +127,7 @@
       >
       <nav class="account-nav" aria-label="Account and utilities">
         <button
-          class="icon-button"
+          class="icon-button header-control"
           aria-label="Notification history"
           title="Notification history"
           onclick={() => center.openHistory()}><Icon name="history" /></button
@@ -153,22 +153,33 @@
         {#if identity?.pinned_utilities?.length}
           <div class="account-shortcuts" aria-label="Pinned actions">
             {#each identity.pinned_utilities as utility}
+              {@const iconOnly =
+                identity.pinned_utilities_icon_only === true && utility.icon != null}
               <a
+                class:icon-button={iconOnly}
                 href={utilityHref(utility)}
                 onpointerdown={refreshSettingsLink}
                 oncontextmenu={refreshSettingsLink}
                 onclick={refreshSettingsLink}
                 target={utility.new_tab ? '_blank' : undefined}
                 rel={utility.new_tab ? 'noopener' : undefined}
-                aria-current={utility.href === currentPage ? 'page' : undefined}>{utility.label}</a
+                aria-current={utility.href === currentPage ? 'page' : undefined}
+                aria-label={iconOnly ? utility.label : undefined}
+                title={iconOnly ? utility.label : undefined}
+                >{#if utility.icon}<Icon
+                    name={utility.icon}
+                  />{/if}{#if !iconOnly}{utility.label}{/if}</a
               >
             {/each}
           </div>
         {/if}
         {#if identity?.utilities.length}
           <details class="utility-menu" bind:this={utilities}>
-            <summary class="icon-button" aria-label="Utilities" title="Utilities"
-              ><Icon name="menu" /></summary
+            <summary
+              class="icon-button header-control"
+              data-menu-side="south"
+              aria-label="Utilities"
+              title="Utilities"><Icon name="menu" /></summary
             >
             <div class="utility-menu-items">
               <span class="eyebrow">Utilities</span>
@@ -184,7 +195,7 @@
                   rel={utility.new_tab ? 'noopener' : undefined}
                   title={utility.new_tab ? 'Opens in a new tab' : undefined}
                   aria-current={utility.href === currentPage ? 'page' : undefined}
-                  >{utility.label}</a
+                  >{#if utility.icon}<Icon name={utility.icon} />{/if}{utility.label}</a
                 >{/each}
             </div>
           </details>

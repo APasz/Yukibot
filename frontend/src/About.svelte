@@ -66,7 +66,7 @@
     <div class="about-layout">
       <div class="panel about-details">
         <section aria-labelledby="about-purpose">
-          <h2 id="about-purpose">What Yukibot does</h2>
+          <div class="panel-heading"><h2 id="about-purpose">What Yukibot does</h2></div>
           <p>
             Yukibot is a Discord bot and web dashboard for managing dedicated game servers. It
             brings together live status, server controls, updates, mods, configurations, saves, chat
@@ -74,21 +74,21 @@
           </p>
         </section>
         <section aria-labelledby="about-architecture">
-          <h2 id="about-architecture">How it fits together</h2>
+          <div class="panel-heading"><h2 id="about-architecture">How it fits together</h2></div>
           <p>
             This portal brings the Discord bots’ nodes into a shared dashboard. Discord handles
             sign-in; account permissions control what each person can view or change.
           </p>
         </section>
         <section aria-labelledby="about-project">
-          <h2 id="about-project">Project</h2>
+          <div class="panel-heading"><h2 id="about-project">Project</h2></div>
           <p>This project was started by NaiTechie, also known as AiviA, and completed by APasz.</p>
         </section>
       </div>
 
       <div class="panel about-details" aria-busy={loading}>
         <section aria-labelledby="about-applications">
-          <h2 id="about-applications">Supported applications</h2>
+          <div class="panel-heading"><h2 id="about-applications">Supported applications</h2></div>
           {#if configuration}
             <ul class="about-apps">
               {#each configuration.supported_apps as app}
@@ -116,6 +116,11 @@
     align-items: center;
     gap: 16px;
   }
+  .about-details {
+    --panel-heading-space: 0px;
+    padding: 0;
+    gap: 0;
+  }
   .about-heading img {
     flex-shrink: 0;
   }
@@ -138,6 +143,10 @@
   section {
     display: grid;
     gap: 8px;
+    padding: var(--panel-padding);
+  }
+  section + section {
+    border-top: 1px solid var(--mod-border);
   }
   p {
     color: var(--mod-muted);

@@ -52,7 +52,8 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                         ModWebUserPlateAction.INSTALL_APP,
                         ModWebUserPlateAction.NETWORK_DIAGNOSTICS,
                         ModWebUserPlateAction.ABOUT,
-                    )
+                    ),
+                    icon_only=True,
                 ),
                 timestamp=ModWebTimestampSettings(
                     timezone_name="Australia/Melbourne",
@@ -85,6 +86,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
             payload["users"]["42"]["user_plate"],
             {
                 "visible_actions": ["settings", "currency", "install_app", "network_diagnostics", "about"],
+                "icon_only": True,
             },
         )
         self.assertEqual(
@@ -122,6 +124,8 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
         settings = ModWebUserSettings.model_validate({})
 
         self.assertEqual(settings.user_plate.visible_actions, (ModWebUserPlateAction.SETTINGS,))
+        self.assertFalse(settings.user_plate.icon_only)
+        self.assertFalse(ModWebUserPlateSettings.model_validate({"visible_actions": ["about"]}).icon_only)
         with self.assertRaisesRegex(ValueError, "duplicates"):
             ModWebUserPlateSettings(
                 visible_actions=(

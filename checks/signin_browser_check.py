@@ -293,8 +293,8 @@ def test_node_badges_reflect_connection_health(
                 const neutral = getComputedStyle(probe).color;
                 probe.remove();
                 const style = getComputedStyle(element);
-                return style.borderLeftColor === expected &&
-                    [style.borderTopColor, style.borderRightColor, style.borderBottomColor]
+                return style.borderTopColor === expected &&
+                    [style.borderLeftColor, style.borderRightColor, style.borderBottomColor]
                         .every(color => color === neutral);
                 }""",
                 border_token,
@@ -525,7 +525,8 @@ def test_configuration_retry_and_error_text_are_safe(
             ).to_contain_text(detail)
             alert = page.get_by_role('article', name='Discord sign-in failed', exact=True)
             assert alert.locator(".message").evaluate(
-                "element => getComputedStyle(element).color === getComputedStyle(element.parentElement).color"
+                "element => getComputedStyle(element).color === "
+                "getComputedStyle(document.querySelector('.signin-heading p')).color"
             )
             assert page.locator("img[src=x]").count() == 0
             assert page.evaluate("window.compromised === undefined")

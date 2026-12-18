@@ -182,8 +182,12 @@
   notificationCenter={notifications}
 >
   <div class="signin-page">
-    <section class="page-hero signin-panel" aria-labelledby="signin-title" aria-busy={loading}>
-      <div class="signin-heading">
+    <section
+      class="page-hero panel-stack signin-panel"
+      aria-labelledby="signin-title"
+      aria-busy={loading}
+    >
+      <div class="signin-heading panel-heading">
         <h1 id="signin-title">
           {configuration?.mode === 'unavailable' ? 'Login Unavailable' : 'Yukibot Login'}
         </h1>
@@ -229,7 +233,7 @@
           {#if configuration.mode === 'development'}
             <fieldset class="development-options">
               <legend>Sign in as</legend>
-              <div class="signin-actions development-actions">
+              <div class="signin-actions development-actions action-group">
                 {#each configuration.development_levels as level (level.name)}
                   <button
                     type="submit"
@@ -246,7 +250,7 @@
               <input type="hidden" name="show_api_actions" value={String(showApiActions)} />
             </fieldset>
           {:else}
-            <div class="signin-actions">
+            <div class="signin-actions action-group">
               <button type="submit" class="primary"
                 ><Icon name="log-in" />Sign in with Discord</button
               >
@@ -264,10 +268,10 @@
     </section>
 
     {#if configuration}
-      <section class="panel signin-information" aria-labelledby="administrator-title">
-        <div class="administrator-heading">
+      <section class="panel panel-stack signin-information" aria-labelledby="administrator-title">
+        <div class="administrator-heading panel-heading">
           <h2 id="administrator-title">Need access?</h2>
-          <p>Contact an administrator.</p>
+          <p class="heading-meta">Contact an administrator.</p>
         </div>
         {#if configuration.administrator_groups.length}
           <dl class="administrator-grid">
@@ -367,8 +371,10 @@
     align-content: start;
   }
   .signin-heading {
-    display: grid;
-    gap: 8px;
+    display: block;
+  }
+  .signin-heading p {
+    padding: 0 var(--panel-padding) 12px;
   }
   p {
     font-size: 0.8rem;
@@ -383,7 +389,6 @@
     color: var(--mod-muted);
   }
   .node-statuses,
-  .signin-actions,
   .signin-links,
   dd {
     display: flex;
@@ -420,7 +425,7 @@
     max-width: 100%;
   }
   .node-status {
-    border-left: 3px solid var(--node-status-border, var(--mod-border));
+    border-top: 3px solid var(--node-status-border, var(--mod-border));
     padding: 0;
     font-weight: 400;
     white-space: normal;
@@ -429,7 +434,7 @@
   .node-status:hover {
     background: var(--mod-card);
     border-color: var(--mod-border);
-    border-left-color: var(--node-status-border, var(--mod-border));
+    border-top-color: var(--node-status-border, var(--mod-border));
   }
   .node-status .badge-label {
     padding-right: 0;
@@ -496,6 +501,10 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+  .development-actions > button {
+    border: 0;
+    box-shadow: inset -1px -1px var(--mod-border);
+  }
   .api-option {
     margin-top: 8px;
     color: var(--mod-muted);
@@ -511,8 +520,9 @@
     gap: 8px;
   }
   .administrator-heading {
-    display: grid;
-    gap: 4px;
+    display: flex;
+    align-items: center;
+    gap: 0;
   }
   .administrator-grid {
     display: grid;

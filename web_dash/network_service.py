@@ -83,7 +83,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             include_mirrors=config.mirror_hosting_enabled(),
         )
         utilities = tuple(
-            BrowserUtilityLink(label=spec.label, href=spec.href, new_tab=spec.url is None)
+            BrowserUtilityLink(label=spec.label, href=spec.href, icon=spec.icon, new_tab=spec.url is None)
             for spec in actions
         )
         return BrowserIdentity(
@@ -98,6 +98,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
                 link for spec, link in zip(actions, utilities, strict=True)
                 if spec.action in settings.user_plate.visible_actions
             ),
+            pinned_utilities_icon_only=settings.user_plate.icon_only,
             css_variables=appearance_css_variables(settings.appearance),
         )
 

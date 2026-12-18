@@ -1,6 +1,8 @@
 <script lang="ts" module>
+  const refreshPath = 'M20 8a8 8 0 0 0-14-2L3 9 M3 4v5h5 M4 16a8 8 0 0 0 14 2l3-3 M16 15h5v5';
   const paths = {
     menu: 'M4 6h16 M4 12h16 M4 18h16',
+    'chevron-down': 'm6 9 6 6 6-6',
     activity: 'M3 12h4l3-8 4 16 3-8h4',
     speed: 'M4 19a10 10 0 1 1 16 0 M12 14l5-7 M7 19h10',
     history: 'M3 4v6h6 M3 10a9 9 0 1 1 1 8 M12 7v5l3 2',
@@ -14,7 +16,7 @@
     'shield-check': 'M12 3 3 6v6c0 5 9 9 9 9s9-4 9-9V6l-9-3 M8 12l3 3 5-6',
     pin: 'm16 3 5 5-4 1-4 4v4l-6-6h4l4-4z M9 15l-6 6',
     branch: 'M6 3v18 M6 15c0-5 12-1 12-7V3 M3 3h6 M3 21h6 M15 3h6',
-    refresh: 'M20 8a8 8 0 0 0-14-2L3 9 M3 4v5h5 M4 16a8 8 0 0 0 14 2l3-3 M16 15h5v5',
+    refresh: refreshPath,
     terminal: 'M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4',
     copy: 'M9 9h12v12H9z M15 9V3H3v12h6',
     pipette: 'm14 5 5 5 M16 3l5 5-3 3-2-2-8 8-4 1 1-4 8-8-2-2z',
@@ -32,6 +34,18 @@
     stop: 'M5 5h14v14H5z',
     settings:
       'M3 6h4 M11 6h10 M3 12h10 M17 12h4 M3 18h4 M11 18h10 M7 4h4v4H7z M13 10h4v4h-4z M7 16h4v4H7z',
+    cloud_sync:
+      'M5 16a4 4 0 0 1 0-8 7 7 0 0 1 13-1 4.5 4.5 0 0 1 2 8 M8 20a5 5 0 0 0 8-2 M16 21v-3h-3 M16 12a5 5 0 0 0-8 2 M8 11v3h3',
+    network_check:
+      'M3 10a14 14 0 0 1 18 0 M6 14a9 9 0 0 1 12 0 M9 18a4 4 0 0 1 6 0 M12 21h.01 M12 14l5-7',
+    local_bar: 'M3 3h18l-9 10z M12 13v8 M7 21h10 M7 6h10',
+    currency_exchange: `${refreshPath} M12 6v12 M15 8h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9`,
+    schedule: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 6v6l4 2',
+    straighten: 'M2 7h20v10H2z M6 7v5 M10 7v3 M14 7v5 M18 7v3',
+    badge:
+      'M3 5h18v16H3z M9 3h6v4H9z M10 11a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M5 18v-1a3 3 0 0 1 6 0v1 M14 11h4 M14 15h4',
+    info: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 11v6 M12 7v.01',
+    logout: 'M10 3H3v18h7 M10 12h11 M16 7l5 5-5 5',
     gamepad:
       'M7 6h10a4 4 0 0 1 4 3l1 8a2 2 0 0 1-3 2l-4-3H9l-4 3a2 2 0 0 1-3-2l1-8a4 4 0 0 1 4-3z M7 9v5 M4.5 11.5h5 M16 10h.01 M19 13h.01',
   };

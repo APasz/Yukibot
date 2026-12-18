@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from _security import Power_Level
-from web_api.browser import USER_SETTINGS_PATH
+from web_api.browser import USER_SETTINGS_PATH, BrowserUtilityIcon
 
 from .user_settings import ModWebUserPlateAction
 
@@ -17,7 +17,7 @@ class UserPlateActionSpec:
 
     action: ModWebUserPlateAction
     label: str
-    icon: str
+    icon: BrowserUtilityIcon
     url: str | None = None
     minimum_level: Power_Level = Power_Level.guest
 
@@ -76,7 +76,7 @@ def user_plate_action_options() -> dict[str, str]:
     return {spec.action.value: spec.label for spec in _USER_PLATE_ACTION_SPECS}
 
 
-def user_plate_action_icons_by_label() -> dict[str, str]:
+def user_plate_action_icons_by_label() -> dict[str, BrowserUtilityIcon]:
     """Return the icon for each user-plate option label."""
     return {spec.label: spec.icon for spec in _USER_PLATE_ACTION_SPECS}
 

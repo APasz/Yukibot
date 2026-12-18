@@ -28,7 +28,7 @@
       </div>
     {/if}
     {#if configuration.actions.length}
-      <nav class="status-actions" aria-label="Recovery actions">
+      <nav class="status-actions action-group" aria-label="Recovery actions">
         {#each configuration.actions as action}
           <a
             href={action.url}
@@ -61,8 +61,7 @@
     min-width: 0;
     flex: 1;
   }
-  .status-kicker,
-  .status-actions {
+  .status-kicker {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -94,7 +93,6 @@
     align-items: center;
     min-height: var(--control-height);
     padding: 8px 14px;
-    border: 1px solid var(--mod-border-hot);
     font-size: 0.8rem;
   }
   .status-actions a:hover {

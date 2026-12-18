@@ -27,9 +27,9 @@
 
 <section class="panel timeline-panel" bind:this={section} aria-label={title}>
   <div bind:this={content}>
-    <div class="section-heading">
+    <div class="section-heading panel-heading">
       <h2>{title}</h2>
-      <div class="panel-tools">
+      <div class="panel-tools panel-actions action-group">
         {#if tools}{@render tools()}{/if}
         <button
           bind:this={toggle}

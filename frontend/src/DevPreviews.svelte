@@ -74,10 +74,12 @@
       </a>
     {/if}
   </div>
-  <section class="error-previews" aria-labelledby="error-previews-title">
-    <div class="section-heading">
+  <section class="panel panel-stack error-previews" aria-labelledby="error-previews-title">
+    <div class="section-heading panel-heading">
       <h2 id="error-previews-title">Error pages</h2>
-      {#if configuration}<span class="badge">{configuration.errors.length} scenarios</span>{/if}
+      {#if configuration}<span class="heading-meta muted"
+          >{configuration.errors.length} scenarios</span
+        >{/if}
     </div>
     {#if configuration && selected}
       <div class="error-controls">

@@ -179,7 +179,7 @@
     </p>
   </header>
   <section class="panel" aria-labelledby="message-title">
-    <h2 id="message-title">Messages</h2>
+    <div class="panel-heading"><h2 id="message-title">Messages</h2></div>
     <div class="control-grid">
       <label
         >Tone<select bind:value={tone}
@@ -229,7 +229,7 @@
         ><input type="checkbox" bind:checked={persistent} />Keep until dismissed</label
       >
     </div>
-    <div class="actions">
+    <div class="actions action-group">
       <button class="primary" onclick={() => showMessage()} disabled={!message.trim()}
         >Show message</button
       >
@@ -252,7 +252,7 @@
     >
   </section>
   <section class="panel" aria-labelledby="operation-title">
-    <h2 id="operation-title">Operations</h2>
+    <div class="panel-heading"><h2 id="operation-title">Operations</h2></div>
     <p class="section-description">
       Progress and completion update one notification. Dismissing it does not cancel the sample
       operation.
@@ -260,7 +260,7 @@
     <label class="check-label"
       ><input type="checkbox" bind:checked={indeterminate} />Indeterminate progress</label
     >
-    <div class="actions">
+    <div class="actions action-group">
       <button onclick={startOperation}>Start operation</button>
       <button onclick={advanceOperation} disabled={!operationRunning || progress >= 1}
         >Advance progress</button
@@ -274,7 +274,7 @@
     </div>
   </section>
   <section class="panel" aria-labelledby="delivery-title">
-    <h2 id="delivery-title">Delivery and history</h2>
+    <div class="panel-heading"><h2 id="delivery-title">Delivery and history</h2></div>
     <div class="control-grid">
       <label
         >Placement<select bind:value={position}
@@ -290,7 +290,7 @@
         ></label
       >
     </div>
-    <div class="actions">
+    <div class="actions action-group">
       <button onclick={() => center.openHistory()}>Open history</button>
       <button onclick={() => center.dismissAll()}>Dismiss all</button>
       <button onclick={backendEvent}>Simulate backend event</button>
@@ -317,7 +317,7 @@
     }}
   >
     <p class="muted">Notifications remain usable while a modal is open.</p>
-    <div class="actions">
+    <div class="actions action-group">
       <button
         onclick={() =>
           center.notify({

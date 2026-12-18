@@ -10,7 +10,7 @@ from user_preferences import (
     UserSettingsRevision,
 )
 
-from .browser import BrowserIdentity
+from .browser import BrowserIdentity, BrowserUtilityIcon
 
 
 class UserSettingsModel(BaseModel):
@@ -37,6 +37,7 @@ class UserSettingsCountryOption(UserSettingsModel):
 class UserSettingsActionOption(UserSettingsModel):
     value: ModWebUserPlateAction
     label: str
+    icon: BrowserUtilityIcon
 
 
 class UserSettingsConfiguration(UserSettingsModel):

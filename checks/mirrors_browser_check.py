@@ -114,7 +114,7 @@ def test_git_upload_recovery_branch_setup_disable_and_enable(
                 expect(failure).to_have_attribute("data-tone", "negative")
                 expect(page.locator(".notice")).to_have_count(0)
                 failure.get_by_role("button", name="Dismiss notification").click()
-            card = page.get_by_role("article", name="<script>Example</script>")
+            card = page.get_by_role("article", name="<script>Example</script>", exact=True)
             expect(card).to_be_visible()
             card.get_by_role("button", name="Sync now").click()
             expect(card.get_by_role("status")).to_have_text("published")
@@ -343,7 +343,7 @@ def test_action_and_clipboard_toasts_preserve_inline_recovery(
             card = page.get_by_role("article", name="Example", exact=True)
             expect(card).to_be_visible()
             stack = page.get_by_role("region", name="Notifications", exact=True)
-            toast = stack.get_by_role("article")
+            toast = stack.locator("article:not([inert])")
             page.route(
                 "**/api/mirrors/projects/example/actions",
                 lambda route: route.fulfill(status=503, json={"detail": "Sync unavailable."}),
@@ -627,7 +627,7 @@ def test_failed_enable_keeps_the_mirror_disabled_and_allows_retry(
             expect(card.get_by_role("status")).to_have_text("Working…")
             assert len(deferred) == 1
             deferred[0].fulfill(status=503, json={"detail": "Temporary outage."})
-            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            toast = page.get_by_role("region", name="Notifications", exact=True).locator("article:not([inert])")
             expect(toast).to_contain_text("Temporary outage.")
             expect(toast).to_have_attribute("data-tone", "negative")
             expect(card.get_by_role("status")).to_have_text("disabled")

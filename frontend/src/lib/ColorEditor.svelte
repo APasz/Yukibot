@@ -64,7 +64,10 @@
   let sampling = $state(false);
   let samplingError = $state<string | null>(null);
   let samplingController: AbortController | null = null;
+  let scrollClientWidth = $state(0);
+  let scrollOffsetWidth = $state(0);
 
+  const scrollbarWidth = $derived(Math.max(0, scrollOffsetWidth - scrollClientWidth));
   const canonical = $derived(formatColor(current));
   const channels = $derived(format === 'hex' ? null : colorChannels(current, format, hsv[0]));
   const channelDefinitions = $derived(
@@ -210,247 +213,313 @@
   }
 </script>
 
-<div class="editor">
-  <header>
-    <h3>{label}</h3>
-    <div class="header-actions">
-      {#if eyeDropper}<button
-          type="button"
-          class="icon-button"
-          aria-label="Pick a colour from the screen"
-          title="Pick a colour from the screen"
-          disabled={sampling}
-          onclick={() => void sampleScreen()}><Icon name="pipette" /></button
-        >{/if}
-      <button class="icon-button" type="button" aria-label="Close colour picker" onclick={onclose}
-        ><Icon name="close" /></button
-      >
-    </div>
-  </header>
-  {#if samplingError}<p class="gamut-notice" role="alert">{samplingError}</p>{/if}
-
-  <button
-    type="button"
-    class="color-plane"
-    style:--hue-color={hueColor}
-    aria-label={`Saturation ${hsv[1].toFixed(0)}%, brightness ${hsv[2].toFixed(0)}%`}
-    aria-describedby={`${ids}-plane-help`}
-    onpointerdown={(event) => {
-      if (!event.isPrimary || event.button !== 0) return;
-      event.preventDefault();
-      event.currentTarget.focus();
-      dragBounds = event.currentTarget.getBoundingClientRect();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      pointerX = event.clientX;
-      pointerY = event.clientY;
-      updatePlane();
-    }}
-    onpointermove={movePlane}
-    onpointerup={stopPlane}
-    onpointercancel={stopPlane}
-    onlostpointercapture={() => {
-      dragBounds = null;
-      cancelAnimationFrame(dragFrame);
-      dragFrame = 0;
-    }}
-    onkeydown={keyPlane}
+<div class="editor" style:--editor-scrollbar-width={`${scrollbarWidth}px`}>
+  <div
+    class="editor-scroll"
+    bind:clientWidth={scrollClientWidth}
+    bind:offsetWidth={scrollOffsetWidth}
   >
-    <span class="plane-handle" style:left={`${hsv[1]}%`} style:top={`${100 - hsv[2]}%`}></span>
-  </button>
-  <span class="sr-only" id={`${ids}-plane-help`}
-    >Use left and right arrows for saturation, up and down for brightness. Hold Shift for larger
-    steps.</span
-  >
+    <header>
+      <h3>{label}</h3>
+      <div class="header-actions action-group">
+        {#if eyeDropper}<button
+            type="button"
+            class="icon-button"
+            aria-label="Pick a colour from the screen"
+            title="Pick a colour from the screen"
+            disabled={sampling}
+            onclick={() => void sampleScreen()}><Icon name="pipette" /></button
+          >{/if}
+        <button class="icon-button" type="button" aria-label="Close colour picker" onclick={onclose}
+          ><Icon name="close" /></button
+        >
+      </div>
+    </header>
+    <div class="editor-body">
+      {#if samplingError}<p class="gamut-notice" role="alert">{samplingError}</p>{/if}
 
-  <div class="slider-row">
-    <label for={`${ids}-hue`}>Hue</label>
-    <input
-      class="hue-slider"
-      id={`${ids}-hue`}
-      type="range"
-      min="0"
-      max="360"
-      step="0.1"
-      value={hsv[0]}
-      oninput={(event) => setHsv([event.currentTarget.valueAsNumber, hsv[1], hsv[2]])}
-    />
-    <output for={`${ids}-hue`}>{hsv[0].toFixed(0)}°</output>
-  </div>
-
-  {#if allowAlpha}
-    <div class="slider-row">
-      <label for={`${ids}-alpha`}>Opacity</label>
-      <input
-        id={`${ids}-alpha`}
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        value={current.alpha}
-        oninput={(event) => setColor({ ...current, alpha: event.currentTarget.valueAsNumber })}
-      />
-      <output for={`${ids}-alpha`}>{Math.round(current.alpha * 100)}%</output>
-    </div>
-  {/if}
-
-  <div class="color-entry-heading">
-    <div class="comparison">
       <button
         type="button"
-        class="original"
-        aria-label="Restore original colour"
-        title="Restore original colour"
-        onclick={onrestore}
+        class="color-plane"
+        style:--hue-color={hueColor}
+        aria-label={`Saturation ${hsv[1].toFixed(0)}%, brightness ${hsv[2].toFixed(0)}%`}
+        aria-describedby={`${ids}-plane-help`}
+        onpointerdown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return;
+          event.preventDefault();
+          event.currentTarget.focus();
+          dragBounds = event.currentTarget.getBoundingClientRect();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          pointerX = event.clientX;
+          pointerY = event.clientY;
+          updatePlane();
+        }}
+        onpointermove={movePlane}
+        onpointerup={stopPlane}
+        onpointercancel={stopPlane}
+        onlostpointercapture={() => {
+          dragBounds = null;
+          cancelAnimationFrame(dragFrame);
+          dragFrame = 0;
+        }}
+        onkeydown={keyPlane}
       >
-        <span class="preview-color" style:--preview-color={original}></span><span
-          >Original <Icon name="undo" /></span
-        >
+        <span class="plane-handle" style:left={`${hsv[1]}%`} style:top={`${100 - hsv[2]}%`}></span>
       </button>
-      <div class="selected">
-        <span class="preview-color" style:--preview-color={canonical}></span><span>Selected</span>
-      </div>
-    </div>
-    <label class="sr-only" for={`${ids}-format`}>Colour format</label>
-    <select id={`${ids}-format`} aria-label="Colour format" bind:value={format}>
-      {#each COLOR_FORMATS as option}<option value={option}>{option.toUpperCase()}</option>{/each}
-    </select>
-  </div>
-  <ColorCode
-    label={`${format.toUpperCase()} colour code`}
-    value={canonical}
-    {format}
-    {allowAlpha}
-    copyable
-    {resetRevision}
-    onchange={setColor}
-  />
+      <span class="sr-only" id={`${ids}-plane-help`}
+        >Use left and right arrows for saturation, up and down for brightness. Hold Shift for larger
+        steps.</span
+      >
 
-  {#if channels && channelDefinitions && format !== 'hex'}
-    {#key resetRevision}
-      <div class="channels">
-        {#each channelDefinitions as channel, index}
-          <label>
-            <span>{channel.label}{channel.unit ? ` ${channel.unit}` : ''}</span>
-            <input
-              use:clearChannelValidity={channels}
-              type="number"
-              aria-label={`${format.toUpperCase()} ${channel.label}`}
-              min={channel.min}
-              max={channel.max}
-              step={channel.step}
-              value={Number(
-                channels[index]!.toFixed(Math.max(0, Math.ceil(-Math.log10(channel.step)))),
-              )}
-              required
-              onchange={(event) => editChannel(event, index)}
-              oninput={(event) => event.currentTarget.setCustomValidity('')}
-              onkeydown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  event.currentTarget.blur();
-                }
-              }}
-            />
-          </label>
-        {/each}
-      </div>
-    {/key}
-  {/if}
-  {#if gamutMapped}<p class="gamut-notice" role="status">
-      Outside sRGB; adjusted for this setting.
-    </p>{/if}
-
-  <details>
-    <summary>Contrast & accessibility</summary>
-    <div class="contrast-content">
-      <label class="contrast-label" for={`${ids}-background`}>Comparison background</label>
-      <div class="background-controls">
-        <ColorCode
-          id={`${ids}-background`}
-          label="Comparison background"
-          value={contrastBackground}
-          resetRevision={backgroundRevision}
-          onchange={(color) => {
-            contrastBackground = formatColor(color);
-          }}
+      <div class="slider-row">
+        <label for={`${ids}-hue`}>Hue</label>
+        <input
+          class="hue-slider"
+          id={`${ids}-hue`}
+          type="range"
+          min="0"
+          max="360"
+          step="0.1"
+          value={hsv[0]}
+          oninput={(event) => setHsv([event.currentTarget.valueAsNumber, hsv[1], hsv[2]])}
         />
-        <div class="background-shortcuts">
-          {#each [{ label: 'Panel', color: background }, { label: 'White', color: '#FFFFFF' }, { label: 'Black', color: '#000000' }] as option}
-            <button
-              type="button"
-              aria-pressed={contrastBackground === option.color}
-              onclick={() => {
-                backgroundRevision += 1;
-                contrastBackground = option.color;
-              }}>{option.label}</button
-            >
-          {/each}
+        <output for={`${ids}-hue`}>{hsv[0].toFixed(0)}°</output>
+      </div>
+
+      {#if allowAlpha}
+        <div class="slider-row">
+          <label for={`${ids}-alpha`}>Opacity</label>
+          <input
+            id={`${ids}-alpha`}
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value={current.alpha}
+            oninput={(event) => setColor({ ...current, alpha: event.currentTarget.valueAsNumber })}
+          />
+          <output for={`${ids}-alpha`}>{Math.round(current.alpha * 100)}%</output>
+        </div>
+      {/if}
+
+      <div class="comparison">
+        <button
+          type="button"
+          class="original"
+          aria-label="Restore original colour"
+          title="Restore original colour"
+          onclick={onrestore}
+        >
+          <span class="preview-color" style:--preview-color={original}></span><span
+            >Original <Icon name="undo" /></span
+          >
+        </button>
+        <div class="selected">
+          <span class="preview-color" style:--preview-color={canonical}></span><span>Selected</span>
         </div>
       </div>
-      <div class="contrast-preview" style:color={canonical} style:background={contrastBackground}>
-        <span>Aa</span><span>The quick brown fox</span>
-      </div>
-      <div class="contrast-score">
-        <strong>{(Math.floor(contrast * 100) / 100).toFixed(2)}:1</strong><span
-          >WCAG contrast ratio</span
+      <div class="code-row">
+        <ColorCode
+          label={`${format.toUpperCase()} colour code`}
+          value={canonical}
+          {format}
+          {allowAlpha}
+          copyable
+          embedded
+          {resetRevision}
+          onchange={setColor}
         >
+          {#snippet prefix()}
+            <label class="sr-only" for={`${ids}-format`}>Colour format</label>
+            <select class="color-format" id={`${ids}-format`} bind:value={format}>
+              {#each COLOR_FORMATS as option}<option value={option}>{option.toUpperCase()}</option
+                >{/each}
+            </select>
+          {/snippet}
+        </ColorCode>
       </div>
-      <ul class="contrast-checks">
-        {#each CONTRAST_REQUIREMENTS as requirement}
-          <li data-passes={contrast >= requirement.minimum}>
-            <span>{requirement.label}</span><span
-              ><Icon name={contrast >= requirement.minimum ? 'check' : 'close'} />{contrast >=
-              requirement.minimum
-                ? 'Pass'
-                : 'Fail'} · {requirement.minimum}:1</span
-            >
-          </li>
-        {/each}
-      </ul>
-      <p class="hint">Text on the comparison background. Large text: 24px+, or 18.7px+ bold.</p>
-    </div>
-  </details>
 
-  <footer>
-    <button type="button" disabled={isDefault} onclick={onreset}
-      ><Icon name="refresh" />Use default</button
-    >
-    <button type="button" class="primary" onclick={onclose}>Done</button>
-  </footer>
+      {#if channels && channelDefinitions && format !== 'hex'}
+        {#key resetRevision}
+          <div class="channels">
+            {#each channelDefinitions as channel, index}
+              <label>
+                <span>{channel.label}{channel.unit ? ` ${channel.unit}` : ''}</span>
+                <input
+                  use:clearChannelValidity={channels}
+                  type="number"
+                  aria-label={`${format.toUpperCase()} ${channel.label}`}
+                  min={channel.min}
+                  max={channel.max}
+                  step={channel.step}
+                  value={Number(
+                    channels[index]!.toFixed(Math.max(0, Math.ceil(-Math.log10(channel.step)))),
+                  )}
+                  required
+                  onchange={(event) => editChannel(event, index)}
+                  oninput={(event) => event.currentTarget.setCustomValidity('')}
+                  onkeydown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
+              </label>
+            {/each}
+          </div>
+        {/key}
+      {/if}
+      {#if gamutMapped}<p class="gamut-notice" role="status">
+          Outside sRGB; adjusted for this setting.
+        </p>{/if}
+
+      <details>
+        <summary
+          >Contrast & accessibility
+          <span class="contrast-score"
+            ><span class="sr-only">WCAG contrast ratio </span>{(
+              Math.floor(contrast * 100) / 100
+            ).toFixed(2)}:1</span
+          >
+        </summary>
+        <div class="contrast-content">
+          <label class="contrast-label" for={`${ids}-background`}>Comparison background</label>
+          <div class="background-controls">
+            <ColorCode
+              id={`${ids}-background`}
+              label="Comparison background"
+              value={contrastBackground}
+              embedded
+              resetRevision={backgroundRevision}
+              onchange={(color) => {
+                contrastBackground = formatColor(color);
+              }}
+            />
+            <div class="background-shortcuts action-group">
+              {#each [{ label: 'Panel', color: background }, { label: 'White', color: '#FFFFFF' }, { label: 'Black', color: '#000000' }] as option}
+                <button
+                  type="button"
+                  aria-pressed={contrastBackground === option.color}
+                  onclick={() => {
+                    backgroundRevision += 1;
+                    contrastBackground = option.color;
+                  }}>{option.label}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <div
+            class="contrast-preview"
+            style:color={canonical}
+            style:background={contrastBackground}
+          >
+            <span>Aa</span><span>The quick brown fox</span>
+          </div>
+          <ul class="contrast-checks">
+            {#each CONTRAST_REQUIREMENTS as requirement}
+              <li data-passes={contrast >= requirement.minimum}>
+                <span>{requirement.label}</span><span
+                  ><Icon name={contrast >= requirement.minimum ? 'check' : 'close'} />{contrast >=
+                  requirement.minimum
+                    ? 'Pass'
+                    : 'Fail'} · {requirement.minimum}:1</span
+                >
+              </li>
+            {/each}
+          </ul>
+        </div>
+      </details>
+    </div>
+
+    <footer class="action-group">
+      <button type="button" disabled={isDefault} onclick={onreset}
+        ><Icon name="refresh" />Use default</button
+      >
+      <button type="button" class="primary" onclick={onclose}>Done</button>
+    </footer>
+  </div>
 </div>
 
 <style>
   .editor {
-    --editor-padding: 12px;
+    --focus-outline-offset: -3px;
+    --editor-border-width: 1px;
+    --editor-scrollbar-size: 8px;
+    --editor-scrollbar-rail: max(var(--editor-scrollbar-size), var(--editor-scrollbar-width));
     display: grid;
-    gap: 8px;
-    padding: var(--editor-padding);
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1 1 auto;
+    width: calc(100% - var(--editor-scrollbar-rail));
+    min-width: 0;
+    min-height: 0;
+    border: var(--editor-border-width) solid var(--mod-border-hot);
+    background: var(--mod-card);
+    box-shadow: 0 16px 48px rgb(0 0 0 / 45%);
   }
   header,
-  footer,
-  .contrast-score {
+  footer {
+    position: sticky;
+    z-index: 1;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: space-between;
-    gap: 12px;
+    gap: 0;
+    background: var(--mod-card-2);
+  }
+  .editor-scroll {
+    min-height: 0;
+    /* Extend the native scrollbar along the whole frame, outside its border. */
+    margin-block: calc(-1 * var(--editor-border-width));
+    margin-inline-end: calc(-1 * var(--editor-scrollbar-rail) - var(--editor-border-width));
+    padding-block: var(--editor-border-width);
+    padding-inline-end: calc(
+      var(--editor-scrollbar-rail) - var(--editor-scrollbar-width) + var(--editor-border-width)
+    );
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scroll-padding-block: calc(var(--control-height) + 12px);
+  }
+  @supports selector(::-webkit-scrollbar) {
+    .editor-scroll {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+    .editor-scroll::-webkit-scrollbar {
+      width: var(--editor-scrollbar-size);
+      height: var(--editor-scrollbar-size);
+    }
+    .editor-scroll::-webkit-scrollbar-thumb {
+      border-radius: 0;
+      background: var(--mod-scrollbar-thumb);
+    }
+    .editor-scroll::-webkit-scrollbar-thumb:hover {
+      background: var(--mod-muted);
+    }
+    .editor-scroll::-webkit-scrollbar-button {
+      display: none;
+    }
   }
   header {
-    align-items: center;
+    top: 0;
+    border-bottom: 1px solid var(--mod-border);
   }
   h3 {
+    flex: 1;
     margin: 0;
+    align-self: center;
+    padding: 10px 12px;
     font-size: 0.95rem;
   }
   .icon-button {
     width: var(--control-height);
     min-height: var(--control-height);
     padding: 0;
-    border: 0;
     background: transparent;
   }
   .header-actions {
-    display: flex;
-    gap: 4px;
+    border-width: 0 0 0 1px;
   }
   .color-plane {
     position: relative;
@@ -460,6 +529,7 @@
     min-height: 130px;
     padding: 0;
     border: 0;
+    overflow: hidden;
     touch-action: none;
     cursor: crosshair;
   }
@@ -484,6 +554,8 @@
     grid-template-columns: auto minmax(0, 1fr) 44px;
     align-items: center;
     gap: 8px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--mod-border);
     font-size: 0.75rem;
   }
   output {
@@ -531,25 +603,22 @@
     border-radius: 50%;
     box-shadow: 0 0 0 1px #000;
   }
-  .color-entry-heading {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 12px;
-  }
   .comparison {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    gap: 1px;
+    background: var(--mod-border);
+    border-bottom: 1px solid var(--mod-border);
   }
   .original,
   .selected {
     display: grid;
+    grid-template-rows: 24px auto;
     justify-content: stretch;
-    gap: 4px;
+    gap: 0;
     padding: 0;
     border: 0;
-    background: transparent;
+    background: var(--mod-card);
     font-size: 0.7rem;
     font-weight: 400;
   }
@@ -558,7 +627,11 @@
     display: flex;
     align-items: center;
     gap: 5px;
+    padding: 6px 12px;
     color: var(--mod-muted);
+  }
+  .original:hover:enabled {
+    background: var(--mod-card-2);
   }
   .original :global(.icon) {
     width: 12px;
@@ -566,71 +639,82 @@
   }
   .preview-color {
     display: block;
-    height: 22px;
+    height: 100%;
     width: 100%;
     background:
       linear-gradient(var(--preview-color), var(--preview-color)),
       repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
-    border: 1px solid var(--mod-border);
+  }
+  .code-row {
+    border-bottom: 1px solid var(--mod-border);
   }
   .contrast-label {
+    padding: 8px 12px;
     font-size: 0.75rem;
   }
-  select {
-    width: auto;
+  .color-format {
+    flex: 0 0 80px;
+    width: 80px;
     min-height: var(--control-height);
     padding: 4px 8px;
+    border: 0;
+    border-inline-end: 1px solid var(--mod-border);
+    background: var(--mod-card);
     font-size: 0.75rem;
   }
   .channels {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    gap: 1px;
+    border-bottom: 1px solid var(--mod-border);
+    background: var(--mod-border);
   }
   .channels label {
     display: grid;
     gap: 4px;
     min-width: 0;
+    padding: 6px 8px;
     font-size: 0.7rem;
     color: var(--mod-muted);
+    background: var(--mod-card);
   }
   .channels input {
-    padding: 6px;
+    padding: 6px 0;
+    border: 0;
+    background: transparent;
     font-size: 0.75rem;
   }
-  .hint,
   .gamut-notice {
     margin: 0;
+    padding: 8px 12px;
     font-size: 0.7rem;
     line-height: 1.5;
-  }
-  .gamut-notice {
     color: var(--mod-warning-text);
+    border-bottom: 1px solid var(--mod-border);
   }
   details {
-    margin-inline: calc(-1 * var(--editor-padding));
-    padding: 0 var(--editor-padding) 8px;
-    border-width: 1px 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
   summary {
     min-height: var(--control-height);
-    padding: 8px 0;
+    padding: 10px 12px;
     font-size: 0.75rem;
     cursor: pointer;
   }
   .contrast-content {
     display: grid;
-    gap: 8px;
+    border-top: 1px solid var(--mod-border);
   }
   .background-controls {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 8px;
+    align-items: stretch;
   }
   .background-shortcuts {
-    display: flex;
-    gap: 6px;
+    border: 0;
+    border-inline-start: 1px solid var(--mod-border);
   }
   .background-shortcuts button {
     min-height: var(--control-height);
@@ -638,34 +722,35 @@
     font-size: 0.7rem;
   }
   .background-shortcuts [aria-pressed='true'] {
-    border-color: var(--mod-accent);
+    background: var(--mod-accent-wash);
+    color: var(--mod-accent-text);
+    box-shadow: inset 0 2px var(--mod-accent);
   }
   .contrast-preview {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 8px;
-    border: 1px solid var(--mod-border);
+    padding: 8px 12px;
+    border-block: 1px solid var(--mod-border);
   }
   .contrast-preview > span:first-child {
-    font-size: 2rem;
+    font-size: 1.5rem;
   }
   .contrast-preview > span:last-child {
     font-size: 0.8rem;
   }
-  .contrast-score strong {
-    font-size: 1.15rem;
+  .contrast-score {
+    float: inline-end;
+    margin-inline-start: 8px;
+    font-size: 0.8rem;
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
-  }
-  .contrast-score > span {
-    font-size: 0.7rem;
-    color: var(--mod-muted);
   }
   .contrast-checks {
     display: grid;
-    gap: 6px;
+    gap: 4px;
     list-style: none;
-    padding: 0;
+    padding: 8px 12px 0;
     margin: 0;
     font-size: 0.7rem;
   }
@@ -684,7 +769,13 @@
     color: var(--mod-warning-text);
   }
   footer button {
+    flex: 1;
     font-size: 0.75rem;
+  }
+  footer {
+    bottom: 0;
+    border: 0;
+    border-top: 1px solid var(--mod-border);
   }
   @media (max-width: 520px) {
     .color-plane {

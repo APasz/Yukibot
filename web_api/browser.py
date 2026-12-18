@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from html import escape
 from pathlib import Path
 from posixpath import normpath
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
@@ -106,11 +106,18 @@ class BrowserDeployment(BaseModel):
     version: str | None = None
 
 
+type BrowserUtilityIcon = Literal[
+    "cloud_sync", "download", "settings", "network_check", "local_bar", "currency_exchange",
+    "schedule", "straighten", "badge", "info", "logout",
+]
+
+
 class BrowserUtilityLink(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     label: str
     href: str
+    icon: BrowserUtilityIcon | None = None
     new_tab: bool = False
 
 
@@ -125,6 +132,7 @@ class BrowserIdentity(BaseModel):
     level_tone: BadgeTone = "grey"
     utilities: tuple[BrowserUtilityLink, ...] = ()
     pinned_utilities: tuple[BrowserUtilityLink, ...] = ()
+    pinned_utilities_icon_only: bool = False
     css_variables: dict[str, str] = {}
 
 

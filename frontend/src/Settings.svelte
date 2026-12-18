@@ -1,15 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
-  import Icon from './lib/Icon.svelte';
   import ColorPicker from './lib/ColorPicker.svelte';
+  import Icon from './lib/Icon.svelte';
+  import TimezoneInput from './lib/TimezoneInput.svelte';
   import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import {
-    USER_SETTINGS_PATH,
     effectiveColor,
     resetSettingsSection,
     settingsEqual,
+    USER_SETTINGS_PATH,
     type SettingsSection,
     type UserSettings,
     type UserSettingsConfiguration,
@@ -26,23 +27,19 @@
   let expired = $state(false);
   let saveBarHeight = $state(0);
   let appearanceResetRevision = $state(0);
-  let timezoneOptions = $state.raw<UserSettingsTimezoneOption[]>([]);
-  let timezoneError = $state(false);
+  let timezoneResult = $state.raw<{
+    query: string;
+    options: UserSettingsTimezoneOption[];
+    error: boolean;
+  } | null>(null);
   let timezoneController: AbortController | null = null;
+  const currentTimezones = $derived(
+    timezoneResult?.query === draft?.timestamp.timezone_name ? timezoneResult : null,
+  );
   const expiredSessionMessage = 'Sign in in another tab to save. Your draft is kept.';
   const dirty = $derived(
     configuration !== null && draft !== null && !settingsEqual(draft, configuration.profile.values),
   );
-  const selectedActions = $derived(
-    configuration?.actions.filter((option) =>
-      draft?.user_plate.visible_actions.includes(option.value),
-    ) ?? [],
-  );
-  const sections: ReadonlyArray<{ id: SettingsSection; label: string }> = [
-    { id: 'appearance', label: 'Appearance' },
-    { id: 'user-plate', label: 'Pins' },
-    { id: 'regional', label: 'Regional' },
-  ];
 
   function settingsData<T>(result: { data?: T; error?: unknown; response: Response }): T {
     const messages: Partial<Record<number, string>> = {
@@ -103,11 +100,10 @@
         }),
       );
       if (!controller.signal.aborted) {
-        timezoneOptions = options;
-        timezoneError = false;
+        timezoneResult = { query, options, error: false };
       }
     } catch {
-      if (!controller.signal.aborted) timezoneError = true;
+      if (!controller.signal.aborted) timezoneResult = { query, options: [], error: true };
     }
   }
 
@@ -185,10 +181,7 @@
       <a class="back-link" href={configuration?.return_href ?? '/mod-web'}
         ><Icon name="arrow-left" />Back</a
       >
-      <div>
-        <h1>Settings</h1>
-        <p class="hint">Your account · all devices</p>
-      </div>
+      <h1>Settings</h1>
     </header>
     {#if !configuration}
       {#if loading}<p role="status">Loading…</p>
@@ -198,25 +191,24 @@
         </div>{/if}
     {:else if draft}
       <form onsubmit={save} aria-busy={saving || loading}>
-        <nav class="settings-nav" aria-label="Settings sections">
-          {#each sections as section}<a href={`#${section.id}`}>{section.label}</a>{/each}
-        </nav>
         <div class="settings-content">
           <section
-            class="panel settings-section"
+            class="panel panel-stack settings-section flush-section"
             id="appearance"
             aria-labelledby="appearance-heading"
           >
-            <div class="section-heading">
+            <div class="section-heading panel-heading">
               <h2 id="appearance-heading">Appearance</h2>
-              <button
-                type="button"
-                aria-label="Reset appearance"
-                disabled={saving || loading}
-                onclick={() => reset('appearance')}>Reset</button
-              >
+              <div class="panel-actions action-group">
+                <button
+                  type="button"
+                  aria-label="Reset appearance"
+                  disabled={saving || loading}
+                  onclick={() => reset('appearance')}>Reset</button
+                >
+              </div>
             </div>
-            <fieldset disabled={saving || loading}>
+            <fieldset class="appearance-controls" disabled={saving || loading}>
               <legend class="sr-only">Appearance preferences</legend>
               <div class="colour-grid">
                 {#each configuration.colors as option}
@@ -228,6 +220,7 @@
                       id={`settings-${option.key}`}
                       label={option.label}
                       value={effectiveColor(draft, option)}
+                      embedded
                       disabled={saving || loading}
                       isDefault={draft.appearance[option.key] === null}
                       resetRevision={appearanceResetRevision}
@@ -241,92 +234,83 @@
                   </div>
                 {/each}
               </div>
-              <label class="checkbox-row">
+              <label class="selection-row">
                 <input
                   type="checkbox"
+                  class="sr-only"
                   bind:checked={draft.appearance.tooltip_above_on_touch_device}
                 />
                 <span>Touch tooltips above controls</span>
               </label>
             </fieldset>
-            <div class="appearance-preview" aria-label="Appearance preview">
-              <span class="eyebrow">Preview</span>
-              <div class="preview-samples">
-                {#each configuration.colors as option}
-                  <div class="preview-sample" style:--sample-colour={effectiveColor(draft, option)}>
-                    <span>{option.label.replace(' colour', '')}</span>
-                    <Icon
-                      name={option.key === 'negative_color_hex' ||
-                      option.key === 'warning_color_hex'
-                        ? 'alert'
-                        : 'check'}
-                    />
-                  </div>
-                {/each}
-              </div>
-            </div>
           </section>
 
-          <section class="panel settings-section" id="user-plate" aria-labelledby="plate-heading">
-            <div class="section-heading">
-              <h2 id="plate-heading">Pinned actions</h2>
-              <button
-                type="button"
-                aria-label="Reset pinned actions"
-                disabled={saving || loading}
-                onclick={() => reset('user-plate')}>Reset</button
-              >
+          <section
+            class="panel panel-stack settings-section flush-section"
+            id="user-plate"
+            aria-labelledby="plate-heading"
+          >
+            <div class="section-heading panel-heading">
+              <h2 id="plate-heading">Pinned Actions</h2>
+              <div class="panel-actions action-group">
+                <button
+                  type="button"
+                  class="pin-display-toggle"
+                  aria-label="Icon only for pinned actions"
+                  aria-pressed={draft.user_plate.icon_only}
+                  disabled={saving || loading}
+                  onclick={() => {
+                    if (draft) draft.user_plate.icon_only = !draft.user_plate.icon_only;
+                  }}>Icon only</button
+                >
+                <button
+                  type="button"
+                  aria-label="Reset pinned actions"
+                  disabled={saving || loading}
+                  onclick={() => reset('user-plate')}>Reset</button
+                >
+              </div>
             </div>
-            <p class="hint">Beside your profile, when permitted. All stay in Utilities.</p>
             <fieldset disabled={saving || loading}>
               <legend class="sr-only">Pinned actions</legend>
               <div class="action-grid">
                 {#each configuration.actions as option}
-                  <label class="checkbox-row action-choice">
+                  <label class="selection-row action-choice">
                     <input
                       type="checkbox"
+                      class="sr-only"
                       value={option.value}
                       bind:group={draft.user_plate.visible_actions}
                     />
+                    <Icon name={option.icon} />
                     <span>{option.label}</span>
                   </label>
                 {/each}
               </div>
             </fieldset>
-            <div class="plate-preview" aria-label="User plate preview">
-              <div class="preview-heading">
-                <span class="eyebrow">Preview</span><span class="hint"
-                  >{selectedActions.length} pinned</span
-                >
-              </div>
-              <div class="plate-preview-content">
-                <strong>{configuration.identity.display_name}</strong>
-                <div class="plate-preview-actions">
-                  {#each selectedActions as option}<span>{option.label}</span>{/each}
-                </div>
-              </div>
-            </div>
           </section>
 
           <section
-            class="panel settings-section regional-section"
+            class="panel panel-stack settings-section flush-section regional-section"
             id="regional"
             aria-labelledby="regional-heading"
           >
-            <div class="section-heading">
+            <div class="section-heading panel-heading">
               <h2 id="regional-heading">Regional</h2>
-              <button
-                type="button"
-                aria-label="Reset regional"
-                disabled={saving || loading}
-                onclick={() => reset('regional')}>Reset</button
-              >
+              <div class="panel-actions action-group">
+                <button
+                  type="button"
+                  aria-label="Reset regional"
+                  disabled={saving || loading}
+                  onclick={() => reset('regional')}>Reset</button
+                >
+              </div>
             </div>
             <fieldset disabled={saving || loading}>
               <legend class="sr-only">Regional preferences</legend>
               <div class="regional-grid">
-                <label>
-                  <span id="settings-country-label">Country</span>
+                <label class="regional-field">
+                  <span class="regional-label" id="settings-country-label">Country</span>
                   <select aria-labelledby="settings-country-label" bind:value={draft.country}>
                     <option value={null}>Not set</option>
                     {#each configuration.countries as country}<option value={country.value}
@@ -334,34 +318,31 @@
                       >{/each}
                   </select>
                 </label>
-                <label>
-                  <span id="settings-timezone-label">Timezone</span>
-                  <input
-                    aria-labelledby="settings-timezone-label"
-                    type="text"
-                    list="settings-timezones"
+                <div class="regional-field">
+                  <label class="regional-label" id="settings-timezone-label" for="settings-timezone"
+                    >Timezone</label
+                  >
+                  <TimezoneInput
+                    id="settings-timezone"
+                    labelledby="settings-timezone-label"
+                    describedby="timezone-hint"
                     bind:value={draft.timestamp.timezone_name}
-                    placeholder="UTC"
-                    maxlength="128"
-                    aria-describedby="timezone-hint"
-                    autocomplete="off"
-                    spellcheck="false"
+                    options={currentTimezones?.options ?? []}
+                    status={!currentTimezones
+                      ? 'loading'
+                      : currentTimezones.error
+                        ? 'unavailable'
+                        : 'ready'}
+                    disabled={saving || loading}
                   />
-                  <datalist id="settings-timezones">
-                    {#each timezoneOptions as option}<option value={option.value}>
-                        {option.timezone_code} · {option.offset_text}{option.location_text
-                          ? ` · ${option.location_text}`
-                          : ''}
-                      </option>{/each}
-                  </datalist>
                   <span class="hint" id="timezone-hint"
-                    >{timezoneError
+                    >{currentTimezones?.error
                       ? 'Suggestions unavailable. Enter a timezone.'
                       : 'City, abbreviation or UTC offset.'}</span
                   >
-                </label>
-                <label>
-                  <span id="settings-time-format-label">Time format</span>
+                </div>
+                <label class="regional-field">
+                  <span class="regional-label" id="settings-time-format-label">Time format</span>
                   <select
                     aria-labelledby="settings-time-format-label"
                     bind:value={draft.web_chat.use_24_hour_time}
@@ -375,15 +356,15 @@
             </fieldset>
           </section>
         </div>
-        <div class="settings-save-bar" bind:clientHeight={saveBarHeight}>
-          <div class="save-status" aria-live="polite">
+        <div class="settings-save-bar save-bar" bind:clientHeight={saveBarHeight}>
+          <div class="save-status save-bar-status" aria-live="polite">
             <span class:changed={dirty} class="save-status-dot"></span>{saving
               ? 'Saving…'
               : dirty
                 ? 'Unsaved'
                 : status}
           </div>
-          {#if error}<div class="save-error" role="alert">
+          {#if error}<div class="save-error save-bar-feedback" role="alert">
               <span>{error}</span>
               {#if conflicted}<button
                   type="button"
@@ -395,7 +376,7 @@
                   >Sign in ↗</a
                 >{/if}
             </div>{/if}
-          <div class="save-actions">
+          <div class="save-bar-actions action-group">
             <button
               type="button"
               aria-label="Discard changes"
@@ -432,9 +413,6 @@
     align-items: center;
     gap: 20px;
   }
-  .settings-heading p {
-    margin-top: 4px;
-  }
   .back-link {
     display: inline-flex;
     align-items: center;
@@ -448,27 +426,6 @@
     font-size: 0.75rem;
     font-weight: 400;
   }
-  .settings-nav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    border-bottom: 1px solid var(--mod-border);
-  }
-  .settings-nav a {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: var(--control-height);
-    padding: 8px 12px;
-    border-bottom: 2px solid transparent;
-    font-size: 0.8rem;
-    font-weight: 650;
-  }
-  .settings-nav a:hover,
-  .settings-nav a:focus-visible {
-    border-color: var(--mod-accent);
-    background: var(--mod-accent-wash);
-  }
   .settings-content {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
     align-items: start;
@@ -477,8 +434,18 @@
     display: grid;
     gap: 12px;
     min-width: 0;
-    padding: 16px;
+    padding: var(--panel-padding);
     scroll-margin-top: 16px;
+  }
+  .flush-section {
+    gap: 0;
+  }
+  .flush-section fieldset {
+    margin: 0 calc(-1 * var(--panel-padding)) calc(-1 * var(--panel-padding));
+  }
+  .pin-display-toggle[aria-pressed='true'] {
+    background: var(--mod-accent-wash);
+    color: var(--mod-accent-text-strong);
   }
   .regional-section {
     grid-column: 1 / -1;
@@ -488,13 +455,6 @@
   .settings-section select {
     scroll-margin-block: calc(var(--save-bar-height) + 16px);
   }
-  .section-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 0;
-  }
   fieldset {
     display: grid;
     gap: 12px;
@@ -503,120 +463,115 @@
     padding: 0;
     min-width: 0;
   }
+  .appearance-controls {
+    gap: 1px;
+    background: var(--mod-border);
+  }
   .colour-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
-    gap: 8px 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+  }
+  .colour-grid::after {
+    content: '';
+    background: var(--mod-card);
   }
   .colour-field {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 160px;
-    align-items: center;
-    gap: 8px;
+    align-items: stretch;
+    min-width: 0;
+    background: var(--mod-card);
   }
   .colour-field label {
+    display: flex;
+    align-items: center;
+    padding: 6px 8px;
     color: var(--mod-text);
+    font-weight: 500;
   }
-  .checkbox-row {
+  .selection-row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
     min-height: var(--control-height);
+    padding: 6px 8px;
     color: var(--mod-text);
+    background: var(--mod-card);
     font-size: 0.75rem;
     font-weight: 500;
+    line-height: 1.35;
     cursor: pointer;
-  }
-  .appearance-preview,
-  .plate-preview {
-    display: grid;
-    gap: 10px;
-    padding-top: 12px;
-    border-top: 1px solid var(--mod-border);
-  }
-  .appearance-preview {
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-  }
-  .preview-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .preview-samples {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .preview-sample {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
-    color: var(--sample-colour);
-    border: 1px solid color-mix(in srgb, var(--sample-colour) 60%, transparent);
-    background: color-mix(in srgb, var(--sample-colour) 10%, var(--mod-bg));
-    font-size: 0.75rem;
-  }
-  .preview-sample :global(.icon) {
-    width: 12px;
-    height: 12px;
   }
   .action-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-    gap: 6px;
+    gap: 0;
   }
   .action-choice {
-    padding: 6px 8px;
-    border: 1px solid var(--mod-border);
-    line-height: 1.35;
+    box-shadow: inset -1px -1px var(--mod-border);
   }
-  .action-choice:has(input:checked) {
-    border-color: var(--mod-accent-border);
+  .selection-row:has(input:enabled):hover {
+    background: var(--mod-card-2);
+  }
+  .selection-row:has(input:checked) {
     background: var(--mod-accent-wash);
+    font-weight: 700;
   }
-  .plate-preview-content,
-  .plate-preview-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
+  .selection-row:has(input:focus-visible) {
+    outline: 2px solid var(--mod-accent);
+    outline-offset: -2px;
   }
-  .plate-preview-content {
-    gap: 12px;
-    font-size: 0.8rem;
-  }
-  .plate-preview-actions span {
-    padding: 4px 6px;
-    border: 1px solid var(--mod-border-hot);
-    font-size: 0.7rem;
+  .selection-row:has(input:disabled) {
+    cursor: default;
+    opacity: 0.65;
   }
   .regional-grid {
     display: grid;
-    grid-template-columns: 1fr 1.3fr 1fr;
-    align-items: start;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 1px;
+    background: var(--mod-border);
   }
-  .settings-save-bar {
-    position: sticky;
-    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-    z-index: 4;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 10px 12px;
-    border: 1px solid var(--mod-border-hot);
+  .regional-field {
+    display: grid;
+    align-content: start;
+    min-width: 0;
+    gap: 0;
+    color: var(--mod-muted);
     background: var(--mod-card);
-    box-shadow: 0 8px 28px #0009;
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .regional-label {
+    padding: 8px 12px 0;
+  }
+  .regional-field :global(input),
+  .regional-field select {
+    padding: 4px 12px 8px;
+    border: 0;
+    background: transparent;
+  }
+  .regional-field option {
+    color: var(--mod-text);
+    background: var(--mod-card);
+  }
+  .regional-field .hint {
+    padding: 0 12px 8px;
+  }
+  .regional-field:has(:global(input:enabled), select:enabled):hover,
+  .regional-field:focus-within {
+    background: var(--mod-card-2);
+  }
+  .regional-field:has(:global(:focus-visible)) {
+    outline: 2px solid var(--mod-accent);
+    outline-offset: -2px;
+  }
+  .regional-field :global(input:focus-visible),
+  .regional-field select:focus-visible {
+    outline: none;
   }
   .save-status {
-    display: flex;
-    gap: 8px;
-    align-items: center;
     font-size: 0.75rem;
     color: var(--mod-muted);
   }
@@ -629,14 +584,7 @@
   .save-status-dot.changed {
     background: var(--mod-accent);
   }
-  .save-actions {
-    display: flex;
-    gap: 8px;
-    margin-left: auto;
-  }
   .save-error {
-    order: 3;
-    flex-basis: 100%;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -660,18 +608,17 @@
     }
   }
   @media (max-width: 600px) {
-    .regional-grid {
+    .regional-grid,
+    .colour-grid {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .colour-grid::after {
+      display: none;
     }
   }
   @media (max-width: 480px) {
     .settings-section {
-      padding: 12px;
-    }
-    .settings-nav a {
-      flex: 1;
-      padding-inline: 6px;
-      font-size: 0.75rem;
+      --panel-padding: 12px;
     }
     .action-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));

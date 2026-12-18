@@ -229,6 +229,13 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
                 page.get_by_label("Utilities", exact=True).click()
                 expect(page.get_by_role("link", name="About", exact=True)).to_have_attribute("aria-current", "page")
                 expect(page.get_by_role("link", name="Log out", exact=True)).to_have_attribute("href", "/auth/logout")
+                for utility in configuration["identity"]["utilities"]:
+                    icon = page.locator(".utility-menu-items").get_by_role(
+                        "link", name=utility["label"], exact=True
+                    ).locator("svg")
+                    expect(icon).to_have_count(1)
+                    expect(icon).to_have_attribute("aria-hidden", "true")
+                screenshot("utilities")
                 page.keyboard.press("Escape")
                 expect(page.get_by_role("link", name="Log out", exact=True)).not_to_be_visible()
                 expect(page.get_by_role("link", name="Sign in", exact=True)).to_have_count(0)

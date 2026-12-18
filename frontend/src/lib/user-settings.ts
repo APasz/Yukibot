@@ -31,6 +31,7 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
     Object.entries(left.appearance).every(
       ([key, value]) => value === right.appearance[key as keyof UserSettings['appearance']],
     ) &&
+    left.user_plate.icon_only === right.user_plate.icon_only &&
     left.user_plate.visible_actions.length === right.user_plate.visible_actions.length &&
     left.user_plate.visible_actions.every((value) =>
       right.user_plate.visible_actions.includes(value),

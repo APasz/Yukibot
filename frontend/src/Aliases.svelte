@@ -422,7 +422,7 @@
               if (manualPanel?.open) manualPanel.querySelector('input')?.focus();
             }}
           >
-            <summary>Add user</summary>
+            <summary data-menu-side="south">Add user</summary>
             <form
               onsubmit={(event) => {
                 event.preventDefault();
@@ -457,7 +457,7 @@
     {#snippet draftNotice()}
       {#if notice}
         <div
-          class={`notice alias-feedback ${notice.tone}`}
+          class={`notice alias-feedback save-bar-feedback ${notice.tone}`}
           bind:this={noticeElement}
           tabindex="-1"
           role={notice.tone === 'error' ? 'alert' : 'status'}
@@ -483,7 +483,8 @@
       >
         <fieldset disabled={saving || loading}>
           <div class="alias-layout">
-            <section class="panel alias-section" aria-label="Names">
+            <section class="panel panel-stack alias-section" aria-label="Names">
+              <div class="panel-heading"><h2>Names</h2></div>
               <AliasField
                 id="display-name"
                 label="Display name"
@@ -492,7 +493,7 @@
               />
               <div class="alias-general">
                 <label for="new-alias">General aliases</label>
-                <div class="alias-add-row">
+                <div class="control-group">
                   <input
                     id="new-alias"
                     bind:value={draft.newAlias}
@@ -527,8 +528,11 @@
                 {/if}
               </div>
             </section>
-            <section class="panel alias-section alias-apps" aria-labelledby="apps-heading">
-              <h2 id="apps-heading">App aliases</h2>
+            <section
+              class="panel panel-stack alias-section alias-apps"
+              aria-labelledby="apps-heading"
+            >
+              <div class="panel-heading"><h2 id="apps-heading">App aliases</h2></div>
               <div class="alias-field-grid">
                 {#each configuration.scopes as scope}<AliasField
                     id={`app-alias-${scope.key}`}
@@ -544,8 +548,8 @@
               </div>
               {#if !configuration.scopes.length}<p class="alias-empty">No apps available.</p>{/if}
             </section>
-            <section class="panel alias-section" aria-labelledby="accounts-heading">
-              <h2 id="accounts-heading">Linked accounts</h2>
+            <section class="panel panel-stack alias-section" aria-labelledby="accounts-heading">
+              <div class="panel-heading"><h2 id="accounts-heading">Linked accounts</h2></div>
               <div class="alias-field-grid">
                 {#each linkedAccounts as account}<AliasField
                     id={account.key}
@@ -559,8 +563,8 @@
             </section>
           </div>
         </fieldset>
-        <footer class="alias-save-bar" bind:offsetHeight={saveBarHeight}>
-          <div class="alias-save-status" aria-live="polite">
+        <footer class="alias-save-bar save-bar" bind:offsetHeight={saveBarHeight}>
+          <div class="alias-save-status save-bar-status" aria-live="polite">
             <span class:changed={dirty} class="alias-status-dot"></span>
             <span
               >{saving
@@ -577,7 +581,7 @@
             >
           </div>
           {@render draftNotice()}
-          <div class="alias-save-actions">
+          <div class="alias-save-actions save-bar-actions action-group">
             <button
               type="button"
               disabled={saving || loading || (!dirty && !draft.conflicted)}
@@ -643,7 +647,6 @@
   .alias-manual summary:hover,
   .alias-manual[open] summary {
     background: var(--mod-accent-wash);
-    border-color: var(--mod-accent-border);
   }
   .alias-manual form {
     display: grid;
@@ -651,7 +654,7 @@
     padding: 20px;
     position: absolute;
     right: 0;
-    top: calc(100% + 8px);
+    top: 100%;
     width: min(360px, calc(100vw - 2 * var(--layout-gutter) - 16px));
     background: var(--mod-card);
     border: 1px solid var(--mod-border-hot);
@@ -700,10 +703,6 @@
     gap: 8px;
     min-width: 0;
   }
-  .alias-add-row {
-    display: flex;
-    gap: 8px;
-  }
   .alias-chips {
     display: flex;
     flex-wrap: wrap;
@@ -738,23 +737,7 @@
     color: var(--mod-muted);
     font-size: 0.8rem;
   }
-  .alias-save-bar {
-    position: sticky;
-    bottom: var(--save-bar-inset);
-    z-index: 4;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 16px;
-    padding: 12px 16px;
-    background: var(--mod-card);
-    border: 1px solid var(--mod-border-hot);
-    box-shadow: 0 8px 28px #0009;
-  }
   .alias-save-status {
-    display: flex;
-    align-items: center;
-    gap: 10px;
     font-size: 0.8rem;
     color: var(--mod-muted);
   }
@@ -770,9 +753,7 @@
     height: 16px;
     margin-top: 2px;
   }
-  .alias-save-bar .alias-feedback {
-    justify-content: center;
-    text-align: center;
+  .save-bar .alias-feedback {
     max-height: min(10rem, 25dvh);
     overflow-y: auto;
   }
@@ -784,12 +765,6 @@
   }
   .alias-status-dot.changed {
     background: var(--mod-accent);
-  }
-  .alias-save-actions {
-    grid-column: 3;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
   }
   .alias-loading {
     color: var(--mod-muted);
@@ -808,29 +783,10 @@
       grid-column: auto;
       grid-row: auto;
     }
-    .alias-save-bar {
-      grid-template-columns: minmax(0, 1fr);
-      align-items: stretch;
-      gap: 10px;
-    }
-    .alias-save-bar .alias-feedback {
-      justify-content: start;
-      text-align: start;
-    }
-    .alias-save-actions {
-      grid-column: auto;
-      justify-content: flex-end;
-    }
   }
   @media (max-width: 480px) {
     .alias-editor {
       --save-bar-inset: 6px;
-    }
-    .alias-section {
-      padding: 16px;
-    }
-    .alias-save-bar {
-      padding: 12px;
     }
     .alias-save-actions button {
       flex: 1;

@@ -501,7 +501,7 @@
         <h1>Update Mirrors</h1>
         <p class="muted">Publish ComputerCraft programs from GitHub, GitLab or ZIP.</p>
       </div>
-      <div class="mirror-actions">
+      <div class="mirror-actions action-group">
         <button
           class="primary"
           disabled={!configuration || accessLost}
@@ -530,7 +530,7 @@
             aria-labelledby={`mirror-${project.project_id}`}
             aria-busy={busy}
           >
-            <div class="card-heading">
+            <div class="card-heading panel-heading">
               <div>
                 <h2 id={`mirror-${project.project_id}`}>{project.display_name}</h2>
                 <p class="muted source-description">
@@ -546,8 +546,10 @@
                       : `Pinned ${git.ref.slice(0, 12)}`}
                   </p>{/if}
               </div>
-              <span class="badge" class:failed={project.sync_state === 'failed'} role="status"
-                >{busy ? 'Working…' : project.sync_state}</span
+              <span
+                class="mirror-state heading-meta"
+                class:failed={project.sync_state === 'failed'}
+                role="status">{busy ? 'Working…' : project.sync_state}</span
               >
             </div>
             <dl>
@@ -582,7 +584,7 @@
                 {project.status_detail}
               </p>{/if}
             {#if project.sync_state === 'disabled'}<div class="card-controls">
-                <div class="mirror-actions">
+                <div class="mirror-actions action-group">
                   <button
                     class="primary"
                     disabled={busy || accessLost}
@@ -591,7 +593,7 @@
                   >
                 </div>
               </div>{:else}<div class="card-controls">
-                <div class="mirror-actions">
+                <div class="mirror-actions action-group">
                   <button class="primary" {disabled} onclick={() => act(project, 'sync')}
                     ><Icon name="refresh" />Sync now</button
                   >
@@ -602,7 +604,7 @@
                       ><Icon name="terminal" />Set up…</button
                     >{/if}
                 </div>
-                <div class="mirror-actions utility-actions">
+                <div class="mirror-actions utility-actions action-group">
                   {#if git}{#if git.tracking_mode === 'branch'}<button
                         disabled={disabled || !project.published_revision}
                         onclick={() => act(project, 'pin')}><Icon name="pin" />Pin current</button
@@ -621,7 +623,7 @@
                       rel="noopener">Manifest ↗</a
                     >{/if}
                   <button
-                    class="disable-action"
+                    class="disable-action danger"
                     {disabled}
                     onclick={() => openPanel({ kind: 'disable', project })}
                     ><Icon name="power" />Disable</button
@@ -718,7 +720,7 @@
             >
           </div>
           <p class="field-help muted">Branches check daily. Pinned commits stay fixed.</p>
-          <div class="mirror-actions">
+          <div class="mirror-actions action-group">
             <button
               type="button"
               disabled={panelBusy || accessLost}
@@ -890,7 +892,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: start;
-    gap: 12px;
+    gap: 0;
   }
   .card-heading > div,
   dl > div {
@@ -899,25 +901,27 @@
   .source-description {
     margin: 4px 0 0;
   }
-  .mirror-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
   .card-controls {
     display: grid;
-    gap: 4px;
-    margin-top: 12px;
+    margin: 12px calc(-1 * var(--panel-padding)) calc(-1 * var(--panel-padding));
+    border-top: 1px solid var(--mod-border);
   }
-  .utility-actions {
-    gap: 4px;
+  .card-controls > .mirror-actions {
+    border: 0;
+  }
+  .card-controls > .utility-actions {
+    border-top: 1px solid var(--mod-border);
+  }
+  .mirror-state {
+    color: var(--mod-muted);
+    font-size: 0.7rem;
   }
   .utility-actions button,
   .mirror-link {
     min-height: var(--control-height);
     padding: 8px 10px;
-    border: 1px solid transparent;
+    border: 0;
+    border-inline-start: 1px solid var(--mod-border);
     background: transparent;
     color: var(--mod-muted);
     font-size: 0.8rem;
@@ -936,9 +940,9 @@
   .utility-actions .disable-action {
     margin-left: auto;
   }
+  .utility-actions .disable-action,
   .utility-actions .disable-action:hover:enabled {
     color: var(--mod-negative-text);
-    border-color: var(--mod-negative-border);
   }
   dl {
     display: flex;
@@ -984,8 +988,12 @@
     display: grid;
     gap: 8px;
   }
+  .command-block {
+    gap: 0;
+  }
   .command-block > button {
-    justify-self: start;
+    justify-self: stretch;
+    border-top: 0;
   }
   .setup-content details {
     padding: 0;

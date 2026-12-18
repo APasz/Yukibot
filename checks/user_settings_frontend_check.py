@@ -101,7 +101,10 @@ def test_settings_page_authentication_and_utility_links(
     settings_link = next(link for link in config_data.identity.utilities if link.label == "Settings")
     assert settings_link.href == "/mod-web/settings" and not settings_link.new_tab
     assert config_data.identity.pinned_utilities == (settings_link,)
+    assert not config_data.identity.pinned_utilities_icon_only
     assert {option.value for option in config_data.actions} == set(ModWebUserPlateAction)
+    settings_option = next(option for option in config_data.actions if option.value is ModWebUserPlateAction.SETTINGS)
+    assert settings_option.icon == settings_link.icon == "settings"
 
 
 @pytest.mark.parametrize(
@@ -138,12 +141,14 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     payload["values"]["timestamp"]["timezone_name"] = "Melbourne"
     payload["values"]["web_chat"]["use_24_hour_time"] = False
     payload["values"]["user_plate"]["visible_actions"] = ["about", "currency"]
+    payload["values"]["user_plate"]["icon_only"] = True
     response = client.put("/api/user-settings", headers=AUTH, json=payload)
     assert response.status_code == 200, response.text
     saved = store.get(user_id=42)
     assert saved.appearance.primary_color_hex == "#22C55E"
     assert not saved.appearance.tooltip_above_on_touch_device and not saved.web_chat.use_24_hour_time
     assert saved.country is config.Country.AUSTRALIA
+    assert saved.user_plate.icon_only
     assert saved.timestamp == ModWebTimestampSettings(
         timezone_name="Australia/Melbourne",
         format_template="<t:{}:F>",
@@ -151,6 +156,7 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     )
     assert response.json()["identity"]["css_variables"]["--mod-accent"] == "#22C55E"
     assert [link["label"] for link in response.json()["identity"]["pinned_utilities"]] == ["Currency", "About"]
+    assert response.json()["identity"]["pinned_utilities_icon_only"]
     profile = UserSettingsProfile.model_validate(response.json()["profile"])
     assert profile.values == saved
     noop = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))
@@ -312,6 +318,90 @@ def test_timezone_suggestions_reuse_the_supported_catalogue(
     assert client.get("/api/user-settings/timezones", headers=AUTH, params={"query": "x" * 129}).status_code == 422
 
 
+def check_regional_controls(page: Page, width: int) -> None:
+    from playwright.sync_api import Route, expect
+
+    for label in ("Country", "Time format"):
+        assert page.get_by_label(label, exact=True).locator("option").first.evaluate("""element => {
+            const style = getComputedStyle(element);
+            return style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.color !== style.backgroundColor;
+        }""")
+
+    timezone = page.get_by_role("combobox", name="Timezone", exact=True)
+    popup = page.get_by_role("listbox", name="Timezone suggestions", exact=True)
+    timezone.fill("Melbourne")
+    melbourne = popup.get_by_role("option").filter(has_text="Australia/Melbourne")
+    expect(melbourne).to_be_visible()
+    expect(timezone).to_have_value("Melbourne")
+    timezone.press("ArrowDown")
+    expect(melbourne).to_have_attribute("aria-selected", "true")
+    expect(timezone).to_be_focused()
+    timezone.press("Enter")
+    expect(timezone).to_have_value("Australia/Melbourne")
+    expect(timezone).to_have_attribute("aria-expanded", "false")
+
+    timezone.fill("UTC")
+    expect(popup.get_by_role("option").nth(10)).to_be_attached()
+    expect(popup).to_be_in_viewport(ratio=1)
+    assert popup.evaluate("element => element.clientHeight <= 320 && element.scrollHeight > element.clientHeight")
+    timezone.press("ArrowUp")
+    last = popup.get_by_role("option").last
+    expect(last).to_have_attribute("aria-selected", "true")
+    expect(last).to_be_in_viewport(ratio=1)
+    expect(timezone).to_be_focused()
+    timezone.press("Escape")
+    expect(popup).not_to_be_visible()
+    expect(timezone).to_have_value("UTC")
+
+    timezone.fill("Melbourne")
+    melbourne.click()
+    expect(timezone).to_have_value("Australia/Melbourne")
+    expect(timezone).to_be_focused()
+    expect(popup).not_to_be_visible()
+    timezone.click()
+    expect(popup).to_be_visible()
+    page.get_by_role("heading", name="Regional", exact=True).click()
+    expect(popup).not_to_be_visible()
+
+    timezone.fill("Argentina")
+    expect(popup.get_by_role("option").first).to_contain_text("America/Argentina/")
+    assert popup.evaluate("element => element.scrollWidth <= element.clientWidth")
+    assert popup.get_by_role("option").evaluate_all("""options => options.every(option =>
+        Array.from(option.children).every(label => label.scrollWidth <= label.clientWidth)
+    )""")
+
+    def unavailable(route: Route) -> None:
+        route.fulfill(status=503, json={"detail": "Suggestions unavailable."})
+
+    page.route("**/api/user-settings/timezones?**", unavailable)
+    try:
+        timezone.fill("Custom timezone")
+        expect(popup.get_by_role("status")).to_contain_text("Suggestions unavailable")
+        expect(timezone).to_have_value("Custom timezone")
+        timezone.press("Tab")
+        expect(popup).not_to_be_visible()
+    finally:
+        page.unroute("**/api/user-settings/timezones?**", unavailable)
+
+    page.set_viewport_size({"width": width, "height": 480})
+    timezone.fill("UTC")
+    expect(popup.get_by_role("option").nth(10)).to_be_attached()
+    expect(popup).to_be_in_viewport(ratio=1)
+    bounds = popup.bounding_box()
+    control_bounds = timezone.locator("..").bounding_box()
+    assert bounds is not None and control_bounds is not None
+    assert bounds["x"] == pytest.approx(control_bounds["x"], abs=1)
+    assert bounds["width"] == pytest.approx(control_bounds["width"], abs=1)
+    if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(directory) / f"timezone-suggestions-{width}.png"))
+    timezone.press("Escape")
+    page.set_viewport_size({"width": width, "height": 1000})
+    timezone.fill("Melbourne")
+    page.get_by_role("button", name="Discard changes", exact=True).click()
+    expect(timezone).to_have_value("UTC")
+    expect(popup).not_to_be_visible()
+
+
 def check_colour_picker(page: Page, width: int) -> None:
     from playwright.sync_api import expect
 
@@ -320,6 +410,7 @@ def check_colour_picker(page: Page, width: int) -> None:
     picker = page.get_by_role("dialog", name="Accent colour picker", exact=True)
     expect(picker).to_be_visible()
     expect(picker).to_be_in_viewport(ratio=1)
+    expect(picker.locator("summary .contrast-score")).to_be_visible()
     if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
         picker.screenshot(path=str(Path(directory) / f"colour-picker-open-{width}.png"))
     expect(picker.get_by_label("Opacity", exact=True)).to_have_count(0)
@@ -376,6 +467,50 @@ def check_colour_picker(page: Page, width: int) -> None:
     expect(picker.get_by_role("status").filter(has_text="Copied.")).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == code.input_value()
 
+    page.evaluate("""() => {
+        window.colourCopyProbe = { original: navigator.clipboard.writeText };
+        navigator.clipboard.writeText = () => new Promise((resolve, reject) => {
+            Object.assign(window.colourCopyProbe, { resolve, reject });
+        });
+    }""")
+    try:
+        for succeeded, next_colour in [(True, "#123456"), (False, "#654321")]:
+            picker.get_by_role("button", name="Copy OKLCH colour code", exact=True).click()
+            code.fill(next_colour)
+            picker.get_by_label("Hue", exact=True).focus()
+            page.evaluate("""async succeeded => {
+                if (succeeded) window.colourCopyProbe.resolve();
+                else window.colourCopyProbe.reject(new Error('Clipboard unavailable'));
+                await new Promise(requestAnimationFrame);
+            }""", succeeded)
+            expect(picker.get_by_role("status").filter(has_text="Copied.")).to_have_count(0)
+            expect(picker.get_by_label("Hue", exact=True)).to_be_focused()
+        picker.get_by_role("button", name="Copy OKLCH colour code", exact=True).click()
+        page.evaluate("""async () => {
+            window.colourCopyProbe.reject(new Error('Clipboard unavailable'));
+            await new Promise(requestAnimationFrame);
+        }""")
+        expect(picker.get_by_role("status").filter(has_text="Code selected.")).to_have_text(
+            "Code selected. Copy it with your usual copy command."
+        )
+        expect(code).to_be_focused()
+        assert code.evaluate("element => element.selectionStart === 0 && element.selectionEnd === element.value.length")
+        code.fill("#8B5CF6")
+        picker.get_by_role("button", name="Copy OKLCH colour code", exact=True).click()
+        page.keyboard.press("Escape")
+        expect(picker).not_to_be_visible()
+        page.evaluate("""async () => {
+            window.colourCopyProbe.reject(new Error('Clipboard unavailable'));
+            await new Promise(requestAnimationFrame);
+        }""")
+        expect(trigger).to_be_focused()
+    finally:
+        page.evaluate("""() => {
+            navigator.clipboard.writeText = window.colourCopyProbe.original;
+            delete window.colourCopyProbe;
+        }""")
+
+    trigger.click()
     picker.get_by_label("Colour format", exact=True).select_option("hex")
     code = picker.get_by_role("textbox", name="HEX colour code", exact=True)
     code.fill("#000000")
@@ -385,6 +520,8 @@ def check_colour_picker(page: Page, width: int) -> None:
     picker.get_by_role("button", name="Saturation 10%, brightness 0%", exact=True).press("Shift+ArrowUp")
     expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#1A1717")
     plane = picker.locator(".color-plane")
+    # Let the reopened popover settle before dragging with screen coordinates.
+    plane.hover()
     bounds = plane.bounding_box()
     assert bounds is not None
     page.mouse.move(bounds["x"] + bounds["width"] * 0.25, bounds["y"] + bounds["height"] * 0.5)
@@ -435,18 +572,51 @@ def check_colour_picker(page: Page, width: int) -> None:
     page.get_by_role("heading", name="Settings", exact=True).click()
     expect(picker).not_to_be_visible()
     expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+    page.set_viewport_size({"width": width, "height": 480})
+    trigger.click()
+    expect(picker).to_be_in_viewport(ratio=1)
+    plane = picker.locator(".color-plane")
+    plane_width = plane.evaluate("element => element.getBoundingClientRect().width")
     if width == 320:
-        page.set_viewport_size({"width": width, "height": 480})
-        trigger.click()
-        expect(picker).to_be_in_viewport(ratio=1)
-        plane = picker.locator(".color-plane")
         bounds = plane.bounding_box()
         assert bounds is not None
         page.touchscreen.tap(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
         expect(plane).to_have_attribute("aria-label", "Saturation 50%, brightness 50%")
         picker.get_by_role("button", name="Restore original colour", exact=True).click()
-        picker.get_by_role("button", name="Done", exact=True).click()
-        page.set_viewport_size({"width": width, "height": 1000})
+    picker.locator("summary").click()
+    assert plane.evaluate("element => element.getBoundingClientRect().width") == plane_width
+    scroller = picker.locator(".editor-scroll")
+    assert scroller.evaluate("element => element.scrollHeight > element.clientHeight")
+    scroller.evaluate("element => element.scrollTop = 0")
+    scroll_bounds = scroller.bounding_box()
+    frame_bounds = picker.locator(".editor").bounding_box()
+    header_bounds = picker.locator("header").bounding_box()
+    assert scroll_bounds is not None and frame_bounds is not None
+    assert header_bounds is not None
+    assert scroll_bounds["y"] == pytest.approx(frame_bounds["y"])
+    assert scroll_bounds["height"] == pytest.approx(frame_bounds["height"])
+    scrollbar_width = scroller.evaluate("element => element.offsetWidth - element.clientWidth")
+    if scrollbar_width > 0:
+        scrollbar_x = scroll_bounds["x"] + scroll_bounds["width"] - scrollbar_width / 2
+        assert scrollbar_x > header_bounds["x"] + header_bounds["width"]
+        scroller.click(
+            position={"x": scroll_bounds["width"] - scrollbar_width / 2, "y": scroll_bounds["height"] - 4}
+        )
+        expect(scroller).not_to_have_js_property("scrollTop", 0)
+        expect(picker).to_be_visible()
+    scroller.evaluate("element => element.scrollTop = 0")
+    header_bounds = picker.locator("header").bounding_box()
+    footer_bounds = picker.locator("footer").bounding_box()
+    assert header_bounds is not None and footer_bounds is not None
+    picker.locator(".contrast-checks").scroll_into_view_if_needed()
+    assert picker.locator("header").bounding_box() == pytest.approx(header_bounds, abs=1)
+    assert picker.locator("footer").bounding_box() == pytest.approx(footer_bounds, abs=1)
+    expect(picker.get_by_role("button", name="Close colour picker", exact=True)).to_be_in_viewport(ratio=1)
+    expect(picker.get_by_role("button", name="Done", exact=True)).to_be_in_viewport(ratio=1)
+    if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+        picker.screenshot(path=str(Path(directory) / f"colour-picker-short-{width}.png"))
+    picker.get_by_role("button", name="Done", exact=True).click()
+    page.set_viewport_size({"width": width, "height": 1000})
 
 
 @pytest.mark.skipif(
@@ -482,7 +652,11 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
         time.sleep(0.01)
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+            browser = playwright.chromium.launch(
+                executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
+                # Exercise the native scrollbar, which headless Chromium normally hides.
+                ignore_default_args=["--hide-scrollbars"],
+            )
             page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 320, extra_http_headers=AUTH)
             page.set_default_timeout(8000)
 
@@ -509,6 +683,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
                 page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)
             ).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
             settings_link = page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)
+            expect(settings_link.locator("svg")).to_have_count(1)
             original_url = page.url
             page.evaluate("history.replaceState(null, '', '/aliases?user=99#profile')")
             settings_link.dispatch_event("pointerdown")
@@ -517,20 +692,41 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             settings_link.dispatch_event("contextmenu")
             expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            pinned_actions = page.get_by_role("group", name="Pinned actions", exact=True)
+            expect(pinned_actions.locator("svg")).to_have_count(len(ModWebUserPlateAction))
+            about_pin = pinned_actions.get_by_role("checkbox", name="About", exact=True)
+            pinned_actions.get_by_text("About", exact=True).click()
+            expect(about_pin).to_be_checked()
+            about_pin.press("Space")
+            expect(about_pin).not_to_be_checked()
+            expect(about_pin).to_be_focused()
+            pin_display = page.get_by_role("button", name="Icon only for pinned actions", exact=True)
+            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            pin_display.click()
+            expect(pin_display).to_have_attribute("aria-pressed", "true")
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_enabled()
+            page.get_by_role("button", name="Reset pinned actions", exact=True).click()
+            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            pin_display.click()
+            page.get_by_role("button", name="Discard changes", exact=True).click()
+            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            tooltip_preference = page.get_by_role("checkbox", name="Touch tooltips above controls", exact=True)
+            page.get_by_text("Touch tooltips above controls", exact=True).click()
+            expect(tooltip_preference).not_to_be_checked()
+            tooltip_preference.press("Space")
+            expect(tooltip_preference).to_be_checked()
+            expect(tooltip_preference).to_be_focused()
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 Path(directory).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(Path(directory) / f"settings-initial-{width}.png"), full_page=True)
             before = store.get(user_id=42)
             check_colour_picker(page, width)
+            check_regional_controls(page, width)
             assert store.get(user_id=42) == before and writes == []
             set_accent("#22c55e")
-            expect(page.get_by_label("Appearance preview")).to_contain_text("Accent")
-            assert (
-                page.locator(".preview-sample").first.evaluate(
-                    "element => getComputedStyle(element).getPropertyValue('--sample-colour').trim()"
-                )
-                == "#22C55E"
-            )
+            expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#22c55e")
+            expect(page.get_by_label("Info colour", exact=True)).to_have_value("#22C55E")
             assert store.get(user_id=42) == before and writes == []
             page.get_by_role("button", name="Use default Accent colour", exact=True).click()
             expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
@@ -538,20 +734,31 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.get_by_role("button", name="Discard changes", exact=True).click()
             expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
             set_accent("#22c55e")
-            page.get_by_label("Touch tooltips above controls", exact=True).uncheck()
+            page.get_by_text("Touch tooltips above controls", exact=True).click()
             page.get_by_label("Timezone", exact=True).fill("Melbourne")
             page.get_by_label("Time format", exact=True).select_option(label="12-hour · 2:30 PM")
             page.get_by_label("Country", exact=True).select_option("AU")
-            page.get_by_role("checkbox", name="Settings", exact=True).uncheck()
-            page.get_by_role("checkbox", name="About", exact=True).check()
+            pinned_actions.get_by_text("Settings", exact=True).click()
+            pinned_actions.get_by_text("About", exact=True).click()
+            pin_display.click()
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("Australia/Melbourne")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             assert store.get(user_id=42).country is config.Country.AUSTRALIA
+            assert store.get(user_id=42).user_plate.icon_only
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
             assert store.get(user_id=42).timestamp.format_template == "<t:{}:F>"
-            expect(page.get_by_label("Pinned actions").get_by_role("link", name="About")).to_be_visible()
+            about_link = page.get_by_label("Pinned actions").get_by_role("link", name="About", exact=True)
+            expect(about_link).to_be_visible()
+            expect(about_link).to_have_text("")
+            expect(about_link).to_have_attribute("title", "About")
+            page.get_by_role("button", name="Reset pinned actions", exact=True).click()
+            expect(pin_display).to_have_attribute("aria-pressed", "false")
+            page.get_by_role("button", name="Save changes", exact=True).click()
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
+            expect(page.get_by_label("Pinned actions").get_by_role("link", name="Settings", exact=True)).to_have_text("Settings")
+            assert not store.get(user_id=42).user_plate.icon_only
             page.get_by_role("button", name="Reset regional", exact=True).click()
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("UTC")
             assert store.get(user_id=42).timestamp.timezone_name == "Australia/Melbourne"

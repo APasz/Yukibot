@@ -131,6 +131,7 @@ const identity: Identity = {
   display_name: 'Preview user',
   is_admin: true,
   pinned_utilities: [],
+  pinned_utilities_icon_only: false,
   css_variables: {},
   level_label: 'Sudo',
   level_tone: 'purple',

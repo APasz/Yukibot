@@ -2005,6 +2005,11 @@
             "title": "Pinned Utilities",
             "default": []
           },
+          "pinned_utilities_icon_only": {
+            "type": "boolean",
+            "title": "Pinned Utilities Icon Only",
+            "default": false
+          },
           "css_variables": {
             "additionalProperties": {
               "type": "string"
@@ -2023,6 +2028,22 @@
         ],
         "title": "BrowserIdentity"
       },
+      "BrowserUtilityIcon": {
+        "type": "string",
+        "enum": [
+          "cloud_sync",
+          "download",
+          "settings",
+          "network_check",
+          "local_bar",
+          "currency_exchange",
+          "schedule",
+          "straighten",
+          "badge",
+          "info",
+          "logout"
+        ]
+      },
       "BrowserUtilityLink": {
         "properties": {
           "label": {
@@ -2032,6 +2053,16 @@
           "href": {
             "type": "string",
             "title": "Href"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserUtilityIcon"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "new_tab": {
             "type": "boolean",
@@ -3875,12 +3906,17 @@
             "default": [
               "settings"
             ]
+          },
+          "icon_only": {
+            "type": "boolean",
+            "title": "Icon Only",
+            "default": false
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "ModWebUserPlateSettings",
-        "description": "Saved selection of utility actions visible on the user plate."
+        "description": "Saved selection and presentation of utility actions on the user plate."
       },
       "ModWebUserPlateSettings-Output": {
         "properties": {
@@ -3893,15 +3929,21 @@
             "default": [
               "settings"
             ]
+          },
+          "icon_only": {
+            "type": "boolean",
+            "title": "Icon Only",
+            "default": false
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "visible_actions"
+          "visible_actions",
+          "icon_only"
         ],
         "title": "ModWebUserPlateSettings",
-        "description": "Saved selection of utility actions visible on the user plate."
+        "description": "Saved selection and presentation of utility actions on the user plate."
       },
       "ModWebUserSettings-Input": {
         "properties": {
@@ -3923,7 +3965,8 @@
             "default": {
               "visible_actions": [
                 "settings"
-              ]
+              ],
+              "icon_only": false
             }
           },
           "timestamp": {
@@ -3970,7 +4013,8 @@
             "default": {
               "visible_actions": [
                 "settings"
-              ]
+              ],
+              "icon_only": false
             }
           },
           "timestamp": {
@@ -6801,13 +6845,17 @@
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/BrowserUtilityIcon"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "value",
-          "label"
+          "label",
+          "icon"
         ],
         "title": "UserSettingsActionOption"
       },

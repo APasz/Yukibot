@@ -616,6 +616,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
                 page.get_by_label("Editing user").select_option("7")
                 expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Changed elsewhere")
                 page.get_by_label("Editing user").select_option("42")
+                expect(toast).to_have_count(1)
                 expect(toast.get_by_role("button", name="Retry", exact=True)).to_be_enabled()
                 toast.get_by_role("button", name="Retry", exact=True).click()
                 expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()

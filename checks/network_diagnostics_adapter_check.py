@@ -44,6 +44,7 @@ from web_dash.remote_node_monitor import (
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
 from web_dash.user_settings import ModWebUserSettings
+from web_dash.user_plate import user_plate_action_icons_by_label
 
 
 @pytest.mark.parametrize("level", [Power_Level.visitor, Power_Level.user, Power_Level.admin, Power_Level.sudo, Power_Level.root])
@@ -63,6 +64,8 @@ def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Le
     assert account.avatar_uri == "https://example.invalid/avatar.png"
     assert account.level_label == level.name.title()
     utilities = {link.label: link.href for link in account.utilities}
+    icons = user_plate_action_icons_by_label()
+    assert all(link.icon == icons[link.label] for link in account.utilities)
     assert utilities["Discord Time"] == "/mod-web?utility=discord_time"
     assert utilities["Log out"] == "/auth/logout"
     assert next(link for link in account.utilities if link.label == "Discord Time").new_tab

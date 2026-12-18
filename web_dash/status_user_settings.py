@@ -35,7 +35,7 @@ from web_api.user_settings_models import (
 
 from .nicegui_protocols import ModWebUi
 from .service_base import ModWebServiceSupport
-from .user_plate import user_plate_action_options
+from .user_plate import user_plate_action_spec
 from .user_settings import ModWebUserPlateAction, ModWebUserSettings
 
 
@@ -101,8 +101,8 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
                 for country in config.supported_conversion_countries()
             ),
             actions=tuple(
-                UserSettingsActionOption(value=ModWebUserPlateAction(action), label=label)
-                for action, label in user_plate_action_options().items()
+                UserSettingsActionOption(value=spec.action, label=spec.label, icon=spec.icon)
+                for spec in map(user_plate_action_spec, ModWebUserPlateAction)
             ),
             return_href=return_href,
         )

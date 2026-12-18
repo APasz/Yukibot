@@ -883,6 +883,11 @@ export interface components {
              */
             pinned_utilities: components["schemas"]["BrowserUtilityLink"][];
             /**
+             * Pinned Utilities Icon Only
+             * @default false
+             */
+            pinned_utilities_icon_only: boolean;
+            /**
              * Css Variables
              * @default {}
              */
@@ -890,12 +895,15 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** @enum {string} */
+        BrowserUtilityIcon: "cloud_sync" | "download" | "settings" | "network_check" | "local_bar" | "currency_exchange" | "schedule" | "straighten" | "badge" | "info" | "logout";
         /** BrowserUtilityLink */
         BrowserUtilityLink: {
             /** Label */
             label: string;
             /** Href */
             href: string;
+            icon?: components["schemas"]["BrowserUtilityIcon"] | null;
             /**
              * New Tab
              * @default false
@@ -1565,7 +1573,7 @@ export interface components {
         ModWebUserPlateAction: "mirrors" | "install_app" | "settings" | "network_diagnostics" | "standard_drinks" | "currency" | "discord_time" | "unit_converter" | "aliases" | "about" | "log_out";
         /**
          * ModWebUserPlateSettings
-         * @description Saved selection of utility actions visible on the user plate.
+         * @description Saved selection and presentation of utility actions on the user plate.
          */
         "ModWebUserPlateSettings-Input": {
             /**
@@ -1575,10 +1583,15 @@ export interface components {
              *     ]
              */
             visible_actions: components["schemas"]["ModWebUserPlateAction"][];
+            /**
+             * Icon Only
+             * @default false
+             */
+            icon_only: boolean;
         };
         /**
          * ModWebUserPlateSettings
-         * @description Saved selection of utility actions visible on the user plate.
+         * @description Saved selection and presentation of utility actions on the user plate.
          */
         "ModWebUserPlateSettings-Output": {
             /**
@@ -1588,6 +1601,11 @@ export interface components {
              *     ]
              */
             visible_actions: components["schemas"]["ModWebUserPlateAction"][];
+            /**
+             * Icon Only
+             * @default false
+             */
+            icon_only: boolean;
         };
         /**
          * ModWebUserSettings
@@ -1611,7 +1629,8 @@ export interface components {
              * @default {
              *       "visible_actions": [
              *         "settings"
-             *       ]
+             *       ],
+             *       "icon_only": false
              *     }
              */
             user_plate: components["schemas"]["ModWebUserPlateSettings-Input"];
@@ -1647,7 +1666,8 @@ export interface components {
              * @default {
              *       "visible_actions": [
              *         "settings"
-             *       ]
+             *       ],
+             *       "icon_only": false
              *     }
              */
             user_plate: components["schemas"]["ModWebUserPlateSettings-Output"];
@@ -2582,6 +2602,7 @@ export interface components {
             value: components["schemas"]["ModWebUserPlateAction"];
             /** Label */
             label: string;
+            icon: components["schemas"]["BrowserUtilityIcon"];
         };
         /** UserSettingsColorOption */
         UserSettingsColorOption: {

@@ -17,7 +17,7 @@ const defaults: UserSettings = {
     negative_color_hex: null,
     info_color_hex: null,
   },
-  user_plate: { visible_actions: ['settings'] },
+  user_plate: { visible_actions: ['settings'], icon_only: false },
   web_chat: { use_24_hour_time: true },
   timestamp: { timezone_name: 'UTC', format_template: '<t:{}:s>', rounding_unit: 'S' },
   country: null,
@@ -29,6 +29,7 @@ function editedSettings(): UserSettings {
   values.appearance.primary_color_hex = '#22C55E';
   values.appearance.tooltip_above_on_touch_device = false;
   values.user_plate.visible_actions = ['about', 'settings'];
+  values.user_plate.icon_only = true;
   values.web_chat.use_24_hour_time = false;
   values.timestamp = {
     timezone_name: 'Australia/Melbourne',
@@ -57,6 +58,7 @@ describe('settings drafts', () => {
     expect(regional.appearance).toEqual(original.appearance);
     const plate = resetSettingsSection(original, defaults, 'user-plate');
     expect(plate.user_plate.visible_actions).toEqual(['settings']);
+    expect(plate.user_plate.icon_only).toBe(false);
     plate.user_plate.visible_actions.push('currency');
     expect(defaults.user_plate.visible_actions).toEqual(['settings']);
     expect(original).toEqual(editedSettings());
@@ -84,6 +86,12 @@ describe('settings drafts', () => {
     same.appearance.primary_color_hex = null;
     expect(settingsEqual(values, same)).toBe(false);
     expect(settingsEqual(defaults, structuredClone(defaults))).toBe(true);
+  });
+
+  it('detects changes to pinned action labels without changing the selection', () => {
+    const values = structuredClone(defaults);
+    values.user_plate.icon_only = true;
+    expect(settingsEqual(values, defaults)).toBe(false);
   });
 
   it('keeps the complete return destination and avoids nested Settings links', () => {

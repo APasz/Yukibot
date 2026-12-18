@@ -1,0 +1,191 @@
+<div id="yuki-checkbox-study">
+  <div class="viz-carousel viz-dotted-background" aria-label="Pinned action checkbox designs">
+    <section data-variant="Shared check cell" aria-label="Shared check cell design">
+      <div class="yuki-stage"><section class="yuki-panel" data-style="cell" aria-label="Shared check cell"></section></div>
+    </section>
+    <section data-variant="Inset square" aria-label="Inset square design" hidden>
+      <div class="yuki-stage"><section class="yuki-panel" data-style="square" aria-label="Inset square"></section></div>
+    </section>
+  </div>
+  <template id="yuki-pins-template">
+    <header class="yuki-heading"><h3>Pinned actions</h3><button type="button" class="yuki-reset cursor-interaction">Reset</button></header>
+    <div class="yuki-content">
+      <p class="yuki-hint">Beside your profile, when permitted. All stay in Utilities.</p>
+      <div class="yuki-choice-grid" role="group" aria-label="Pinned actions"></div>
+      <footer class="yuki-preview">
+        <div class="yuki-preview-heading"><span>Preview</span><output aria-live="polite"></output></div>
+        <div class="yuki-plate"><strong>Finch</strong><div class="yuki-pinned"></div></div>
+      </footer>
+    </div>
+  </template>
+</div>
+<style>
+  #yuki-checkbox-study {
+    --yuki-surface: light-dark(#fafafa, #111114);
+    --yuki-header: light-dark(#f0f0f3, #18181c);
+    --yuki-text: light-dark(#202026, #f3f3f5);
+    --yuki-muted: light-dark(#676772, #aaaab2);
+    --yuki-border: light-dark(#d4d4db, #2b2b31);
+    --yuki-accent: #8b5cf6;
+    --yuki-tick-ink: #fff;
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  #yuki-checkbox-study * { box-sizing: border-box; }
+  #yuki-checkbox-study .yuki-stage { min-height: 414px; padding: 16px; }
+  #yuki-checkbox-study .yuki-panel {
+    --row-height: 44px;
+    --check-size: 30px;
+    --selected-fill: color-mix(in srgb, var(--yuki-accent) 8%, var(--yuki-surface));
+    color: var(--yuki-text);
+    background: var(--yuki-surface);
+    border: 1px solid var(--yuki-border);
+  }
+  #yuki-checkbox-study .yuki-heading { display: flex; align-items: stretch; background: var(--yuki-header); border-bottom: 1px solid var(--yuki-border); }
+  #yuki-checkbox-study h3 { flex: 1; margin: 0; padding: 12px 16px; font-size: 15px; font-weight: 650; line-height: 1.4; }
+  #yuki-checkbox-study .yuki-reset { border: 0; border-left: 1px solid var(--yuki-border); border-radius: 0; padding: 10px 16px; color: inherit; background: transparent; font: inherit; font-size: 12px; font-weight: 650; }
+  #yuki-checkbox-study .yuki-reset:hover { background: color-mix(in srgb, var(--yuki-accent) 8%, transparent); box-shadow: inset 0 2px var(--yuki-accent); }
+  #yuki-checkbox-study .yuki-content { padding: 12px 16px 16px; }
+  #yuki-checkbox-study .yuki-hint { margin: 0 0 12px; font-size: 12px; color: var(--yuki-muted); }
+  #yuki-checkbox-study .yuki-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; padding: 1px; background: var(--yuki-border); }
+  #yuki-checkbox-study .yuki-choice-grid::after { content: ''; background: var(--yuki-surface); }
+  #yuki-checkbox-study .yuki-choice { position: relative; display: grid; grid-template-columns: var(--check-size) minmax(0, 1fr); min-height: var(--row-height); margin: 0; background: var(--yuki-surface); font-weight: 400; }
+  #yuki-checkbox-study .yuki-choice:hover { background: color-mix(in srgb, var(--yuki-accent) 5%, var(--yuki-surface)); }
+  #yuki-checkbox-study .yuki-choice:has(input:checked) { background: var(--selected-fill); }
+  #yuki-checkbox-study .yuki-choice-text { align-self: center; padding: 8px 10px; overflow-wrap: anywhere; }
+  #yuki-checkbox-study .yuki-check { appearance: none; display: grid; place-content: center; align-self: stretch; width: var(--check-size); height: 100%; min-height: var(--row-height); margin: 0; border: 0; border-right: 1px solid var(--yuki-border); border-radius: 0; color: var(--yuki-accent); background: transparent; }
+  #yuki-checkbox-study .yuki-check::before { content: ''; width: 6px; height: 11px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-1px) rotate(45deg); opacity: 0; }
+  #yuki-checkbox-study .yuki-check:checked::before { opacity: 1; }
+  #yuki-checkbox-study [data-style='square'] .yuki-choice { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
+  #yuki-checkbox-study [data-style='square'] .yuki-choice-text { padding: 0; }
+  #yuki-checkbox-study [data-style='square'] .yuki-check { align-self: center; flex: 0 0 var(--check-size); width: var(--check-size); height: var(--check-size); min-height: 0; border: 1px solid var(--yuki-border); }
+  #yuki-checkbox-study [data-style='square'] .yuki-check:checked { background: var(--yuki-accent); border-color: var(--yuki-accent); color: var(--yuki-tick-ink); }
+  #yuki-checkbox-study .yuki-preview { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--yuki-border); }
+  #yuki-checkbox-study .yuki-preview-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; color: var(--yuki-muted); font-size: 12px; }
+  #yuki-checkbox-study .yuki-preview-heading > span { text-transform: uppercase; font-size: 10px; font-weight: 700; letter-spacing: .1em; }
+  #yuki-checkbox-study .yuki-plate { display: flex; align-items: center; gap: 12px; }
+  #yuki-checkbox-study .yuki-plate strong { font-size: 12px; font-weight: 650; }
+  #yuki-checkbox-study .yuki-pinned { display: flex; flex-wrap: wrap; align-items: center; gap: 0; }
+  #yuki-checkbox-study .yuki-pinned span { display: inline-flex; align-items: center; min-height: 32px; padding: 6px 10px; border-left: 1px solid var(--yuki-border); font-size: 11px; }
+  #yuki-checkbox-study .yuki-pinned span:first-child { border-left: 0; }
+  #yuki-checkbox-study .yuki-empty { color: var(--yuki-muted); font-size: 12px; }
+  @media (max-width: 620px) {
+    #yuki-checkbox-study .yuki-stage { min-height: 540px; padding: 12px; }
+    #yuki-checkbox-study .yuki-content { padding: 12px; }
+    #yuki-checkbox-study .yuki-choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #yuki-checkbox-study .yuki-choice-text { padding-inline: 8px; }
+    #yuki-checkbox-study .yuki-plate { align-items: flex-start; }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('yuki-checkbox-study');
+  const template = document.getElementById('yuki-pins-template');
+  const actions = [
+    { id: 'mirrors', label: 'Mirrors' },
+    { id: 'install_app', label: 'Install App' },
+    { id: 'settings', label: 'Settings' },
+    { id: 'network_diagnostics', label: 'Network Diagnostics' },
+    { id: 'standard_drinks', label: 'Standard drinks' },
+    { id: 'currency', label: 'Currency' },
+    { id: 'discord_time', label: 'Discord Time' },
+    { id: 'unit_converter', label: 'Unit converter' },
+    { id: 'aliases', label: 'Aliases' },
+    { id: 'about', label: 'About' },
+    { id: 'log_out', label: 'Log out' },
+  ];
+  const initialSelection = ['settings', 'network_diagnostics'];
+  const panels = [];
+  function selection(panel) {
+    return Array.from(panel.querySelectorAll('input:checked'), input => input.value);
+  }
+  function updatePreview(panel) {
+    const selected = new Set(selection(panel));
+    panel.querySelector('output').textContent = selected.size + ' pinned';
+    const preview = panel.querySelector('.yuki-pinned');
+    preview.replaceChildren();
+    for (const action of actions) {
+      if (!selected.has(action.id)) continue;
+      const label = document.createElement('span');
+      label.textContent = action.label;
+      preview.append(label);
+    }
+    if (!selected.size) {
+      const empty = document.createElement('span');
+      empty.className = 'yuki-empty';
+      empty.textContent = 'No pinned actions';
+      preview.append(empty);
+    }
+  }
+  function applyAppearance(entry) {
+    entry.panel.style.setProperty('--row-height', entry.appearance.rowHeight + 'px');
+    entry.panel.style.setProperty('--check-size', entry.appearance.checkSize + 'px');
+    entry.panel.style.setProperty('--selected-fill', entry.appearance.tint
+      ? 'color-mix(in srgb, var(--yuki-accent) 8%, var(--yuki-surface))'
+      : 'var(--yuki-surface)');
+  }
+  function remember() {
+    const selections = {};
+    const appearance = {};
+    for (const entry of panels) {
+      selections[entry.style] = selection(entry.panel);
+      appearance[entry.style] = { ...entry.appearance };
+    }
+    window.openai?.setWidgetState?.({ modelContent: { selections }, privateContent: { appearance } }).catch(() => {});
+  }
+  function restore(saved) {
+    for (const entry of panels) {
+      const values = saved?.modelContent?.selections?.[entry.style];
+      const selected = new Set(Array.isArray(values) ? values : initialSelection);
+      for (const input of entry.panel.querySelectorAll('input')) input.checked = selected.has(input.value);
+      const appearance = saved?.privateContent?.appearance?.[entry.style];
+      if (Number.isFinite(appearance?.rowHeight) && appearance.rowHeight >= 40 && appearance.rowHeight <= 52)
+        entry.appearance.rowHeight = appearance.rowHeight;
+      const bounds = entry.style === 'cell' ? [26, 38] : [14, 20];
+      if (Number.isFinite(appearance?.checkSize) && appearance.checkSize >= bounds[0] && appearance.checkSize <= bounds[1])
+        entry.appearance.checkSize = appearance.checkSize;
+      if (typeof appearance?.tint === 'boolean') entry.appearance.tint = appearance.tint;
+      applyAppearance(entry);
+      updatePreview(entry.panel);
+    }
+  }
+  for (const panel of root.querySelectorAll('.yuki-panel')) {
+    panel.append(template.content.cloneNode(true));
+    const grid = panel.querySelector('.yuki-choice-grid');
+    for (const action of actions) {
+      const label = document.createElement('label');
+      label.className = 'yuki-choice cursor-interaction';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = action.id;
+      input.className = 'yuki-check cursor-interaction';
+      const text = document.createElement('span');
+      text.className = 'yuki-choice-text';
+      text.textContent = action.label;
+      label.append(input, text);
+      grid.append(label);
+    }
+    const entry = { panel, style: panel.dataset.style, appearance: { rowHeight: 44, checkSize: panel.dataset.style === 'cell' ? 30 : 16, tint: true } };
+    panels.push(entry);
+    panel.addEventListener('change', () => { updatePreview(panel); remember(); });
+    panel.querySelector('.yuki-reset').addEventListener('click', () => {
+      for (const input of panel.querySelectorAll('input')) input.checked = input.value === 'settings';
+      updatePreview(panel);
+      remember();
+    });
+  }
+  restore(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals', event => {
+    if (event.detail?.globals?.widgetState) restore(event.detail.globals.widgetState);
+  });
+  if (globalThis.Tweak) {
+    for (const entry of panels) {
+      const tweak = new Tweak({ container: entry.panel, onChange: () => { applyAppearance(entry); remember(); } });
+      tweak.addSlider(entry.appearance, 'rowHeight', { label: 'Row height', min: 40, max: 52, step: 1, unit: 'px' });
+      tweak.addSlider(entry.appearance, 'checkSize', { label: entry.style === 'cell' ? 'Check cell width' : 'Checkbox size', min: entry.style === 'cell' ? 26 : 14, max: entry.style === 'cell' ? 38 : 20, step: 1, unit: 'px' });
+      tweak.addToggle(entry.appearance, 'tint', { label: 'Selected row tint' });
+    }
+  }
+})();
+</script>
