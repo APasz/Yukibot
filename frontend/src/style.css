@@ -560,7 +560,7 @@ main {
 .action-group > :is(button:hover:enabled, a:hover),
 .control-group > button:hover:enabled {
   border-color: var(--mod-border);
-  box-shadow: inset var(--menu-edge, 0 2px) var(--mod-accent);
+  box-shadow: inset var(--hover-accent-edge, var(--menu-edge, 0 2px)) var(--mod-accent);
 }
 .action-group > :is(button.primary, button.stop, button.danger),
 .action-group > :is(button.primary, button.stop, button.danger):hover:enabled {
@@ -624,16 +624,37 @@ main {
 .field-cell-wide {
   grid-column: 1 / -1;
 }
-.field-cell > .field-label {
+.field-cell > .field-label,
+.field-cell > .field-heading {
   padding: 8px 12px 0;
 }
-.field-cell > :is(input, select) {
+.field-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.field-heading > .field-label {
+  min-width: 0;
+}
+.field-heading > .field-note {
+  margin-inline-start: auto;
+  text-align: right;
+}
+.field-cell > .control-group {
+  border: 0;
+}
+.field-cell > :is(input, select),
+.field-cell > .control-group > input {
   border: 0;
   padding: 8px 12px;
   background: transparent;
 }
 .field-cell > .field-note {
   padding: 0 12px 8px;
+}
+.field-cell .field-note {
   color: var(--mod-muted);
   font-size: 0.75rem;
   font-weight: 400;
@@ -646,7 +667,8 @@ main {
   outline: 2px solid var(--mod-accent);
   outline-offset: -2px;
 }
-.field-cell > :focus-visible {
+.field-cell > :focus-visible,
+.field-cell > .control-group > input:focus-visible {
   outline: none;
 }
 .selection-row {

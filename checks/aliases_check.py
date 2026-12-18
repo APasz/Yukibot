@@ -515,10 +515,21 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
                 "element => getComputedStyle(element).gridTemplateColumns.split(' ').length"
             )
             assert columns == (1 if width <= 760 else 2)
+            for section in page.locator(".alias-section").all():
+                panel_box = section.bounding_box()
+                fields_box = section.locator(":scope > .field-grid").bounding_box()
+                assert panel_box is not None and fields_box is not None
+                assert abs(fields_box["x"] - panel_box["x"] - 1) < 1
+                assert abs(fields_box["width"] - panel_box["width"] + 2) < 1
+            assert page.locator(".alias-apps .field-cell").last.evaluate(
+                "element => Math.abs(element.getBoundingClientRect().width - "
+                "element.parentElement.getBoundingClientRect().width) < 1"
+            ), "The final field in an odd app list should fill the row"
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 Path(directory).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(Path(directory) / f"aliases-initial-{width}.png"), full_page=True)
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("")
+            expect(page.get_by_role("textbox", name="Steam ID", exact=True)).to_have_accessible_description("Steam64")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
             for field in page.get_by_role("textbox").all():
@@ -542,6 +553,8 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             )
             expect(page.get_by_role("textbox", name="General aliases", exact=True)).to_have_value("Draft alias")
             expect(page.get_by_label("Remove Draft alias")).to_have_count(0)
+            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                page.screenshot(path=str(Path(directory) / f"aliases-add-enabled-{width}.png"))
             page.get_by_role("button", name="Add", exact=True).click()
             page.get_by_label("Remove Old name", exact=True).click()
             assert writes == [] and cache.by_id[42].nicknames == {"Old name"}

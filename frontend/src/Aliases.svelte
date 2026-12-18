@@ -1,12 +1,9 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { redirectToSignIn } from './lib/signin';
-  import AppShell from './lib/AppShell.svelte';
   import AliasField from './lib/AliasField.svelte';
+  import AppShell from './lib/AppShell.svelte';
   import Icon from './lib/Icon.svelte';
-  import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
-  import { notificationsFor, retryNotices } from './lib/notifications';
   import { restoreAliasDrafts, saveAliasDrafts } from './lib/alias-drafts';
   import {
     aliasDraft,
@@ -17,7 +14,10 @@
     type AliasNotice,
     type AliasProfile,
   } from './lib/aliases';
+  import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
   import type { AliasesPreview } from './lib/notice-previews';
+  import { notificationsFor, retryNotices } from './lib/notifications';
+  import { redirectToSignIn } from './lib/signin';
 
   let { preview: initialPreview }: { preview?: AliasesPreview } = $props();
   const preview = untrack(() => initialPreview);
@@ -61,13 +61,14 @@
     {
       key: 'steam_id',
       label: 'Steam ID',
+      hint: 'Steam64',
       placeholder: '7656119…',
       inputmode: 'numeric',
     },
     {
       key: 'minecraft_uuid',
       label: 'Minecraft UUID',
-      hint: 'Hyphens optional.',
+      hint: 'Hyphens ok',
       inputmode: 'text',
     },
   ];
@@ -392,9 +393,9 @@
 >
   <div class="aliases-page">
     {#if configuration?.can_manage_users && draft}
-      <section class="alias-management" aria-label="User management">
-        <label class="alias-user-select"
-          >Editing user
+      <section class="panel alias-management" aria-label="User management">
+        <label class="field-cell alias-user-select"
+          ><span class="field-label">Editing user</span>
           <select
             value={selectedId}
             disabled={saving || loading}
@@ -421,32 +422,36 @@
             if (manualPanel?.open) manualPanel.querySelector('input')?.focus();
           }}
         >
-          <summary data-menu-side="south">Add user</summary>
+          <summary data-menu-side="south"><Icon name="plus" />Add user</summary>
           <form
             onsubmit={(event) => {
               event.preventDefault();
               void prepareManualUser();
             }}
           >
-            <label
-              >Discord user ID<input
-                bind:value={manualId}
-                inputmode="numeric"
-                required
-                autocomplete="off"
-                disabled={saving || loading}
-              /></label
-            >
-            <label
-              >Account display name (optional)<input
-                bind:value={manualName}
-                autocomplete="off"
-                disabled={saving || loading}
-              /></label
-            >
-            <button type="submit" disabled={saving || loading}
-              ><Icon name="folder" />Open draft</button
-            >
+            <div class="field-grid alias-manual-fields">
+              <label class="field-cell"
+                ><span class="field-label">Discord user ID</span><input
+                  bind:value={manualId}
+                  inputmode="numeric"
+                  required
+                  autocomplete="off"
+                  disabled={saving || loading}
+                /></label
+              >
+              <label class="field-cell"
+                ><span class="field-label">Account display name (optional)</span><input
+                  bind:value={manualName}
+                  autocomplete="off"
+                  disabled={saving || loading}
+                /></label
+              >
+            </div>
+            <div class="action-group">
+              <button type="submit" disabled={saving || loading}
+                ><Icon name="folder" />Open draft</button
+              >
+            </div>
           </form>
         </details>
       </section>
@@ -483,15 +488,15 @@
           <div class="alias-layout">
             <section class="panel panel-stack alias-section" aria-label="Names">
               <div class="panel-heading"><h2>Names</h2></div>
-              <AliasField
-                id="display-name"
-                label="Display name"
-                bind:value={draft.values.display_name}
-                hint="Leave blank to use the Discord name."
-              />
-              <div class="alias-general">
-                <label for="new-alias">General aliases</label>
-                <div class="control-group">
+              <div class="field-grid alias-name-fields">
+                <AliasField
+                  id="display-name"
+                  label="Display name"
+                  bind:value={draft.values.display_name}
+                  hint="Leave blank to use Discord"
+                />
+                <div class="field-cell alias-general">
+                  <label class="field-label" for="new-alias">General aliases</label>
                   <input
                     id="new-alias"
                     bind:value={draft.newAlias}
@@ -504,26 +509,30 @@
                       }
                     }}
                   />
-                  <button type="button" disabled={!draft.newAlias.trim()} onclick={addGeneralAlias}
-                    ><Icon name="plus" />Add</button
-                  >
+                  <div class="alias-add action-group">
+                    <button
+                      type="button"
+                      disabled={!draft.newAlias.trim()}
+                      onclick={addGeneralAlias}><Icon name="plus" />Add</button
+                    >
+                  </div>
+                  {#if draft.values.general_aliases.length}
+                    <ul class="alias-chips" aria-label="General aliases">
+                      {#each draft.values.general_aliases as alias}<li>
+                          <span>{alias}</span><button
+                            type="button"
+                            aria-label={`Remove ${alias}`}
+                            onclick={() => {
+                              if (draft)
+                                draft.values.general_aliases = draft.values.general_aliases.filter(
+                                  (value) => value !== alias,
+                                );
+                            }}><Icon name="close" /></button
+                          >
+                        </li>{/each}
+                    </ul>
+                  {/if}
                 </div>
-                {#if draft.values.general_aliases.length}
-                  <ul class="alias-chips" aria-label="General aliases">
-                    {#each draft.values.general_aliases as alias}<li>
-                        <span>{alias}</span><button
-                          type="button"
-                          aria-label={`Remove ${alias}`}
-                          onclick={() => {
-                            if (draft)
-                              draft.values.general_aliases = draft.values.general_aliases.filter(
-                                (value) => value !== alias,
-                              );
-                          }}><Icon name="close" /></button
-                        >
-                      </li>{/each}
-                  </ul>
-                {/if}
               </div>
             </section>
             <section
@@ -531,7 +540,7 @@
               aria-labelledby="apps-heading"
             >
               <div class="panel-heading"><h2 id="apps-heading">App aliases</h2></div>
-              <div class="alias-field-grid">
+              <div class="field-grid">
                 {#each configuration.scopes as scope}<AliasField
                     id={`app-alias-${scope.key}`}
                     label={scope.label}
@@ -548,7 +557,7 @@
             </section>
             <section class="panel panel-stack alias-section" aria-labelledby="accounts-heading">
               <div class="panel-heading"><h2 id="accounts-heading">Linked accounts</h2></div>
-              <div class="alias-field-grid">
+              <div class="field-grid">
                 {#each linkedAccounts as account}<AliasField
                     id={account.key}
                     label={account.label}
@@ -603,20 +612,19 @@
 
 <style>
   .aliases-page {
+    --panel-padding: 12px;
     display: grid;
     gap: var(--layout-gap);
+    min-width: 0;
+    padding-bottom: 12px;
   }
   .alias-management {
-    justify-self: end;
-    width: min(100%, 520px);
     display: flex;
-    align-items: end;
-    gap: 12px;
-    min-width: 0;
+    align-items: stretch;
+    padding: 0;
   }
   .alias-user-select {
     flex: 1;
-    min-width: 0;
   }
   .alias-manual {
     position: relative;
@@ -627,12 +635,17 @@
   .alias-manual summary {
     display: flex;
     align-items: center;
+    gap: 6px;
+    height: 100%;
     min-height: var(--control-height);
-    font-size: 0.8rem;
-    color: var(--mod-accent-text);
-    padding: 0.45rem 0.8rem;
-    border: 1px solid var(--mod-border-hot);
+    padding: 8px 12px;
+    border-inline-start: 1px solid var(--mod-border);
+    font-size: 0.75rem;
+    font-weight: 700;
     list-style: none;
+  }
+  .alias-manual summary:focus-visible {
+    outline-offset: -3px;
   }
   .alias-manual summary::-webkit-details-marker {
     display: none;
@@ -643,16 +656,22 @@
   }
   .alias-manual form {
     display: grid;
-    gap: 16px;
-    padding: 20px;
+    gap: 0;
     position: absolute;
-    right: 0;
+    right: -1px;
     top: 100%;
     width: min(360px, calc(100vw - 2 * var(--layout-gutter) - 16px));
     background: var(--mod-card);
     border: 1px solid var(--mod-border-hot);
     z-index: 5;
     box-shadow: 0 16px 40px #000b;
+  }
+  .alias-manual-fields,
+  .alias-name-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .alias-manual .action-group {
+    border-width: 1px 0 0;
   }
   .alias-editor {
     --save-bar-inset: 12px;
@@ -679,29 +698,36 @@
     gap: var(--layout-gap);
   }
   .alias-section {
-    display: grid;
-    gap: 16px;
+    gap: 0;
+    padding: 0;
+  }
+  .alias-section .panel-heading {
+    margin: 0;
   }
   .alias-apps {
     grid-column: 2;
     grid-row: span 2;
   }
-  .alias-field-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-    gap: 16px;
+  .alias-apps :global(.field-cell:last-child:nth-child(odd)) {
+    grid-column: 1 / -1;
   }
   .alias-general {
-    display: grid;
-    gap: 8px;
-    min-width: 0;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .alias-add {
+    --hover-accent-edge: 2px 0;
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    border-width: 0 0 0 1px;
   }
   .alias-chips {
+    grid-column: 1 / -1;
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     list-style: none;
-    padding: 0;
+    padding: 12px;
+    border-top: 1px solid var(--mod-border);
     margin: 0;
   }
   .alias-chips li {
@@ -712,7 +738,8 @@
     border: 1px solid var(--mod-accent-border);
     background: var(--mod-accent-wash);
     padding-left: 12px;
-    font-size: 0.8rem;
+    font-size: 0.75rem;
+    font-weight: 400;
   }
   .alias-chips li span {
     min-width: 0;
@@ -727,11 +754,12 @@
     font-size: 1.2rem;
   }
   .alias-empty {
+    padding: 12px;
     color: var(--mod-muted);
     font-size: 0.8rem;
   }
   .alias-save-status {
-    font-size: 0.8rem;
+    font-size: 0.75rem;
     color: var(--mod-muted);
   }
   .alias-feedback {

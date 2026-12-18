@@ -22,10 +22,13 @@
   let input: HTMLInputElement;
 </script>
 
-<div class="alias-field">
-  <label for={id}
-    >{#if appScope}<AppIcon scope={appScope} size="small" />{/if}{label}</label
-  >
+<div class="field-cell">
+  <div class="field-heading">
+    <label class="field-label" for={id}
+      >{#if appScope}<AppIcon scope={appScope} size="small" />{/if}{label}</label
+    >
+    {#if hint}<span class="field-note" id={`${id}-hint`}>{hint}</span>{/if}
+  </div>
   <div class="control-group">
     <input
       {id}
@@ -50,16 +53,9 @@
       >
     {/if}
   </div>
-  {#if hint}<p class="alias-hint" id={`${id}-hint`}>{hint}</p>{/if}
 </div>
 
 <style>
-  .alias-field {
-    display: grid;
-    align-content: start;
-    gap: 8px;
-    min-width: 0;
-  }
   label {
     display: flex;
     align-items: center;
@@ -71,10 +67,5 @@
     background: transparent;
     color: var(--mod-muted);
     font-size: 1.2rem;
-  }
-  .alias-hint {
-    color: var(--mod-muted);
-    font-size: 0.72rem;
-    line-height: 1.6;
   }
 </style>
