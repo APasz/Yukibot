@@ -85,7 +85,9 @@ def test_git_upload_recovery_branch_setup_disable_and_enable(
             page.on("request", lambda request: requests.append(request.url))
             page.goto(base_url + "/mod-web/mirrors")
             expect(page.get_by_role("heading", name="No mirrors yet")).to_be_visible()
-            expect(page).to_have_title("Update Mirrors · Yukibot")
+            expect(page).to_have_title("Mirrors · Yukibot")
+            expect(page.locator(".site-header").get_by_role("heading", name="Mirrors", level=1, exact=True)).to_be_visible()
+            expect(page.locator("main").get_by_role("button", name="Link Git repository")).to_be_visible()
             page.get_by_role("button", name="Link Git repository").click()
             page.get_by_label("Repository URL").fill(
                 "https://github.com/example/project"

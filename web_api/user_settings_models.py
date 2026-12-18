@@ -26,7 +26,6 @@ class UserSettingsColorOption(UserSettingsModel):
     key: AppearanceColorKey
     label: str
     default: str
-    fallback: AppearanceColorKey | None
 
 
 class UserSettingsCountryOption(UserSettingsModel):
@@ -47,7 +46,6 @@ class UserSettingsConfiguration(UserSettingsModel):
     colors: tuple[UserSettingsColorOption, ...]
     countries: tuple[UserSettingsCountryOption, ...]
     actions: tuple[UserSettingsActionOption, ...]
-    return_href: str
 
 
 class UserSettingsSaveResult(UserSettingsModel):

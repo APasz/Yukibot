@@ -3,6 +3,7 @@
 import os
 import json
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
@@ -110,6 +111,8 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
                 os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
             )
             node = page.get_by_role("button", name="Erin", exact=True)
+            expect(page.locator(".site-header").get_by_role("heading", name="App Installer", level=1, exact=True)).to_be_visible()
+            expect(page.locator("main h1")).to_have_count(0)
             avatar = node.locator("img")
             expect(avatar).not_to_have_js_property("naturalWidth", 0)
             node_bounds = node.bounding_box()
@@ -906,7 +909,9 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
         )
         try:
             page = browser.new_page()
-            page.clock.install()
+            page.clock.install(time=datetime(2026, 12, 17, tzinfo=timezone.utc))
+            # UI and network waits must not advance the exact backoff boundary.
+            page.clock.pause_at(datetime(2026, 12, 17, 0, 0, 1, tzinfo=timezone.utc))
             page.route("**/api/app-installer/**", route_api)
             page.goto(
                 os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/")

@@ -5,15 +5,15 @@
   import NotificationHost from './notifications/NotificationHost.svelte';
   import { notificationsFor } from './notifications/runtime';
   import type { NotificationCenter, NotificationView } from './notifications/center';
-  import { USER_SETTINGS_PATH, settingsHref } from './user-settings';
-  import type { components } from '../generated/api';
   let accountNav = $state<HTMLElement>();
   let shortcuts = $state<HTMLDivElement>();
   let utilities = $state<HTMLDetailsElement>();
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
   let notificationBottomInset = $state(0);
-  const buildTooltipId = $props.id();
+  const shellId = $props.id();
+  const buildTooltipId = `${shellId}-build`;
+  const pageTitleId = `${shellId}-page-title`;
   let {
     identity,
     deployment = null,
@@ -21,6 +21,7 @@
     currentPage = '/mod-web/network',
     signInHref,
     showHeader = true,
+    pageTitle,
     notificationCenter,
     notificationContent,
   }: {
@@ -30,6 +31,7 @@
     currentPage?: string;
     signInHref?: string;
     showHeader?: boolean;
+    pageTitle?: string;
     notificationCenter?: NotificationCenter;
     notificationContent?: Snippet<[NotificationView]>;
   } = $props();
@@ -105,26 +107,6 @@
     };
   });
 
-  function utilityHref(utility: components['schemas']['BrowserUtilityLink']): string {
-    if (utility.href !== USER_SETTINGS_PATH) return utility.href;
-    return currentSettingsHref();
-  }
-
-  function currentSettingsHref(): string {
-    const { pathname, search, hash } = window.location;
-    return settingsHref(pathname + search + hash);
-  }
-
-  function refreshSettingsLink(event: Event): void {
-    const link = event.currentTarget;
-    if (
-      link instanceof HTMLAnchorElement &&
-      link.origin === window.location.origin &&
-      link.pathname === USER_SETTINGS_PATH
-    )
-      link.setAttribute('href', currentSettingsHref());
-  }
-
   function closeMenu(): void {
     if (utilities) utilities.open = false;
   }
@@ -167,11 +149,17 @@
 <div class="app-shell" style:padding-bottom={`${notificationBottomInset}px`}>
   {#if showHeader}
     <header class="site-header">
-      <a class="brand" href="/mod-web" aria-label="Yukibot"
-        ><span class="brand-symbol" aria-hidden="true">Y</span><span class="brand-name"
-          >Yukibot</span
-        ></a
-      >
+      <div class="header-location">
+        <a class="brand" href="/mod-web" aria-label="Yukibot"
+          ><span class="brand-symbol" aria-hidden="true">Y</span><span class="brand-name"
+            >Yukibot</span
+          ></a
+        >
+        {#if pageTitle}
+          <span class="header-separator" aria-hidden="true">/</span>
+          <h1 class="header-page-title" id={pageTitleId}>{pageTitle}</h1>
+        {/if}
+      </div>
       <nav class="account-nav" aria-label="Account and utilities" bind:this={accountNav}>
         {#if identity}
           <div class="account-identity">
@@ -204,10 +192,7 @@
                 identity.pinned_utilities_icon_only === true && utility.icon != null}
               <a
                 class:icon-button={iconOnly}
-                href={utilityHref(utility)}
-                onpointerdown={refreshSettingsLink}
-                oncontextmenu={refreshSettingsLink}
-                onclick={refreshSettingsLink}
+                href={utility.href}
                 target={utility.new_tab ? '_blank' : undefined}
                 rel={utility.new_tab ? 'noopener' : undefined}
                 aria-current={utility.href === currentPage ? 'page' : undefined}
@@ -231,13 +216,8 @@
             <div class="utility-menu-items">
               <span class="eyebrow">Utilities</span>
               {#each identity?.utilities ?? [] as utility}<a
-                  href={utilityHref(utility)}
-                  onpointerdown={refreshSettingsLink}
-                  oncontextmenu={refreshSettingsLink}
-                  onclick={(event) => {
-                    refreshSettingsLink(event);
-                    closeMenu();
-                  }}
+                  href={utility.href}
+                  onclick={closeMenu}
                   target={utility.new_tab ? '_blank' : undefined}
                   rel={utility.new_tab ? 'noopener' : undefined}
                   title={utility.new_tab ? 'Opens in a new tab' : undefined}
@@ -250,7 +230,13 @@
       </nav>
     </header>
   {/if}
-  <main id="main-content" tabindex="-1">{@render children()}</main>
+  <main
+    id="main-content"
+    tabindex="-1"
+    aria-labelledby={showHeader && pageTitle ? pageTitleId : undefined}
+  >
+    {@render children()}
+  </main>
   {#if deployment}
     {@const shortRevision = deployment.revision.slice(0, 7)}
     <footer class="build-footer" aria-label="Deployment">
@@ -341,6 +327,11 @@
     height: 8px;
   }
   .sign-in-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--header-control-height);
+    padding-inline: 12px;
+    border-inline-start: 1px solid var(--mod-border);
     font-size: 0.8rem;
     font-weight: 700;
     white-space: nowrap;

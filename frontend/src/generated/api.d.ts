@@ -2615,8 +2615,6 @@ export interface components {
             label: string;
             /** Default */
             default: string;
-            /** Fallback */
-            fallback: ("primary_color_hex" | "positive_color_hex" | "warning_color_hex" | "negative_color_hex" | "info_color_hex") | null;
         };
         /** UserSettingsConfiguration */
         UserSettingsConfiguration: {
@@ -2629,8 +2627,6 @@ export interface components {
             countries: components["schemas"]["UserSettingsCountryOption"][];
             /** Actions */
             actions: components["schemas"]["UserSettingsActionOption"][];
-            /** Return Href */
-            return_href: string;
         };
         /** UserSettingsCountryOption */
         UserSettingsCountryOption: {
@@ -3605,9 +3601,7 @@ export interface operations {
     };
     user_settings_configuration: {
         parameters: {
-            query?: {
-                next_path?: string | null;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -3621,15 +3615,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserSettingsConfiguration"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

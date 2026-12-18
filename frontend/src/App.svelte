@@ -483,13 +483,14 @@
 
 <svelte:head><title>Network Diagnostics · Yukibot</title></svelte:head>
 
-<AppShell identity={configuration?.identity ?? null} notificationCenter={notifications}>
+<AppShell
+  identity={configuration?.identity ?? null}
+  notificationCenter={notifications}
+  pageTitle="Network diagnostics"
+>
   <section class="page-hero">
     <div class="hero-main">
-      <div class="hero-title">
-        <h1>Network diagnostics</h1>
-        <p class="hero-description">Track connection delays alongside game and server activity.</p>
-      </div>
+      <p class="hero-description">Track connection delays alongside game and server activity.</p>
       <div class="session-status">
         <span class="status-label" role="status"
           ><span class:recording={running} class="status-dot"></span>{running

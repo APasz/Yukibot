@@ -6,6 +6,7 @@ import identity
 from typing import assert_never
 
 from fastapi import HTTPException, Request
+from mod_web_theme import DEFAULT_MOD_WEB_THEME
 from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
 from web_api.preview_routes import DevPreviewConfiguration, ErrorPagePreview
@@ -43,7 +44,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             support_text="The requested mod web view could not be rendered.",
             badge_text="Unavailable",
             badge_tone="red",
-            accent_color_hex="#dc2626",
+            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
             icon_markup=self._error_page_icon_markup(title),
             detail_text=detail,
             detail_label="Details",
@@ -69,7 +70,9 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             ),
             badge_text="Reconnecting" if retry_url is not None else "Unavailable",
             badge_tone="warn" if retry_url is not None else "red",
-            accent_color_hex="#f59e0b" if retry_url is not None else "#dc2626",
+            accent_color_hex=(
+                DEFAULT_MOD_WEB_THEME.palette.warning if retry_url is not None else DEFAULT_MOD_WEB_THEME.palette.red
+            ),
             icon_markup=self._remote_node_unavailable_icon_markup(),
             context_label=node_name,
             actions=(
@@ -166,7 +169,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                 support_text="The page resolved back to itself instead of rendering. Check the requested route and node routing configuration.",
                 badge_text="310",
                 badge_tone="warn",
-                accent_color_hex="#f59e0b",
+                accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
                 icon_markup=self._framework_error_icon_markup(),
                 detail_text=self._framework_http_error_detail_text(exception),
                 detail_label="Details",
@@ -201,7 +204,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                 support_text=support_text,
                 badge_text=str(status_code),
                 badge_tone="warn",
-                accent_color_hex="#f59e0b",
+                accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
                 icon_markup=self._framework_error_icon_markup(),
                 detail_text=self._framework_http_error_detail_text(exception),
                 detail_label="Details",
@@ -214,7 +217,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                 support_text="The server could not complete this request. Wait briefly, then try again.",
                 badge_text=str(status_code),
                 badge_tone="red",
-                accent_color_hex="#dc2626",
+                accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
                 icon_markup=self._framework_error_icon_markup(),
                 detail_text=http_detail.strip(),
                 detail_label="Details",
@@ -225,7 +228,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             support_text="The page failed while rendering. Refresh to retry or return home.",
             badge_text="500",
             badge_tone="red",
-            accent_color_hex="#dc2626",
+            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
             icon_markup=self._framework_error_icon_markup(),
             detail_text=self._exception_detail_text(exception),
             detail_label="Exception",
@@ -378,7 +381,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             support_text="Configure Discord OAuth for the mod web UI before using this page.",
             badge_text="Setup Required",
             badge_tone="warn",
-            accent_color_hex="#f59e0b",
+            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
             icon_markup=self._generic_error_icon_markup(),
             detail_text=self._auth.redirect_url,
             detail_label="Callback URL",
@@ -404,7 +407,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             support_text="Yukibot could not complete the Discord sign-in flow.",
             badge_text="Sign-in Failed",
             badge_tone="red",
-            accent_color_hex="#dc2626",
+            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
             icon_markup=self._generic_error_icon_markup(),
             detail_text=detail,
             detail_label="Details",
@@ -753,7 +756,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             support_text="Your current sign-in level does not allow access to this page.",
             badge_text="Restricted",
             badge_tone="warn",
-            accent_color_hex="#f59e0b",
+            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
             icon_markup=self._access_denied_icon_markup(),
             detail_text=f"{current_level.name.title()} access is below {required_level.name.title()}.",
             detail_label="Required Access",

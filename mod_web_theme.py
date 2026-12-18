@@ -69,10 +69,7 @@ class ModWebPalette:
     purple: str
     purple_dark: str
     red: str
-    red_dark: str
     warning: str
-    warning_dark: str
-    warning_text: str
     panel: str
     nicegui: NiceGuiPalette
 
@@ -559,28 +556,28 @@ class ModWebTheme:
                 }}
                 .mod-app-hero-status-value-grey {{ color: rgba(228, 228, 231, 0.76) !important; }}
                 .mod-app-hero-status-value-purple {{ color: var(--mod-accent-text) !important; }}
-                .mod-app-hero-status-value-warn {{ color: #fbbf24 !important; }}
-                .mod-app-hero-status-value-red {{ color: #f87171 !important; }}
+                .mod-app-hero-status-value-warn {{ color: var(--mod-warning) !important; }}
+                .mod-app-hero-status-value-red {{ color: var(--mod-negative) !important; }}
                 .mod-app-runtime-fault {{
-                    border-left: 3px solid #f87171;
-                    background: linear-gradient(90deg, rgba(127, 29, 29, 0.32), rgba(69, 10, 10, 0.12));
+                    border-left: 3px solid var(--mod-negative);
+                    background: linear-gradient(90deg, color-mix(in srgb, var(--mod-negative) 16%, transparent), color-mix(in srgb, var(--mod-negative) 5%, transparent));
                     padding: 0.78rem 0.95rem;
                 }}
                 .mod-app-runtime-fault-title {{
-                    color: #fca5a5 !important;
+                    color: var(--mod-negative-text) !important;
                     font-size: 0.82rem;
                     font-weight: 900;
                     letter-spacing: 0.08em;
                     text-transform: uppercase;
                 }}
                 .mod-app-runtime-fault-summary {{
-                    color: rgba(254, 226, 226, 0.96) !important;
+                    color: var(--mod-negative-text) !important;
                     font-size: 0.96rem;
                     font-weight: 700;
                     line-height: 1.35;
                 }}
                 .mod-app-runtime-fault-remediation {{
-                    color: rgba(254, 226, 226, 0.76) !important;
+                    color: var(--mod-muted) !important;
                     font-size: 0.83rem;
                     line-height: 1.4;
                 }}
@@ -1199,7 +1196,7 @@ class ModWebTheme:
                 .mod-title {{ color: var(--mod-text) !important; text-shadow: none; }}
                 .mod-title-small {{ color: var(--mod-text) !important; }}
                 .mod-subtitle {{ color: var(--mod-muted) !important; }}
-                .mod-error-text {{ color: #f87171 !important; }}
+                .mod-error-text {{ color: var(--mod-negative-text) !important; }}
                 .mod-select-form {{ display: flex; flex-direction: column; gap: 0.55rem; }}
                 .mod-section-strip {{
                     align-items: flex-start;
@@ -1581,12 +1578,12 @@ class ModWebTheme:
                 }}
                 .mod-toolbar-menu-item-danger,
                 .mod-toolbar-menu-item-danger .q-item__label {{
-                    color: #fca5a5 !important;
+                    color: var(--mod-negative-text) !important;
                 }}
                 .mod-toolbar-menu-item-danger:hover,
                 .mod-toolbar-menu-item-danger.q-manual-focusable--focused {{
-                    background: rgba(127, 29, 29, 0.42) !important;
-                    color: #fecaca !important;
+                    background: var(--mod-negative-dark) !important;
+                    color: var(--mod-negative-text) !important;
                 }}
                 .mod-modlist-dialog-card {{
                     width: min(46rem, calc(100vw - 1.5rem)) !important;
@@ -2379,14 +2376,14 @@ class ModWebTheme:
                     background: var(--mod-accent-surface);
                 }}
                 .mod-recipe-operation-add {{
-                    border-color: rgba(34, 197, 94, 0.56);
-                    background: rgba(20, 83, 45, 0.84);
-                    color: #dcfce7;
+                    border-color: var(--mod-positive-border);
+                    background: var(--mod-positive-dark);
+                    color: var(--mod-positive-text);
                 }}
                 .mod-recipe-operation-remove {{
-                    border-color: rgba(220, 38, 38, 0.58);
-                    background: rgba(91, 18, 18, 0.84);
-                    color: #fecaca;
+                    border-color: var(--mod-negative-border);
+                    background: var(--mod-negative-dark);
+                    color: var(--mod-negative-text);
                 }}
                 .mod-recipe-kind {{
                     color: var(--mod-accent-text-strong);
@@ -3885,9 +3882,9 @@ class ModWebTheme:
                     border: 1px solid transparent;
                 }}
                 .mod-pill.enabled {{ background: #1f1f27 !important; color: #d4d4d8 !important; border-color: #3f3f46; }}
-                .mod-pill.disabled {{ background: #24151a !important; color: #fca5a5 !important; border-color: #7f1d1d; }}
+                .mod-pill.disabled {{ background: var(--mod-negative-surface) !important; color: var(--mod-negative-text) !important; border-color: var(--mod-negative-border); }}
                 .mod-pill.core {{ background: var(--mod-accent-surface) !important; color: var(--mod-accent-text) !important; border-color: var(--mod-accent); }}
-                .mod-pill.blocked {{ background: #3a1117 !important; color: #fecaca !important; border-color: #b91c1c; }}
+                .mod-pill.blocked {{ background: var(--mod-negative-dark) !important; color: var(--mod-negative-text) !important; border-color: var(--mod-negative-border-strong); }}
                 .mod-pill.origin {{ background: #15151b !important; color: #a1a1aa !important; border-color: #303038; }}
                 .mod-pill.size {{ background: #15151b !important; color: #d4d4d8 !important; border-color: #3f3f46; }}
                 .mod-row-download {{
@@ -3907,7 +3904,7 @@ class ModWebTheme:
                 .mod-row-download.q-btn .q-btn__content {{
                     color: inherit !important;
                 }}
-                .mod-row-download:hover {{ color: #fca5a5 !important; }}
+                .mod-row-download:hover {{ color: var(--mod-accent-text-strong) !important; }}
                 .mod-row-download.blocked {{ color: #52525b !important; pointer-events: none; }}
                 .mod-badge,
                 .mod-names-chip {{
@@ -3947,7 +3944,7 @@ class ModWebTheme:
                 .mod-badge.warn {{ background: var(--mod-warning-dark) !important; border-color: var(--mod-warning); color: var(--mod-warning-text) !important; }}
                 .mod-badge.grey {{ background: #18181f !important; border-color: #3f3f46; color: #d4d4d8 !important; }}
                 .mod-badge .mod-app-activity-alert {{
-                    color: #f87171 !important;
+                    color: var(--mod-negative) !important;
                 }}
                 .mod-badge-icon-label {{
                     gap: 0.34rem;
@@ -4399,12 +4396,12 @@ class ModWebTheme:
                 .mod-stat-tone-warn,
                 .mod-stat-line:has(.mod-stat-tone-warn) .mod-stat-line-label,
                 .mod-stat-section:has(.mod-stat-tone-warn) .mod-stat-section-label {{
-                    color: #fca5a5 !important;
+                    color: var(--mod-warning-text) !important;
                 }}
                 .mod-stat-tone-red,
                 .mod-stat-line:has(.mod-stat-tone-red) .mod-stat-line-label,
                 .mod-stat-section:has(.mod-stat-tone-red) .mod-stat-section-label {{
-                    color: #fecaca !important;
+                    color: var(--mod-negative-text) !important;
                 }}
                 .mod-stat-section {{
                     padding-top: 0.42rem;
@@ -4527,13 +4524,13 @@ class ModWebTheme:
                     background: rgba(255, 255, 255, 0.045);
                 }}
                 .mod-system-log-event-error {{
-                    border-left-color: #f87171;
+                    border-left-color: var(--mod-negative);
                 }}
                 .mod-system-log-event-warn {{
-                    border-left-color: #fbbf24;
+                    border-left-color: var(--mod-warning);
                 }}
                 .mod-system-log-event-info {{
-                    border-left-color: #60a5fa;
+                    border-left-color: var(--mod-info);
                 }}
                 :is(.mod-system-log-event-error, .mod-system-log-event-warn)::before {{
                     content: "";
@@ -4545,10 +4542,10 @@ class ModWebTheme:
                     pointer-events: none;
                 }}
                 .mod-system-log-event-error::before {{
-                    background: linear-gradient(90deg, rgba(127, 29, 29, 0.16), rgba(127, 29, 29, 0.015));
+                    background: linear-gradient(90deg, color-mix(in srgb, var(--mod-negative) 16%, transparent), color-mix(in srgb, var(--mod-negative) 1.5%, transparent));
                 }}
                 .mod-system-log-event-warn::before {{
-                    background: linear-gradient(90deg, rgba(146, 64, 14, 0.14), rgba(146, 64, 14, 0.015));
+                    background: linear-gradient(90deg, color-mix(in srgb, var(--mod-warning) 14%, transparent), color-mix(in srgb, var(--mod-warning) 1.5%, transparent));
                 }}
                 .mod-system-log-level {{
                     min-width: 4.55rem;
@@ -4571,12 +4568,12 @@ class ModWebTheme:
                     padding: 0.08rem 0.2rem 0.08rem 0;
                 }}
                 .mod-system-log-event-error .mod-system-log-level {{
-                    border-color: rgba(248, 113, 113, 0.7);
-                    color: #fecaca;
+                    border-color: var(--mod-negative-border-strong);
+                    color: var(--mod-negative-text);
                 }}
                 .mod-system-log-event-warn .mod-system-log-level {{
-                    border-color: rgba(251, 191, 36, 0.7);
-                    color: #fde68a;
+                    border-color: var(--mod-warning-border-strong);
+                    color: var(--mod-warning-text);
                 }}
                 .mod-system-log-time {{
                     color: var(--mod-muted);
@@ -4965,16 +4962,16 @@ class ModWebTheme:
                     min-width: 0 !important;
                 }}
                 .mod-client-pack-config-invalid .q-field__control {{
-                    border-color: rgba(248, 113, 113, 0.96) !important;
+                    border-color: var(--mod-negative) !important;
                     box-shadow:
-                        0 0 0 1px rgba(248, 113, 113, 0.52),
-                        0 0 0.8rem rgba(239, 68, 68, 0.24) !important;
+                        0 0 0 1px var(--mod-negative-border),
+                        0 0 0.8rem var(--mod-negative-glow) !important;
                 }}
                 .mod-client-pack-config-invalid .q-field__native,
                 .mod-client-pack-config-invalid .q-field__input,
                 .mod-client-pack-config-invalid .q-field__label,
                 .mod-client-pack-config-invalid .q-icon {{
-                    color: #fca5a5 !important;
+                    color: var(--mod-negative-text) !important;
                 }}
                 @media (max-width: 70rem) {{
                     .mod-client-pack-config-layout {{
@@ -5504,7 +5501,7 @@ class ModWebTheme:
                 .mod-app-details-field.mod-page-url-invalid .q-field__control {{
                     box-shadow:
                         inset 0 1px 0 rgba(255, 255, 255, 0.04),
-                        inset 0 -2px 0 #ef4444 !important;
+                        inset 0 -2px 0 var(--mod-negative) !important;
                 }}
                 .mod-details-tab-row {{
                     display: grid !important;
@@ -5921,7 +5918,7 @@ class ModWebTheme:
                         rgba(10, 7, 9, 0.72);
                 }}
                 .mod-mod-details-danger-zone .mod-stat-label {{
-                    color: #fca5a5 !important;
+                    color: var(--mod-negative-text) !important;
                 }}
                 .mod-mod-details-footer {{
                     position: sticky;
@@ -7627,6 +7624,16 @@ class ModWebTheme:
         return html[style_start + len("<style>") : style_end]
 
 
+_DEFAULT_NICEGUI_PALETTE = NiceGuiPalette(
+    primary="#8b5cf6",
+    secondary="#52525b",
+    accent="#8b5cf6",
+    positive="#4fbf8b",
+    negative="#f87171",
+    info="#60a5fa",
+    warning="#f59e0b",
+)
+
 DEFAULT_MOD_WEB_THEME = ModWebTheme(
     name="void_square",
     palette=ModWebPalette(
@@ -7638,23 +7645,12 @@ DEFAULT_MOD_WEB_THEME = ModWebTheme(
         text="#f4f4f5",
         muted="#a1a1aa",
         dim="#71717a",
-        purple="#8b5cf6",
+        purple=_DEFAULT_NICEGUI_PALETTE.accent,
         purple_dark="#3b164d",
-        red="#dc2626",
-        red_dark="#5f111b",
-        warning="#f59e0b",
-        warning_dark="#3a230b",
-        warning_text="#fde68a",
+        red=_DEFAULT_NICEGUI_PALETTE.negative,
+        warning=_DEFAULT_NICEGUI_PALETTE.warning,
         panel="rgba(0, 0, 0, 0.96)",
-        nicegui=NiceGuiPalette(
-            primary="#8b5cf6",
-            secondary="#52525b",
-            accent="#8b5cf6",
-            positive="#6b7280",
-            negative="#dc2626",
-            info="#8b5cf6",
-            warning="#f59e0b",
-        ),
+        nicegui=_DEFAULT_NICEGUI_PALETTE,
     ),
 )
 

@@ -21,6 +21,7 @@ from web_api.user_settings_models import UserSettingsConfiguration, UserSettings
 from web_api.user_settings_routes import create_user_settings_router
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.service import ModWebService
+from web_dash.status_user_settings import _SETTINGS_NAVIGATION_JAVASCRIPT
 from web_dash.user_settings import (
     ModWebTimestampSettings,
     ModWebUserPlateAction,
@@ -89,7 +90,7 @@ def test_settings_page_authentication_and_utility_links(
     settings: SettingsFixture,
 ) -> None:
     client, _, _, _ = settings
-    response = client.get("/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin", follow_redirects=False)
+    response = client.get("/mod-web/settings", follow_redirects=False)
     assert response.status_code == 303
     assert "next_path=" in response.headers["location"] and "settings" in response.headers["location"]
     response = client.get("/mod-web/settings", headers=AUTH)
@@ -98,6 +99,13 @@ def test_settings_page_authentication_and_utility_links(
     assert client.get("/api/user-settings/config").status_code == 401
     assert client.get("/api/user-settings/config", headers={"x-test-level": "guest"}).status_code == 200
     config_data = configuration(settings)
+    assert {option.key: option.default for option in config_data.colors} == {
+        "primary_color_hex": "#8B5CF6",
+        "positive_color_hex": "#4FBF8B",
+        "warning_color_hex": "#F59E0B",
+        "negative_color_hex": "#F87171",
+        "info_color_hex": "#60A5FA",
+    }
     settings_link = next(link for link in config_data.identity.utilities if link.label == "Settings")
     assert settings_link.href == "/mod-web/settings" and not settings_link.new_tab
     assert config_data.identity.pinned_utilities == (settings_link,)
@@ -107,26 +115,36 @@ def test_settings_page_authentication_and_utility_links(
     assert settings_option.icon == settings_link.icon == "settings"
 
 
-@pytest.mark.parametrize(
-    "return_path, expected",
-    [
-        ("/mod-web?node=erin#apps", "/mod-web?node=erin#apps"),
-        ("/mod-web?utility=settings&node=erin", "/mod-web?node=erin"),
-        ("https://example.com", "/"),
-        ("//example.com", "/"),
-        ("/auth/logout", "/"),
-        ("/mod-web/settings?next_path=/mod-web", "/mod-web"),
-        ("/mod-web/../mod-web/settings?next_path=/mod-web", "/mod-web"),
-        ("/mod-web/%73ettings?next_path=/mod-web", "/mod-web"),
-    ],
-)
-def test_return_links_are_local_and_do_not_reopen_settings(
-    settings: SettingsFixture,
-    return_path: str,
-    expected: str,
-) -> None:
-    response = settings[0].get("/api/user-settings/config", headers=AUTH, params={"next_path": return_path})
-    assert response.status_code == 200 and response.json()["return_href"] == expected
+def test_settings_configuration_accepts_legacy_return_queries(settings: SettingsFixture) -> None:
+    client, _, _, _ = settings
+    current = client.get("/api/user-settings/config", headers=AUTH)
+    legacy = client.get("/api/user-settings/config", headers=AUTH, params={"next_path": "/mod-web?node=erin#apps"})
+    assert legacy.status_code == current.status_code == 200
+    assert legacy.json() == current.json()
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_settings_navigation_preserves_browser_back(legacy: bool) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
+        )
+        try:
+            page = browser.new_page()
+            page.route("http://settings.test/**", lambda route: route.fulfill(content_type="text/html", body="<!doctype html>"))
+            origin = "http://settings.test/origin"
+            home = "http://settings.test/mod-web?node=erin" + ("&utility=settings" if legacy else "") + "#apps"
+            page.goto(origin)
+            page.goto(home)
+            page.evaluate(_SETTINGS_NAVIGATION_JAVASCRIPT)
+            expect(page).to_have_url("http://settings.test/mod-web/settings")
+            page.go_back()
+            expect(page).to_have_url(origin if legacy else home)
+        finally:
+            browser.close()
 
 
 def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
@@ -155,6 +173,7 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
         rounding_unit="MI",
     )
     assert response.json()["identity"]["css_variables"]["--mod-accent"] == "#22C55E"
+    assert response.json()["identity"]["css_variables"]["--mod-info"] == "#60A5FA"
     assert [link["label"] for link in response.json()["identity"]["pinned_utilities"]] == ["Currency", "About"]
     assert response.json()["identity"]["pinned_utilities_icon_only"]
     profile = UserSettingsProfile.model_validate(response.json()["profile"])
@@ -427,12 +446,13 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
             nav = page.get_by_role("navigation", name="Account and utilities", exact=True)
             history = nav.get_by_role("button", name="Notification history", exact=True)
             menu = nav.get_by_label("Utilities", exact=True)
-            for viewport_width in (width, 1440, 320):
+            for viewport_width in dict.fromkeys((width, 1440, 601, 600, 320)):
                 page.set_viewport_size({"width": viewport_width, "height": 1000})
                 expect(menu).to_be_in_viewport(ratio=1)
+                expect(page.locator(".header-page-title")).to_be_in_viewport(ratio=1)
                 if viewport_width == 320:
                     expect(nav.locator(".account-shortcuts a[hidden]").first).to_be_attached()
-                else:
+                elif viewport_width >= 760:
                     expect(nav.locator(".account-shortcuts a:not([hidden])").first).to_be_visible()
                 page.wait_for_function("""() => {
                     const nav = document.querySelector('.account-nav');
@@ -441,8 +461,12 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
                     const pins = [...nav.querySelectorAll('.account-shortcuts a:not([hidden])')];
                     const items = [history, ...pins, menu].map(item => item.getBoundingClientRect());
                     const bounds = nav.getBoundingClientRect();
+                    const title = document.querySelector('.header-page-title').getBoundingClientRect();
+                    const overlapsTitle = title.right > bounds.left && title.top < bounds.bottom &&
+                        bounds.top < title.bottom;
                     return items.every(item => Math.abs(item.top - items[0].top) < 1 &&
                         item.height === items[0].height && item.right <= bounds.right + 1) &&
+                        !overlapsTitle &&
                         document.documentElement.scrollWidth <= innerWidth;
                 }""")
                 history.focus()
@@ -756,23 +780,14 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
                 lambda request: writes.append(request.url) if request.method == "PUT" else None,
             )
             page.goto(f"http://127.0.0.1:{port}/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
-            expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+            expect(page.locator(".site-header").get_by_role("heading", name="Settings", level=1, exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
-            expect(page.get_by_role("link", name="Back", exact=True)).to_have_attribute(
-                "href", "/mod-web?node=erin#apps"
-            )
+            expect(page.get_by_role("link", name="Back", exact=True)).to_have_count(0)
             settings_link = page.get_by_label("Pinned actions").get_by_role(
                 "link", name="Settings", exact=True, include_hidden=True,
             )
-            expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
+            expect(settings_link).to_have_attribute("href", "/mod-web/settings")
             expect(settings_link.locator("svg")).to_have_count(1)
-            original_url = page.url
-            page.evaluate("history.replaceState(null, '', '/aliases?user=99#profile')")
-            settings_link.dispatch_event("pointerdown")
-            expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Faliases%3Fuser%3D99%23profile")
-            page.evaluate("url => history.replaceState(null, '', url)", original_url)
-            settings_link.dispatch_event("contextmenu")
-            expect(settings_link).to_have_attribute("href", "/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
             check_account_toolbar(page, width, settings)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             pinned_actions = page.get_by_role("group", name="Pinned actions", exact=True)
@@ -809,7 +824,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert store.get(user_id=42) == before and writes == []
             set_accent("#22c55e")
             expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#22c55e")
-            expect(page.get_by_label("Info colour", exact=True)).to_have_value("#22C55E")
+            expect(page.get_by_label("Info colour", exact=True)).to_have_value("#60A5FA")
             assert store.get(user_id=42) == before and writes == []
             page.get_by_role("button", name="Use default Accent colour", exact=True).click()
             expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
@@ -831,6 +846,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert store.get(user_id=42).user_plate.icon_only
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
+            assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-info')") == "#60A5FA"
             assert store.get(user_id=42).timestamp.format_template == "<t:{}:F>"
             about_link = page.get_by_label("Pinned actions").get_by_role(
                 "link", name="About", exact=True, include_hidden=True,

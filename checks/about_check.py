@@ -192,7 +192,8 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
 
             page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=about")
             expect(page).to_have_title("About Yukibot")
-            expect(page.get_by_role("heading", name="About Yukibot", exact=True)).to_be_visible()
+            expect(page.locator(".site-header").get_by_role("heading", name="About", level=1, exact=True)).to_be_visible()
+            expect(page.locator("main h1")).to_have_count(0)
             project = page.get_by_role("region", name="Project", exact=True)
             for contributor in ("NaiTechie", "AiviA", "APasz"):
                 expect(project).to_contain_text(contributor)
@@ -257,7 +258,7 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             else:
                 chip.click()
             expect(tooltip).to_contain_text("15:30:00")
-            page.get_by_role("heading", name="About Yukibot", exact=True).click()
+            page.get_by_role("heading", name="About", level=1, exact=True).click()
             expect(tooltip).not_to_be_visible()
 
             configuration["deployment"]["deployed_at"] = None

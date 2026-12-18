@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from posixpath import normpath
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request
 
@@ -22,7 +20,7 @@ from user_preferences import (
     UserSettingsConflictError,
     user_settings_revision,
 )
-from web_api.browser import USER_SETTINGS_PATH, safe_next_path
+from web_api.browser import USER_SETTINGS_PATH
 from web_api.user_settings_models import (
     UserSettingsActionOption,
     UserSettingsColorOption,
@@ -37,6 +35,18 @@ from .nicegui_protocols import ModWebUi
 from .service_base import ModWebServiceSupport
 from .user_plate import user_plate_action_spec
 from .user_settings import ModWebUserPlateAction, ModWebUserSettings
+
+
+_SETTINGS_NAVIGATION_JAVASCRIPT = f"""
+const destination = {json.dumps(USER_SETTINGS_PATH)};
+const isLegacySettingsLink = new URLSearchParams(window.location.search)
+    .getAll('utility').includes({json.dumps(ModWebUserPlateAction.SETTINGS.value)});
+if (isLegacySettingsLink) {{
+    window.location.replace(destination);
+}} else {{
+    window.location.assign(destination);
+}}
+"""
 
 
 def _settings_profile(user_id: int, values: ModWebUserSettings) -> UserSettingsProfile:
@@ -59,30 +69,16 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
 
         def open_settings() -> None:
             ui.run_javascript(
-                f"window.location.assign({json.dumps(USER_SETTINGS_PATH + '?next_path=')} + "
-                "encodeURIComponent(window.location.pathname + window.location.search + window.location.hash))",
+                _SETTINGS_NAVIGATION_JAVASCRIPT,
                 timeout=0.5,
             )
 
         return open_settings
 
-    async def user_settings_configuration(
-        self, request: Request, next_path: str | None = None
-    ) -> UserSettingsConfiguration:
+    async def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration:
         user = self._user_settings_viewer(request)
         values = await run_blocking(self._backend.user_settings_for, user_id=user.discord_id, refresh=True)
         defaults = default_appearance_colors()
-        return_href = safe_next_path(next_path or "/mod-web")
-        if normpath(unquote(urlsplit(return_href).path)).rstrip("/") == USER_SETTINGS_PATH:
-            return_href = "/mod-web"
-        destination = urlsplit(return_href)
-        query = parse_qsl(destination.query, keep_blank_values=True)
-        if ("utility", "settings") in query:
-            return_href = urlunsplit(
-                destination._replace(
-                    query=urlencode([(key, value) for key, value in query if (key, value) != ("utility", "settings")])
-                )
-            )
         return UserSettingsConfiguration(
             identity=self.browser_identity_for(user, settings=values),
             profile=_settings_profile(user.discord_id, values),
@@ -92,7 +88,6 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
                     key=spec.key,
                     label=spec.label,
                     default=defaults[spec.key],
-                    fallback=spec.fallback,
                 )
                 for spec in APPEARANCE_COLOR_SPECS
             ),
@@ -104,7 +99,6 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
                 UserSettingsActionOption(value=spec.action, label=spec.label, icon=spec.icon)
                 for spec in map(user_plate_action_spec, ModWebUserPlateAction)
             ),
-            return_href=return_href,
         )
 
     async def save_browser_user_settings(

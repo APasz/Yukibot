@@ -8,17 +8,8 @@ export type UserSettingsColorOption = Schemas['UserSettingsColorOption'];
 export type UserSettingsTimezoneOption = Schemas['UserSettingsTimezoneOption'];
 export type SettingsSection = 'appearance' | 'user-plate' | 'regional';
 
-export function settingsHref(returnTo: string): string {
-  if (returnTo.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') === USER_SETTINGS_PATH) return returnTo;
-  return `${USER_SETTINGS_PATH}?${new URLSearchParams({ next_path: returnTo })}`;
-}
-
 export function effectiveColor(settings: UserSettings, option: UserSettingsColorOption): string {
-  return (
-    settings.appearance[option.key] ??
-    (option.fallback ? settings.appearance[option.fallback] : null) ??
-    option.default
-  );
+  return settings.appearance[option.key] ?? option.default;
 }
 
 export function settingsEqual(left: UserSettings, right: UserSettings): boolean {

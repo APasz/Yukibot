@@ -8735,7 +8735,7 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(config.title, "Server error")
         self.assertEqual(config.badge_text, "500")
         self.assertEqual(config.badge_tone, "red")
-        self.assertEqual(config.accent_color_hex, "#dc2626")
+        self.assertEqual(config.accent_color_hex, "#f87171")
         self.assertEqual(config.detail_label, "Exception")
         self.assertEqual(config.detail_text, "RuntimeError: boom")
         self.assertIsNotNone(config.icon_markup)
@@ -23044,7 +23044,8 @@ class ModWebTests(unittest.TestCase):
             raise AssertionError("Settings menu item is missing a click handler.")
         with patch.object(ui, "run_javascript", create=True) as navigate:
             settings_item.on_click(None)
-        self.assertIn("/mod-web/settings?next_path=", navigate.call_args.args[0])
+        self.assertIn('"/mod-web/settings"', navigate.call_args.args[0])
+        self.assertNotIn("next_path", navigate.call_args.args[0])
         standard_drinks_item = next(item for item in ui.menu_items if item.text == "Standard drinks")
         if standard_drinks_item.on_click is None:
             raise AssertionError("Standard drinks menu item is missing a click handler.")
@@ -23271,7 +23272,7 @@ class ModWebTests(unittest.TestCase):
                 )
                 self.assertEqual(restricted_ui.tooltips, [*expected_labels, "Utilities"])
 
-    def test_legacy_settings_action_opens_the_svelte_page_with_return_context(self) -> None:
+    def test_legacy_settings_action_opens_the_svelte_page_without_return_context(self) -> None:
         service = ModWebService()
         javascript = Mock()
         ui = SimpleNamespace(run_javascript=javascript)
@@ -23281,8 +23282,8 @@ class ModWebTests(unittest.TestCase):
 
         javascript.assert_called_once()
         code = javascript.call_args.args[0]
-        self.assertIn("/mod-web/settings?next_path=", code)
-        self.assertIn("encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)", code)
+        self.assertIn('"/mod-web/settings"', code)
+        self.assertNotIn("next_path", code)
 
     def test_user_appearance_palette_sets_initial_variables_inline(self) -> None:
         style_html = ModWebService._user_appearance_style_html(

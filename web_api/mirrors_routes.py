@@ -103,7 +103,7 @@ def create_mirrors_router(
         return frontend_page(
             request,
             authorize=service().authorize_mirrors,
-            title="Update Mirrors",
+            title="Mirrors",
             frontend_root=frontend_root,
         )
 

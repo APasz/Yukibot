@@ -3,7 +3,6 @@ import {
   effectiveColor,
   resetSettingsSection,
   settingsEqual,
-  settingsHref,
   type UserSettings,
 } from './user-settings';
 
@@ -64,15 +63,14 @@ describe('settings drafts', () => {
     expect(original).toEqual(editedSettings());
   });
 
-  it('preserves inherited info colour until explicitly overridden', () => {
+  it('keeps info independent of the accent and honours explicit overrides', () => {
     const values = editedSettings();
     const option = {
       key: 'info_color_hex',
       label: 'Info colour',
-      default: '#8B5CF6',
-      fallback: 'primary_color_hex',
+      default: '#60A5FA',
     } as const;
-    expect(effectiveColor(values, option)).toBe('#22C55E');
+    expect(effectiveColor(values, option)).toBe(option.default);
     values.appearance.info_color_hex = '#FFFFFF';
     expect(effectiveColor(values, option)).toBe('#FFFFFF');
     expect(effectiveColor(defaults, option)).toBe(option.default);
@@ -92,16 +90,5 @@ describe('settings drafts', () => {
     const values = structuredClone(defaults);
     values.user_plate.icon_only = true;
     expect(settingsEqual(values, defaults)).toBe(false);
-  });
-
-  it('keeps the complete return destination and avoids nested Settings links', () => {
-    const href = settingsHref('/mod-web?node=erin#apps');
-    expect(new URL(href, 'http://localhost').searchParams.get('next_path')).toBe(
-      '/mod-web?node=erin#apps',
-    );
-    expect(settingsHref('/mod-web/settings?next_path=%2Fmod-web')).toBe(
-      '/mod-web/settings?next_path=%2Fmod-web',
-    );
-    expect(settingsHref('/mod-web/settings/')).toBe('/mod-web/settings/');
   });
 });

@@ -40,7 +40,7 @@
   let actionEnabled = $state(true);
   let persistent = $state(false);
   let variant = $state<Presentation['variant']>(null);
-  let color = $state<Presentation['color']>('accent');
+  let color = $state<Presentation['color']>(null);
   let previewError = $state<string | null>(null);
   let modal = $state(false);
   let operation = $state<OperationHandle | null>(null);
@@ -201,6 +201,7 @@
       >
       <label
         >Colour<select bind:value={color}>
+          <option value={null}>Automatic</option>
           <option value="accent">Configured accent</option>
           <option value="semantic">Semantic colours</option>
         </select></label

@@ -387,72 +387,70 @@
 <AppShell
   identity={configuration?.identity ?? null}
   currentPage="/aliases"
+  pageTitle="Identity & Aliases"
   notificationCenter={notifications}
 >
   <div class="aliases-page">
-    <header class="aliases-heading">
-      <h1>Identity &amp; Aliases</h1>
-      {#if configuration?.can_manage_users && draft}
-        <section class="alias-management" aria-label="User management">
-          <label class="alias-user-select"
-            >Editing user
-            <select
-              value={selectedId}
-              disabled={saving || loading}
-              onchange={(event) => {
-                const userId = event.currentTarget.value;
-                event.currentTarget.value = selectedId;
-                void selectUser(userId);
-              }}
-            >
-              {#each configuration.users as user}<option value={user.user_id}>{user.label}</option
-                >{/each}
-              {#each [...drafts.values()].filter((value) => value.createManual) as value}<option
-                  value={value.profile.user_id}>{value.profile.label} · New</option
-                >{/each}
-              {#if draft.createManual && !drafts.has(selectedId)}<option value={selectedId}
-                  >{draft.profile.label} · New</option
-                >{/if}
-            </select>
-          </label>
-          <details
-            class="alias-manual"
-            bind:this={manualPanel}
-            ontoggle={() => {
-              if (manualPanel?.open) manualPanel.querySelector('input')?.focus();
+    {#if configuration?.can_manage_users && draft}
+      <section class="alias-management" aria-label="User management">
+        <label class="alias-user-select"
+          >Editing user
+          <select
+            value={selectedId}
+            disabled={saving || loading}
+            onchange={(event) => {
+              const userId = event.currentTarget.value;
+              event.currentTarget.value = selectedId;
+              void selectUser(userId);
             }}
           >
-            <summary data-menu-side="south">Add user</summary>
-            <form
-              onsubmit={(event) => {
-                event.preventDefault();
-                void prepareManualUser();
-              }}
+            {#each configuration.users as user}<option value={user.user_id}>{user.label}</option
+              >{/each}
+            {#each [...drafts.values()].filter((value) => value.createManual) as value}<option
+                value={value.profile.user_id}>{value.profile.label} · New</option
+              >{/each}
+            {#if draft.createManual && !drafts.has(selectedId)}<option value={selectedId}
+                >{draft.profile.label} · New</option
+              >{/if}
+          </select>
+        </label>
+        <details
+          class="alias-manual"
+          bind:this={manualPanel}
+          ontoggle={() => {
+            if (manualPanel?.open) manualPanel.querySelector('input')?.focus();
+          }}
+        >
+          <summary data-menu-side="south">Add user</summary>
+          <form
+            onsubmit={(event) => {
+              event.preventDefault();
+              void prepareManualUser();
+            }}
+          >
+            <label
+              >Discord user ID<input
+                bind:value={manualId}
+                inputmode="numeric"
+                required
+                autocomplete="off"
+                disabled={saving || loading}
+              /></label
             >
-              <label
-                >Discord user ID<input
-                  bind:value={manualId}
-                  inputmode="numeric"
-                  required
-                  autocomplete="off"
-                  disabled={saving || loading}
-                /></label
-              >
-              <label
-                >Account display name (optional)<input
-                  bind:value={manualName}
-                  autocomplete="off"
-                  disabled={saving || loading}
-                /></label
-              >
-              <button type="submit" disabled={saving || loading}
-                ><Icon name="folder" />Open draft</button
-              >
-            </form>
-          </details>
-        </section>
-      {/if}
-    </header>
+            <label
+              >Account display name (optional)<input
+                bind:value={manualName}
+                autocomplete="off"
+                disabled={saving || loading}
+              /></label
+            >
+            <button type="submit" disabled={saving || loading}
+              ><Icon name="folder" />Open draft</button
+            >
+          </form>
+        </details>
+      </section>
+    {/if}
 
     {#snippet draftNotice()}
       {#if notice}
@@ -608,14 +606,9 @@
     display: grid;
     gap: var(--layout-gap);
   }
-  .aliases-heading {
-    display: grid;
-    grid-template-columns: auto minmax(0, 520px);
-    justify-content: space-between;
-    align-items: end;
-    gap: 16px;
-  }
   .alias-management {
+    justify-self: end;
+    width: min(100%, 520px);
     display: flex;
     align-items: end;
     gap: 12px;
@@ -768,11 +761,6 @@
   }
   .alias-loading {
     color: var(--mod-muted);
-  }
-  @media (max-width: 960px) {
-    .aliases-heading {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
   @media (max-width: 760px) {
     .alias-layout {

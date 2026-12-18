@@ -67,10 +67,8 @@
     loading = true;
     error = null;
     try {
-      const nextPath = new URLSearchParams(window.location.search).get('next_path');
       configuration = settingsData(
         await api.GET('/api/user-settings/config', {
-          params: { query: nextPath ? { next_path: nextPath } : {} },
           signal: AbortSignal.timeout(15000),
         }),
       );
@@ -175,14 +173,12 @@
   }}
 />
 
-<AppShell identity={configuration?.identity ?? null} currentPage={USER_SETTINGS_PATH}>
+<AppShell
+  identity={configuration?.identity ?? null}
+  currentPage={USER_SETTINGS_PATH}
+  pageTitle="Settings"
+>
   <div class="settings-page" style:--save-bar-height={`${saveBarHeight}px`}>
-    <header class="settings-heading">
-      <a class="back-link" href={configuration?.return_href ?? '/mod-web'}
-        ><Icon name="arrow-left" />Back</a
-      >
-      <h1>Settings</h1>
-    </header>
     {#if !configuration}
       {#if loading}<p role="status">Loading…</p>
       {:else}<div class="panel load-error">
@@ -407,19 +403,6 @@
   }
   .settings-page {
     padding-bottom: 12px;
-  }
-  .settings-heading {
-    display: flex;
-    align-items: center;
-    gap: 20px;
-  }
-  .back-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: var(--control-height);
-    font-size: 0.8rem;
-    color: var(--mod-muted);
   }
   .hint {
     color: var(--mod-muted);

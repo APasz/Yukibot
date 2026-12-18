@@ -1290,25 +1290,6 @@
         ],
         "summary": "Configuration",
         "operationId": "user_settings_configuration",
-        "parameters": [
-          {
-            "name": "next_path",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "maxLength": 4096
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Next Path"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1316,16 +1297,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UserSettingsConfiguration"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -6879,24 +6850,6 @@
           "default": {
             "type": "string",
             "title": "Default"
-          },
-          "fallback": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "primary_color_hex",
-                  "positive_color_hex",
-                  "warning_color_hex",
-                  "negative_color_hex",
-                  "info_color_hex"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fallback"
           }
         },
         "additionalProperties": false,
@@ -6904,8 +6857,7 @@
         "required": [
           "key",
           "label",
-          "default",
-          "fallback"
+          "default"
         ],
         "title": "UserSettingsColorOption"
       },
@@ -6940,10 +6892,6 @@
             },
             "type": "array",
             "title": "Actions"
-          },
-          "return_href": {
-            "type": "string",
-            "title": "Return Href"
           }
         },
         "additionalProperties": false,
@@ -6954,8 +6902,7 @@
           "defaults",
           "colors",
           "countries",
-          "actions",
-          "return_href"
+          "actions"
         ],
         "title": "UserSettingsConfiguration"
       },

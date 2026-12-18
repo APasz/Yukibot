@@ -31,10 +31,10 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn("--mod-bg: #000000", css)
         self.assertIn("--mod-purple: #8b5cf6", css)
         self.assertIn("--mod-accent: #8b5cf6", css)
-        self.assertIn("--mod-red: #dc2626", css)
+        self.assertIn("--mod-red: #f87171", css)
         self.assertIn("--mod-negative: var(--mod-red)", css)
-        self.assertIn("--mod-info: #8b5cf6", css)
-        self.assertIn("--mod-positive: #6b7280", css)
+        self.assertIn("--mod-info: #60a5fa", css)
+        self.assertIn("--mod-positive: #4fbf8b", css)
         self.assertIn("--mod-warning: #f59e0b", css)
         self.assertIn("--mod-warning-text: color-mix", css)
         self.assertNotIn("radial-gradient(circle at 14% -8%", css)
@@ -924,9 +924,9 @@ class ModWebThemeTests(unittest.TestCase):
                 "primary": "#8b5cf6",
                 "secondary": "#52525b",
                 "accent": "#8b5cf6",
-                "positive": "#6b7280",
-                "negative": "#dc2626",
-                "info": "#8b5cf6",
+                "positive": "#4fbf8b",
+                "negative": "#f87171",
+                "info": "#60a5fa",
                 "warning": "#f59e0b",
             },
         )

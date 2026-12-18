@@ -47,15 +47,13 @@
   notificationCenter={notifications}
   deployment={configuration?.deployment ?? null}
   currentPage="/auth/about"
+  pageTitle="About"
   signInHref={configuration && !configuration.identity ? signInHref('/auth/about') : undefined}
 >
   <div class="about-page">
     <div class="about-heading">
       <img src={aboutIllustration} alt="" width="72" height="72" />
-      <div>
-        <h1>About Yukibot</h1>
-        <p>Discord, web, and dedicated game-server operations brought together in one place.</p>
-      </div>
+      <p>Discord, web, and dedicated game-server operations brought together in one place.</p>
       {#if configuration}
         <a class="project-link" href={configuration.repository_url} target="_blank" rel="noopener"
           >GitHub</a
@@ -124,9 +122,6 @@
   .about-heading img {
     flex-shrink: 0;
   }
-  .about-heading h1 {
-    margin-bottom: 6px;
-  }
   .project-link {
     flex-shrink: 0;
     margin-left: auto;
@@ -172,7 +167,7 @@
       flex-wrap: wrap;
       gap: 12px;
     }
-    .about-heading > div {
+    .about-heading > p {
       flex: 1;
       min-width: 180px;
     }

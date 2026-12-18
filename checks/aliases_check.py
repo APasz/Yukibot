@@ -507,7 +507,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             writes: list[str] = []
             page.on("request", lambda request: writes.append(request.url) if request.method == "PUT" else None)
             page.goto(f"http://127.0.0.1:{port}/mod-web/aliases")
-            expect(page.get_by_role("heading", name="Identity & Aliases")).to_be_visible()
+            expect(page.locator(".site-header").get_by_role("heading", name="Identity & Aliases", level=1, exact=True)).to_be_visible()
             expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
             assert page.locator(".aliases-page").evaluate("element => getComputedStyle(element).display") == "grid"
             assert page.locator(".alias-save-bar").evaluate("element => getComputedStyle(element).position") == "sticky"

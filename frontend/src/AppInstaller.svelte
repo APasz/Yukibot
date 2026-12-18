@@ -737,12 +737,10 @@
 <AppShell
   identity={configuration?.identity ?? null}
   currentPage="/mod-web/app-installer"
+  pageTitle="App Installer"
   notificationCenter={notifications}
 >
   <div class="installer">
-    <header class="page-intro">
-      <h1>App Installer</h1>
-    </header>
     {#if notice}
       <div class="notice error" role="alert" tabindex="-1" bind:this={noticeElement}>
         {notice}
@@ -1395,7 +1393,6 @@
   .installer,
   .wizard,
   .status-panel,
-  .page-intro,
   fieldset,
   form,
   .step-fields {
@@ -1480,12 +1477,6 @@
   }
   .wizard > p {
     padding: var(--wizard-padding);
-  }
-  .page-intro {
-    gap: var(--wizard-unit);
-  }
-  .page-intro h1 {
-    font-size: clamp(1.5rem, 3vw, 2rem);
   }
   .step-fields.two-columns {
     grid-template-columns: repeat(2, minmax(0, 1fr));

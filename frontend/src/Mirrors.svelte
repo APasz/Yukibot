@@ -484,7 +484,7 @@
   });
 </script>
 
-<svelte:head><title>Update Mirrors · Yukibot</title></svelte:head>
+<svelte:head><title>Mirrors · Yukibot</title></svelte:head>
 <svelte:window
   onbeforeunload={(event) => {
     if (!redirecting && (panelSaving || pending.size > 0)) event.preventDefault();
@@ -493,14 +493,12 @@
 <AppShell
   identity={configuration?.identity ?? null}
   currentPage="/mod-web/mirrors"
+  pageTitle="Mirrors"
   notificationCenter={notifications}
 >
   <div class="mirrors-page">
-    <header class="section-heading page-heading">
-      <div>
-        <h1>Update Mirrors</h1>
-        <p class="muted">Publish ComputerCraft programs from GitHub, GitLab or ZIP.</p>
-      </div>
+    <div class="section-heading page-toolbar">
+      <p class="muted">Publish ComputerCraft programs from GitHub, GitLab or ZIP.</p>
       <div class="mirror-actions action-group">
         <button
           class="primary"
@@ -512,7 +510,7 @@
           onclick={() => openPanel({ kind: 'upload' })}><Icon name="upload" />Upload ZIP</button
         >
       </div>
-    </header>
+    </div>
     {#if accessError}<div class="notice error" role="alert">{accessError}</div>{/if}
     {#if loading}<p role="status">Loading mirrors…</p>
     {:else if configuration && projects.length === 0}<section class="panel">
@@ -857,11 +855,6 @@
   .mirrors-page {
     display: grid;
     gap: var(--layout-gap);
-    padding-block: 24px;
-  }
-  h1 {
-    margin: 0;
-    font-size: 1.6rem;
   }
   h2 {
     margin: 0;
@@ -874,12 +867,13 @@
   p {
     margin: 8px 0;
   }
-  .page-heading {
+  .page-toolbar {
     margin: 0;
-    align-items: start;
+    align-items: center;
     flex-wrap: wrap;
   }
-  .page-heading > div:first-child {
+  .page-toolbar > p {
+    margin: 0;
     max-width: 650px;
   }
   .mirror-grid {

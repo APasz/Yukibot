@@ -115,7 +115,7 @@ def test_toast_motion_preserves_geometry_and_respects_reduced_motion(
 
 
 @pytest.mark.parametrize("width", [320, 1440])
-def test_toast_variants_use_full_width_and_configured_accents(
+def test_toast_variants_use_full_width_and_semantic_colours_by_default(
     browser_server: tuple[str, ModWebService], width: int, tmp_path: Path,
 ) -> None:
     base_url, _ = browser_server
@@ -141,6 +141,8 @@ def test_toast_variants_use_full_width_and_configured_accents(
             show.click()
             status = stack.get_by_role("article", name="Settings saved", exact=True)
             expect(status).to_have_attribute("data-variant", "status")
+            expect(status).to_have_attribute("data-color", "semantic")
+            expect(status.locator(".timeout")).to_have_css("background-color", "rgb(96, 165, 250)")
             expect(status.get_by_role("button")).to_have_count(0)
             expect(status.locator(".notification-chrome")).to_have_count(0)
             expect(status.locator(".notification-rail")).to_have_css("height", "2px")
@@ -169,7 +171,7 @@ def test_toast_variants_use_full_width_and_configured_accents(
             expect(persistent).to_have_attribute("data-variant", "console")
             expect(persistent.get_by_role("button", name="Dismiss notification", exact=True)).to_be_visible()
             expect(persistent.locator(".timeout")).to_have_count(0)
-            expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(34, 197, 94)")
+            expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(249, 115, 22)")
             for card in (status, timed, persistent):
                 expect(card).to_be_visible()
                 bounds = card.bounding_box()
@@ -183,10 +185,10 @@ def test_toast_variants_use_full_width_and_configured_accents(
             page.screenshot(path=str(directory / f"toast-family-{width}.png"))
             page.get_by_role("button", name="Dismiss all", exact=True).click()
             expect(stack.get_by_role("article")).to_have_count(0)
-            page.get_by_role("combobox", name="Colour", exact=True).select_option("semantic")
+            page.get_by_role("combobox", name="Colour", exact=True).select_option("accent")
             show.click()
-            expect(persistent).to_have_attribute("data-color", "semantic")
-            expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(249, 115, 22)")
+            expect(persistent).to_have_attribute("data-color", "accent")
+            expect(persistent.locator(".persistent-rail")).to_have_css("background-color", "rgb(34, 197, 94)")
             page.get_by_role("button", name="Dismiss all", exact=True).click()
             page.get_by_role("combobox", name="Tone", exact=True).select_option("info")
             page.get_by_role("textbox", name="Details", exact=True).fill("Diagnostic output")
@@ -199,6 +201,47 @@ def test_toast_variants_use_full_width_and_configured_accents(
             expect(stack.get_by_role("article")).to_have_count(1)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert errors == []
+        finally:
+            browser.close()
+
+
+def test_semantic_palette_and_operation_colours(browser_server: tuple[str, ModWebService]) -> None:
+    base_url, _ = browser_server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), timeout=15000,
+        )
+        try:
+            page = browser.new_page(reduced_motion="reduce")
+            page.goto(base_url + "/mod-web/dev/notifications")
+            page.get_by_role("checkbox", name="Keep until dismissed", exact=True).check()
+            stack = page.get_by_role("region", name="Notifications", exact=True)
+            for tone, colour in (
+                ("positive", "rgb(79, 191, 139)"),
+                ("warning", "rgb(245, 158, 11)"),
+                ("negative", "rgb(248, 113, 113)"),
+                ("info", "rgb(96, 165, 250)"),
+            ):
+                page.get_by_role("combobox", name="Tone", exact=True).select_option(tone)
+                page.get_by_role("button", name="Show message", exact=True).click()
+                card = stack.get_by_role("article")
+                expect(card).to_have_attribute("data-color", "semantic")
+                expect(card.locator(".persistent-rail")).to_have_css("background-color", colour)
+                page.get_by_role("button", name="Dismiss all", exact=True).click()
+
+            page.evaluate("document.documentElement.style.setProperty('--mod-accent', '#22c55e')")
+            for button, tone, colour in (
+                ("Succeed operation", "positive", "rgb(79, 191, 139)"),
+                ("Fail operation", "negative", "rgb(248, 113, 113)"),
+            ):
+                page.get_by_role("button", name="Start operation", exact=True).click()
+                card = stack.get_by_role("article", name="Sample operation", exact=True)
+                expect(card).to_have_attribute("data-tone", "ongoing")
+                expect(card.locator(".persistent-rail")).to_have_css("background-color", "rgb(34, 197, 94)")
+                page.get_by_role("button", name=button, exact=True).click()
+                expect(card).to_have_attribute("data-tone", tone)
+                expect(card.locator(".notification-rail > span")).to_have_css("background-color", colour)
+                page.get_by_role("button", name="Dismiss all", exact=True).click()
         finally:
             browser.close()
 

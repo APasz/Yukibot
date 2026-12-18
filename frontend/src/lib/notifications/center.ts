@@ -458,7 +458,7 @@ export class NotificationCenter {
         (notification.kind === 'operation' && notification.phase === 'running')
           ? 'console'
           : 'status'),
-      color: presentation.color ?? preset.color ?? 'accent',
+      color: presentation.color ?? preset.color ?? 'semantic',
     };
     // Earlier clients stored timed diagnostics as Status before expandable content selected Console.
     if (

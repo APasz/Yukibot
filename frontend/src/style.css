@@ -172,12 +172,32 @@ h2 {
   margin-inline: auto;
 }
 .site-header {
+  --header-control-height: 56px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  min-height: 72px;
-  gap: 20px;
+  min-height: var(--header-control-height);
+  gap: 16px;
   border-bottom: 1px solid var(--mod-border);
+}
+.header-location {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: var(--header-control-height);
+}
+.header-separator {
+  color: var(--mod-muted);
+  font-size: 1.1rem;
+  font-weight: 400;
+}
+.header-page-title {
+  min-width: 0;
+  font-size: 1.125rem;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
 }
 .brand {
   display: flex;
@@ -200,6 +220,17 @@ h2 {
   .brand-name {
     display: none;
   }
+  .site-header:has(.account-identity) {
+    flex-wrap: wrap;
+    gap: 0;
+  }
+  .site-header:has(.account-identity) .header-location,
+  .site-header:has(.account-identity) .account-nav {
+    flex-basis: 100%;
+  }
+  .site-header:has(.account-identity) .account-nav {
+    border-top: 1px solid var(--mod-border);
+  }
 }
 .account-nav,
 .account-identity {
@@ -210,25 +241,25 @@ h2 {
 }
 .account-nav {
   justify-content: end;
+  align-self: stretch;
   flex: 1;
-  gap: 4px;
+  gap: 0;
 }
 .account-shortcuts {
   display: flex;
   flex: 0 1 auto;
   min-width: 0;
-  gap: 4px;
+  gap: 0;
 }
 .account-shortcuts:not(:has(a:not([hidden]))) {
   display: none;
 }
 .account-identity {
   flex: none;
+  align-self: stretch;
   max-width: min(220px, calc(100% - 2 * var(--control-height) - 24px));
   gap: 8px;
-  margin-inline-end: 8px;
-  padding-inline-end: 12px;
-  border-inline-end: 1px solid var(--mod-border);
+  padding-inline: 12px;
 }
 .account-avatar {
   width: 36px;
@@ -282,11 +313,12 @@ h2 {
   flex: none;
   gap: 6px;
   min-width: var(--control-height);
-  height: var(--control-height);
+  height: var(--header-control-height);
   padding: 0;
   color: var(--mod-muted);
   background: transparent;
   border: 0;
+  border-inline-start: 1px solid var(--mod-border);
   font-size: 0.75rem;
   white-space: nowrap;
 }
@@ -298,7 +330,11 @@ h2 {
 .utility-menu[open] > summary,
 .account-shortcuts a[aria-current='page'] {
   background: var(--mod-accent-faint);
+  border-color: var(--mod-border);
   color: var(--mod-text);
+}
+.header-control:hover {
+  box-shadow: inset 0 1px var(--mod-accent);
 }
 .account-shortcuts a[aria-current='page'] {
   box-shadow: inset 0 2px var(--mod-accent);
@@ -378,9 +414,6 @@ main {
   align-items: center;
   gap: 24px;
 }
-.hero-title {
-  min-width: 0;
-}
 .eyebrow {
   color: var(--mod-muted);
   font-size: 0.65rem;
@@ -395,7 +428,7 @@ main {
   line-height: 1.6;
 }
 .hero-description {
-  margin-top: 8px;
+  min-width: 0;
   max-width: 570px;
 }
 .section-description {
@@ -1085,7 +1118,7 @@ button.text-button {
     --control-height: 44px;
   }
   .site-header {
-    min-height: 68px;
+    --header-control-height: 48px;
     gap: 12px;
   }
   .hero-main {

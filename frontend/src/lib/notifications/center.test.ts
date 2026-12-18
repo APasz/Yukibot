@@ -85,12 +85,12 @@ describe('notification delivery', () => {
       snapshot().visible.find((entry) => entry.id === id)?.presentation;
     expect(presentation(status.id)).toMatchObject({
       variant: 'status',
-      color: 'accent',
+      color: 'semantic',
       dismissible: false,
     });
     expect(presentation(persistent.id)).toMatchObject({
       variant: 'console',
-      color: 'accent',
+      color: 'semantic',
       timeout_ms: 0,
       dismissible: true,
     });
@@ -116,7 +116,7 @@ describe('notification delivery', () => {
     operation.finish('succeeded', 'Finished');
     expect(snapshot().visible[0]?.presentation).toMatchObject({
       variant: 'status',
-      color: 'accent',
+      color: 'semantic',
       dismissible: false,
     });
     center.registerPreset('console', { variant: 'console', color: 'semantic' });
@@ -130,6 +130,36 @@ describe('notification delivery', () => {
       variant: 'status',
       color: 'accent',
     });
+  });
+
+  it('preserves explicit accent presets and overrides through history restoration', () => {
+    const storage = memoryStorage();
+    const { center, snapshot } = setup({ storage });
+    center.registerPreset('branded', { color: 'accent' });
+    const branded = center.notify({
+      message: 'Branded error',
+      tone: 'negative',
+      preset: 'branded',
+    });
+    const semantic = center.notify({
+      message: 'Semantic override',
+      tone: 'negative',
+      preset: 'branded',
+      presentation: { color: 'semantic' },
+    });
+    const colour = (id: string) =>
+      snapshot().visible.find((entry) => entry.id === id)?.presentation.color;
+    expect(colour(branded.id)).toBe('accent');
+    expect(colour(semantic.id)).toBe('semantic');
+    center.flushHistory();
+    const restored = setup({ storage });
+    expect(restored.snapshot().storage_error).toBeNull();
+    expect(
+      restored.snapshot().history.find((entry) => entry.id === branded.id)?.presentation.color,
+    ).toBe('accent');
+    expect(
+      restored.snapshot().history.find((entry) => entry.id === semantic.id)?.presentation.color,
+    ).toBe('semantic');
   });
 
   it('rejects Status presentations that need an action or persistent delivery', () => {
@@ -211,7 +241,7 @@ describe('notification delivery', () => {
     expect(legacy.snapshot().history[0]?.notification.message).toBe('Stored');
     expect(legacy.snapshot().history[0]?.presentation).toMatchObject({
       variant: 'status',
-      color: 'accent',
+      color: 'semantic',
     });
     storage.setItem(
       key,

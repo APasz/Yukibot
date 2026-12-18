@@ -23,9 +23,7 @@ from .user_settings_models import (
 
 class UserSettingsBackend(Protocol):
     def authorize_user_settings(self, request: Request) -> None: ...
-    async def user_settings_configuration(
-        self, request: Request, next_path: str | None = None
-    ) -> UserSettingsConfiguration: ...
+    async def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration: ...
     async def save_browser_user_settings(
         self, request: Request, payload: UserSettingsProfile
     ) -> UserSettingsSaveResult: ...
@@ -54,11 +52,8 @@ def create_user_settings_router(
         )
 
     @router.get("/api/user-settings/config", operation_id="user_settings_configuration")
-    async def configuration(
-        request: Request,
-        next_path: Annotated[str | None, Query(max_length=4096)] = None,
-    ) -> UserSettingsConfiguration:
-        return await service().user_settings_configuration(request, next_path)
+    async def configuration(request: Request) -> UserSettingsConfiguration:
+        return await service().user_settings_configuration(request)
 
     @router.put("/api/user-settings", operation_id="save_browser_user_settings")
     async def save(request: Request, payload: UserSettingsProfile) -> UserSettingsSaveResult:
