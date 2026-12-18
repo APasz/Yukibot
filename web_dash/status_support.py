@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi.exceptions import RequestValidationError
 
+from web_api.status_content import status_svg_markup as _status_svg_markup
+
 from _async_utils import run_blocking
 from _utils import Utilities
 from currency_conversion import CurrencyConverter
@@ -127,7 +129,6 @@ from .user_settings import ModWebAppearanceSettings, ModWebChatSettings, ModWebT
 if TYPE_CHECKING:
     from nicegui.elements.button import Button
 
-_STATUS_SVG_DIRECTORY: Path = Path(__file__).resolve().parent.parent / "resources" / "svg" / "web_dash"
 _TRANSFER_OVERLAY_TRACK_HEIGHT_REM = 0.38
 _USER_HEADER_SURFACE_MIN_HEIGHT_REM = 4.9
 _USER_HEADER_ICON_BUTTON_CLASSES = (
@@ -140,18 +141,6 @@ _LOGIN_ADMINISTRATOR_LEVELS: tuple[Power_Level, ...] = (
 )
 # Historical ACL members who cannot serve as active support contacts.
 _LOGIN_CONTACT_EXCLUDED_USER_IDS: frozenset[int] = frozenset({792_857_784_508_219_404})
-
-
-@lru_cache(maxsize=None)
-def _status_svg_markup(file_name: str, fallback_name: str | None = None) -> str:
-    path: Path = _STATUS_SVG_DIRECTORY / file_name
-    try:
-        return path.read_text(encoding="utf-8").strip()
-    except OSError:
-        if fallback_name is None:
-            raise
-        fallback_path: Path = _STATUS_SVG_DIRECTORY / fallback_name
-        return fallback_path.read_text(encoding="utf-8").strip()
 
 
 class ModWebStatusFeatureSupport(ModWebServiceSupport):
@@ -239,7 +228,6 @@ __all__ = (
     "_ModWebNotificationPreviewSpec",
     "_ModWebNotificationTrayItem",
     "_ModWebStatusPageConfig",
-    "_STATUS_SVG_DIRECTORY",
     "_TRANSFER_OVERLAY_TRACK_HEIGHT_REM",
     "_USER_HEADER_ICON_BUTTON_CLASSES",
     "_USER_HEADER_SURFACE_MIN_HEIGHT_REM",

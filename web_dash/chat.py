@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from web_api.status_content import exception_detail_text
+
 import identity
 
 from relay_notices import (
@@ -653,11 +655,17 @@ class ModWebChatMixin(ModWebServiceSupport):
                 app_entry=app_entry,
             )
         except ValueError as xcp:
-            self._render_error_page(ui=ui, title="Chat unavailable", detail=str(xcp), app_name=app_name)
+            self._render_error_page(
+                ui=ui, title="Chat unavailable", detail=exception_detail_text(xcp), app_name=app_name,
+                exception=xcp, node_name=node_name,
+            )
             return
         except Exception as xcp:
             log.exception("Remote mod web chat page render failed: node=%s app=%s", node_name, app_name)
-            self._render_error_page(ui=ui, title="Chat unavailable", detail=str(xcp), app_name=app_name)
+            self._render_error_page(
+                ui=ui, title="Chat unavailable", detail=exception_detail_text(xcp), app_name=app_name,
+                exception=xcp, node_name=node_name,
+            )
             return
 
         self._apply_theme_for_user(ui=ui, user=user)

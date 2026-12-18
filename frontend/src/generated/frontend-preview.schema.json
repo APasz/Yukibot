@@ -1,0 +1,39 @@
+{
+  "$defs": {
+    "FrontendFailurePhase": {
+      "enum": [
+        "startup",
+        "chunk",
+        "render",
+        "effect"
+      ],
+      "type": "string"
+    }
+  },
+  "properties": {
+    "label": {
+      "title": "Label",
+      "type": "string"
+    },
+    "url": {
+      "title": "Url",
+      "type": "string"
+    },
+    "phase": {
+      "$ref": "#/$defs/FrontendFailurePhase"
+    },
+    "kind": {
+      "const": "frontend",
+      "default": "frontend",
+      "title": "Kind",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "url",
+    "phase"
+  ],
+  "title": "FrontendFailurePreview",
+  "type": "object"
+}

@@ -1,11 +1,39 @@
-import { defineConfig } from 'vite';
+import { defineConfig, transformWithEsbuild, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 
 const backend = process.env.YUKIBOT_BACKEND_URL ?? 'http://127.0.0.1:3180';
 
+function startupRecovery(): Plugin {
+  return {
+    name: 'startup-recovery',
+    transformIndexHtml: {
+      order: 'post',
+      async handler(html) {
+        const [fallback, source] = await Promise.all([
+          readFile(resolve(import.meta.dirname, 'src/generated/frontend-fallback.html'), 'utf8'),
+          readFile(resolve(import.meta.dirname, 'src/boot.ts'), 'utf8'),
+        ]);
+        const { code } = await transformWithEsbuild(source, 'boot.ts', {
+          loader: 'ts',
+          target: 'es2022',
+          minify: true,
+        });
+        const root = '<div id="app"></div>';
+        if (html.split(root).length !== 2)
+          throw new Error('The frontend application root is missing or duplicated.');
+        return html.replace(
+          root,
+          `${fallback}${root}<script>${code.replaceAll('</script', '<\\/script')}</script>`,
+        );
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), startupRecovery()],
   base: '/mod-web/frontend/',
   server: {
     proxy: {

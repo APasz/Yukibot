@@ -8,6 +8,7 @@ from pathlib import Path
 from textwrap import dedent
 
 from fastapi import FastAPI
+from pydantic import TypeAdapter
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -20,8 +21,12 @@ from web_api.about_routes import create_about_router  # noqa: E402
 from web_api.app_installer_routes import create_app_installer_router  # noqa: E402
 from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
-from web_api.preview_routes import create_preview_router  # noqa: E402
+from web_api.preview_routes import FrontendFailurePreview, create_preview_router  # noqa: E402
 from web_api.signin_routes import create_signin_router  # noqa: E402
+from web_api.status_models import StatusPageDocument  # noqa: E402
+from web_api.status_content import frontend_failure_configuration  # noqa: E402
+from web_api.status_pages import frontend_fallback_html  # noqa: E402
+from web_api.status_routes import create_status_router  # noqa: E402
 from web_api.user_settings_routes import create_user_settings_router  # noqa: E402
 from web_api.notification_models import (  # noqa: E402
     NotificationCatalog,
@@ -49,6 +54,7 @@ def main() -> None:
     application.include_router(create_app_installer_router())
     application.include_router(create_mirrors_router())
     application.include_router(create_signin_router())
+    application.include_router(create_status_router())
     application.include_router(create_user_settings_router())
 
     def contract_only() -> None:
@@ -65,12 +71,19 @@ def main() -> None:
         ("settings", NotificationCenterSettings),
     ):
         application.add_api_route(f"/contracts/notifications/{name}", contract_only, response_model=model)
+    application.add_api_route("/contracts/status/document", contract_only, response_model=StatusPageDocument)
     destination = ROOT / "frontend" / "src" / "generated"
     destination.mkdir(parents=True, exist_ok=True)
+    (destination / "frontend-fallback.html").write_text(frontend_fallback_html(), encoding="utf-8", newline="\n")
     for name, schema in (
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),
         ("alias-profile.schema.json", AliasProfile.model_json_schema()),
+        ("status-document.schema.json", TypeAdapter(StatusPageDocument).json_schema()),
+        ("frontend-preview.schema.json", TypeAdapter(FrontendFailurePreview).json_schema()),
+        ("frontend-failure.json", TypeAdapter(StatusPageDocument).dump_python(
+            StatusPageDocument(page=frontend_failure_configuration()), mode="json"
+        )),
         ("notification.schema.json", NotificationPayload.model_json_schema(mode="serialization")),
         ("notification-event.schema.json", NotificationEvent.model_json_schema(mode="serialization")),
         ("notification-history.schema.json", NotificationHistory.model_json_schema(mode="serialization")),

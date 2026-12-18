@@ -519,6 +519,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/status/nodes/{node_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Node Recovery */
+        get: operations["status_recovery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/user-settings/config": {
         parameters: {
             query?: never;
@@ -740,6 +757,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/contracts/status/document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_status_document_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -943,7 +977,7 @@ export interface components {
         /** DevPreviewConfiguration */
         DevPreviewConfiguration: {
             /** Errors */
-            errors: components["schemas"]["ErrorPagePreview"][];
+            errors: components["schemas"]["ErrorPreview"][];
             /**
              * Inline Previews Href
              * @default /mod-web/dev/inline-previews
@@ -971,7 +1005,13 @@ export interface components {
             /** Url */
             url: string;
             page: components["schemas"]["StatusPageConfiguration"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "status";
         };
+        ErrorPreview: components["schemas"]["ErrorPagePreview"] | components["schemas"]["SignInPagePreview"] | components["schemas"]["FrontendFailurePreview"];
         /** @enum {string} */
         FactorioCredentialKind: "factorio_token" | "factorio_password";
         /** FactorioCredentialNode */
@@ -1016,6 +1056,21 @@ export interface components {
             status: "http_error" | "network_error" | "timeout";
             /** Http Status */
             http_status?: number | null;
+        };
+        /** @enum {string} */
+        FrontendFailurePhase: "startup" | "chunk" | "render" | "effect";
+        /** FrontendFailurePreview */
+        FrontendFailurePreview: {
+            /** Label */
+            label: string;
+            /** Url */
+            url: string;
+            phase: components["schemas"]["FrontendFailurePhase"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "frontend";
         };
         /** GitMirrorRequest */
         GitMirrorRequest: {
@@ -2530,6 +2585,23 @@ export interface components {
         };
         /** @enum {string} */
         SignInNodeState: "alive" | "down" | "checking" | "degraded";
+        /** SignInPagePreview */
+        SignInPagePreview: {
+            /** Label */
+            label: string;
+            /** Url */
+            url: string;
+            /**
+             * Scenario
+             * @enum {string}
+             */
+            scenario: "signin-oauth" | "signin-setup";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "signin";
+        };
         /** StatusPageConfiguration */
         StatusPageConfiguration: {
             /** Title */
@@ -2543,12 +2615,8 @@ export interface components {
              * @enum {string}
              */
             badge_tone: "black" | "purple" | "red" | "warn" | "grey";
-            /** Accent Color Hex */
-            accent_color_hex: string;
             /** Icon Markup */
             icon_markup?: string | null;
-            /** Detail Figure Markup */
-            detail_figure_markup?: string | null;
             /** Detail Text */
             detail_text?: string | null;
             /** Detail Label */
@@ -2560,6 +2628,18 @@ export interface components {
              * @default []
              */
             actions: components["schemas"]["StatusPageLink"][];
+            /** Retry Url */
+            retry_url?: string | null;
+            /** Recovery Url */
+            recovery_url?: string | null;
+        };
+        /** StatusPageDocument */
+        StatusPageDocument: {
+            page: components["schemas"]["StatusPageConfiguration"];
+            identity?: components["schemas"]["BrowserIdentity"] | null;
+            deployment?: components["schemas"]["BrowserDeployment"] | null;
+            /** Preview Href */
+            preview_href?: string | null;
         };
         /** StatusPageLink */
         StatusPageLink: {
@@ -2572,6 +2652,11 @@ export interface components {
              * @default false
              */
             new_tab: boolean;
+        };
+        /** StatusRecoveryState */
+        StatusRecoveryState: {
+            /** Ready */
+            ready: boolean;
         };
         /** SuccessfulProbe */
         SuccessfulProbe: {
@@ -3599,6 +3684,39 @@ export interface operations {
             };
         };
     };
+    status_recovery: {
+        parameters: {
+            query?: {
+                app_name?: string | null;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusRecoveryState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     user_settings_configuration: {
         parameters: {
             query?: never;
@@ -3879,6 +3997,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationCenterSettings"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_status_document_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusPageDocument"];
                 };
             };
         };

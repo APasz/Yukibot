@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, Literal
 
 from font_assets import font_assets
+from web_api.browser import browser_request_path
 from node_api.route_contracts import (
     NODE_DISCORD_HEARTBEAT_LATENCY_HEADER,
     NODE_DISCORD_SERVICE_STATE_HEADER,
@@ -1383,13 +1384,4 @@ class ModWebUiHelpersMixin(ModWebServiceSupport):
         query = urlencode(query_items)
         return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
-    @staticmethod
-    def _request_path(request: Request) -> str:
-        url = getattr(request, "url", None)
-        path = getattr(url, "path", None)
-        if isinstance(path, str) and path.startswith("/") and not path.startswith("//"):
-            query = getattr(url, "query", None)
-            if isinstance(query, str) and query:
-                return f"{path}?{query}"
-            return path
-        return "/"
+    _request_path = staticmethod(browser_request_path)

@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-from urllib.parse import urlencode
+from _async_utils import run_blocking
 
 from apps._mod_catalog import ModAction, ModSourceKind
 from node_api.route_contracts import NODE_DISCORD_SERVICE_STATE_HEADER, DiscordServiceState
+from web_api.status_content import exception_detail_text
+from web_api.status_models import StatusRecoveryState
 
 from .constants import (
     _REMOTE_NODE_OVERVIEW_REQUEST_TIMEOUT_SECONDS,
     _REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT,
     log,
 )
-from .links import mod_web_node_system_path
 from .names import NAMES_EDITOR_APP_SCOPES
 from .nicegui_protocols import ModWebUi
 from .node_access import HttpNodeAppAccess
@@ -63,10 +64,24 @@ from .types import (
 from .utils import _resolve_app_scope
 
 PageSection = TypeVar("PageSection")
-_NODE_RECONNECT_PROBE_INTERVAL_SECONDS = 2.0
 
 
 class ModWebPageHandlersMixin(ModWebServiceSupport):
+    async def status_recovery(self, request: Request, node_name: str, app_name: str | None) -> StatusRecoveryState:
+        user = await run_blocking(self._require_http_user, request=request, required_level=Power_Level.visitor)
+        node = self._remote_node_link(node_name)
+        try:
+            status = await self._probe_node_status_async(node, log_failures=False)
+            if not status.alive:
+                return StatusRecoveryState(ready=False)
+            if app_name is not None:
+                await self._remote_app_entry_async(node, app_name, user)
+        except Exception as exception:
+            if self._remote_node_error_is_transient(exception):
+                return StatusRecoveryState(ready=False)
+            raise
+        return StatusRecoveryState(ready=True)
+
     @staticmethod
     def _requested_app_tab_id(*, request: Request, app_entry: NodeAppEntry, can_manage_app: bool) -> str:
         available_tab_ids: list[str] = []
@@ -490,11 +505,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             if isinstance(requested_operation_id, str) and requested_operation_id.strip()
             else None
         )
-        retry_query: dict[str, str] = {}
-        if initial_tab_id is not None:
-            retry_query["tab"] = initial_tab_id
-        if initial_operation_id is not None:
-            retry_query["operation_id"] = initial_operation_id
 
         async def _load_system_history(node: ModWebNodeLink) -> NodeSystemHistory:
             try:
@@ -519,7 +529,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 log_method("Remote node system capabilities unavailable: node=%s error=%s", node.node_name, xcp)
                 return None
 
-        node: ModWebNodeLink | None = None
         try:
             node = self._remote_node_link(node_name)
             status = await self._probe_node_status_async(node)
@@ -542,41 +551,14 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 self._render_remote_node_unavailable_page(ui=ui, node_name=node_name, exception=xcp)
                 return
             log.info("Remote mod web node temporarily unavailable: node=%s error=%s", node_name, xcp)
-            retry_url = mod_web_node_system_path(node_name)
-            if retry_query:
-                retry_url = f"{retry_url}?{urlencode(retry_query)}"
+            retry_url = self._request_path(request)
             self._render_remote_node_unavailable_page(
                 ui=ui,
                 node_name=node_name,
                 exception=xcp,
                 retry_url=retry_url,
             )
-            if node is None:
-                return
-            retry_node = node
-            reconnect_in_progress = False
-
-            async def _reconnect_when_available() -> None:
-                nonlocal reconnect_in_progress
-                if reconnect_in_progress:
-                    return
-                reconnect_in_progress = True
-                try:
-                    status = await self._probe_node_status_async(retry_node, log_failures=False)
-                    if status.alive:
-                        ui.navigate.to(retry_url)
-                finally:
-                    reconnect_in_progress = False
-
-            reconnect_timer = ui.timer(
-                _NODE_RECONNECT_PROBE_INTERVAL_SECONDS,
-                _reconnect_when_available,
-            )
-            self._register_timer_cleanup(ui=ui, timer=reconnect_timer)
             return
-
-        if node is None:
-            raise RuntimeError("Resolved system node unexpectedly missing after successful page load.")
 
         async def _load_system_tab(tab_id: str) -> ModWebNodeSystemTabLoadResult:
             if not self._user_has_level(user, Power_Level.sudo):
@@ -694,7 +676,10 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             node = self._remote_node_link(node_name)
         except Exception as xcp:
             log.exception("Remote mod web mods page render failed: node=%s app=%s", node_name, app_name)
-            self._render_error_page(ui=ui, title="Page unavailable", detail=str(xcp), app_name=app_name)
+            self._render_error_page(
+                ui=ui, title="Page unavailable", detail=str(xcp), app_name=app_name,
+                exception=xcp, node_name=node_name,
+            )
             return
         try:
             app_entry = self._resolved_remote_app_entry(await self._remote_app_entry_async(node, app_name, user))
@@ -1155,6 +1140,8 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     detail,
                 )
             else:
-                detail = str(xcp)
                 log.exception("Remote mod web app page render failed: node=%s app=%s", node_name, app_name)
-            self._render_error_page(ui=ui, title="Page unavailable", detail=detail, app_name=app_name)
+            self._render_error_page(
+                ui=ui, title="Page unavailable", detail=exception_detail_text(xcp), app_name=app_name,
+                exception=xcp, node_name=node_name,
+            )

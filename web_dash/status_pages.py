@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from typing import NoReturn, assert_never
+from urllib.parse import quote
+
 import identity
-from typing import assert_never
 
 from fastapi import HTTPException, Request
-from mod_web_theme import DEFAULT_MOD_WEB_THEME
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
-from web_api.preview_routes import DevPreviewConfiguration, ErrorPagePreview
+from web_api.preview_routes import (
+    FRONTEND_FAILURE_PREVIEWS, HTTP_ERROR_PREVIEW_STATUSES, SIGN_IN_ERROR_PREVIEWS,
+    DevPreviewConfiguration, ErrorPagePreview, FrontendFailurePreview, SignInPagePreview,
+)
+from web_api.status_content import exception_detail_text, http_error_configuration
+from web_api.status_models import StatusPageDocument, StatusPageError
+from web_api.status_pages import status_page_response
 from web_api.signin_routes import (
     SignInAdministrator,
     SignInAdministratorGroup,
@@ -41,10 +50,9 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     def _error_page_config(self, *, title: str, detail: str, app_name: str | None = None) -> _ModWebStatusPageConfig:
         return _ModWebStatusPageConfig(
             title=title,
-            support_text="The requested mod web view could not be rendered.",
+            support_text="We could not open this view. Try again in a moment, or return home to continue.",
             badge_text="Unavailable",
             badge_tone="red",
-            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
             icon_markup=self._error_page_icon_markup(title),
             detail_text=detail,
             detail_label="Details",
@@ -52,12 +60,25 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
         )
 
-    def _render_error_page(self, *, ui: ModWebUi, title: str, detail: str, app_name: str | None = None) -> None:
-        self._apply_theme(ui=ui)
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_status_page_panel(
-                ui=ui, config=self._error_page_config(title=title, detail=detail, app_name=app_name)
+    def _render_error_page(
+        self, *, ui: ModWebUi, title: str, detail: str, app_name: str | None = None,
+        exception: Exception | None = None, node_name: str | None = None,
+    ) -> NoReturn:
+        if isinstance(exception, StarletteHTTPException):
+            raise exception
+        transient = exception is not None and self._remote_node_error_is_transient(exception)
+        page = self._error_page_config(title=title, detail=detail, app_name=app_name)
+        if transient:
+            page = replace(
+                page,
+                support_text="The connection was interrupted. We will reopen this page when the node is ready.",
+                badge_text="Reconnecting", badge_tone="warn",
             )
+        raise StatusPageError(
+            page, status_code=503 if transient else 500,
+            recovery_node=node_name if transient else None,
+            recovery_app=app_name if transient and node_name is not None else None,
+        ) from exception
 
     def _remote_node_error_config(
         self, *, node_name: str, exception: Exception, retry_url: str | None = None
@@ -70,26 +91,21 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             ),
             badge_text="Reconnecting" if retry_url is not None else "Unavailable",
             badge_tone="warn" if retry_url is not None else "red",
-            accent_color_hex=(
-                DEFAULT_MOD_WEB_THEME.palette.warning if retry_url is not None else DEFAULT_MOD_WEB_THEME.palette.red
-            ),
             icon_markup=self._remote_node_unavailable_icon_markup(),
             context_label=node_name,
-            actions=(
-                *((_ModWebLinkSpec(label="Retry", url=retry_url),) if retry_url is not None else ()),
-                _ModWebLinkSpec(label="Home", url=self.index_path()),
-            ),
+            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+            retry_url=retry_url,
         )
 
     def _render_remote_node_unavailable_page(
         self, *, ui: ModWebUi, node_name: str, exception: Exception, retry_url: str | None = None
-    ) -> None:
-        self._apply_theme(ui=ui)
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_status_page_panel(
-                ui=ui,
-                config=self._remote_node_error_config(node_name=node_name, exception=exception, retry_url=retry_url),
-            )
+    ) -> NoReturn:
+        if isinstance(exception, StarletteHTTPException):
+            raise exception
+        transient = self._remote_node_error_is_transient(exception)
+        page = self._remote_node_error_config(node_name=node_name, exception=exception, retry_url=retry_url)
+        page = replace(page, detail_text=self._exception_detail_text(exception), detail_label="Exception")
+        raise StatusPageError(page, status_code=503, recovery_node=node_name if transient else None) from exception
 
     def _render_node_unavailable_card(self, *, ui: ModWebUi, message: str) -> None:
         with ui.card().classes("mod-card mod-card-empty w-full"):
@@ -102,159 +118,43 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                         "text-xs uppercase tracking-[0.18em] mod-subtitle"
                     )
 
-    def _render_status_page_panel(self, *, ui: ModWebUi, config: _ModWebStatusPageConfig) -> None:
-        with (
-            ui.card()
-            .classes(f"{self._hero_card_classes()} mod-status-card")
-            .style(self._hero_card_style(config.accent_color_hex))
-        ):
-            with ui.column().classes(f"{self._hero_shell_classes()} mod-status-shell"):
-                with ui.row().classes("mod-status-top w-full items-start justify-between gap-4 flex-wrap"):
-                    with ui.column().classes("mod-status-content min-w-0 gap-4"):
-                        with ui.column().classes(f"{self._hero_header_main_classes()} mod-status-header-main"):
-                            with ui.row().classes("mod-status-kicker w-full items-center gap-2 flex-wrap"):
-                                self._badge(ui=ui, text=config.badge_text, tone=config.badge_tone)
-                                if config.context_label is not None:
-                                    ui.label(config.context_label).classes("mod-status-context break-all")
-                            ui.label(config.title).classes(self._hero_title_classes())
-                            ui.label(config.support_text).classes(self._hero_support_classes())
-                        if config.detail_text is not None:
-                            with ui.column().classes("mod-status-detail w-full"):
-                                if config.detail_label is not None:
-                                    ui.label(config.detail_label).classes("mod-status-detail-label")
-                                ui.label(config.detail_text).classes("mod-status-detail-text break-all")
-                        if config.actions:
-                            with ui.row().classes("mod-status-actions w-full"):
-                                for action in config.actions:
-                                    self._action_link(
-                                        ui=ui,
-                                        label=action.label,
-                                        url=action.url,
-                                        new_tab=action.new_tab,
-                                    )
-                    ui.html(self._resolved_status_icon_markup(config)).classes("mod-status-figure mod-status-figure-inline")
-
-    def _render_framework_page_exception(self, *, ui: ModWebUi, exception: Exception) -> None:
-        self._apply_theme(ui=ui)
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_status_page_panel(
-                ui=ui,
-                config=self._framework_http_error_config(status_code=500, exception=exception),
-            )
-
     async def _build_framework_error_response(
-        self,
-        *,
-        ui: ModWebUi,
-        request: Request,
-        status_code: int,
-        exception: Exception,
+        self, *, ui: ModWebUi, request: Request, status_code: int, exception: Exception,
     ) -> StarletteResponse:
-        from nicegui.client import Client
-        from nicegui.page import page as nicegui_page
-
-        with Client(nicegui_page(""), request=request) as client:
-            self._apply_theme(ui=ui)
-            with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-                self._render_status_page_panel(
-                    ui=ui,
-                    config=self._framework_http_error_config(status_code=status_code, exception=exception),
-                )
-        return client.build_response(request, status_code)
-
-    def _framework_http_error_config(self, *, status_code: int, exception: Exception) -> _ModWebStatusPageConfig:
-        if status_code == 310:
-            return _ModWebStatusPageConfig(
-                title="Too many redirects",
-                support_text="The page resolved back to itself instead of rendering. Check the requested route and node routing configuration.",
-                badge_text="310",
-                badge_tone="warn",
-                accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
-                icon_markup=self._framework_error_icon_markup(),
-                detail_text=self._framework_http_error_detail_text(exception),
-                detail_label="Details",
-                actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-            )
-        if status_code == 404:
-            return _ModWebStatusPageConfig(
-                title="Page not found",
-                support_text="The address does not match a mod web page.",
-                badge_text="404",
-                badge_tone="grey",
-                accent_color_hex="#71717a",
-                icon_markup=self._framework_error_icon_markup(),
-                detail_text=self._framework_http_error_detail_text(exception),
-                detail_label="Details",
-                actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-            )
-        if 400 <= status_code < 500:
-            title = "Request could not be completed"
-            support_text = (
-                "The server rejected this request. Review the details below, then return to the app and try again."
-            )
-            if status_code == 400:
-                title = "Invalid request"
-            elif status_code in {401, 403}:
-                title = "Access denied"
-            elif status_code == 429:
-                title = "Too many requests"
-                support_text = "The server received too many requests. Wait briefly, then try again."
-            return _ModWebStatusPageConfig(
-                title=title,
-                support_text=support_text,
-                badge_text=str(status_code),
-                badge_tone="warn",
-                accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
-                icon_markup=self._framework_error_icon_markup(),
-                detail_text=self._framework_http_error_detail_text(exception),
-                detail_label="Details",
-                actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-            )
-        http_detail: object | None = getattr(exception, "detail", None)
-        if isinstance(http_detail, str) and http_detail.strip():
-            return _ModWebStatusPageConfig(
-                title="Service unavailable" if status_code == 503 else "Server error",
-                support_text="The server could not complete this request. Wait briefly, then try again.",
-                badge_text=str(status_code),
-                badge_tone="red",
-                accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
-                icon_markup=self._framework_error_icon_markup(),
-                detail_text=http_detail.strip(),
-                detail_label="Details",
-                actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-            )
-        return _ModWebStatusPageConfig(
-            title="Server error",
-            support_text="The page failed while rendering. Refresh to retry or return home.",
-            badge_text="500",
-            badge_tone="red",
-            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
-            icon_markup=self._framework_error_icon_markup(),
-            detail_text=self._exception_detail_text(exception),
-            detail_label="Exception",
-            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
+        if isinstance(exception, StatusPageError):
+            page = exception.page
+            recovery_node = exception.recovery_node
+        else:
+            page = self._framework_http_error_config(status_code=status_code, exception=exception)
+            recovery_node = None
+        if page.retry_url is None and (status_code >= 500 or status_code in {408, 429}):
+            page = replace(page, retry_url=self._request_path(request))
+        if recovery_node is not None:
+            recovery_url = f"/api/status/nodes/{quote(recovery_node, safe='')}"
+            if isinstance(exception, StatusPageError) and exception.recovery_app is not None:
+                recovery_url += "?" + urlencode({"app_name": exception.recovery_app})
+            page = replace(page, recovery_url=recovery_url)
+        account: BrowserIdentity | None = None
+        try:
+            user = await run_blocking(self._auth.current_user, request) if self._auth.enabled else None
+            if user is not None and self._acl is not None:
+                account = await run_blocking(self.browser_identity_for, user)
+        except Exception:
+            log.warning("Could not load account navigation for error page", exc_info=True)
+        return status_page_response(
+            StatusPageDocument(page=page, identity=account, deployment=browser_deployment()),
+            status_code=status_code,
+            headers=exception.headers if isinstance(exception, StarletteHTTPException) else None,
         )
 
-    @staticmethod
-    def _framework_http_error_detail_text(exception: Exception) -> str:
-        detail: object | None = getattr(exception, "detail", None)
-        if isinstance(detail, str) and detail.strip():
-            return detail.strip()
-        if isinstance(exception, RequestValidationError):
-            validation_details: list[str] = []
-            for error in exception.errors():
-                location = ".".join(str(part) for part in error["loc"])
-                message = error["msg"].strip()
-                validation_details.append(f"{location}: {message}" if location else message)
-            if validation_details:
-                return "\n".join(validation_details)
-        return ModWebStatusPagesMixin._exception_detail_text(exception)
+    def _framework_http_error_config(self, *, status_code: int, exception: Exception) -> _ModWebStatusPageConfig:
+        return http_error_configuration(status_code=status_code, exception=exception, home_url=self.index_path())
 
     @staticmethod
     def _should_render_framework_error_page(*, method: str, path: str, accept_header: str | None) -> bool:
         if method != "GET":
             return False
-        if path.startswith(("/_nicegui", "/static")):
+        if path.startswith(("/_nicegui", "/static", "/api/", "/mod-web/frontend/assets/", "/mod-web/assets/")):
             return False
         if accept_header is None:
             return False
@@ -267,13 +167,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             return await cast(Awaitable[object], result)
         return result
 
-    @staticmethod
-    def _exception_detail_text(exception: Exception) -> str:
-        detail: str = exception.__class__.__name__
-        message: str = str(exception).strip()
-        if message:
-            return f"{detail}: {message}"
-        return detail
+    _exception_detail_text = staticmethod(exception_detail_text)
 
     @staticmethod
     def _exception_chain(exception: BaseException) -> tuple[BaseException, ...]:
@@ -325,10 +219,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
         return _status_svg_markup("remote_node_unavailable.svg", fallback_name="generic_error.svg")
 
     @staticmethod
-    def _framework_error_icon_markup() -> str:
-        return _status_svg_markup("framework_error.svg", fallback_name="generic_error.svg")
-
-    @staticmethod
     def _generic_error_icon_markup() -> str:
         return _status_svg_markup("generic_error.svg")
 
@@ -351,11 +241,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             return self._page_unavailable_icon_markup()
         return self._generic_error_icon_markup()
 
-    def _resolved_status_icon_markup(self, config: _ModWebStatusPageConfig) -> str:
-        if config.icon_markup is not None:
-            return config.icon_markup
-        return self._generic_error_icon_markup()
-
     async def _authorised_page_user(
         self, *, ui: ModWebUi, request: Request, required_level: Power_Level
     ) -> ModWebUser | None:
@@ -374,51 +259,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             self._render_forbidden_page(ui=ui, user=user, required_level=required_level)
             return None
         return user
-
-    def _auth_setup_page_config(self) -> _ModWebStatusPageConfig:
-        return _ModWebStatusPageConfig(
-            title="Sign-in unavailable",
-            support_text="Configure Discord OAuth for the mod web UI before using this page.",
-            badge_text="Setup Required",
-            badge_tone="warn",
-            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
-            icon_markup=self._generic_error_icon_markup(),
-            detail_text=self._auth.redirect_url,
-            detail_label="Callback URL",
-            actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
-        )
-
-    def _render_auth_setup_page(self, *, ui: ModWebUi) -> None:
-        self._apply_theme(ui=ui)
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_status_page_panel(ui=ui, config=self._auth_setup_page_config())
-
-    def _render_oauth_failure_page(self, *, ui: ModWebUi, detail: str) -> None:
-        self._apply_theme(ui=ui)
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_status_page_panel(
-                ui=ui,
-                config=self._oauth_failure_page_config(detail),
-            )
-
-    def _oauth_failure_page_config(self, detail: str) -> _ModWebStatusPageConfig:
-        return _ModWebStatusPageConfig(
-            title="Discord sign-in failed",
-            support_text="Yukibot could not complete the Discord sign-in flow.",
-            badge_text="Sign-in Failed",
-            badge_tone="red",
-            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.red,
-            icon_markup=self._generic_error_icon_markup(),
-            detail_text=detail,
-            detail_label="Details",
-            actions=(
-                _ModWebLinkSpec(
-                    label="Try Again",
-                    url=sign_in_url(self.index_path()),
-                ),
-                _ModWebLinkSpec(label="Home", url=self.index_path()),
-            ),
-        )
 
     def signed_in(self, request: Request) -> bool:
         return self._auth.enabled and self._auth.current_user(request) is not None
@@ -571,8 +411,11 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
         return tuple(scope.display_name for scope in config.AppScopes)
 
     def dev_preview_configuration(self) -> DevPreviewConfiguration:
+        special: dict[str, SignInPagePreview | FrontendFailurePreview] = {
+            preview.url: preview for preview in (*SIGN_IN_ERROR_PREVIEWS, *FRONTEND_FAILURE_PREVIEWS)
+        }
         return DevPreviewConfiguration(errors=tuple(
-            ErrorPagePreview(
+            special[action.url] if action.url in special else ErrorPagePreview(
                 label=action.label,
                 url=action.url,
                 page=self._dev_error_page_config(action.url.rsplit("/", 1)[-1]),
@@ -582,13 +425,16 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
         ))
 
     def _dev_error_page_config(self, preview_id: str) -> _ModWebStatusPageConfig:
+        for status in HTTP_ERROR_PREVIEW_STATUSES:
+            if preview_id == f"framework-{status.value}":
+                exception = HTTPException(status.value, f"Development preview: HTTP {status.value} ({status.phrase}).")
+                page = self._framework_http_error_config(status_code=status.value, exception=exception)
+                if status.value >= 500 or status.value in {408, 429}:
+                    page = replace(page, retry_url=f"/mod-web/dev/error/{preview_id}")
+                return page
         match preview_id:
             case "access-denied":
                 return self._forbidden_page_config(current_level=Power_Level.guest, required_level=Power_Level.admin)
-            case "sign-in-unavailable":
-                return self._auth_setup_page_config()
-            case "oauth-failure":
-                return self._oauth_failure_page_config("Discord OAuth state did not match this browser session.")
             case "page-unavailable" | "chat-unavailable" | "chat-stream-websocket":
                 title = "Page unavailable" if preview_id == "page-unavailable" else "Chat unavailable"
                 detail = (
@@ -596,7 +442,10 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                     if preview_id == "chat-stream-websocket"
                     else f"RuntimeError: This is a dev preview of the {title.lower()} surface."
                 )
-                return self._error_page_config(title=title, detail=detail, app_name="dev_preview_alpha")
+                return replace(
+                    self._error_page_config(title=title, detail=detail, app_name="dev_preview_alpha"),
+                    retry_url=f"/mod-web/dev/error/{preview_id}",
+                )
             case "node-unavailable" | "remote-json-invalid" | "remote-timeout" | "remote-rejected":
                 exception: Exception
                 if preview_id == "node-unavailable":
@@ -607,22 +456,30 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                     exception = RuntimeError("Remote node returned invalid JSON.")
                 else:
                     exception = RuntimeError("Remote node rejected the request: missing scope token.")
-                return self._remote_node_error_config(node_name="erin", exception=exception)
+                transient = self._remote_node_error_is_transient(exception)
+                retry_url = f"/mod-web/dev/error/{preview_id}"
+                return replace(
+                    self._remote_node_error_config(
+                        node_name="erin", exception=exception, retry_url=retry_url if transient else None,
+                    ),
+                    retry_url=retry_url,
+                    recovery_url="/api/status/nodes/erin" if transient else None,
+                    detail_text=self._exception_detail_text(exception), detail_label="Exception",
+                )
             case "redirect-loop":
                 return self._framework_http_error_config(
                     status_code=310,
                     exception=RuntimeError("Remote mod web attempted to redirect this request back to the same URL."),
                 )
-            case "framework-404":
-                return self._framework_http_error_config(
-                    status_code=404, exception=HTTPException(404, "This is a dev preview of the framework 404 page.")
-                )
-            case "framework-500" | "nicegui-exception" | "refresh-shutdown":
+            case "nicegui-exception" | "refresh-shutdown":
                 detail = (
                     "cannot schedule new futures after shutdown" if preview_id == "refresh-shutdown"
                     else f"This is a dev preview of the {preview_id} page exception surface."
                 )
-                return self._framework_http_error_config(status_code=500, exception=RuntimeError(detail))
+                return replace(
+                    self._framework_http_error_config(status_code=500, exception=RuntimeError(detail)),
+                    retry_url=f"/mod-web/dev/error/{preview_id}",
+                )
             case _:
                 raise ValueError(f"Unknown error preview: {preview_id}")
 
@@ -731,8 +588,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     def _dev_error_preview_actions() -> tuple[_ModWebLinkSpec, ...]:
         return (
             _ModWebLinkSpec(label="Access Denied", url="/mod-web/dev/error/access-denied"),
-            _ModWebLinkSpec(label="Sign-in Unavailable", url="/mod-web/dev/error/sign-in-unavailable"),
-            _ModWebLinkSpec(label="OAuth Failure", url="/mod-web/dev/error/oauth-failure"),
+            *(_ModWebLinkSpec(label=preview.label, url=preview.url) for preview in SIGN_IN_ERROR_PREVIEWS),
             _ModWebLinkSpec(label="Page Unavailable", url="/mod-web/dev/error/page-unavailable"),
             _ModWebLinkSpec(label="Chat Unavailable", url="/mod-web/dev/error/chat-unavailable"),
             _ModWebLinkSpec(label="Node Unavailable", url="/mod-web/dev/error/node-unavailable"),
@@ -740,8 +596,9 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             _ModWebLinkSpec(label="Remote Timeout", url="/mod-web/dev/error/remote-timeout"),
             _ModWebLinkSpec(label="Remote Rejected", url="/mod-web/dev/error/remote-rejected"),
             _ModWebLinkSpec(label="Redirect Loop 310", url="/mod-web/dev/error/redirect-loop"),
-            _ModWebLinkSpec(label="Framework 404", url="/mod-web/dev/error/framework-404"),
-            _ModWebLinkSpec(label="Framework 500", url="/mod-web/dev/error/framework-500"),
+            *(_ModWebLinkSpec(label=f"HTTP {status.value} · {status.phrase}", url=f"/mod-web/dev/error/framework-{status.value}")
+              for status in HTTP_ERROR_PREVIEW_STATUSES),
+            *(_ModWebLinkSpec(label=preview.label, url=preview.url) for preview in FRONTEND_FAILURE_PREVIEWS),
             _ModWebLinkSpec(label="NiceGUI Exception", url="/mod-web/dev/error/nicegui-exception"),
             _ModWebLinkSpec(label="Refresh Shutdown", url="/mod-web/dev/error/refresh-shutdown"),
             _ModWebLinkSpec(label="Config Fail Toasts", url="/mod-web/dev/error/config-failure"),
@@ -756,21 +613,17 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             support_text="Your current sign-in level does not allow access to this page.",
             badge_text="Restricted",
             badge_tone="warn",
-            accent_color_hex=DEFAULT_MOD_WEB_THEME.palette.warning,
             icon_markup=self._access_denied_icon_markup(),
             detail_text=f"{current_level.name.title()} access is below {required_level.name.title()}.",
             detail_label="Required Access",
             actions=(_ModWebLinkSpec(label="Home", url=self.index_path()),),
         )
 
-    def _render_forbidden_page(self, *, ui: ModWebUi, user: ModWebUser, required_level: Power_Level) -> None:
-        current_level: Power_Level = self._acl.level_of(user.discord_id) if self._acl is not None else Power_Level.guest
-        self._apply_theme_for_user(ui=ui, user=user)
-        with ui.column().classes("mod-page w-full gap-6 px-4 py-8 md:px-8"):
-            self._render_user_header(ui=ui, user=user)
-            self._render_status_page_panel(
-                ui=ui, config=self._forbidden_page_config(current_level=current_level, required_level=required_level)
-            )
+    def _render_forbidden_page(self, *, ui: ModWebUi, user: ModWebUser, required_level: Power_Level) -> NoReturn:
+        current_level = self._acl.level_of(user.discord_id) if self._acl is not None else Power_Level.guest
+        raise StatusPageError(
+            self._forbidden_page_config(current_level=current_level, required_level=required_level), status_code=403
+        )
 
     def _render_user_header(
         self, *, ui: ModWebUi, user: ModWebUser, requested_utility: str | None = None

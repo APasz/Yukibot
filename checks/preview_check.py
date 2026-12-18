@@ -3,13 +3,14 @@
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import config
-from web_api.preview_routes import create_preview_router
+from web_api.preview_routes import ErrorPagePreview, FrontendFailurePreview, SignInPagePreview, create_preview_router
 from web_dash.service import ModWebService
 
 
@@ -29,6 +30,10 @@ def previews(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
     "/mod-web/dev/notifications",
     "/mod-web/dev/error/access-denied",
     "/mod-web/dev/error/config-failure",
+    "/mod-web/dev/error/frontend-startup",
+    "/mod-web/dev/error/frontend-chunk",
+    "/mod-web/dev/error/frontend-render",
+    "/mod-web/dev/error/frontend-effect",
     "/api/dev/previews",
 ])
 def test_previews_are_disabled_outside_development(path: str, tmp_path: Path) -> None:
@@ -80,3 +85,49 @@ def test_unknown_errors_and_legacy_toast_link(previews: tuple[TestClient, ModWeb
     response = client.get("/mod-web/dev/error/config-failure", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/mod-web/dev/toasts/config-failure"
+
+
+def test_http_preview_catalog_covers_common_navigation_failures(previews: tuple[TestClient, ModWebService]) -> None:
+    client, service = previews
+    expected = {400, 401, 403, 404, 405, 408, 409, 410, 413, 422, 429, 500, 502, 503, 504}
+    available = {
+        int(preview.page.badge_text)
+        for preview in service.dev_preview_configuration().errors
+        if isinstance(preview, ErrorPagePreview) and "/framework-" in preview.url
+    }
+    assert available == expected
+    for status_code in expected:
+        response = client.get(f"/mod-web/dev/error/framework-{status_code}")
+        assert response.status_code == 200
+        assert f'"badge_text":"{status_code}"' in response.text
+        assert 'id="yukibot-status"' in response.text
+
+
+def test_signin_previews_use_isolated_real_signin_scenarios(previews: tuple[TestClient, ModWebService]) -> None:
+    client, service = previews
+    scenarios: set[str] = set()
+    for preview in service.dev_preview_configuration().errors:
+        if not isinstance(preview, SignInPagePreview):
+            continue
+        response = client.get(preview.url, follow_redirects=False)
+        assert response.status_code == 303
+        destination = urlsplit(response.headers["location"])
+        assert destination.path == "/mod-web/dev/inline-previews"
+        assert parse_qs(destination.query) == {"frame": ["1"], "scenario": [preview.scenario]}
+        scenarios.add(preview.scenario)
+    assert scenarios == {"signin-oauth", "signin-setup"}
+
+
+def test_frontend_failure_previews_embed_only_explicit_development_scenarios(previews: tuple[TestClient, ModWebService]) -> None:
+    client, service = previews
+    phases: set[str] = set()
+    for preview in service.dev_preview_configuration().errors:
+        if not isinstance(preview, FrontendFailurePreview):
+            continue
+        response = client.get(preview.url)
+        assert response.status_code == 200
+        assert 'id="yukibot-frontend-preview"' in response.text
+        assert f'"phase":"{preview.phase}"' in response.text
+        assert 'id="yukibot-status"' not in response.text
+        phases.add(preview.phase)
+    assert phases == {"startup", "chunk", "render", "effect"}

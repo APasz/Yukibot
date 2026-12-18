@@ -1,117 +1,299 @@
 <script lang="ts">
   import type { components } from '../generated/api';
-  let { configuration }: { configuration: components['schemas']['StatusPageConfiguration'] } =
-    $props();
+  import Icon, { type IconName } from './Icon.svelte';
+  import { clearRecoveryAttempt, type RecoveryState } from './status';
+
+  let {
+    configuration,
+    recovery = 'waiting',
+    preview = false,
+  }: {
+    configuration: components['schemas']['StatusPageConfiguration'];
+    recovery?: RecoveryState;
+    preview?: boolean;
+  } = $props();
+  const titleId = $props.id();
   const illustration = $derived(
     configuration.icon_markup
       ? `data:image/svg+xml,${encodeURIComponent(configuration.icon_markup)}`
       : undefined,
   );
+  const recoveryMessages: Readonly<Record<RecoveryState, string>> = {
+    waiting: 'Waiting for the connection. This page will reopen automatically.',
+    checking: 'Checking the connection…',
+    paused: 'Automatic recovery has paused. You can try again when you are ready.',
+    recovered: 'Connection restored. Opening your page…',
+  };
+  const recoveryIcons: Readonly<Record<RecoveryState, IconName>> = {
+    waiting: 'cloud_sync',
+    checking: 'spinner',
+    paused: 'alert',
+    recovered: 'check',
+  };
+  const recoveryIcon = $derived(preview ? 'cloud_sync' : recoveryIcons[recovery]);
+  const statusIcon = $derived(
+    configuration.recovery_url
+      ? recoveryIcon
+      : configuration.badge_tone === 'red' || configuration.badge_tone === 'warn'
+        ? 'alert'
+        : 'info',
+  );
 </script>
 
-<section
-  class="page-hero status-page"
-  style:border-color={configuration.accent_color_hex}
-  aria-labelledby="status-title"
->
-  <div class="status-content">
-    <div class="status-kicker">
-      <span class={`badge tone-${configuration.badge_tone}`}>{configuration.badge_text}</span>
-      {#if configuration.context_label}<span class="muted">{configuration.context_label}</span>{/if}
+<section class="panel status-page" data-tone={configuration.badge_tone} aria-labelledby={titleId}>
+  <div class="status-heading">
+    <div class="status-heading-copy">
+      <span class="status-indicator"><Icon name={statusIcon} />{configuration.badge_text}</span>
+      {#if configuration.context_label}<span class="status-context"
+          >{configuration.context_label}</span
+        >{/if}
     </div>
-    <h1 id="status-title">{configuration.title}</h1>
-    <p class="status-support">{configuration.support_text}</p>
-    {#if configuration.detail_text}
-      <div class="status-detail">
-        {#if configuration.detail_label}<h2>{configuration.detail_label}</h2>{/if}
-        <pre>{configuration.detail_text}</pre>
-      </div>
-    {/if}
-    {#if configuration.actions.length}
+    {#if configuration.retry_url || configuration.actions.length}
       <nav class="status-actions action-group" aria-label="Recovery actions">
+        {#if configuration.retry_url}<a
+            class="primary"
+            href={configuration.retry_url}
+            onclick={(event) => {
+              clearRecoveryAttempt();
+              window.yukibotBoot?.retry(event);
+            }}><Icon name="refresh" />Try again</a
+          >{/if}
         {#each configuration.actions as action}
           <a
             href={action.url}
             target={action.new_tab ? '_blank' : undefined}
-            rel={action.new_tab ? 'noopener' : undefined}>{action.label}</a
+            rel={action.new_tab ? 'noopener' : undefined}
           >
+            {#if action.label === 'Home'}<Icon name="arrow-left" />{/if}{action.label}
+          </a>
         {/each}
       </nav>
     {/if}
   </div>
-  {#if illustration}<img
-      class="status-illustration"
-      src={illustration}
-      alt=""
-      width="160"
-      height="160"
-    />{/if}
+  <div class="status-main">
+    <div class="status-copy">
+      <h1 id={titleId}>{configuration.title}</h1>
+      <p class="status-support">{configuration.support_text}</p>
+    </div>
+    {#if illustration}
+      <div class="status-figure"><img src={illustration} alt="" width="160" height="160" /></div>
+    {/if}
+  </div>
+  {#if configuration.recovery_url}
+    <p class="recovery-message" role="status" aria-live="polite">
+      <Icon name={recoveryIcon} />
+      <span
+        >{preview
+          ? 'This page will reopen automatically when the connection returns.'
+          : recoveryMessages[recovery]}</span
+      >
+    </p>
+  {/if}
+  {#if configuration.detail_text}
+    <details class="status-details">
+      <summary
+        ><Icon name="terminal" /><span>Technical details</span><Icon name="chevron-down" /></summary
+      >
+      <div class="status-detail-content">
+        {#if configuration.detail_label}<p class="eyebrow">{configuration.detail_label}</p>{/if}
+        <pre>{configuration.detail_text}</pre>
+      </div>
+    </details>
+  {/if}
 </section>
 
 <style>
   .status-page {
-    display: flex;
-    align-items: start;
-    justify-content: space-between;
-    gap: 32px;
+    --status-color: var(--mod-muted);
+    padding: 0;
+    border-top: 3px solid var(--status-color);
   }
-  .status-content {
-    display: grid;
-    gap: 20px;
+  .status-page[data-tone='red'] {
+    --status-color: var(--mod-red);
+  }
+  .status-page[data-tone='warn'] {
+    --status-color: var(--mod-warning);
+  }
+  .status-page[data-tone='purple'] {
+    --status-color: var(--mod-accent);
+  }
+  .status-heading {
+    display: flex;
+    align-items: stretch;
     min-width: 0;
-    flex: 1;
+    border-bottom: 1px solid var(--mod-border);
+    background: var(--mod-card-2);
+    font-size: 0.75rem;
   }
-  .status-kicker {
+  .status-heading-copy {
     display: flex;
+    flex: 1 1 0;
     flex-wrap: wrap;
+    min-width: 0;
+  }
+  .status-indicator,
+  .status-context {
+    display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
+    min-width: 0;
+    padding: 10px var(--panel-padding);
+    overflow-wrap: anywhere;
+  }
+  .status-indicator {
+    color: color-mix(in srgb, var(--status-color) 65%, var(--mod-text));
+    font-weight: 700;
+  }
+  .status-indicator :global(.icon) {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+  .status-context {
+    border-inline-start: 1px solid var(--mod-border);
+    color: var(--mod-muted);
+  }
+  .status-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 232px;
+    min-height: 250px;
+  }
+  .status-main:not(:has(.status-figure)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .status-copy {
+    display: grid;
+    align-content: center;
+    gap: 16px;
+    min-width: 0;
+    padding: clamp(24px, 4vw, 56px);
+  }
+  h1 {
+    font-size: clamp(1.5rem, 3vw, 2.25rem);
+    line-height: 1.2;
+    letter-spacing: -0.035em;
+    overflow-wrap: anywhere;
   }
   .status-support {
+    max-width: 58ch;
     color: var(--mod-muted);
-    max-width: 65ch;
-    font-size: 0.9rem;
+    font-size: 0.875rem;
+    line-height: 1.7;
   }
-  .status-detail {
+  .status-figure {
     display: grid;
-    gap: 8px;
-    padding-top: 16px;
-    border-top: 1px solid var(--mod-border);
+    place-items: center;
+    padding: 32px;
   }
-  .status-detail h2 {
+  img {
+    display: block;
+    width: 160px;
+    max-width: 100%;
+    height: auto;
+  }
+  .recovery-message {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 12px var(--panel-padding);
+    border-top: 1px solid var(--mod-border);
     color: var(--mod-muted);
     font-size: 0.75rem;
+  }
+  .recovery-message :global(.icon) {
+    flex-shrink: 0;
+  }
+  .status-actions {
+    flex: 0 1 auto;
+    border: 0;
+    border-inline-start: 1px solid var(--mod-border);
+  }
+  .status-actions a {
+    min-width: 88px;
+  }
+  .status-details {
+    padding: 0;
+    border-top: 1px solid var(--mod-border);
+  }
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px var(--panel-padding);
+    color: var(--mod-muted);
+    font-size: 0.75rem;
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary :global(.icon:last-child) {
+    margin-inline-start: auto;
+    transition: transform 120ms;
+  }
+  details[open] summary :global(.icon:last-child) {
+    transform: rotate(180deg);
+  }
+  summary:hover {
+    color: var(--mod-text);
+    background: var(--mod-card-2);
+  }
+  .status-detail-content {
+    display: grid;
+    gap: 10px;
+    padding: var(--panel-padding);
+    border-top: 1px solid var(--mod-border);
   }
   pre {
     margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    font-size: 0.8rem;
-  }
-  .status-actions a {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--control-height);
-    padding: 8px 14px;
-    font-size: 0.8rem;
-  }
-  .status-actions a:hover {
-    border-color: var(--mod-accent);
-  }
-  .status-illustration {
-    flex-shrink: 0;
-    max-width: 25%;
-    height: auto;
+    color: var(--mod-muted);
+    font-size: 0.75rem;
+    line-height: 1.7;
   }
   @media (max-width: 600px) {
-    .status-page {
-      flex-direction: column-reverse;
-      gap: 16px;
+    .status-heading:has(.status-actions > :nth-child(2)) {
+      flex-wrap: wrap;
     }
-    .status-illustration {
-      width: 96px;
-      max-width: 100%;
-      align-self: end;
+    .status-heading:has(.status-actions > :nth-child(2)) .status-heading-copy {
+      flex-basis: 100%;
+    }
+    .status-heading:has(.status-actions > :nth-child(2)) .status-actions {
+      flex: 1 1 100%;
+      border-inline-start: 0;
+      border-top: 1px solid var(--mod-border);
+    }
+    .status-main {
+      grid-template-columns: minmax(0, 1fr) 100px;
+      min-height: 0;
+    }
+    .status-copy {
+      display: contents;
+    }
+    h1 {
+      grid-column: 1;
+      grid-row: 1;
+      align-content: center;
+      padding: 24px 16px;
+      border-bottom: 1px solid var(--mod-border);
+    }
+    .status-support {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      padding: 20px 16px;
+    }
+    .status-figure {
+      grid-column: 2;
+      grid-row: 1;
+      padding: 12px;
+      border-bottom: 1px solid var(--mod-border);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    summary :global(.icon:last-child) {
+      transition: none;
     }
   }
 </style>

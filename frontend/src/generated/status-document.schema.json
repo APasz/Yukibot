@@ -1,0 +1,365 @@
+{
+  "$defs": {
+    "BrowserDeployment": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "title": "Revision",
+          "type": "string"
+        },
+        "deployed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deployed At"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "title": "BrowserDeployment",
+      "type": "object"
+    },
+    "BrowserIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "user_id": {
+          "title": "User Id",
+          "type": "string"
+        },
+        "display_name": {
+          "title": "Display Name",
+          "type": "string"
+        },
+        "is_admin": {
+          "title": "Is Admin",
+          "type": "boolean"
+        },
+        "avatar_uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avatar Uri"
+        },
+        "level_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Level Label"
+        },
+        "level_tone": {
+          "default": "grey",
+          "enum": [
+            "black",
+            "purple",
+            "red",
+            "warn",
+            "grey"
+          ],
+          "title": "Level Tone",
+          "type": "string"
+        },
+        "utilities": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BrowserUtilityLink"
+          },
+          "title": "Utilities",
+          "type": "array"
+        },
+        "pinned_utilities": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BrowserUtilityLink"
+          },
+          "title": "Pinned Utilities",
+          "type": "array"
+        },
+        "pinned_utilities_icon_only": {
+          "default": false,
+          "title": "Pinned Utilities Icon Only",
+          "type": "boolean"
+        },
+        "css_variables": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Css Variables",
+          "type": "object"
+        }
+      },
+      "required": [
+        "user_id",
+        "display_name",
+        "is_admin"
+      ],
+      "title": "BrowserIdentity",
+      "type": "object"
+    },
+    "BrowserUtilityIcon": {
+      "enum": [
+        "cloud_sync",
+        "download",
+        "settings",
+        "network_check",
+        "local_bar",
+        "currency_exchange",
+        "schedule",
+        "straighten",
+        "badge",
+        "info",
+        "logout"
+      ],
+      "type": "string"
+    },
+    "BrowserUtilityLink": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "href": {
+          "title": "Href",
+          "type": "string"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserUtilityIcon"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "new_tab": {
+          "default": false,
+          "title": "New Tab",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "label",
+        "href"
+      ],
+      "title": "BrowserUtilityLink",
+      "type": "object"
+    },
+    "StatusPageConfiguration": {
+      "properties": {
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "support_text": {
+          "title": "Support Text",
+          "type": "string"
+        },
+        "badge_text": {
+          "title": "Badge Text",
+          "type": "string"
+        },
+        "badge_tone": {
+          "enum": [
+            "black",
+            "purple",
+            "red",
+            "warn",
+            "grey"
+          ],
+          "title": "Badge Tone",
+          "type": "string"
+        },
+        "icon_markup": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon Markup"
+        },
+        "detail_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail Text"
+        },
+        "detail_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail Label"
+        },
+        "context_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context Label"
+        },
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StatusPageLink"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "retry_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry Url"
+        },
+        "recovery_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recovery Url"
+        }
+      },
+      "required": [
+        "title",
+        "support_text",
+        "badge_text",
+        "badge_tone"
+      ],
+      "title": "StatusPageConfiguration",
+      "type": "object"
+    },
+    "StatusPageLink": {
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "new_tab": {
+          "default": false,
+          "title": "New Tab",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "label",
+        "url"
+      ],
+      "title": "StatusPageLink",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "page": {
+      "$ref": "#/$defs/StatusPageConfiguration"
+    },
+    "identity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BrowserIdentity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "deployment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BrowserDeployment"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "preview_href": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Preview Href"
+    }
+  },
+  "required": [
+    "page"
+  ],
+  "title": "StatusPageDocument",
+  "type": "object"
+}

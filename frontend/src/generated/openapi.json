@@ -1283,6 +1283,66 @@
         }
       }
     },
+    "/api/status/nodes/{node_name}": {
+      "get": {
+        "tags": [
+          "status-pages"
+        ],
+        "summary": "Node Recovery",
+        "operationId": "status_recovery",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusRecoveryState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/user-settings/config": {
       "get": {
         "tags": [
@@ -1566,6 +1626,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NotificationCenterSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/status/document": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_status_document_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusPageDocument"
                 }
               }
             }
@@ -2135,7 +2213,7 @@
         "properties": {
           "errors": {
             "items": {
-              "$ref": "#/components/schemas/ErrorPagePreview"
+              "$ref": "#/components/schemas/ErrorPreview"
             },
             "type": "array",
             "title": "Errors"
@@ -2189,6 +2267,12 @@
           },
           "page": {
             "$ref": "#/components/schemas/StatusPageConfiguration"
+          },
+          "kind": {
+            "type": "string",
+            "const": "status",
+            "title": "Kind",
+            "default": "status"
           }
         },
         "type": "object",
@@ -2198,6 +2282,27 @@
           "page"
         ],
         "title": "ErrorPagePreview"
+      },
+      "ErrorPreview": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ErrorPagePreview"
+          },
+          {
+            "$ref": "#/components/schemas/SignInPagePreview"
+          },
+          {
+            "$ref": "#/components/schemas/FrontendFailurePreview"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "frontend": "#/components/schemas/FrontendFailurePreview",
+            "signin": "#/components/schemas/SignInPagePreview",
+            "status": "#/components/schemas/ErrorPagePreview"
+          }
+        }
       },
       "FactorioCredentialKind": {
         "type": "string",
@@ -2345,6 +2450,43 @@
           "status"
         ],
         "title": "FailedProbe"
+      },
+      "FrontendFailurePhase": {
+        "type": "string",
+        "enum": [
+          "startup",
+          "chunk",
+          "render",
+          "effect"
+        ]
+      },
+      "FrontendFailurePreview": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/FrontendFailurePhase"
+          },
+          "kind": {
+            "type": "string",
+            "const": "frontend",
+            "title": "Kind",
+            "default": "frontend"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "url",
+          "phase"
+        ],
+        "title": "FrontendFailurePreview"
       },
       "GitMirrorRequest": {
         "properties": {
@@ -6618,6 +6760,39 @@
           "degraded"
         ]
       },
+      "SignInPagePreview": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "scenario": {
+            "type": "string",
+            "enum": [
+              "signin-oauth",
+              "signin-setup"
+            ],
+            "title": "Scenario"
+          },
+          "kind": {
+            "type": "string",
+            "const": "signin",
+            "title": "Kind",
+            "default": "signin"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "url",
+          "scenario"
+        ],
+        "title": "SignInPagePreview"
+      },
       "StatusPageConfiguration": {
         "properties": {
           "title": {
@@ -6643,10 +6818,6 @@
             ],
             "title": "Badge Tone"
           },
-          "accent_color_hex": {
-            "type": "string",
-            "title": "Accent Color Hex"
-          },
           "icon_markup": {
             "anyOf": [
               {
@@ -6657,17 +6828,6 @@
               }
             ],
             "title": "Icon Markup"
-          },
-          "detail_figure_markup": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Detail Figure Markup"
           },
           "detail_text": {
             "anyOf": [
@@ -6709,6 +6869,28 @@
             "type": "array",
             "title": "Actions",
             "default": []
+          },
+          "retry_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Url"
+          },
+          "recovery_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Url"
           }
         },
         "type": "object",
@@ -6716,10 +6898,52 @@
           "title",
           "support_text",
           "badge_text",
-          "badge_tone",
-          "accent_color_hex"
+          "badge_tone"
         ],
         "title": "StatusPageConfiguration"
+      },
+      "StatusPageDocument": {
+        "properties": {
+          "page": {
+            "$ref": "#/components/schemas/StatusPageConfiguration"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview_href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Href"
+          }
+        },
+        "type": "object",
+        "required": [
+          "page"
+        ],
+        "title": "StatusPageDocument"
       },
       "StatusPageLink": {
         "properties": {
@@ -6743,6 +6967,19 @@
           "url"
         ],
         "title": "StatusPageLink"
+      },
+      "StatusRecoveryState": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready"
+        ],
+        "title": "StatusRecoveryState"
       },
       "SuccessfulProbe": {
         "properties": {

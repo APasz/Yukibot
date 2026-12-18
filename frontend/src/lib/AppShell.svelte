@@ -21,6 +21,7 @@
     currentPage = '/mod-web/network',
     signInHref,
     showHeader = true,
+    connectHeader = false,
     pageTitle,
     notificationCenter,
     notificationContent,
@@ -31,6 +32,7 @@
     currentPage?: string;
     signInHref?: string;
     showHeader?: boolean;
+    connectHeader?: boolean;
     pageTitle?: string;
     notificationCenter?: NotificationCenter;
     notificationContent?: Snippet<[NotificationView]>;
@@ -146,7 +148,11 @@
 />
 
 <a class="skip-link" href="#main-content">Skip to content</a>
-<div class="app-shell" style:padding-bottom={`${notificationBottomInset}px`}>
+<div
+  class="app-shell"
+  class:connected={showHeader && connectHeader}
+  style:padding-bottom={`${notificationBottomInset}px`}
+>
   {#if showHeader}
     <header class="site-header">
       <div class="header-location">
@@ -276,6 +282,12 @@
   />{/key}
 
 <style>
+  .connected > .site-header {
+    border-bottom: 0;
+  }
+  .connected > main {
+    padding-block-start: 0;
+  }
   .app-shell {
     display: flex;
     flex-direction: column;

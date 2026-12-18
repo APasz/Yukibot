@@ -1,25 +1,30 @@
 """Shared contracts and page responses for standalone browser pages."""
 
-from collections.abc import Callable, Mapping
-from html import escape
+from collections.abc import Callable
 from pathlib import Path
 from posixpath import normpath
-from typing import Annotated, Final, Literal
 from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from deployment_metadata import parse_deployment_revision
-from mod_web_theme import BadgeTone
+from .browser_contracts import (
+    BROWSER_NO_STORE_HEADERS as BROWSER_NO_STORE_HEADERS,
+    FRONTEND_ROOT as FRONTEND_ROOT,
+    BrowserDeployment as BrowserDeployment,
+    BrowserIdentity as BrowserIdentity,
+    BrowserUtilityIcon as BrowserUtilityIcon,
+    BrowserUtilityLink as BrowserUtilityLink,
+)
 
-FRONTEND_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+from .status_content import http_error_configuration, status_svg_markup
+from .status_models import StatusPageConfiguration, StatusPageDocument, StatusPageLink
+from .status_pages import status_page_response
+
 MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
 SIGN_IN_PATH = "/auth/signin"
 USER_SETTINGS_PATH = "/mod-web/settings"
-BROWSER_NO_STORE_HEADERS: Final[Mapping[str, str]] = {"Cache-Control": "no-store"}
 _AUTH_ACTION_PATHS = frozenset({
     SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/logout", "/auth/error", "/auth/discord/callback",
 })
@@ -50,6 +55,16 @@ def sign_in_url(next_path: str = "/", *, remember: bool = False) -> str:
 def browser_log_url(url: str) -> str:
     """Exclude query parameters and fragments that can contain browser credentials."""
     return urlsplit(url)._replace(query="", fragment="").geturl()
+
+
+def browser_request_path(request: Request) -> str:
+    """Preserve a local page destination, including its original query string."""
+    url = getattr(request, "url", None)
+    path = getattr(url, "path", None)
+    if isinstance(path, str) and path.startswith("/") and not path.startswith("//"):
+        query = getattr(url, "query", None)
+        return f"{path}?{query}" if isinstance(query, str) and query else path
+    return "/"
 
 
 class BrowserBodyLimitMiddleware:
@@ -98,44 +113,6 @@ class BrowserBodyLimitMiddleware:
         await self.app(scope, replay, send)
 
 
-class BrowserDeployment(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    revision: Annotated[str, AfterValidator(parse_deployment_revision)]
-    deployed_at: AwareDatetime | None = None
-    version: str | None = None
-
-
-type BrowserUtilityIcon = Literal[
-    "cloud_sync", "download", "settings", "network_check", "local_bar", "currency_exchange",
-    "schedule", "straighten", "badge", "info", "logout",
-]
-
-
-class BrowserUtilityLink(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    label: str
-    href: str
-    icon: BrowserUtilityIcon | None = None
-    new_tab: bool = False
-
-
-class BrowserIdentity(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    user_id: str
-    display_name: str
-    is_admin: bool
-    avatar_uri: str | None = None
-    level_label: str | None = None
-    level_tone: BadgeTone = "grey"
-    utilities: tuple[BrowserUtilityLink, ...] = ()
-    pinned_utilities: tuple[BrowserUtilityLink, ...] = ()
-    pinned_utilities_icon_only: bool = False
-    css_variables: dict[str, str] = {}
-
-
 async def no_browser_cache(response: Response) -> None:
     response.headers.update(BROWSER_NO_STORE_HEADERS)
 
@@ -153,25 +130,28 @@ def frontend_page(
             authorize(request)
     except HTTPException as error:
         if error.status_code == 401:
-            next_path = request.url.path
-            if request.url.query:
-                next_path += f"?{request.url.query}"
             return RedirectResponse(
-                sign_in_url(next_path), status_code=303, headers=headers
+                sign_in_url(browser_request_path(request)), status_code=303, headers=headers
             )
-        return HTMLResponse(
-            f"<h1>{escape(title)} unavailable</h1><p>{escape(str(error.detail))}</p>",
-            status_code=error.status_code,
-            headers=headers,
+        return status_page_response(
+            StatusPageDocument(page=http_error_configuration(status_code=error.status_code, exception=error)),
+            status_code=error.status_code, headers=error.headers, frontend_root=frontend_root,
         )
     index = frontend_root / "index.html"
     if not index.is_file():
-        return HTMLResponse(
-            f"<h1>{escape(title)} frontend has not been built</h1>"
-            "<p>Run <code>pnpm --dir frontend install</code> and "
-            "<code>pnpm --dir frontend build</code> before starting Portal.</p>",
-            status_code=503,
-            headers=headers,
+        return status_page_response(
+            StatusPageDocument(page=StatusPageConfiguration(
+                title="Web interface unavailable",
+                support_text="The web interface is not ready yet. Please try again later.",
+                badge_text="503",
+                badge_tone="warn",
+                icon_markup=status_svg_markup("generic_error.svg"),
+                detail_text=(f"{title} frontend has not been built.\n"
+                             "Run pnpm --dir frontend install and pnpm --dir frontend build before starting Portal."),
+                retry_url=browser_request_path(request),
+                actions=(StatusPageLink(label="Home", url="/mod-web"),),
+            )),
+            status_code=503, frontend_root=frontend_root,
         )
     return FileResponse(index, headers=headers)
 

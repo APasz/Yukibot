@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, overload
+from typing import TYPE_CHECKING, NoReturn, Protocol, overload
 
 from user_preferences import ModWebUserSettings
 
@@ -8,6 +8,7 @@ from web_api.about_routes import AboutConfiguration
 from web_api.browser import BrowserIdentity
 from web_api.preview_routes import DevPreviewConfiguration
 from web_api.signin_routes import SignInConfiguration, SignInNode
+from web_api.status_models import StatusRecoveryState
 
 from mirror_service import MirrorService
 from node_api.app_install_models import NodeAppInstallStatus
@@ -1191,10 +1192,10 @@ class ModWebServiceSupport:
     ) -> Callable[..., Callable[[ModWebBasePageModel], None] | None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_error_page"]) -> Callable[..., None]: ...
+    def __getattr__(self, name: Literal["_render_error_page"]) -> Callable[..., NoReturn]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_forbidden_page"]) -> Callable[..., None]: ...
+    def __getattr__(self, name: Literal["_render_forbidden_page"]) -> Callable[..., NoReturn]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_flat_tab_empty_state"]) -> Callable[..., None]: ...
@@ -1205,7 +1206,7 @@ class ModWebServiceSupport:
     ) -> Callable[..., tuple[Label | None, Label | None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_framework_page_exception"]) -> Callable[..., None]: ...
+    def __getattr__(self, name: Literal["status_recovery"]) -> Callable[[Request, str, str | None], Awaitable[StatusRecoveryState]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_home_page"]) -> Callable[..., Awaitable[None]]: ...
@@ -1287,9 +1288,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_render_node_unavailable_card"]) -> Callable[..., None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_oauth_failure_page"]) -> Callable[..., None]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_render_overview_page"]) -> Callable[..., None]: ...
 
     @overload
@@ -1299,18 +1297,12 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_render_remote_chat_page"]) -> Callable[..., Awaitable[None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_remote_node_unavailable_page"]) -> Callable[..., None]: ...
+    def __getattr__(self, name: Literal["_render_remote_node_unavailable_page"]) -> Callable[..., NoReturn]: ...
 
     @overload
     def __getattr__(
         self, name: Literal["_remote_node_error_is_transient"]
     ) -> Callable[[BaseException], bool]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_auth_setup_page"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_status_page_panel"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_blueprints_editor"]) -> Callable[..., None]: ...

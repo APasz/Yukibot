@@ -121,3 +121,21 @@ await writeValidators(
   { validateAliasProfile: 'AliasProfile' },
   { validateAliasProfile: 'yukibot:alias-profile' },
 );
+ajv.addSchema(
+  JSON.parse(await readFile(new URL('status-document.schema.json', generated), 'utf8')),
+  'yukibot:status-document',
+);
+await writeValidators(
+  'status-validator',
+  { validateStatusDocument: 'StatusPageDocument' },
+  { validateStatusDocument: 'yukibot:status-document' },
+);
+ajv.addSchema(
+  JSON.parse(await readFile(new URL('frontend-preview.schema.json', generated), 'utf8')),
+  'yukibot:frontend-preview',
+);
+await writeValidators(
+  'frontend-preview-validator',
+  { validateFrontendPreview: 'FrontendFailurePreview' },
+  { validateFrontendPreview: 'yukibot:frontend-preview' },
+);

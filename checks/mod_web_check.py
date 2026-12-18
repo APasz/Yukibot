@@ -329,7 +329,6 @@ from web_dash.types import (
     _ModWebChatSurfaceConfig,
     _ModWebFakeChatMessageMode,
     _ModWebFakeChatPreviewState,
-    _ModWebLinkSpec,
     _ModWebLoginAdministrator,
     _ModWebNodePresenceBadgeSpec,
     _ModWebNotificationPreviewSpec,
@@ -4697,7 +4696,7 @@ class ModWebTests(unittest.TestCase):
         self.assertNotIn(token, detail)
         self.assertIn("[REDACTED]", detail)
 
-    def test_render_node_system_page_reconnects_after_transient_node_restart(
+    def test_render_node_system_page_defers_recovery_to_error_document(
         self,
     ) -> None:
         async def exercise() -> None:
@@ -4726,6 +4725,10 @@ class ModWebTests(unittest.TestCase):
             request = cast(
                 Any,
                 SimpleNamespace(
+                    url=SimpleNamespace(
+                        path="/mod-web/nodes/erin/system",
+                        query="tab=operations&operation_id=operation+1&view=compact",
+                    ),
                     query_params=_FakeQueryParams(
                         {
                             "tab": ("operations",),
@@ -4778,20 +4781,17 @@ class ModWebTests(unittest.TestCase):
                 patch.object(service, "_register_timer_cleanup", new=register_timer_cleanup),
             ):
                 await service._render_node_system_page(ui=ui, node_name="erin", request=request)
-                reconnect = timer_factory.call_args.args[1]
-                await reconnect()
 
             render_unavailable.assert_called_once_with(
                 ui=ui,
                 node_name="erin",
                 exception=connection_error,
-                retry_url="/mod-web/nodes/erin/system?tab=operations&operation_id=operation+1",
+                retry_url="/mod-web/nodes/erin/system?tab=operations&operation_id=operation+1&view=compact",
             )
-            self.assertEqual(probe.await_args_list, [call(node), call(node, log_failures=False)])
-            navigate_to.assert_called_once_with(
-                "/mod-web/nodes/erin/system?tab=operations&operation_id=operation+1"
-            )
-            register_timer_cleanup.assert_called_once_with(ui=ui, timer=timer)
+            self.assertEqual(probe.await_args_list, [call(node)])
+            timer_factory.assert_not_called()
+            navigate_to.assert_not_called()
+            register_timer_cleanup.assert_not_called()
 
         asyncio.run(exercise())
 
@@ -4852,8 +4852,10 @@ class ModWebTests(unittest.TestCase):
             render_error.assert_called_once_with(
                 ui=ui,
                 title="Page unavailable",
-                detail="This node is unreachable right now. It may be offline or still waking up.",
+                detail="RuntimeError: Remote node request failed",
                 app_name="minecraft_all_fabric",
+                exception=connection_error,
+                node_name="yuki",
             )
 
         asyncio.run(exercise())
@@ -8735,7 +8737,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(config.title, "Server error")
         self.assertEqual(config.badge_text, "500")
         self.assertEqual(config.badge_tone, "red")
-        self.assertEqual(config.accent_color_hex, "#f87171")
         self.assertEqual(config.detail_label, "Exception")
         self.assertEqual(config.detail_text, "RuntimeError: boom")
         self.assertIsNotNone(config.icon_markup)
@@ -8762,7 +8763,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(config.title, "Page not found")
         self.assertEqual(config.badge_text, "404")
         self.assertEqual(config.badge_tone, "grey")
-        self.assertEqual(config.accent_color_hex, "#71717a")
         self.assertEqual(config.detail_label, "Details")
         self.assertEqual(config.detail_text, "Missing page")
         self.assertIsNotNone(config.icon_markup)
@@ -8839,7 +8839,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(config.title, "Too many redirects")
         self.assertEqual(config.badge_text, "310")
         self.assertEqual(config.badge_tone, "warn")
-        self.assertEqual(config.accent_color_hex, "#f59e0b")
         self.assertEqual(config.detail_label, "Details")
         self.assertEqual(
             config.detail_text,
@@ -8849,54 +8848,27 @@ class ModWebTests(unittest.TestCase):
 
     def test_dev_error_preview_actions_list_expected_preview_routes(self) -> None:
         actions = ModWebService._dev_error_preview_actions()
+        urls = {action.url for action in actions}
+        self.assertEqual(len(actions), len(urls))
+        for preview_id in (
+            "access-denied", "sign-in-unavailable", "oauth-failure", "page-unavailable",
+            "chat-unavailable", "node-unavailable", "remote-json-invalid", "remote-timeout",
+            "remote-rejected", "redirect-loop", "nicegui-exception", "refresh-shutdown",
+            "config-failure", "chat-stream-websocket", "frontend-startup", "frontend-chunk",
+            "frontend-render", "frontend-effect",
+        ):
+            self.assertIn(f"/mod-web/dev/error/{preview_id}", urls)
+        for code in (400, 401, 403, 404, 405, 408, 409, 410, 413, 422, 429, 500, 502, 503, 504):
+            self.assertIn(f"/mod-web/dev/error/framework-{code}", urls)
 
-        self.assertEqual(
-            actions,
-            (
-                _ModWebLinkSpec(label="Access Denied", url="/mod-web/dev/error/access-denied"),
-                _ModWebLinkSpec(
-                    label="Sign-in Unavailable",
-                    url="/mod-web/dev/error/sign-in-unavailable",
-                ),
-                _ModWebLinkSpec(label="OAuth Failure", url="/mod-web/dev/error/oauth-failure"),
-                _ModWebLinkSpec(label="Page Unavailable", url="/mod-web/dev/error/page-unavailable"),
-                _ModWebLinkSpec(label="Chat Unavailable", url="/mod-web/dev/error/chat-unavailable"),
-                _ModWebLinkSpec(label="Node Unavailable", url="/mod-web/dev/error/node-unavailable"),
-                _ModWebLinkSpec(
-                    label="Remote JSON Invalid",
-                    url="/mod-web/dev/error/remote-json-invalid",
-                ),
-                _ModWebLinkSpec(label="Remote Timeout", url="/mod-web/dev/error/remote-timeout"),
-                _ModWebLinkSpec(label="Remote Rejected", url="/mod-web/dev/error/remote-rejected"),
-                _ModWebLinkSpec(label="Redirect Loop 310", url="/mod-web/dev/error/redirect-loop"),
-                _ModWebLinkSpec(label="Framework 404", url="/mod-web/dev/error/framework-404"),
-                _ModWebLinkSpec(label="Framework 500", url="/mod-web/dev/error/framework-500"),
-                _ModWebLinkSpec(
-                    label="NiceGUI Exception",
-                    url="/mod-web/dev/error/nicegui-exception",
-                ),
-                _ModWebLinkSpec(label="Refresh Shutdown", url="/mod-web/dev/error/refresh-shutdown"),
-                _ModWebLinkSpec(label="Config Fail Toasts", url="/mod-web/dev/error/config-failure"),
-                _ModWebLinkSpec(
-                    label="Chat Stream WS",
-                    url="/mod-web/dev/error/chat-stream-websocket",
-                ),
-            ),
-        )
+    def test_oauth_failure_preview_uses_the_signin_workflow(self) -> None:
+        from web_api.preview_routes import SignInPagePreview
 
-    def test_oauth_failure_page_config_offers_retry_and_home_actions(self) -> None:
-        page_config = ModWebService()._oauth_failure_page_config("OAuth state expired.")
-
-        self.assertEqual(page_config.title, "Discord sign-in failed")
-        self.assertEqual(page_config.badge_tone, "red")
-        self.assertEqual(page_config.detail_text, "OAuth state expired.")
-        self.assertEqual(
-            page_config.actions,
-            (
-                _ModWebLinkSpec(label="Try Again", url="/auth/signin?next_path=%2F"),
-                _ModWebLinkSpec(label="Home", url="/"),
-            ),
-        )
+        previews = ModWebService().dev_preview_configuration().errors
+        preview = next(item for item in previews if item.url.endswith("/oauth-failure"))
+        self.assertIsInstance(preview, SignInPagePreview)
+        assert isinstance(preview, SignInPagePreview)
+        self.assertEqual(preview.scenario, "signin-oauth")
 
     def test_login_administrators_lists_admin_and_above_with_cached_names(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -9221,7 +9193,7 @@ class ModWebTests(unittest.TestCase):
                 accept_header="text/html,application/xhtml+xml",
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             ModWebService._should_render_framework_error_page(
                 method="GET",
                 path="/api/node/apps",

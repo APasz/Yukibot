@@ -31,6 +31,9 @@ from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware
 from web_api.network_routes import create_network_router
 from web_api.preview_routes import create_preview_router, require_dev_previews
 from web_api.signin_routes import create_signin_router
+from web_api.status_models import StatusPageError
+from web_api.status_pages import STATUS_PAGE_HEADER
+from web_api.status_routes import create_status_router
 from web_api.user_settings_routes import create_user_settings_router
 
 from .app_installer import ModWebAppInstallerMixin
@@ -72,6 +75,12 @@ from .runtime_imports import (
     urlsplit,
 )
 from .utils import _http_exception
+
+_REPLACED_DOCUMENT_HEADERS = frozenset({
+    b"content-length", b"content-type", b"content-encoding", b"transfer-encoding",
+    b"etag", b"last-modified", b"content-range", b"accept-ranges", b"cache-control",
+    STATUS_PAGE_HEADER.lower().encode("ascii"),
+})
 
 
 class _ModWebClientMapErrorReport(BaseModel):
@@ -204,6 +213,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStat
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
+        nicegui_app.include_router(create_status_router(self.status_recovery))
         nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(create_user_settings_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
@@ -263,6 +273,23 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStat
                 )
 
             response = await call_next(request)
+            # NiceGUI terminal timeouts bypass its page-exception hook.
+            if (
+                response.status_code >= 400
+                and response.headers.get("content-type", "").startswith("text/html")
+                and STATUS_PAGE_HEADER not in response.headers
+                and self._should_render_framework_error_page(
+                    method=request.method, path=request.url.path, accept_header=request.headers.get("accept")
+                )
+            ):
+                replacement = await self._build_framework_error_response(
+                    ui=ui, request=request, status_code=response.status_code,
+                    exception=RuntimeError("The page could not finish loading."),
+                )
+                replacement.raw_headers.extend(
+                    (name, value) for name, value in response.raw_headers if name.lower() not in _REPLACED_DOCUMENT_HEADERS
+                )
+                response = replacement
             path = request.url.path
             if path == "/" or path.startswith("/mod-web") or path.startswith("/api/node"):
                 traffic_log.info(
@@ -277,6 +304,12 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStat
         previous_http_exception_handler = nicegui_app.exception_handlers.get(StarletteHTTPException)
         previous_validation_exception_handler = nicegui_app.exception_handlers.get(RequestValidationError)
         previous_exception_handler = nicegui_app.exception_handlers.get(Exception)
+
+        @nicegui_app.exception_handler(StatusPageError)
+        async def _status_page_error(request: Request, exception: StatusPageError) -> StarletteResponse:
+            return await self._build_framework_error_response(
+                ui=ui, request=request, status_code=exception.status_code, exception=exception,
+            )
 
         @nicegui_app.exception_handler(404)
         async def _framework_http_404(request: Request, exception: Exception) -> object:
@@ -359,7 +392,8 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStat
             return await self._resolve_exception_handler_result(previous_exception_handler(request, exception))
 
         def _handle_page_exception(xcp: Exception) -> object:
-            return self._render_framework_page_exception(ui=ui, exception=xcp)
+            # Let FastAPI deliver the standalone response instead of a second NiceGUI client.
+            raise xcp
 
         nicegui_app.on_page_exception(_handle_page_exception)
         nicegui_app.on_startup(self._on_startup)
