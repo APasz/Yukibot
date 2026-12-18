@@ -1,0 +1,81 @@
+"""Presentation contracts for the standalone dashboard overview."""
+
+from enum import Enum
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from .browser_contracts import BrowserIdentity
+
+HOME_HEARTBEAT_SECONDS = 15.0
+
+
+class HomeModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+type HomeAppState = Literal[
+    "running", "starting", "stopping", "stopped", "disabled", "crashed"
+]
+
+
+class HomeAvailability(Enum):
+    CONNECTING = "connecting"
+    ONLINE = "online"
+    OFFLINE = "offline"
+
+
+class HomeCapability(HomeModel):
+    id: str
+    label: str
+    href: str
+    popout_href: str | None = None
+    feature_order: int | None = Field(default=None, ge=0)
+
+
+class HomeApp(HomeModel):
+    name: str
+    title: str
+    href: str
+    color: str | None
+    state: HomeAppState
+    state_label: str
+    fault: str | None = None
+    scope: str | None = None
+    scope_label: str | None = None
+    player_count: int | None = Field(default=None, ge=0)
+    player_capacity: int | None = None
+    player_label: str | None = None
+    players: tuple[str, ...]
+    join_address: str | None = None
+    capabilities: tuple[HomeCapability, ...]
+    api_links: tuple[HomeCapability, ...]
+
+
+class HomePoints(HomeModel):
+    available: int
+    capacity: int = Field(gt=0)
+
+
+class HomeNode(HomeModel):
+    name: str
+    label: str
+    href: str
+    avatar_href: str | None = None
+    is_portal: bool = False
+    availability: HomeAvailability
+    updated_at: AwareDatetime | None = None
+    latency_ms: int | None = Field(default=None, ge=0)
+    cpu_points: HomePoints | None = None
+    ram_points: HomePoints | None = None
+    apps: tuple[HomeApp, ...]
+
+
+class HomeSnapshot(HomeModel):
+    nodes: tuple[HomeNode, ...]
+
+
+class HomeConfiguration(HomeModel):
+    identity: BrowserIdentity
+    snapshot: HomeSnapshot
+    heartbeat_seconds: float = Field(default=HOME_HEARTBEAT_SECONDS, gt=0)

@@ -1453,6 +1453,56 @@
         }
       }
     },
+    "/api/home/config": {
+      "get": {
+        "tags": [
+          "home"
+        ],
+        "summary": "Configuration",
+        "operationId": "home_configuration",
+        "parameters": [
+          {
+            "name": "dev_api",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dev Api"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeConfiguration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts/map/manifest": {
       "get": {
         "summary": "Contract Only",
@@ -2643,6 +2693,376 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HomeApp": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "state": {
+            "$ref": "#/components/schemas/HomeAppState"
+          },
+          "state_label": {
+            "type": "string",
+            "title": "State Label"
+          },
+          "fault": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fault"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "scope_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Label"
+          },
+          "player_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Player Count"
+          },
+          "player_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Player Capacity"
+          },
+          "player_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Player Label"
+          },
+          "players": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Players"
+          },
+          "join_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Join Address"
+          },
+          "capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/HomeCapability"
+            },
+            "type": "array",
+            "title": "Capabilities"
+          },
+          "api_links": {
+            "items": {
+              "$ref": "#/components/schemas/HomeCapability"
+            },
+            "type": "array",
+            "title": "Api Links"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "href",
+          "color",
+          "state",
+          "state_label",
+          "players",
+          "capabilities",
+          "api_links"
+        ],
+        "title": "HomeApp"
+      },
+      "HomeAppState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "starting",
+          "stopping",
+          "stopped",
+          "disabled",
+          "crashed"
+        ]
+      },
+      "HomeAvailability": {
+        "type": "string",
+        "enum": [
+          "connecting",
+          "online",
+          "offline"
+        ],
+        "title": "HomeAvailability"
+      },
+      "HomeCapability": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "popout_href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Popout Href"
+          },
+          "feature_order": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feature Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "href"
+        ],
+        "title": "HomeCapability"
+      },
+      "HomeConfiguration": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/HomeSnapshot"
+          },
+          "heartbeat_seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Heartbeat Seconds",
+            "default": 15.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "snapshot"
+        ],
+        "title": "HomeConfiguration"
+      },
+      "HomeNode": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "avatar_href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Href"
+          },
+          "is_portal": {
+            "type": "boolean",
+            "title": "Is Portal",
+            "default": false
+          },
+          "availability": {
+            "$ref": "#/components/schemas/HomeAvailability"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "cpu_points": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ram_points": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "apps": {
+            "items": {
+              "$ref": "#/components/schemas/HomeApp"
+            },
+            "type": "array",
+            "title": "Apps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "href",
+          "availability",
+          "apps"
+        ],
+        "title": "HomeNode"
+      },
+      "HomePoints": {
+        "properties": {
+          "available": {
+            "type": "integer",
+            "title": "Available"
+          },
+          "capacity": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Capacity"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "available",
+          "capacity"
+        ],
+        "title": "HomePoints"
+      },
+      "HomeSnapshot": {
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/HomeNode"
+            },
+            "type": "array",
+            "title": "Nodes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "nodes"
+        ],
+        "title": "HomeSnapshot"
       },
       "Identifier": {
         "type": "string",

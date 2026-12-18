@@ -1,0 +1,363 @@
+{
+  "$defs": {
+    "HomeApp": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "href": {
+          "title": "Href",
+          "type": "string"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Color"
+        },
+        "state": {
+          "$ref": "#/$defs/HomeAppState"
+        },
+        "state_label": {
+          "title": "State Label",
+          "type": "string"
+        },
+        "fault": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fault"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "scope_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope Label"
+        },
+        "player_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Player Count"
+        },
+        "player_capacity": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Player Capacity"
+        },
+        "player_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Player Label"
+        },
+        "players": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Players",
+          "type": "array"
+        },
+        "join_address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Join Address"
+        },
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/HomeCapability"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "api_links": {
+          "items": {
+            "$ref": "#/$defs/HomeCapability"
+          },
+          "title": "Api Links",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "href",
+        "color",
+        "state",
+        "state_label",
+        "players",
+        "capabilities",
+        "api_links"
+      ],
+      "title": "HomeApp",
+      "type": "object"
+    },
+    "HomeAppState": {
+      "enum": [
+        "running",
+        "starting",
+        "stopping",
+        "stopped",
+        "disabled",
+        "crashed"
+      ],
+      "type": "string"
+    },
+    "HomeAvailability": {
+      "enum": [
+        "connecting",
+        "online",
+        "offline"
+      ],
+      "title": "HomeAvailability",
+      "type": "string"
+    },
+    "HomeCapability": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "href": {
+          "title": "Href",
+          "type": "string"
+        },
+        "popout_href": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Popout Href"
+        },
+        "feature_order": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feature Order"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "href"
+      ],
+      "title": "HomeCapability",
+      "type": "object"
+    },
+    "HomeNode": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "href": {
+          "title": "Href",
+          "type": "string"
+        },
+        "avatar_href": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avatar Href"
+        },
+        "is_portal": {
+          "default": false,
+          "title": "Is Portal",
+          "type": "boolean"
+        },
+        "availability": {
+          "$ref": "#/$defs/HomeAvailability"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
+        "latency_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency Ms"
+        },
+        "cpu_points": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HomePoints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ram_points": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HomePoints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "apps": {
+          "items": {
+            "$ref": "#/$defs/HomeApp"
+          },
+          "title": "Apps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "href",
+        "availability",
+        "apps"
+      ],
+      "title": "HomeNode",
+      "type": "object"
+    },
+    "HomePoints": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "title": "Available",
+          "type": "integer"
+        },
+        "capacity": {
+          "exclusiveMinimum": 0,
+          "title": "Capacity",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "available",
+        "capacity"
+      ],
+      "title": "HomePoints",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/HomeNode"
+      },
+      "title": "Nodes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "nodes"
+  ],
+  "title": "HomeSnapshot",
+  "type": "object"
+}

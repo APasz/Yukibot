@@ -26,6 +26,7 @@ from web_api.network_bandwidth import (
 from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
+from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
 from web_api.mirrors_routes import create_mirrors_router
 from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
 from web_api.network_routes import create_network_router
@@ -37,7 +38,6 @@ from web_api.status_routes import create_status_router
 from web_api.user_settings_routes import create_user_settings_router
 
 from .app_installer import ModWebAppInstallerMixin
-from .mirrors import ModWebMirrorsMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .constants import (
     _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
@@ -50,8 +50,10 @@ from .constants import (
     log,
     traffic_log,
 )
-from .nicegui_protocols import ModWebFastApiApp, ModWebNotificationType, ModWebRouteCallable, ModWebRouteUi
+from .home_frontend import ModWebHomeFrontendMixin
+from .mirrors import ModWebMirrorsMixin
 from .network_service import ModWebNetworkMixin
+from .nicegui_protocols import ModWebFastApiApp, ModWebNotificationType, ModWebRouteCallable, ModWebRouteUi
 from .status_aliases import ModWebStatusAliasesMixin
 from .status_user_settings import ModWebStatusUserSettingsMixin
 from .runtime_imports import (
@@ -136,7 +138,14 @@ class _ModWebGZipMiddleware(GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
-class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStatusUserSettingsMixin, ModWebAppInstallerMixin, ModWebMirrorsMixin):
+class ModWebRoutesMixin(
+    ModWebNetworkMixin,
+    ModWebStatusAliasesMixin,
+    ModWebStatusUserSettingsMixin,
+    ModWebAppInstallerMixin,
+    ModWebMirrorsMixin,
+    ModWebHomeFrontendMixin,
+):
     @staticmethod
     def _app_page_route(
         *,
@@ -212,6 +221,7 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStat
         nicegui_app.add_middleware(_ModWebGZipMiddleware, minimum_size=500, compresslevel=6)
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
+        nicegui_app.include_router(create_home_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
         nicegui_app.include_router(create_status_router(self.status_recovery))
         nicegui_app.include_router(create_aliases_router(self))
@@ -1102,21 +1112,9 @@ class ModWebRoutesMixin(ModWebNetworkMixin, ModWebStatusAliasesMixin, ModWebStat
                     headers={"Cache-Control": cache_control},
                 )
 
-        @protected_page("/")
+        @protected_page(LEGACY_UTILITIES_PATH)
         async def _home_page(request: Request) -> None:
             traffic_log.info("Rendering mod web home page")
-            user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
-            if user is not None:
-                await self._render_home_page(
-                    ui=ui,
-                    user=user,
-                    request=request,
-                    show_api_actions=self._app_list_api_actions_enabled(request),
-                )
-
-        @protected_page("/mod-web")
-        async def _mod_web_home_page(request: Request) -> None:
-            traffic_log.info("Rendering mod web home page: path=/mod-web")
             user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
             if user is not None:
                 await self._render_home_page(

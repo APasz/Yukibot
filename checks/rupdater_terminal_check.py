@@ -252,6 +252,9 @@ class RupdaterPtyTests(unittest.TestCase):
                 )
                 os.close(slave)
                 slave = -1
+                # A full test run can allocate a PTY above select()'s descriptor limit.
+                poller = select.poll()
+                poller.register(master, select.POLLIN)
                 output = bytearray()
                 deadline = time.monotonic() + 8
                 acted = False
@@ -259,8 +262,7 @@ class RupdaterPtyTests(unittest.TestCase):
                 while True:
                     if time.monotonic() > deadline:
                         self.fail(f"Terminal probe timed out: {output.decode(errors='replace')}")
-                    readable, _, _ = select.select([master], [], [], 0.1)
-                    if not readable:
+                    if not poller.poll(100):
                         continue
                     try:
                         chunk = os.read(master, 65536)

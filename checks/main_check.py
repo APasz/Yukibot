@@ -4,11 +4,14 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
+
+import hikari
 
 import authority_service
 import config
@@ -169,6 +172,51 @@ class _FakeCleaner:
             raise AssertionError("cleanup helper should always pass a threshold")
         self.calls.append((paths, threshold))
         return set()
+
+
+class RuntimeLoopTests(unittest.TestCase):
+    def _provide_uvloop(self) -> asyncio.AbstractEventLoop:
+        if os.name == "nt":
+            self.skipTest("uvloop is not installed on Windows")
+        import uvloop
+
+        loop = uvloop.new_event_loop()
+        self.addCleanup(loop.close)
+        self.enterContext(patch.object(uvloop, "new_event_loop", return_value=loop))
+        return loop
+
+    def test_portal_runs_on_uvloop_and_closes_it(self) -> None:
+        loop = self._provide_uvloop()
+
+        async def portal() -> None:
+            self.assertIs(asyncio.get_running_loop(), loop)
+
+        with (
+            patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.PORTAL]),
+            patch.object(config, "IS_SHUTTINGDOWN", False),
+            patch.object(main, "_run_portal", portal),
+        ):
+            main.main()
+        self.assertTrue(loop.is_closed())
+
+    def test_gateway_owns_uvloop_even_when_startup_fails(self) -> None:
+        loop = self._provide_uvloop()
+        bot = hikari.GatewayBot("MTIz.test.test", banner=None, logs=None, suppress_optimization_warning=True)
+
+        async def fail_start(**_kwargs: object) -> None:
+            self.assertIs(asyncio.get_running_loop(), loop)
+            raise RuntimeError("Simulated gateway startup failure")
+
+        with (
+            patch.object(hikari.GatewayBot, "start", side_effect=fail_start),
+            self.assertRaisesRegex(RuntimeError, "Simulated gateway startup failure"),
+        ):
+            main._run_gateway(bot)
+        self.assertTrue(loop.is_closed())
+
+    def test_missing_uvloop_preserves_the_default_runner(self) -> None:
+        with patch.dict("sys.modules", {"uvloop": None}):
+            self.assertIsNone(main._runtime_loop_factory())
 
 
 class MainHelpersTests(unittest.IsolatedAsyncioTestCase):

@@ -11553,6 +11553,7 @@ class ModWebTests(unittest.TestCase):
             )
             session = _FakeClientSession(websocket)
             updates: list[NodeStateStreamEvent] = []
+            online_at: list[int] = []
             update_seen = asyncio.Event()
 
             def on_update(event: NodeStateStreamEvent) -> None:
@@ -11566,6 +11567,7 @@ class ModWebTests(unittest.TestCase):
                         node=node,
                         user=cast(Any, SimpleNamespace(discord_id=42)),
                         on_update=on_update,
+                        on_online=lambda: online_at.append(len(updates)),
                     )
                 )
                 try:
@@ -11575,6 +11577,7 @@ class ModWebTests(unittest.TestCase):
                     with self.assertRaises(asyncio.CancelledError):
                         await task
 
+            self.assertEqual(online_at, [1])
             self.assertEqual(
                 updates,
                 [

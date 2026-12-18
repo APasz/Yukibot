@@ -110,7 +110,7 @@ from .stream_broker import (
     SharedAsyncStreamBroker,
 )
 from .operation_stream import ModWebNodeOperationSnapshot
-from .remote_node_monitor import RemoteNodeMonitor, RemoteNodeMonitorSnapshot
+from .remote_node_monitor import RemoteNodeMonitor, RemoteNodeMonitorSnapshot, node_state_source
 from .types import (
     ModWebConsoleStdoutUpdate,
     ModWebAppLink,
@@ -129,6 +129,7 @@ from .types import (
     ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
     RemoteChatBrokerEvent,
+    _ModWebAppCardBadgeSpec,
     _ModWebBadgeSpec,
     _ModWebChatSurfaceConfig,
     _ModWebModUpdateBatchResult,
@@ -187,6 +188,18 @@ class ModWebServiceSupport:
     _console_stdout_broker: SharedAsyncStreamBroker[
         ConsoleStreamKey, ModWebConsoleStdoutUpdate
     ] = cast(SharedAsyncStreamBroker[ConsoleStreamKey, ModWebConsoleStdoutUpdate], cast(object, None))
+
+    def _take_remote_node_monitors(
+        self, *, active_nodes: tuple[ModWebNodeLink, ...] | None = None
+    ) -> tuple[RemoteNodeMonitor, ...]:
+        """Detach unreferenced sources after a registry change, or all monitors at shutdown."""
+        active = {node_state_source(node) for node in active_nodes or ()}
+        with self._remote_node_monitors_lock:
+            return tuple(
+                self._remote_node_monitors.pop(key)
+                for key in self._remote_node_monitors.keys() - active
+                if active_nodes is None or not self._remote_node_monitors[key].has_subscribers
+            )
 
     def _remote_sync_http_client(self) -> requests.Session:
         return self._node_transport.sync_client()
@@ -372,6 +385,9 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_app_footprint_value"]) -> Callable[..., str]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["_app_card_badges"]) -> Callable[[ModWebAppLink], tuple[_ModWebAppCardBadgeSpec, ...]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_app_link_from_entry"]) -> Callable[..., ModWebAppLink]: ...

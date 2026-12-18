@@ -1,0 +1,294 @@
+<style>
+  #yk-card-study {
+    --yk-bg: light-dark(#f5f3f8, #111016);
+    --yk-panel: light-dark(#fdfcfe, #18161e);
+    --yk-header: light-dark(#eeebf3, #1e1b26);
+    --yk-text: light-dark(#282331, #ede9f4);
+    --yk-muted: light-dark(#655c70, #b0a6bd);
+    --yk-border: light-dark(#d8d1e1, #3d344b);
+    --yk-purple: light-dark(#7441ce, #ac88f7);
+    --yk-green: light-dark(#24764f, #72cba1);
+    --yk-amber: light-dark(#8e5b09, #edb65b);
+    --yk-space: 13px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--yk-text);
+    padding: 26px 14px 18px;
+  }
+  #yk-card-study * { box-sizing: border-box; }
+  #yk-card-study [hidden] { display: none !important; }
+  #yk-card-study .yk-workspace {
+    background: var(--yk-bg);
+    border: 1px solid var(--yk-border);
+  }
+  #yk-card-study .yk-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    background: var(--yk-header);
+    border-bottom: 1px solid var(--yk-border);
+  }
+  #yk-card-study .yk-toolbar-title {
+    display: flex;
+    flex: 1 1 180px;
+    align-items: center;
+    padding: 12px var(--yk-space);
+    gap: 9px;
+  }
+  #yk-card-study .yk-toolbar-title h2 { margin: 0; font-size: 14px; font-weight: 650; }
+  #yk-card-study .yk-sample { color: var(--yk-muted); font-size: 11px; }
+  #yk-card-study button {
+    appearance: none;
+    font: inherit;
+    color: var(--yk-text);
+    background: var(--yk-panel);
+    padding: 9px 12px;
+    min-height: 37px;
+    border: 0;
+    border-radius: 0;
+  }
+  #yk-card-study button:hover {
+    background: color-mix(in srgb, var(--yk-purple) 9%, var(--yk-panel));
+    box-shadow: inset 0 2px var(--yk-purple);
+  }
+  #yk-card-study button:focus-visible {
+    outline: 2px solid var(--yk-purple);
+    outline-offset: -3px;
+  }
+  #yk-card-study button[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--yk-purple) 13%, var(--yk-panel));
+    box-shadow: inset 0 2px var(--yk-purple);
+    font-weight: 650;
+  }
+  #yk-card-study .yk-node { padding: 0 var(--yk-space) 18px; }
+  #yk-card-study .yk-node + .yk-node { border-top: 1px solid var(--yk-border); }
+  #yk-card-study .yk-node-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px 14px;
+    padding: 15px 0 12px;
+  }
+  #yk-card-study h3 { display: flex; align-items: center; gap: 9px; font-size: 14px; margin: 0; }
+  #yk-card-study .yk-node-state { font-size: 11px; font-weight: 500; color: var(--yk-green); }
+  #yk-card-study .yk-node[data-offline] .yk-node-state { color: var(--yk-amber); }
+  #yk-card-study .yk-node-metrics { color: var(--yk-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #yk-card-study .yk-app + .yk-app { margin-top: 12px; }
+  #yk-card-study .yk-app-body { border: 1px solid var(--yk-border); background: var(--yk-panel); }
+  #yk-card-study .yk-app-main { display: flex; align-items: stretch; min-width: 0; }
+  #yk-card-study .yk-identity { flex: 1 1 auto; min-width: 0; padding: var(--yk-space); }
+  #yk-card-study .yk-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+  #yk-card-study .yk-app-title { margin: 0 4px 0 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+  #yk-card-study .yk-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 23px;
+    padding: 2px 6px;
+    border: 1px solid var(--yk-border);
+    color: var(--yk-muted);
+    background: var(--yk-header);
+    font-size: 11px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  #yk-card-study .yk-chip-running { color: var(--yk-green); border-top-color: var(--yk-green); }
+  #yk-card-study .yk-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 12px; margin-top: 8px; }
+  #yk-card-study .yk-subtitle { color: var(--yk-muted); font-size: 11px; }
+  #yk-card-study .yk-stat-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 12px;
+    font-size: 11px;
+    color: var(--yk-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  #yk-card-study .yk-stat-line b { color: var(--yk-text); font-weight: 500; }
+  #yk-card-study .yk-feature-group { display: flex; flex: 0 0 auto; align-items: stretch; }
+  #yk-card-study .yk-feature {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 7px;
+    min-width: 58px;
+    padding: 10px 11px;
+    border-left: 1px solid var(--yk-border);
+    font-size: 11px;
+    color: var(--yk-purple);
+  }
+  #yk-card-study .yk-feature svg { width: 18px; height: 18px; }
+  #yk-card-study .yk-expand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    border-left: 1px solid var(--yk-border);
+    padding: 7px;
+    width: 28px;
+    min-width: 28px;
+  }
+  #yk-card-study .yk-expand svg { width: 14px; height: 14px; transition: transform 120ms ease; }
+  #yk-card-study .yk-expand[aria-expanded="true"] svg { transform: rotate(180deg); }
+  #yk-card-study .yk-details {
+    display: grid;
+    grid-template-columns: minmax(95px, .7fr) minmax(120px, 1fr) minmax(160px, 1.5fr);
+    border-top: 1px solid var(--yk-border);
+    margin: 0;
+  }
+  #yk-card-study .yk-details > div { padding: 10px var(--yk-space); min-width: 0; }
+  #yk-card-study .yk-details > div + div { border-left: 1px solid var(--yk-border); }
+  #yk-card-study dt { color: var(--yk-muted); font-size: 11px; margin-bottom: 4px; }
+  #yk-card-study dd { font-size: 12px; margin: 0; overflow-wrap: anywhere; }
+  #yk-card-study .yk-rail {
+    display: flex;
+    width: fit-content;
+    max-width: calc(100% - 20px);
+    flex-wrap: wrap;
+    margin: -1px 10px 0;
+    border: 1px solid var(--yk-border);
+    background: var(--yk-panel);
+  }
+  #yk-card-study .yk-rail button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex: 1 1 auto;
+    padding: 7px 10px;
+    font-size: 11px;
+    min-height: 31px;
+    border-left: 1px solid var(--yk-border);
+  }
+  #yk-card-study .yk-rail button:first-child { border-left: 0; }
+  #yk-card-study .yk-node[data-offline] .yk-app-body { border-top-color: var(--yk-amber); }
+  #yk-card-study .yk-selection {
+    margin: 0;
+    border-top: 1px solid var(--yk-border);
+    padding: 10px var(--yk-space);
+    font-size: 11px;
+    color: var(--yk-muted);
+    background: var(--yk-header);
+  }
+  @media (max-width: 560px) {
+    #yk-card-study .yk-app-main { flex-wrap: wrap; }
+    #yk-card-study .yk-identity { flex-basis: calc(100% - 28px); order: 0; }
+    #yk-card-study .yk-expand { order: 1; }
+    #yk-card-study .yk-feature-group { order: 2; flex: 1 0 100%; border-top: 1px solid var(--yk-border); }
+    #yk-card-study .yk-feature { flex: 1; flex-direction: row; min-height: 38px; padding: 8px; }
+    #yk-card-study .yk-feature:first-child { border-left: 0; }
+    #yk-card-study .yk-feature svg { width: 15px; height: 15px; }
+    #yk-card-study .yk-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #yk-card-study .yk-details > div:last-child { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--yk-border); }
+  }
+  @media (pointer: coarse) {
+    #yk-card-study button { min-height: 44px; }
+    #yk-card-study .yk-expand { width: 44px; min-width: 44px; }
+    #yk-card-study .yk-identity { flex-basis: calc(100% - 44px); }
+    #yk-card-study .yk-rail button { min-height: 44px; }
+  }
+</style>
+<div id="yk-card-study" class="viz-dotted-background">
+  <div class="yk-workspace" aria-label="App card layout">
+    <div class="yk-toolbar">
+      <div class="yk-toolbar-title"><h2>Applications</h2><span class="yk-sample">Sample data</span></div>
+    </div>
+    <div class="yk-nodes"></div>
+    <p class="yk-selection" role="status" hidden></p>
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('yk-card-study');
+  const nodesHost = root.querySelector('.yk-nodes');
+  const selected = root.querySelector('.yk-selection');
+  const icons = {
+    mods: '<path d="M12 3 3 7.5v9L12 21l9-4.5v-9L12 3Z"/><path d="m3 7.5 9 4.5 9-4.5M12 12v9m-4.5-16 9 4.5"/>',
+    chat: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/><path d="M8 11h8m-8 4h5"/>',
+    map: '<path d="m9 18-6 3V6l6-3 6 3 6-3v15l-6 3-6-3Zm0 0V3m6 3v15"/>',
+    expand: '<path d="m6 9 6 6 6-6"/>',
+  };
+  const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+  const escape = (value) => String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+  const nodes = [
+    {
+      name: 'Yuki', offline: false, state: 'Online · 24 ms', metrics: 'CPU 21% · RAM 12.6 / 32 GiB',
+      apps: [
+        { id: 'survival', name: 'Survival', game: 'Minecraft', players: '4 / 20', uptime: '3d 4h', cpu: '14%', ram: '2.8 GiB', version: '1.21.x', join: 'survival.example.net', names: 'Ame, Kira, Rin, Yuu', features: ['Mods', 'Chat', 'Map'], capabilities: ['Mods', 'Chat', 'Map', 'Update', 'Configs', 'Settings', 'Saves', 'Console'] },
+        { id: 'legacy', name: 'Undead Legacy', game: '7 Days to Die', players: '2 / 8', uptime: '6h 12m', cpu: '8%', ram: '4.1 GiB', version: '2.6 · UL', join: 'legacy.example.net', names: 'Ame, Rin', features: ['Mods', 'Chat'], capabilities: ['Mods', 'Chat', 'Update', 'Configs', 'Settings', 'Saves', 'Console'] },
+      ],
+    },
+    {
+      name: 'Erin', offline: true, state: 'Offline · last seen 4 min ago', metrics: 'Last-known values',
+      apps: [
+        { id: 'factory', name: 'The Factory', game: 'Factorio', players: '2 / 16', uptime: '1d 6h', cpu: '6%', ram: '1.2 GiB', version: '2.0.x', join: 'factory.example.net', names: 'Kira, Yuu', features: ['Mods', 'Chat'], capabilities: ['Mods', 'Chat', 'Update', 'Configs', 'Settings', 'Saves', 'Blueprints', 'Console'] },
+      ],
+    },
+  ];
+  const design = { showStats: true, padding: 13 };
+  let expanded = new Set(['survival']);
+  const appIds = new Set(nodes.flatMap((node) => node.apps.map((app) => app.id)));
+  const applySavedState = (saved) => {
+    const state = saved?.privateContent;
+    if (!state || !Array.isArray(state.expanded)) return false;
+    expanded = new Set(state.expanded.filter((id) => appIds.has(id)));
+    return true;
+  };
+  applySavedState(window.openai?.widgetState);
+  const saveState = () => window.openai?.setWidgetState?.({
+    modelContent: { expansionScope: 'per-app', expandedApps: [...expanded] },
+    privateContent: { expanded: [...expanded] },
+  })?.catch(() => {});
+  const shortcut = (app, capability, featured) => `<button type="button" class="cursor-interaction ${featured ? 'yk-feature' : ''}" data-app="${app.id}" data-shortcut="${escape(capability)}" aria-label="Open ${escape(capability)} for ${escape(app.name)}">${featured ? icon(capability.toLowerCase()) : ''}<span>${escape(capability)}</span></button>`;
+  nodesHost.innerHTML = nodes.map((node) => `<section class="yk-node" ${node.offline ? 'data-offline' : ''} aria-label="${node.name}">
+    <header class="yk-node-heading"><h3>${node.name}<span class="yk-node-state">${node.state}</span></h3><span class="yk-node-metrics">${node.metrics}</span></header>
+    ${node.apps.map((app) => `<article class="yk-app" data-app-id="${app.id}" aria-labelledby="yk-title-${app.id}">
+      <div class="yk-app-body"><div class="yk-app-main">
+        <div class="yk-identity"><div class="yk-title-line"><h4 class="yk-app-title" id="yk-title-${app.id}">${app.name}</h4><span class="yk-chip ${node.offline ? '' : 'yk-chip-running'}">${node.offline ? 'Last seen running' : 'Running'}</span><span class="yk-chip" aria-label="${node.offline ? 'Last known player count' : 'Players'}">${app.players}${node.offline ? ' · last known' : ' players'}</span></div>
+          <div class="yk-meta"><span class="yk-subtitle">${app.game}</span><div class="yk-stat-line"><span>${node.offline ? 'Last uptime' : 'Uptime'} <b>${app.uptime}</b></span><span>CPU <b>${app.cpu}</b></span><span>RAM <b>${app.ram}</b></span></div></div>
+        </div><div class="yk-feature-group">${app.features.map((feature) => shortcut(app, feature, true)).join('')}</div>
+        <button type="button" class="yk-expand cursor-interaction" data-expand="${app.id}" aria-expanded="false" aria-controls="yk-details-${app.id} yk-rail-${app.id}" aria-label="Expand ${app.name}">${icon('expand')}</button>
+      </div><dl class="yk-details" id="yk-details-${app.id}" hidden><div><dt>Version</dt><dd>${app.version}</dd></div><div><dt>Join address</dt><dd>${app.join}</dd></div><div><dt>${node.offline ? 'Last-known players' : 'Connected players'}</dt><dd>${app.names}</dd></div></dl></div>
+      <nav class="yk-rail" id="yk-rail-${app.id}" aria-label="${app.name} capabilities" hidden>${app.capabilities.map((capability) => shortcut(app, capability, false)).join('')}</nav>
+    </article>`).join('')}
+  </section>`).join('');
+  function render() {
+    root.style.setProperty('--yk-space', `${design.padding}px`);
+    root.querySelectorAll('.yk-stat-line').forEach((line) => { line.hidden = !design.showStats; });
+    root.querySelectorAll('[data-expand]').forEach((button) => {
+      const id = button.dataset.expand;
+      const isExpanded = expanded.has(id);
+      const app = nodes.flatMap((node) => node.apps).find((app) => app.id === id);
+      button.setAttribute('aria-expanded', String(isExpanded));
+      button.setAttribute('aria-label', `${isExpanded ? 'Collapse' : 'Expand'} ${app.name}`);
+      root.querySelector(`#yk-details-${id}`).hidden = !isExpanded;
+      root.querySelector(`#yk-rail-${id}`).hidden = !isExpanded;
+    });
+  }
+  root.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button || !root.contains(button)) return;
+    if (button.dataset.expand) {
+      const id = button.dataset.expand;
+      if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
+      render();
+      saveState();
+    } else if (button.dataset.shortcut) {
+      const app = nodes.flatMap((node) => node.apps).find((app) => app.id === button.dataset.app);
+      selected.hidden = false;
+      selected.textContent = `${app.name} / ${button.dataset.shortcut} — shortcut preview`;
+    }
+  });
+  window.addEventListener('openai:set_globals', (event) => {
+    const saved = event.detail?.globals?.widgetState;
+    if (saved && applySavedState(saved)) render();
+  });
+  render();
+  if (globalThis.Tweak) {
+    const tweak = new Tweak({ container: root.querySelector('.yk-workspace'), onChange: render });
+    tweak.addToggle(design, 'showStats', { label: 'Show compact stat line' });
+    tweak.addSlider(design, 'padding', { label: 'Card spacing', min: 9, max: 18, unit: 'px' });
+  }
+})();
+</script>

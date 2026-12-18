@@ -225,9 +225,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             self.begin_shutdown()
             await self._stop_portal_app_install_recovery()
         finally:
-            with self._remote_node_monitors_lock:
-                monitors = tuple(self._remote_node_monitors.values())
-                self._remote_node_monitors.clear()
+            monitors = self._take_remote_node_monitors()
             try:
                 results = await asyncio.gather(
                     *(monitor.close() for monitor in monitors),

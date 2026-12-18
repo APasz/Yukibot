@@ -1,8 +1,9 @@
-"""Saved Factorio credential discovery, authorization and server-side copying."""
+"""Saved Factorio credential discovery, authorisation and server-side copying."""
 
 import asyncio
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from _security import Power_Level
-from apps._install_types import AppInstallInput
+from apps._install_types import AppInstallInput, FactorioCredentialKind
 from apps.factorio.installation import (
     FactorioInstallCredentials,
     read_factorio_install_credentials,
@@ -27,6 +28,7 @@ from checks.app_installer_frontend_check import (
 )
 from node_api.app_install_models import (
     NodeAppInstallPreflight,
+    NodeAppInstallRequest,
     NodeFactorioCredentialSources,
 )
 from node_api.app_installer import NodeAppInstallerService
@@ -56,6 +58,18 @@ METADATA = {
     ],
 }
 HEADERS = {"x-test-level": "sudo"}
+
+
+def _awaited_kwargs(mock: AsyncMock) -> Mapping[str, object]:
+    call = mock.await_args
+    assert call is not None, "Expected an awaited call."
+    return call.kwargs
+
+
+def _install_request(mock: AsyncMock) -> NodeAppInstallRequest:
+    request = _awaited_kwargs(mock)["request"]
+    assert isinstance(request, NodeAppInstallRequest)
+    return request
 
 
 def _settings(directory: Path, **values: object) -> Path:
@@ -215,7 +229,7 @@ def test_browser_discovery_requires_sudo_and_returns_metadata_only(
     if code == 200:
         assert response.json()[0]["sources"][0]["username"] == "factory"
         assert "secret" not in response.text
-        assert remote.await_args.kwargs["app_name"] is None
+        assert _awaited_kwargs(remote)["app_name"] is None
     else:
         remote.assert_not_awaited()
 
@@ -227,7 +241,7 @@ def test_discovery_keeps_other_nodes_available_when_one_is_offline(
     erin = service._installer_node("erin")
     nova = replace(erin, node_name="nova", label="Nova")
 
-    async def remote(**kwargs: object) -> dict[str, object]:
+    async def remote(**kwargs: object) -> Mapping[str, object]:
         if kwargs["node"] == nova:
             raise ConnectionError("Offline")
         return METADATA
@@ -264,14 +278,15 @@ def test_preflight_checks_metadata_without_exporting_secrets(
             "/api/app-installer/nodes/erin/preflight", headers=HEADERS, json=PAYLOAD
         )
     assert response.status_code == 200
-    resolved = preflight.await_args.kwargs["request"]
+    resolved = _install_request(preflight)
     assert resolved.inputs == {
         AppInstallInput.FACTORIO_USERNAME: "factory",
         TOKEN: "preflight-secret",
     }
     assert "factorio_credential_source" not in resolved.model_dump()
     remote.assert_awaited_once()
-    assert remote.await_args.kwargs["path"].endswith("credential-sources")
+    path = _awaited_kwargs(remote)["path"]
+    assert isinstance(path, str) and path.endswith("credential-sources")
 
 
 @pytest.mark.parametrize(
@@ -279,7 +294,7 @@ def test_preflight_checks_metadata_without_exporting_secrets(
 )
 @pytest.mark.parametrize("local", [False, True])
 def test_install_copies_current_credentials_without_sending_them_to_browser(
-    installer: InstallerFixture, kind: AppInstallInput, secret: str, local: bool
+    installer: InstallerFixture, kind: FactorioCredentialKind, secret: str, local: bool
 ) -> None:
     client, service = installer
     node = replace(service._installer_node("erin"), is_current=local)
@@ -312,7 +327,7 @@ def test_install_copies_current_credentials_without_sending_them_to_browser(
             },
         )
     assert response.status_code == 200 and secret.strip() not in response.text
-    resolved = start.await_args.kwargs["request"]
+    resolved = _install_request(start)
     assert resolved.inputs == inputs and secret not in repr(resolved)
     assert "factorio_credential_source" not in resolved.model_dump()
     if local:
@@ -321,8 +336,9 @@ def test_install_copies_current_credentials_without_sending_them_to_browser(
             actor_user_id=42, app_name="factorio_alpha", kind=kind
         )
     else:
-        assert remote.await_args.kwargs["app_name"] == "factorio_alpha"
-        assert remote.await_args.kwargs["method"] == "POST"
+        kwargs = _awaited_kwargs(remote)
+        assert kwargs["app_name"] == "factorio_alpha"
+        assert kwargs["method"] == "POST"
 
 
 def test_copy_across_nodes_and_redact_destination_errors(
@@ -359,10 +375,8 @@ def test_copy_across_nodes_and_redact_destination_errors(
         )
     assert response.status_code == 400 and "copied password" not in response.text
     assert "[REDACTED]" in response.text
-    assert (
-        remote.await_args.kwargs["node"] == erin
-        and start.await_args.kwargs["node"] == nova
-    )
+    assert _awaited_kwargs(remote)["node"] == erin
+    assert _awaited_kwargs(start)["node"] == nova
 
 
 @pytest.mark.parametrize(
@@ -571,6 +585,7 @@ def test_copy_respects_source_config_read_permissions_and_overrides(
         ).sources[0]
         if not allow_sudo and actor_level < read_level:
             assert metadata.username is None and metadata.credential_kinds == ()
+            assert metadata.unavailable_reason is not None
             assert "read access" in metadata.unavailable_reason
             read.assert_not_called()
             with pytest.raises(PermissionError):
@@ -733,7 +748,7 @@ def test_cross_node_copy_uses_the_source_policy_not_the_portal_policy(
                 raise NodeHttpError(
                     url="https://erin.example", status_code=403, detail=str(error)
                 ) from None
-            return dict(credentials.to_inputs())
+            return {key.value: value for key, value in credentials.to_inputs().items()}
 
     preflight = AsyncMock(
         return_value=NodeAppInstallPreflight(
@@ -758,7 +773,7 @@ def test_cross_node_copy_uses_the_source_policy_not_the_portal_policy(
         )
     if source_allows_sudo:
         assert checked.status_code == started.status_code == 200
-        assert start.await_args.kwargs["request"].inputs[TOKEN] == "secret-token"
+        assert _install_request(start).inputs[TOKEN] == "secret-token"
         assert "secret-token" not in started.text
         app.config_file_read_level_for_root.assert_not_called()
     else:

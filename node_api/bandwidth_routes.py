@@ -1,4 +1,4 @@
-"""Authorize browser bandwidth sessions using the existing node actor grant."""
+"""Authorise browser bandwidth sessions using the existing node actor grant."""
 
 from __future__ import annotations
 

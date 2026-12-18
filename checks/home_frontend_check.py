@@ -1,0 +1,610 @@
+"""Home contracts, shared-monitor projection, stream access and persistent recovery."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock, patch
+
+import pytest
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+
+import config
+from _security import Power_Level
+from mod_web_auth import ModWebUser
+from node_api.app_state import (
+    NodeAppEntry,
+    NodeAppTransitionState,
+    NodeStateStreamEvent,
+)
+from node_api.system import NodeSystemSummary
+from web_api.browser import BrowserIdentity
+from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
+from web_dash.remote_node_monitor import (
+    RemoteNodeAvailability,
+    RemoteNodeMonitor,
+    RemoteNodeMonitorSnapshot,
+    RemoteNodeStateStore,
+    RemoteNodeStateListener,
+    RemoteNodeOnlineListener,
+    RemoteNodeOfflineListener,
+)
+from web_dash.service import ModWebService
+from web_dash.types import ModWebNodeLink
+
+NODE = ModWebNodeLink(
+    node_name="erin",
+    label="Erin",
+    url="/mod-web/nodes/erin/system",
+    api_base_url="https://erin.example/api/node",
+    api_url="/api/node-proxy/erin/apps",
+    is_current=False,
+)
+ENTRY = NodeAppEntry(
+    name="survival",
+    friendly="Survival",
+    node="erin",
+    running=True,
+    enabled=True,
+    supports_mods=True,
+    supports_configs=True,
+    supports_chat=True,
+    supports_map=True,
+    scope="minecraft",
+    player_count=2,
+    player_capacity=20,
+    connected_player_names=("Finch", "Moss"),
+)
+SUMMARY = NodeSystemSummary(
+    cpu_percent=10,
+    ram_percent=20,
+    ram_used_bytes=2,
+    ram_total_bytes=10,
+    storage_percent=None,
+    storage_free_bytes=None,
+    storage_total_bytes=None,
+    cpu_points_available=8,
+    cpu_points_capacity=12,
+    ram_points_available=-1,
+    ram_points_capacity=24,
+)
+UPDATED = datetime(2026, 12, 19, tzinfo=UTC)
+SNAPSHOT = RemoteNodeMonitorSnapshot(
+    node=NODE,
+    availability=RemoteNodeAvailability.OFFLINE,
+    app_entries=(ENTRY,),
+    system_summary=SUMMARY,
+    updated_at=UPDATED,
+)
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
+    service = ModWebService()
+    assets = tmp_path / "frontend"
+    assets.mkdir()
+    (assets / "index.html").write_text('<div id="app"></div>', encoding="utf-8")
+
+    def viewer(request: Request, **_: object) -> ModWebUser:
+        if request.headers.get("x-test-auth") != "yes":
+            raise HTTPException(401, "Sign in required.")
+        return ModWebUser(42, "Finch", None, None)
+
+    application = FastAPI()
+    application.include_router(create_home_router(service, frontend_root=assets))
+    with (
+        patch.object(service, "_require_http_user", side_effect=viewer),
+        patch.object(service, "_node_links", return_value=(NODE,)),
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=SNAPSHOT),
+        patch.object(service, "_node_bot_avatar_uri", return_value="/avatar.png"),
+        patch.object(service._node_api, "portal_node_latencies_async", return_value={}),
+        patch.object(service, "_user_has_level", return_value=True),
+        patch.object(
+            service,
+            "browser_identity_for",
+            return_value=BrowserIdentity(
+                user_id="42", display_name="Finch", is_admin=True
+            ),
+        ),
+        TestClient(application) as client,
+    ):
+        try:
+            yield client, service
+        finally:
+            service._auth.close()
+            service._backend._client_pack_drafts.close()
+
+
+def test_new_home_routes_keep_portal_ownership(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+    for profile in (config.BotProfileName.YUKI, config.BotProfileName.PORTAL):
+        with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[profile]):
+            for path in (LEGACY_UTILITIES_PATH, "/api/home/config", "/api/home/events"):
+                expected = None if profile is config.BotProfileName.PORTAL else path
+                assert (
+                    service._remote_portal_path(path, target_node_name="yuki")
+                    == expected
+                )
+
+
+@pytest.mark.parametrize(
+    ("count", "capacity", "expected"),
+    [(None, 20, None), (0, 20, "0 / 20"), (2, -1, "2 / ∞"), (2, None, "2")],
+)
+def test_player_labels_share_existing_capacity_formatting(
+    home: tuple[TestClient, ModWebService],
+    count: int | None,
+    capacity: int | None,
+    expected: str | None,
+) -> None:
+    client, service = home
+    entry = replace(ENTRY, player_count=count, player_capacity=capacity)
+    with patch.object(
+        service,
+        "_remote_node_monitor_snapshot",
+        return_value=replace(SNAPSHOT, app_entries=(entry,)),
+    ):
+        response = client.get("/api/home/config", headers={"x-test-auth": "yes"})
+    assert (
+        response.json()["snapshot"]["nodes"][0]["apps"][0]["player_label"] == expected
+    )
+
+
+def test_home_document_and_api_enforce_existing_session(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    client, _ = home
+    response = client.get("/mod-web", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/auth/signin?")
+    assert client.get("/api/home/config").status_code == 401
+    assert client.get("/api/home/events").status_code == 401
+    for path in ("/", "/mod-web", "/mod-web/"):
+        response = client.get(path, headers={"x-test-auth": "yes"})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert "_nicegui" not in response.text and "socket.io" not in response.text
+
+
+def test_offline_projection_retains_apps_and_point_budgets_without_probes(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    client, service = home
+    with (
+        patch.object(
+            service,
+            "_remote_apps_async",
+            side_effect=AssertionError("Home must use its shared monitor."),
+        ),
+        patch.object(
+            service._node_api,
+            "portal_node_latency_probes_async",
+            side_effect=AssertionError("No blocking probes."),
+        ),
+    ):
+        response = client.get("/api/home/config", headers={"x-test-auth": "yes"})
+    assert response.status_code == 200
+    node = response.json()["snapshot"]["nodes"][0]
+    assert node["availability"] == "offline"
+    assert node["updated_at"].startswith("2026-12-19")
+    assert node["ram_points"] == {"available": -1, "capacity": 24}
+    app = node["apps"][0]
+    assert app["players"] == ["Finch", "Moss"]
+    assert app["scope_label"] == "Minecraft"
+    capabilities = {item["id"]: item for item in app["capabilities"]}
+    assert capabilities["map"]["feature_order"] == 2
+    assert capabilities["chat"]["popout_href"].endswith("/chat/survival")
+    assert capabilities["configs"]["href"].endswith("?tab=configs")
+    assert "api_base_url" not in response.text
+
+
+def test_legacy_utilities_keep_their_query(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    client, _ = home
+    response = client.get(
+        "/mod-web?utility=discord_time&foo=bar", follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert (
+        response.headers["location"]
+        == "/mod-web/legacy-utilities?utility=discord_time&foo=bar"
+    )
+
+
+def test_cache_round_trip_is_private_and_bound_to_the_api_origin(
+    tmp_path: Path,
+) -> None:
+    store = RemoteNodeStateStore(root=tmp_path, node=NODE)
+    store.save(SNAPSHOT)
+    recovered = store.load(NODE)
+    assert recovered is not None
+    assert recovered.app_entries == (ENTRY,)
+    assert recovered.system_summary == SUMMARY
+    assert recovered.updated_at == UPDATED
+    assert recovered.availability is RemoteNodeAvailability.CONNECTING
+    path = next(tmp_path.iterdir())
+    assert path.stat().st_mode & 0o077 == 0
+    path.chmod(0o644)
+    store.save(SNAPSHOT)
+    assert path.stat().st_mode & 0o077 == 0
+    replacement = replace(NODE, api_base_url="https://different.example/api/node")
+    assert (
+        RemoteNodeStateStore(root=tmp_path, node=replacement).load(replacement) is None
+    )
+
+
+def test_monitor_recovers_after_restart_and_retains_state_when_node_is_offline(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        store = RemoteNodeStateStore(root=tmp_path, node=NODE)
+        seen = asyncio.Event()
+
+        async def online(
+            update: RemoteNodeStateListener,
+            mark_online: RemoteNodeOnlineListener,
+            mark_offline: RemoteNodeOfflineListener,
+        ) -> None:
+            mark_online()
+            update(
+                NodeStateStreamEvent.apps(
+                    node_name=NODE.node_name, app_entries=(ENTRY,)
+                )
+            )
+            seen.set()
+            await asyncio.Event().wait()
+
+        monitor = RemoteNodeMonitor(node=NODE, listener=online, store=store)
+        monitor.start()
+        await asyncio.wait_for(seen.wait(), 2)
+        await monitor.close()
+        recovered = asyncio.Event()
+
+        async def offline(
+            update: RemoteNodeStateListener,
+            mark_online: RemoteNodeOnlineListener,
+            mark_offline: RemoteNodeOfflineListener,
+        ) -> None:
+            mark_online()
+            assert restarted.snapshot.availability is RemoteNodeAvailability.CONNECTING
+            timestamp = restarted.snapshot.updated_at
+            update(
+                NodeStateStreamEvent.health(
+                    node_name=NODE.node_name, discord_health=None
+                )
+            )
+            assert restarted.snapshot.availability is RemoteNodeAvailability.CONNECTING
+            assert restarted.snapshot.updated_at == timestamp
+            mark_offline(ConnectionError("Node is offline."))
+            recovered.set()
+            await asyncio.Event().wait()
+
+        restarted = RemoteNodeMonitor(node=NODE, listener=offline, store=store)
+        restarted.start()
+        await asyncio.wait_for(recovered.wait(), 2)
+        try:
+            assert restarted.snapshot.availability is RemoteNodeAvailability.OFFLINE
+            assert restarted.snapshot.app_entries == (ENTRY,)
+            assert restarted.snapshot.updated_at is not None
+        finally:
+            await restarted.close()
+
+    asyncio.run(exercise())
+
+
+def test_slow_home_authorization_does_not_block_other_requests(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    client, service = home
+    assert isinstance(client.app, FastAPI)
+
+    @client.app.get("/health-test")
+    def health() -> bool:
+        return True
+
+    started, release = Event(), Event()
+
+    def slow_authorize(request: Request) -> None:
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("Home authorisation was not released.")
+
+    with (
+        patch.object(service, "authorize_home", side_effect=slow_authorize),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        document = executor.submit(client.get, "/mod-web")
+        try:
+            assert started.wait(2)
+            assert (
+                executor.submit(client.get, "/health-test").result(timeout=2).json()
+                is True
+            )
+        finally:
+            release.set()
+        assert document.result(timeout=2).status_code == 200
+
+
+def test_shutdown_finishes_an_old_cache_write_before_flushing_newer_state(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        store = RemoteNodeStateStore(root=tmp_path, node=NODE)
+        started, release = Event(), Event()
+        processed = asyncio.Event()
+        updates: list[RemoteNodeStateListener] = []
+        save = store.save
+
+        def blocked_save(snapshot: RemoteNodeMonitorSnapshot) -> None:
+            if not started.is_set():
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError("Cache write was not released.")
+            save(snapshot)
+
+        async def listener(
+            update: RemoteNodeStateListener,
+            online: RemoteNodeOnlineListener,
+            offline: RemoteNodeOfflineListener,
+        ) -> None:
+            updates.append(update)
+            update(
+                NodeStateStreamEvent.apps(
+                    node_name=NODE.node_name, app_entries=(ENTRY,)
+                )
+            )
+            processed.set()
+            await asyncio.Event().wait()
+
+        with (
+            patch.object(store, "save", side_effect=blocked_save),
+            patch("web_dash.remote_node_monitor._PERSIST_INTERVAL_SECONDS", 0.01),
+        ):
+            monitor = RemoteNodeMonitor(node=NODE, listener=listener, store=store)
+            monitor.start()
+            await asyncio.wait_for(processed.wait(), 2)
+            try:
+                async with asyncio.timeout(2):
+                    while not started.is_set():
+                        await asyncio.sleep(0.005)
+                newer = replace(ENTRY, player_count=3)
+                updates[0](
+                    NodeStateStreamEvent.apps(
+                        node_name=NODE.node_name, app_entries=(newer,)
+                    )
+                )
+                closing = asyncio.create_task(monitor.close())
+                await asyncio.sleep(0.02)
+                assert not closing.done()
+                release.set()
+                await asyncio.wait_for(closing, 2)
+                recovered = store.load(NODE)
+                assert recovered is not None and recovered.app_entries == (newer,)
+            finally:
+                release.set()
+                await monitor.close()
+
+    asyncio.run(exercise())
+
+
+def test_corrupt_cache_is_reported_and_does_not_prevent_fresh_state(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = RemoteNodeStateStore(root=tmp_path, node=NODE)
+    store.save(SNAPSHOT)
+    next(tmp_path.iterdir()).write_text("{broken", encoding="utf-8")
+
+    async def exercise() -> None:
+        ready = asyncio.Event()
+
+        async def listener(
+            update: RemoteNodeStateListener,
+            online: RemoteNodeOnlineListener,
+            offline: RemoteNodeOfflineListener,
+        ) -> None:
+            update(
+                NodeStateStreamEvent.apps(
+                    node_name=NODE.node_name, app_entries=(ENTRY,)
+                )
+            )
+            ready.set()
+            await asyncio.Event().wait()
+
+        monitor = RemoteNodeMonitor(node=NODE, listener=listener, store=store)
+        monitor.start()
+        await asyncio.wait_for(ready.wait(), 2)
+        await monitor.close()
+
+    asyncio.run(exercise())
+    assert "Cached node state could not be loaded" in caplog.text
+    recovered = store.load(NODE)
+    assert recovered is not None and recovered.app_entries == (ENTRY,)
+
+
+def _stream_request() -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/home/events",
+            "query_string": b"dev_api=1",
+            "headers": [(b"x-test-auth", b"yes")],
+        }
+    )
+
+
+def test_stream_rechecks_access_and_unsubscribes(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+
+    async def exercise() -> None:
+        unsubscribe = Mock()
+        request = _stream_request()
+        with (
+            patch.object(
+                service, "_subscribe_remote_node_monitor", return_value=unsubscribe
+            ),
+            patch.object(
+                service,
+                "_require_http_user",
+                side_effect=[
+                    ModWebUser(42, "Finch", None, None),
+                    HTTPException(401, "Expired"),
+                ],
+            ),
+            patch("web_dash.home_frontend.HOME_HEARTBEAT_SECONDS", 0.01),
+            patch("web_dash.home_frontend.HOME_UPDATE_INTERVAL_SECONDS", 0),
+        ):
+            stream = service.home_events(request)
+            assert (await anext(stream)).startswith("event: snapshot\n")
+            assert (await anext(stream)).startswith("event: signed-out\n")
+            await stream.aclose()
+            unsubscribe.assert_called_once_with()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("entries", [(replace(ENTRY, node="wrong"),), (ENTRY, ENTRY)])
+def test_cache_rejects_inconsistent_apps(
+    tmp_path: Path, entries: tuple[NodeAppEntry, ...]
+) -> None:
+    store = RemoteNodeStateStore(root=tmp_path, node=NODE)
+    store.save(SNAPSHOT)
+    path = next(tmp_path.iterdir())
+    data = json.loads(path.read_bytes())
+    data["app_entries"] = [entry.to_mapping() for entry in entries]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.load(NODE)
+
+
+def test_changed_api_origin_replaces_state_without_disrupting_other_subscribers(
+    home: tuple[TestClient, ModWebService], tmp_path: Path
+) -> None:
+    _, service = home
+    replacement = replace(NODE, api_base_url="https://new.example/api/node")
+
+    async def exercise() -> None:
+        with (
+            patch("web_dash.streams.Path", return_value=tmp_path),
+            patch.object(service, "_remote_node_state_stream_listener"),
+        ):
+            first = service._ensure_remote_node_monitor(NODE)
+            unsubscribe = first.subscribe(Mock())
+            second = service._ensure_remote_node_monitor(replacement)
+            assert second is not first
+            assert service._ensure_remote_node_monitor(replacement) is second
+            assert service._take_remote_node_monitors(active_nodes=(replacement,)) == ()
+            unsubscribe()
+            assert service._take_remote_node_monitors(active_nodes=(replacement,)) == (
+                first,
+            )
+            await first.close()
+            await second.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("running", "transition", "state"),
+    [
+        (False, NodeAppTransitionState.NONE, "disabled"),
+        (True, NodeAppTransitionState.NONE, "running"),
+        (True, NodeAppTransitionState.STOPPING, "stopping"),
+    ],
+)
+def test_home_reports_live_runtime_while_an_app_is_being_disabled(
+    home: tuple[TestClient, ModWebService],
+    running: bool,
+    transition: NodeAppTransitionState,
+    state: str,
+) -> None:
+    _, service = home
+    view = service._home_app_view(
+        replace(ENTRY, enabled=False, running=running, transition_state=transition),
+        ModWebUser(42, "Finch", None, None),
+        node_name=NODE.node_name,
+        api=False,
+    )
+    assert view.state == state
+    assert not view.api_links
+
+
+def test_system_samples_reuse_cards_without_hiding_acl_or_point_changes(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+
+    async def exercise() -> None:
+        online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+        probe_started = asyncio.Event()
+        probe_closed = asyncio.Event()
+
+        async def slow_latency() -> dict[str, int | None]:
+            probe_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                probe_closed.set()
+            return {}
+
+        with (
+            patch.object(
+                service, "_subscribe_remote_node_monitor", return_value=Mock()
+            ),
+            patch.object(
+                service, "_remote_node_monitor_snapshot", return_value=online
+            ) as monitor,
+            patch.object(
+                service, "_home_app_view", wraps=service._home_app_view
+            ) as cards,
+            patch.object(
+                service, "_user_level", return_value=Power_Level.admin
+            ) as level,
+            patch.object(
+                service._node_api,
+                "portal_node_latencies_async",
+                side_effect=slow_latency,
+            ),
+            patch("web_dash.home_frontend.HOME_HEARTBEAT_SECONDS", 0.01),
+            patch("web_dash.home_frontend.HOME_UPDATE_INTERVAL_SECONDS", 0),
+        ):
+            stream = service.home_events(_stream_request())
+            try:
+                initial = await anext(stream)
+                assert "/survival/configs" in initial
+                await probe_started.wait()
+                monitor.return_value = replace(
+                    online, updated_at=UPDATED.replace(second=10)
+                )
+                assert (await anext(stream)).startswith("event: heartbeat")
+                monitor.return_value = replace(
+                    online, system_summary=replace(SUMMARY, cpu_points_available=3)
+                )
+                assert '"available":3' in await anext(stream)
+                assert cards.call_count == 1
+                level.return_value = Power_Level.visitor
+                with patch.object(service, "_user_has_level", return_value=False):
+                    restricted = await anext(stream)
+                assert restricted.startswith("event: snapshot")
+                assert "/survival/configs" not in restricted
+                assert cards.call_count == 2
+            finally:
+                await stream.aclose()
+            assert probe_closed.is_set()
+
+    async def run() -> None:
+        await asyncio.wait_for(exercise(), 2)
+
+    asyncio.run(run())

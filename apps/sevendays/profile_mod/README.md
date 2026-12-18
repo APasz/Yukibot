@@ -64,7 +64,7 @@ Runtime initialization errors are surfaced as failed server readiness.
 ## Validate
 
 The Python checks cover file transactions, recovery, account matching,
-authorization, maintenance exclusion and the NiceGUI review flow:
+authorisation, maintenance exclusion and the NiceGUI review flow:
 
 ```sh
 BOT_PROFILE=yuki .venv/bin/pytest checks/sevendays_profiles_check.py \

@@ -5,12 +5,13 @@ export const STATUS_DOCUMENT_ID = 'yukibot-status';
 export const INLINE_PREVIEWS_PATH = '/mod-web/dev/inline-previews';
 export const NOTIFICATION_PREVIEWS_PATH = '/mod-web/dev/notifications';
 export type StandalonePageName =
-  'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin' | 'settings';
+  'home' | 'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin' | 'settings';
 export type PageName =
   StandalonePageName | 'previews' | 'dev-previews' | 'status' | 'notification-preview';
 
 export function resolvePage(pathname: string, search: string): PageName {
   const path = pathname.replace(/\/+$/, '');
+  if (path === '' || path === '/mod-web') return 'home';
   if (path === INLINE_PREVIEWS_PATH) return 'previews';
   if (path === NOTIFICATION_PREVIEWS_PATH) return 'notification-preview';
   if (path === '/mod-web/dev/previews') return 'dev-previews';
@@ -24,7 +25,8 @@ export function resolvePage(pathname: string, search: string): PageName {
   if (path !== '/mod-web/frontend') return 'network';
 
   const preview = new URLSearchParams(search).get('page');
-  return preview === 'about' ||
+  return preview === 'home' ||
+    preview === 'about' ||
     preview === 'aliases' ||
     preview === 'installer' ||
     preview === 'mirrors' ||

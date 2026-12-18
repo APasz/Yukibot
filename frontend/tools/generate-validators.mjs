@@ -103,39 +103,17 @@ async function writeValidators(filename, types, references) {
 }
 
 await writeValidators('notification-validators', validators, references);
-ajv.addSchema(
-  JSON.parse(await readFile(new URL('report.schema.json', generated), 'utf8')),
-  'yukibot:recording',
-);
-await writeValidators(
-  'recording-validator',
-  { validateRecording: 'NetworkReportInput' },
-  { validateRecording: 'yukibot:recording' },
-);
-ajv.addSchema(
-  JSON.parse(await readFile(new URL('alias-profile.schema.json', generated), 'utf8')),
-  'yukibot:alias-profile',
-);
-await writeValidators(
-  'alias-validator',
-  { validateAliasProfile: 'AliasProfile' },
-  { validateAliasProfile: 'yukibot:alias-profile' },
-);
-ajv.addSchema(
-  JSON.parse(await readFile(new URL('status-document.schema.json', generated), 'utf8')),
-  'yukibot:status-document',
-);
-await writeValidators(
-  'status-validator',
-  { validateStatusDocument: 'StatusPageDocument' },
-  { validateStatusDocument: 'yukibot:status-document' },
-);
-ajv.addSchema(
-  JSON.parse(await readFile(new URL('frontend-preview.schema.json', generated), 'utf8')),
-  'yukibot:frontend-preview',
-);
-await writeValidators(
-  'frontend-preview-validator',
-  { validateFrontendPreview: 'FrontendFailurePreview' },
-  { validateFrontendPreview: 'yukibot:frontend-preview' },
-);
+for (const [file, schema, validator, type] of [
+  ['recording', 'report', 'validateRecording', 'NetworkReportInput'],
+  ['alias', 'alias-profile', 'validateAliasProfile', 'AliasProfile'],
+  ['status', 'status-document', 'validateStatusDocument', 'StatusPageDocument'],
+  ['frontend-preview', 'frontend-preview', 'validateFrontendPreview', 'FrontendFailurePreview'],
+  ['home', 'home-snapshot', 'validateHomeSnapshot', 'HomeSnapshot'],
+]) {
+  const id = `yukibot:${file}`;
+  ajv.addSchema(
+    JSON.parse(await readFile(new URL(`${schema}.schema.json`, generated), 'utf8')),
+    id,
+  );
+  await writeValidators(`${file}-validator`, { [validator]: type }, { [validator]: id });
+}

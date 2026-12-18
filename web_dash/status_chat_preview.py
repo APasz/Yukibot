@@ -346,7 +346,7 @@ class ModWebStatusChatPreviewMixin(ModWebStatusFeatureSupport):
                         )
                         (
                             ui.input(
-                                label="Author Color",
+                                label="Author Colour",
                                 value=state.author_color_hex,
                                 on_change=_handle_author_color_change,
                             )

@@ -28,6 +28,8 @@ from web_api.status_content import frontend_failure_configuration  # noqa: E402
 from web_api.status_pages import frontend_fallback_html  # noqa: E402
 from web_api.status_routes import create_status_router  # noqa: E402
 from web_api.user_settings_routes import create_user_settings_router  # noqa: E402
+from web_api.home_routes import create_home_router  # noqa: E402
+from web_api.home_models import HomeSnapshot  # noqa: E402
 from web_api.notification_models import (  # noqa: E402
     NotificationCatalog,
     NotificationCenterSettings,
@@ -56,6 +58,7 @@ def main() -> None:
     application.include_router(create_signin_router())
     application.include_router(create_status_router())
     application.include_router(create_user_settings_router())
+    application.include_router(create_home_router())
 
     def contract_only() -> None:
         raise RuntimeError("Schema-only route.")
@@ -76,6 +79,7 @@ def main() -> None:
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "frontend-fallback.html").write_text(frontend_fallback_html(), encoding="utf-8", newline="\n")
     for name, schema in (
+        ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),
         ("alias-profile.schema.json", AliasProfile.model_json_schema()),

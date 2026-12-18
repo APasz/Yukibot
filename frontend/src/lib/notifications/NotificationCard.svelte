@@ -381,7 +381,6 @@
     min-height: 36px;
     padding: 7px 12px;
     border: 0;
-    border-inline-start: 1px solid var(--mod-border-hot);
     border-radius: 0;
     background: transparent;
     color: var(--notification-tone-text);
@@ -392,6 +391,9 @@
     text-align: start;
     overflow-wrap: anywhere;
     transition: background var(--mod-motion-fast) ease;
+  }
+  .notification-chrome .notification-actions > :is(button, a) {
+    border-inline-start: 1px solid var(--mod-border-hot);
   }
   .notification-actions button:hover:enabled,
   .notification-actions a:hover {
@@ -486,7 +488,6 @@
     flex: 0 1 auto;
     min-height: 32px;
     padding: 4px 0;
-    border: 0;
     text-decoration: underline;
   }
   .history-details summary {

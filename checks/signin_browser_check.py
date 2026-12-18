@@ -295,7 +295,7 @@ def test_node_badges_reflect_connection_health(
                 const style = getComputedStyle(element);
                 return style.borderTopColor === expected &&
                     [style.borderLeftColor, style.borderRightColor, style.borderBottomColor]
-                        .every(color => color === neutral);
+                        .every(colour => colour === neutral);
                 }""",
                 border_token,
             )

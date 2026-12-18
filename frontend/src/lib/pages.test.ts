@@ -3,6 +3,10 @@ import { resolvePage } from './pages';
 
 describe('standalone page routing', () => {
   it.each([
+    ['/', '', 'home'],
+    ['/mod-web', '?dev_api=1', 'home'],
+    ['/mod-web/', '', 'home'],
+    ['/mod-web/frontend/', '?page=home', 'home'],
     ['/mod-web/dev/previews', '', 'dev-previews'],
     ['/mod-web/dev/notifications', '', 'notification-preview'],
     ['/mod-web/dev/inline-previews', '?scenario=aliases-conflict', 'previews'],

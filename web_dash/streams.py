@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from .constants import (
     _APP_RUNTIME_REFRESH_INTERVAL_SECONDS,
     _REMOTE_CHAT_STREAM_HEARTBEAT_SECONDS,
@@ -39,7 +41,12 @@ from .stream_broker import (
     RemoteNodeStreamKey,
     RemoteOperationStreamKey,
 )
-from .remote_node_monitor import RemoteNodeMonitor, RemoteNodeMonitorSnapshot
+from .remote_node_monitor import (
+    RemoteNodeMonitor,
+    RemoteNodeMonitorSnapshot,
+    RemoteNodeStateStore,
+    node_state_source,
+)
 from .operation_stream import ModWebNodeOperationSnapshot
 from .types import ModWebConsoleConnectionState, ModWebConsoleStdoutUpdate, ModWebNodeLink
 
@@ -141,19 +148,21 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         *,
         node: ModWebNodeLink,
         on_update: Callable[[RemoteNodeMonitorSnapshot], None],
+        replay: bool = True,
     ) -> Callable[[], None]:
-        return self._ensure_remote_node_monitor(node).subscribe(on_update)
+        return self._ensure_remote_node_monitor(node).subscribe(on_update, replay=replay)
 
     def _remote_node_monitor_snapshot(self, *, node: ModWebNodeLink) -> RemoteNodeMonitorSnapshot:
         return self._ensure_remote_node_monitor(node).snapshot
 
     def _ensure_remote_node_monitor(self, node: ModWebNodeLink) -> RemoteNodeMonitor:
-        key = node.node_name.casefold()
+        key = node_state_source(node)
         with self._remote_node_monitors_lock:
             monitor = self._remote_node_monitors.get(key)
             if monitor is None:
                 monitor = RemoteNodeMonitor(
                     node=node,
+                    store=RemoteNodeStateStore(root=Path(".cache/mod_web_nodes"), node=node),
                     listener=lambda on_state, on_online, on_offline: self._remote_node_state_stream_listener(
                         node=node,
                         user=None,
@@ -588,9 +597,6 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                     headers={"Authorization": f"Bearer {token}"},
                     heartbeat=_REMOTE_CHAT_STREAM_HEARTBEAT_SECONDS,
                 ) as websocket:
-                    if on_online is not None:
-                        on_online()
-                    retry_delay_seconds = _REMOTE_CHAT_STREAM_RECONNECT_DELAY_SECONDS
                     async for message in websocket:
                         if message.type == aiohttp.WSMsgType.TEXT:
                             payload_text: object = cast(object, message.data)
@@ -605,6 +611,9 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                                     f"expected={node.node_name!r} got={event.node_name!r}"
                                 )
                             on_update(event)
+                            if event.is_initial and on_online is not None:
+                                on_online()
+                            retry_delay_seconds = _REMOTE_CHAT_STREAM_RECONNECT_DELAY_SECONDS
                             continue
                         if message.type in {
                             aiohttp.WSMsgType.CLOSE,
@@ -667,9 +676,6 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                             error_context="Remote node state polling system summary failed",
                         ),
                     )
-                if on_online is not None:
-                    on_online()
-                retry_delay_seconds = _APP_RUNTIME_REFRESH_INTERVAL_SECONDS
                 event = self._remote_polled_node_state_event(
                     node_name=node.node_name,
                     app_entries=app_entries,
@@ -677,14 +683,20 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                     previous_app_entries=previous_app_entries,
                     previous_system_summary=previous_system_summary,
                 )
+                if event is not None:
+                    on_update(event)
+                if previous_app_entries is None and on_online is not None:
+                    on_online()
                 previous_app_entries = app_entries
                 if system_summary is not None:
                     previous_system_summary = system_summary
-                if event is not None:
-                    on_update(event)
+                retry_delay_seconds = _APP_RUNTIME_REFRESH_INTERVAL_SECONDS
             except asyncio.CancelledError:
                 raise
             except Exception as xcp:
+                # Republish even an unchanged snapshot after reconnecting.
+                previous_app_entries = None
+                previous_system_summary = None
                 if on_offline is not None:
                     on_offline(xcp)
                 log.warning(

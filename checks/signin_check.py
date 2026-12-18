@@ -34,6 +34,7 @@ from mod_web_auth import (
     _SESSION_COOKIE_NAME,
 )
 from web_api.browser import safe_next_path, sign_in_url
+from web_api.home_routes import LEGACY_UTILITIES_PATH
 from web_api.signin_routes import SignInNodeState, create_signin_router
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.nicegui_protocols import ModWebFastApiApp, ModWebRouteUi
@@ -445,7 +446,7 @@ def dashboard(signin: SignInFixture) -> Iterator[SignInFixture]:
             nicegui_app=cast(ModWebFastApiApp, application), ui=cast(ModWebRouteUi, ui)
         )
 
-        @application.get("/")
+        @application.get(LEGACY_UTILITIES_PATH)
         def protected_page() -> dict[str, bool]:
             return {"reached": True}
 
@@ -458,6 +459,8 @@ def dashboard(signin: SignInFixture) -> Iterator[SignInFixture]:
     [
         "/",
         "/mod-web",
+        "/mod-web/",
+        LEGACY_UTILITIES_PATH,
         "/apps/ul",
         "/app/ul",
         "/mods/ul",
@@ -488,7 +491,7 @@ def test_signed_in_requests_keep_the_protected_page(dashboard: SignInFixture) ->
     client, service = dashboard
     session = service._auth._create_session(ModWebUser(42, "Riley", None, None))
     client.cookies.set(_SESSION_COOKIE_NAME, session.session_id)
-    assert client.get("/", follow_redirects=False).json() == {"reached": True}
+    assert client.get(LEGACY_UTILITIES_PATH, follow_redirects=False).json() == {"reached": True}
 
 
 @pytest.mark.parametrize("remember", [False, True])
@@ -809,7 +812,7 @@ def test_slow_auth_lookup_does_not_block_public_health(
         patch.object(service, "signed_in", side_effect=slow_lookup),
         ThreadPoolExecutor(max_workers=2) as executor,
     ):
-        protected = executor.submit(client.get, "/", follow_redirects=False)
+        protected = executor.submit(client.get, LEGACY_UTILITIES_PATH, follow_redirects=False)
         assert started.wait(timeout=5)
         health = executor.submit(client.get, "/mod-web/health")
         try:

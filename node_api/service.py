@@ -1257,7 +1257,7 @@ class NodeApiService:
 
         if config.ACTIVE_BOT_PROFILE.name is not config.BotProfileName.PORTAL:
             return {}
-        targets = self._portal_node_latency_targets()
+        targets = await run_blocking(self._portal_node_latency_targets)
         loop = asyncio.get_running_loop()
         refresh_task: asyncio.Task[dict[str, PortalNodeLatencyProbe]] | None = None
         with self._portal_node_latency_lock:

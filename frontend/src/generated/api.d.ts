@@ -587,6 +587,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/home/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["home_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/contracts/map/manifest": {
         parameters: {
             query?: never;
@@ -1140,6 +1157,107 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HomeApp */
+        HomeApp: {
+            /** Name */
+            name: string;
+            /** Title */
+            title: string;
+            /** Href */
+            href: string;
+            /** Color */
+            color: string | null;
+            state: components["schemas"]["HomeAppState"];
+            /** State Label */
+            state_label: string;
+            /** Fault */
+            fault?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** Scope Label */
+            scope_label?: string | null;
+            /** Player Count */
+            player_count?: number | null;
+            /** Player Capacity */
+            player_capacity?: number | null;
+            /** Player Label */
+            player_label?: string | null;
+            /** Players */
+            players: string[];
+            /** Join Address */
+            join_address?: string | null;
+            /** Capabilities */
+            capabilities: components["schemas"]["HomeCapability"][];
+            /** Api Links */
+            api_links: components["schemas"]["HomeCapability"][];
+        };
+        /** @enum {string} */
+        HomeAppState: "running" | "starting" | "stopping" | "stopped" | "disabled" | "crashed";
+        /**
+         * HomeAvailability
+         * @enum {string}
+         */
+        HomeAvailability: "connecting" | "online" | "offline";
+        /** HomeCapability */
+        HomeCapability: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Href */
+            href: string;
+            /** Popout Href */
+            popout_href?: string | null;
+            /** Feature Order */
+            feature_order?: number | null;
+        };
+        /** HomeConfiguration */
+        HomeConfiguration: {
+            identity: components["schemas"]["BrowserIdentity"];
+            snapshot: components["schemas"]["HomeSnapshot"];
+            /**
+             * Heartbeat Seconds
+             * @default 15
+             */
+            heartbeat_seconds: number;
+        };
+        /** HomeNode */
+        HomeNode: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /** Href */
+            href: string;
+            /** Avatar Href */
+            avatar_href?: string | null;
+            /**
+             * Is Portal
+             * @default false
+             */
+            is_portal: boolean;
+            availability: components["schemas"]["HomeAvailability"];
+            /** Updated At */
+            updated_at?: string | null;
+            /** Latency Ms */
+            latency_ms?: number | null;
+            cpu_points?: components["schemas"]["HomePoints"] | null;
+            ram_points?: components["schemas"]["HomePoints"] | null;
+            /** Apps */
+            apps: components["schemas"]["HomeApp"][];
+        };
+        /** HomePoints */
+        HomePoints: {
+            /** Available */
+            available: number;
+            /** Capacity */
+            capacity: number;
+        };
+        /** HomeSnapshot */
+        HomeSnapshot: {
+            /** Nodes */
+            nodes: components["schemas"]["HomeNode"][];
         };
         Identifier: string;
         /** IndeterminateNotificationProgress */
@@ -3795,6 +3913,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserSettingsTimezoneOption"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    home_configuration: {
+        parameters: {
+            query?: {
+                dev_api?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HomeConfiguration"];
                 };
             };
             /** @description Validation Error */

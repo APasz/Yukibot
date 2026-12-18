@@ -214,7 +214,7 @@ class ModWebStatusStandardDrinksMixin(ModWebStatusFeatureSupport):
                             ) -> Callable[[object], None]:
                                 def _on_click(_: object) -> None:
                                     if not reference:
-                                        raise RuntimeError("Estimate row is not initialized.")
+                                        raise RuntimeError("Estimate row is not initialised.")
                                     _remove_estimate_row(reference[0])
 
                                 return _on_click

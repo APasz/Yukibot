@@ -81,14 +81,6 @@ from web_dash.service import ModWebService
 
 log: Logger = logging.getLogger("system")
 
-if os.name != "nt":
-    try:
-        import uvloop
-    except ImportError:
-        log.info("uvloop not available; using default asyncio loop")
-    else:
-        uvloop.install()
-
 activities: list[type[Activity_Provider]] = [
     Provider_RAM,
     Provider_CPU,
@@ -501,12 +493,30 @@ async def _portal_mirror_sync_loop(
             continue
 
 
-def main():
+def _runtime_loop_factory() -> Callable[[], asyncio.AbstractEventLoop] | None:
+    if os.name == "nt":
+        return None
+    try:
+        import uvloop
+    except ImportError:
+        log.info("uvloop unavailable, using the default asyncio loop")
+        return None
+    return uvloop.new_event_loop
+
+
+def _run_gateway(bot: hikari.GatewayBot) -> None:
+    # Hikari runs and closes the current thread's loop and manages its own signals.
+    if (loop_factory := _runtime_loop_factory()) is not None:
+        asyncio.set_event_loop(loop_factory())
+    bot.run()
+
+
+def main() -> None:
     config.IS_SHUTTINGDOWN = False
     log.info(f"Running {os.getpid()}")
     profile = config.ACTIVE_BOT_PROFILE
     if profile.name is config.BotProfileName.PORTAL:
-        asyncio.run(_run_portal())
+        asyncio.run(_run_portal(), loop_factory=_runtime_loop_factory())
         return
     log.info(
         "Bot profile: "
@@ -1271,7 +1281,7 @@ def main():
                 event.message, bot, app_manager, "system" if "restart_system" in event.content else "bot"
             )
 
-    bot.run()
+    _run_gateway(bot)
 
 
 if __name__ == "__main__":

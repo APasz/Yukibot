@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qsl, unquote
 
 from web_api.browser import SIGN_IN_PATH, safe_next_path
+from web_api.home_routes import LEGACY_UTILITIES_PATH
 
 import authority_service
 
@@ -172,6 +173,8 @@ class ModWebModelsMixin(ModWebServiceSupport):
 
 
     _PORTAL_OWNED_PATH_PREFIXES: tuple[str, ...] = (
+        LEGACY_UTILITIES_PATH,
+        "/api/home/",
         "/auth/",
         "/mod-web/assets/",
         "/mod-web/dev/",
@@ -2304,7 +2307,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             return path
 
         node_path: str = mod_web_node_path(target_node_name)
-        if path in {"", "/", "/mod-web"}:
+        if path in {"", "/", "/mod-web", "/mod-web/"}:
             if is_portal_profile:
                 return None
             return "/"

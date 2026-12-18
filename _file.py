@@ -41,13 +41,13 @@ def require_free_disk_space(directory: Path, required_bytes: int) -> None:
         raise InsufficientDiskSpaceError("Insufficient free disk space for the upload and its temporary files.")
 
 
-def _stage_file_bytes(pointer: Path, contents: bytes) -> Path:
+def _stage_file_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> Path:
     temporary: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(prefix=f".{pointer.name}-", dir=pointer.parent, delete=False) as handle:
             temporary = Path(handle.name)
             handle.write(contents)
-            if pointer.exists():
+            if not private and pointer.exists():
                 temporary.chmod(stat.S_IMODE(pointer.stat().st_mode))
         return temporary
     except BaseException:
@@ -56,9 +56,9 @@ def _stage_file_bytes(pointer: Path, contents: bytes) -> Path:
         raise
 
 
-def atomic_write_bytes(pointer: Path, contents: bytes) -> None:
-    """Replace a small file after staging its contents, preserving its permissions."""
-    temporary = _stage_file_bytes(pointer, contents)
+def atomic_write_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> None:
+    """Preserve existing permissions unless the caller needs an owner-only file."""
+    temporary = _stage_file_bytes(pointer, contents, private=private)
     try:
         temporary.replace(pointer)
     finally:

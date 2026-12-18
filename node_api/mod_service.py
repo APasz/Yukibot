@@ -392,7 +392,7 @@ class NodeModService:
         operation_id: str,
         actor_user_id: int,
     ) -> BulkLauncherMetadataDiscovery:
-        """Return the app-owned discovery result after authorization."""
+        """Return the app-owned discovery result after authorisation."""
 
         await self._require_bulk_metadata_permission(actor_user_id)
         return self._bulk_metadata_discovery_for_operation(
@@ -407,7 +407,7 @@ class NodeModService:
         operation_id: str,
         actor_user_id: int,
     ) -> mod_contracts.NodeBulkLauncherMetadataApplyResult:
-        """Return the app-owned apply result after authorization."""
+        """Return the app-owned apply result after authorisation."""
 
         await self._require_bulk_metadata_permission(actor_user_id)
         operation = self._bulk_metadata_operation_for_app(

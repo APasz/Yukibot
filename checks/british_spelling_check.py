@@ -10,7 +10,8 @@ import tokenize
 import unittest
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+_CHECK_PATH = Path(__file__).resolve()
+REPO_ROOT = _CHECK_PATH.parents[1]
 
 _TEXT_FILE_NAMES = frozenset({"README.md", "changelog.txt", "env.example", "users.json.example"})
 _TEXT_SUFFIXES = frozenset({".py"})
@@ -59,6 +60,8 @@ _ALLOWED_EXACT_VALUES = frozenset(
     {
         "Authorization",
         "authorization",
+        "authorization,content-type",
+        "color",
         "/oauth2/authorize",
     }
 )
@@ -70,6 +73,11 @@ _ALLOWED_LINE_PATTERNS = tuple(
         r"\bZombieHordeMeter\b",
         r"\bMSPointerCancel\b",
     )
+)
+# Match only the verbatim game log terms, including their escaped forms in parsers.
+_SEVENDAYS_LOG_WORDS = (
+    (("[Steamworks.NET]", r"\[Steamworks\.NET\]"), re.compile(r"(?<=Could not )initialize(?= GameServer\b)")),
+    (("[Auth]", r"\[Auth\]"), re.compile(r"authorization(?= successful:)")),
 )
 _CSS_VALUE_CONTEXT_PATTERN = re.compile(
     r"\b(?:align-(?:items|content|self)|justify-content|text-align|transform-origin|overscroll-behavior|"
@@ -115,7 +123,8 @@ def _tracked_text_paths() -> tuple[Path, ...]:
 
 def _python_text_segments(path: Path) -> tuple[tuple[int, str], ...]:
     segments: list[tuple[int, str]] = []
-    source = (REPO_ROOT / path).read_text(encoding="utf-8")
+    source_path = REPO_ROOT / path
+    source = source_path.read_text(encoding="utf-8")
     tokens = tokenize.generate_tokens(io.StringIO(source).readline)
     for token in tokens:
         if token.type == tokenize.COMMENT:
@@ -124,6 +133,8 @@ def _python_text_segments(path: Path) -> tuple[tuple[int, str], ...]:
         if token.type != tokenize.STRING:
             continue
         string_text = _decode_string_token(token.string)
+        if source_path == _CHECK_PATH and string_text in _AMERICAN_TO_BRITISH:
+            continue  # The checker's own vocabulary is test data.
         for offset, line in enumerate(string_text.splitlines() or (string_text,)):
             if line.strip():
                 segments.append((token.start[0] + offset, line))
@@ -188,9 +199,14 @@ def _is_allowed_usage(text: str, start: int, end: int) -> bool:
         return True
     if any(pattern.search(text) for pattern in _ALLOWED_LINE_PATTERNS):
         return True
+    for tags, pattern in _SEVENDAYS_LOG_WORDS:
+        if pattern.match(text, start) and any(tag in text for tag in tags):
+            return True
     previous_char = text[start - 1] if start > 0 else ""
     next_char = text[end] if end < len(text) else ""
-    if previous_char in "_-." or next_char in "_-.":
+    if previous_char in {"_", "-", "."} or next_char in {"_", "-"}:
+        return True
+    if next_char == "." and text[end + 1 : end + 2].isidentifier():
         return True
     if previous_char == "{" or next_char in {"!", "}", "("}:
         return True
@@ -219,6 +235,25 @@ def _is_css_keyword_value(text: str, start: int, end: int) -> bool:
 
 
 class BritishSpellingTests(unittest.TestCase):
+    def test_prose_at_line_boundaries_is_checked(self) -> None:
+        word = "initialize"
+        for text in (f"{word} the server", f"failed to {word}", f"failed to {word}.", word):
+            with self.subTest(text=text):
+                start = text.index(word)
+                self.assertFalse(_is_allowed_usage(text, start, start + len(word)))
+        self.assertTrue(_is_allowed_usage(f"{word}.name", 0, len(word)))
+
+    def test_game_log_exceptions_apply_only_to_the_matched_word(self) -> None:
+        for message, word in (
+            ("[Steamworks.NET] Could not initialize GameServer", "initialize"),
+            ("[Auth] PlayerName authorization successful:", "authorization"),
+        ):
+            with self.subTest(message=message):
+                text = f"{message} and {word} in prose"
+                matches = _AMERICAN_WORD_PATTERN.finditer(text)
+                allowed = [_is_allowed_usage(text, match.start(), match.end()) for match in matches]
+                self.assertEqual(allowed, [True, False])
+
     def test_repository_text_uses_british_spellings(self) -> None:
         findings = tuple(finding for path in _tracked_text_paths() for finding in _find_spelling_issues(path))
         if findings:

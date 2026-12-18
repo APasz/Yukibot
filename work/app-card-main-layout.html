@@ -1,0 +1,246 @@
+<style>
+  #yk-main-cards {
+    --yk-bg: light-dark(#f5f3f8, #111016);
+    --yk-panel: light-dark(#fdfcfe, #18161e);
+    --yk-header: light-dark(#eeebf3, #1e1b26);
+    --yk-text: light-dark(#282331, #ede9f4);
+    --yk-muted: light-dark(#655c70, #b0a6bd);
+    --yk-border: light-dark(#d8d1e1, #3d344b);
+    --yk-accent: light-dark(#7441ce, #ac88f7);
+    --yk-green: light-dark(#24764f, #72cba1);
+    --yk-amber: light-dark(#8e5b09, #edb65b);
+    --yk-red: light-dark(#ae3444, #f38b96);
+    --yk-minecraft: light-dark(#4e914e, #79b974);
+    --yk-sevendays: light-dark(#b35848, #e18b73);
+    --yk-factorio: light-dark(#ad781f, #dcaf67);
+    --yk-padding: 14px;
+    --yk-rail-width: 9px;
+    padding: 28px 12px 18px;
+    color: var(--yk-text);
+    font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
+  }
+  #yk-main-cards * { box-sizing: border-box; }
+  #yk-main-cards [hidden] { display: none !important; }
+  #yk-main-cards .yk-workspace { background: var(--yk-bg); border: 1px solid var(--yk-border); }
+  #yk-main-cards .yk-heading { padding: 12px 15px; border-bottom: 1px solid var(--yk-border); background: var(--yk-header); display: flex; gap: 10px; align-items: center; }
+  #yk-main-cards h2 { margin: 0; font-size: 14px; font-weight: 650; }
+  #yk-main-cards .yk-sample { color: var(--yk-muted); font-size: 11px; }
+  #yk-main-cards .yk-nodes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+    align-items: start;
+    gap: 20px;
+    padding: 0 14px 20px;
+  }
+  #yk-main-cards .yk-node { min-width: 0; container: yk-node / inline-size; }
+  #yk-main-cards .yk-node-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; padding: 16px 0 12px; }
+  #yk-main-cards .yk-node-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 10px; }
+  #yk-main-cards h3 { margin: 0; font-size: 14px; font-weight: 650; }
+  #yk-main-cards .yk-node-status { font-size: 11px; color: var(--yk-green); }
+  #yk-main-cards [data-offline] .yk-node-status { color: var(--yk-amber); }
+  #yk-main-cards .yk-points { display: flex; flex-wrap: wrap; gap: 5px; }
+  #yk-main-cards .yk-point { display: flex; align-items: center; gap: 5px; padding: 4px 6px; border: 1px solid var(--yk-border); background: var(--yk-panel); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #yk-main-cards .yk-point svg { width: 13px; height: 13px; }
+  #yk-main-cards .yk-point b { font-weight: 600; }
+  #yk-main-cards .yk-point-label { color: var(--yk-muted); }
+  #yk-main-cards .yk-stale-points { color: var(--yk-muted); font-size: 11px; align-self: center; }
+  #yk-main-cards .yk-app { position: relative; border: 1px solid var(--yk-border); background: var(--yk-panel); padding-left: var(--yk-rail-width); }
+  #yk-main-cards .yk-app + .yk-app { margin-top: 17px; }
+  #yk-main-cards .yk-app-body { position: static; }
+  #yk-main-cards .yk-state-bar { position: absolute; top: 0; bottom: 0; left: 0; width: var(--yk-rail-width); overflow: hidden; pointer-events: none; }
+  #yk-main-cards .yk-state-bar::before { content: ''; position: absolute; inset: 0; background: var(--yk-app-color); }
+  #yk-main-cards [data-state="running"] .yk-state-bar::before { animation: yk-strip-running 2.4s ease-in-out infinite; }
+  #yk-main-cards [data-state="starting"] .yk-state-bar::after,
+  #yk-main-cards [data-state="stopping"] .yk-state-bar::after {
+    content: ''; position: absolute; top: -20px; bottom: 0; left: -11.5px; width: 32px;
+    background:
+      linear-gradient(-45deg, transparent 0 40%, var(--yk-panel) 40% 56%, transparent 56% 100%) left top / 16px 20px repeat-y,
+      linear-gradient(45deg, transparent 0 40%, var(--yk-panel) 40% 56%, transparent 56% 100%) right top / 16px 20px repeat-y;
+    animation: yk-strip-up 900ms linear infinite;
+  }
+  #yk-main-cards [data-state="stopping"] .yk-state-bar::after {
+    background:
+      linear-gradient(45deg, transparent 0 40%, var(--yk-panel) 40% 56%, transparent 56% 100%) left top / 16px 20px repeat-y,
+      linear-gradient(-45deg, transparent 0 40%, var(--yk-panel) 40% 56%, transparent 56% 100%) right top / 16px 20px repeat-y;
+    animation: yk-strip-down 900ms linear infinite;
+  }
+  #yk-main-cards [data-state="disabled"] .yk-state-bar::before { background: repeating-linear-gradient(180deg, var(--yk-app-color) 0 10px, transparent 10px 16px); opacity: .7; }
+  #yk-main-cards [data-state="crashed"] .yk-state-bar::before { background: repeating-linear-gradient(45deg, var(--yk-panel) 0 2px, transparent 2px 5px), repeating-linear-gradient(-45deg, var(--yk-panel) 0 2px, transparent 2px 5px), var(--yk-app-color); }
+  #yk-main-cards [data-state="offline"] .yk-state-bar::before { opacity: .42; }
+  @keyframes yk-strip-running { 0%, 100% { opacity: .78; filter: saturate(.92) brightness(.92); } 50% { opacity: 1; filter: saturate(1.16) brightness(1.18); } }
+  @keyframes yk-strip-up { from { transform: translateY(20px); } to { transform: translateY(0); } }
+  @keyframes yk-strip-down { from { transform: translateY(0); } to { transform: translateY(20px); } }
+  #yk-main-cards .yk-main { display: flex; align-items: stretch; min-width: 0; }
+  #yk-main-cards .yk-identity { flex: 1 1 auto; min-width: 0; padding: var(--yk-padding); }
+  #yk-main-cards .yk-title-line { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  #yk-main-cards h4 { margin: 0 5px 0 0; font-size: 16px; line-height: 1.35; font-weight: 650; overflow-wrap: anywhere; }
+  #yk-main-cards .yk-chip { display: inline-flex; align-items: center; min-height: 23px; padding: 2px 6px; border: 1px solid var(--yk-border); background: var(--yk-header); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #yk-main-cards .yk-chip svg { width: 12px; height: 12px; margin-right: 5px; }
+  #yk-main-cards .yk-runtime { color: var(--yk-muted); }
+  #yk-main-cards [data-state="starting"] .yk-runtime,
+  #yk-main-cards [data-state="stopping"] .yk-runtime { color: var(--yk-amber); }
+  #yk-main-cards [data-state="crashed"] .yk-runtime { color: var(--yk-red); }
+  #yk-main-cards .yk-stat-line { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--yk-muted); font-size: 11px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  #yk-main-cards .yk-stat-line span + span::before { content: '·'; margin-right: 10px; opacity: .7; }
+  #yk-main-cards .yk-features { display: flex; flex: 0 0 auto; align-items: stretch; }
+  #yk-main-cards button { appearance: none; border: 0; border-radius: 0; font: inherit; color: var(--yk-text); background: var(--yk-panel); }
+  #yk-main-cards button:hover { background: color-mix(in srgb, var(--yk-accent) 9%, var(--yk-panel)); box-shadow: inset 0 2px var(--yk-accent); }
+  #yk-main-cards button:focus-visible { outline: 2px solid var(--yk-accent); outline-offset: -3px; }
+  #yk-main-cards .yk-feature { min-width: 76px; min-height: 75px; padding: 10px 14px; border-left: 1px solid var(--yk-border); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--yk-accent); font-size: 12px; font-weight: 550; }
+  #yk-main-cards .yk-feature svg { width: 21px; height: 21px; }
+  #yk-main-cards .yk-capabilities { display: flex; flex-wrap: wrap; gap: 0; min-width: 0; width: 100%; }
+  #yk-main-cards .yk-capability {
+    flex: 1 1 auto;
+    min-width: max-content;
+    min-height: 29px;
+    padding: 6px 8px;
+    font-size: 11px;
+    color: var(--yk-muted);
+    background: var(--yk-bg);
+    border: 0;
+    border-top: 1px solid var(--yk-border);
+    border-left: 1px solid color-mix(in srgb, var(--yk-border) 65%, var(--yk-bg));
+  }
+  #yk-main-cards .yk-capability:first-child { border-left: 0; }
+  #yk-main-cards .yk-capability:hover,
+  #yk-main-cards .yk-capability:focus-visible {
+    color: var(--yk-text);
+    background: color-mix(in srgb, var(--yk-accent) 9%, var(--yk-panel));
+  }
+  #yk-main-cards .yk-extra { display: flex; flex-wrap: wrap; gap: 3px 10px; margin-top: 6px; color: var(--yk-muted); font-size: 11px; overflow-wrap: anywhere; }
+  #yk-main-cards .yk-extra > span:last-child { font-variant-numeric: tabular-nums; }
+  #yk-main-cards .yk-selection { margin: 0; border-top: 1px solid var(--yk-border); padding: 9px 14px; color: var(--yk-muted); background: var(--yk-header); font-size: 11px; }
+  @container yk-node (max-width: 400px) {
+    #yk-main-cards .yk-main { flex-wrap: wrap; }
+    #yk-main-cards .yk-identity { flex: 1 0 100%; }
+    #yk-main-cards .yk-features { flex: 1 0 100%; border-top: 1px solid var(--yk-border); }
+    #yk-main-cards .yk-feature { flex: 1; min-height: 44px; min-width: 0; padding: 9px; flex-direction: row; }
+    #yk-main-cards .yk-feature:first-child { border-left: 0; }
+    #yk-main-cards .yk-feature svg { width: 17px; height: 17px; }
+  }
+  @media (pointer: coarse) {
+    #yk-main-cards button { min-height: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #yk-main-cards .yk-state-bar::before,
+    #yk-main-cards .yk-state-bar::after { animation: none !important; }
+  }
+</style>
+<div id="yk-main-cards" class="viz-dotted-background">
+  <div class="yk-workspace" aria-label="App card main layout">
+    <header class="yk-heading"><h2>Applications</h2><span class="yk-sample">Sample data</span></header>
+    <div class="yk-nodes"></div>
+    <p class="yk-selection" role="status" hidden></p>
+  </div>
+</div>
+<script>
+(() => {
+  /** @typedef {'running'|'starting'|'stopping'|'stopped'|'disabled'|'crashed'|'offline'} RuntimeState */
+  /** @typedef {'Mods'|'Chat'|'Map'|'Update'|'Configs'|'Settings'|'Saves'|'Console'|'Blueprints'} Capability */
+  /** @typedef {{id: string, name: string, game: string, color: string, state: RuntimeState, players: string, uptime: string, version: string, join: string, features: Capability[], capabilities: Capability[]}} App */
+  /** @typedef {{name: string, offline: boolean, status: string, cpuFree: number, cpuCapacity: number, ramFree: number, ramCapacity: number, apps: App[]}} Node */
+  const root = document.getElementById('yk-main-cards');
+  const host = root.querySelector('.yk-nodes');
+  const selection = root.querySelector('.yk-selection');
+  const glyphs = {
+    Mods: '<path d="M12 3 3 7.5v9L12 21l9-4.5v-9L12 3Z"/><path d="m3 7.5 9 4.5 9-4.5M12 12v9m-4.5-16 9 4.5"/>',
+    Chat: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/><path d="M8 11h8m-8 4h5"/>',
+    Map: '<path d="m9 18-6 3V6l6-3 6 3 6-3v15l-6 3-6-3Zm0 0V3m6 3v15"/>',
+    Players: '<circle cx="9" cy="7" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2m1-17a3 3 0 0 1 0 6m3 11v-2a6 6 0 0 0-3-5"/>',
+    CPU: '<path d="M4 17a9 9 0 1 1 16 0M12 13l4-5"/><circle cx="12" cy="13" r="2"/>',
+    RAM: '<rect x="3" y="6" width="18" height="12" rx="1"/><path d="M7 3v3m5-3v3m5-3v3M7 18v3m5-3v3m5-3v3M7 10v4m5-4v4m5-4v4"/>',
+  };
+  const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyphs[name]}</svg>`;
+  const escape = (text) => String(text).replace(/[&<>"']/g, (character) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[character]);
+  /** @type {Node[]} */
+  const nodes = [
+    {
+      name: 'Yuki', offline: false, status: 'Online · 24 ms', cpuFree: 13, cpuCapacity: 20, ramFree: 18, ramCapacity: 32,
+      apps: [
+        {id:'survival', name:'Survival', game:'Minecraft', color:'minecraft', state:'running', players:'4 / 20', uptime:'3d 4h', version:'1.21.x', join:'survival.example.net', features:['Mods','Chat','Map'], capabilities:['Saves','Map','Configs','Settings','Update','Console','Mods','Chat']},
+        {id:'legacy', name:'Undead Legacy', game:'7 Days to Die', color:'sevendays', state:'starting', players:'0 / 8', uptime:'Starting…', version:'2.6 · UL', join:'legacy.example.net', features:['Mods','Chat'], capabilities:['Saves','Configs','Settings','Update','Console','Mods','Chat']},
+      ],
+    },
+    {
+      name: 'Erin', offline: true, status:'Offline · last seen 4 min ago', cpuFree:10, cpuCapacity:12, ramFree:20, ramCapacity:24,
+      apps: [
+        {id:'factory', name:'The Factory', game:'Factorio', color:'factorio', state:'offline', players:'2 / 16', uptime:'1d 6h', version:'2.0.x', join:'factory.example.net', features:['Mods','Chat'], capabilities:['Saves','Configs','Settings','Update','Console','Mods','Chat','Blueprints']},
+      ],
+    },
+  ];
+  const apps = nodes.flatMap((node) => node.apps);
+  const appById = new Map(apps.map((app) => [app.id, app]));
+  const stateLabels = {running:'Running', starting:'Starting', stopping:'Stopping', stopped:'Stopped', disabled:'Disabled', crashed:'Crashed', offline:'Last seen running'};
+  /** @type {{showStats: boolean, padding: number, previewState: RuntimeState}} */
+  const design = {showStats:true, padding:14, previewState:'running'};
+  /** @type {{appId: string, capability: Capability} | null} */
+  let selectedShortcut = null;
+  function restore(saved) {
+    const state = saved?.privateContent;
+    if (state?.revision !== 3) return false;
+    const shortcut = state.shortcut;
+    if (shortcut !== null && !appById.get(shortcut?.appId)?.capabilities.includes(shortcut.capability)) return false;
+    selectedShortcut = shortcut;
+    return true;
+  }
+  restore(window.openai?.widgetState);
+  function save() {
+    window.openai?.setWidgetState?.({
+      modelContent:{layout:'main-section-and-capability-rail', shortcut:selectedShortcut},
+      privateContent:{revision:3, shortcut:selectedShortcut},
+    })?.catch(() => {});
+  }
+  function shortcut(app, capability, featured) {
+    return `<button type="button" class="cursor-interaction ${featured ? 'yk-feature' : 'yk-capability'}" data-shortcut="${capability}" data-app="${app.id}" aria-label="Open ${capability} for ${escape(app.name)}">${featured ? icon(capability) : ''}${capability}</button>`;
+  }
+  function pointBadge(label, available, capacity) {
+    return `<span class="yk-point" aria-label="${label} points: ${available} available out of ${capacity}">${icon(label)}<span class="yk-point-label">${label}</span><b>${available}/${capacity}</b><span class="yk-point-label">pts free</span></span>`;
+  }
+  host.innerHTML = nodes.map((node) => `<section class="yk-node" ${node.offline ? 'data-offline' : ''} aria-label="${node.name}">
+    <header class="yk-node-heading"><div class="yk-node-identity"><h3>${node.name}</h3><span class="yk-node-status">${node.status}</span></div><div class="yk-points">${node.offline ? '<span class="yk-stale-points">Last known</span>' : ''}${pointBadge('CPU', node.cpuFree, node.cpuCapacity)}${pointBadge('RAM', node.ramFree, node.ramCapacity)}</div></header>
+    ${node.apps.map((app) => `<article class="yk-app" data-app-id="${app.id}" data-state="${app.state}" aria-labelledby="yk-name-${app.id}" style="--yk-app-color:var(--yk-${app.color})">
+      <div class="yk-app-body"><span class="yk-state-bar" aria-hidden="true"></span><div class="yk-main">
+        <div class="yk-identity"><div class="yk-title-line"><h4 id="yk-name-${app.id}">${app.name}</h4><span class="yk-chip" aria-label="${node.offline ? 'Last known players' : 'Players'}: ${app.players}">${icon('Players')}${app.players}</span><span class="yk-runtime yk-chip">${stateLabels[app.state]}</span></div>
+          <div class="yk-stat-line"><span>${app.game}</span><span>${app.state === 'starting' ? app.uptime : `${node.offline ? 'Last uptime' : 'Up'} ${app.uptime}`}</span></div>
+          <div class="yk-extra" id="yk-extra-${app.id}"><span>${app.version}</span><span>${app.join}</span></div>
+        </div><div class="yk-features" aria-label="${app.name} major features">${app.features.map((capability) => shortcut(app, capability, true)).join('')}</div>
+      </div></div>
+      <div class="yk-footer"><nav class="yk-capabilities" id="yk-rail-${app.id}" aria-label="${app.name} capabilities">${app.capabilities.map((capability) => shortcut(app, capability, false)).join('')}</nav></div>
+    </article>`).join('')}
+  </section>`).join('');
+  function render() {
+    root.style.setProperty('--yk-padding', `${design.padding}px`);
+    root.querySelectorAll('.yk-stat-line').forEach((line) => { line.hidden = !design.showStats; });
+    for (const app of apps) {
+      const card = root.querySelector(`[data-app-id="${app.id}"]`);
+      const state = app.id === 'survival' ? design.previewState : app.state;
+      card.dataset.state = state;
+      card.querySelector('.yk-runtime').textContent = stateLabels[state];
+    }
+    selection.hidden = selectedShortcut === null;
+    selection.textContent = selectedShortcut
+      ? `${appById.get(selectedShortcut.appId).name} / ${selectedShortcut.capability} — shortcut preview`
+      : '';
+  }
+  root.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button || !root.contains(button)) return;
+    if (button.dataset.shortcut) {
+      selectedShortcut = {appId:button.dataset.app, capability:button.dataset.shortcut};
+      render();
+      save();
+    }
+  });
+  window.addEventListener('openai:set_globals', (event) => {
+    if (restore(event.detail?.globals?.widgetState)) render();
+  });
+  render();
+  if (globalThis.Tweak) {
+    const layout = new Tweak({container:root.querySelector('.yk-workspace'), onChange:render});
+    layout.addToggle(design, 'showStats', {label:'Show stat line'});
+    layout.addSlider(design, 'padding', {label:'Card spacing', min:10, max:18, unit:'px'});
+    const states = new Tweak({container:root.querySelector('[data-app-id="survival"]'), onChange:render});
+    states.addSelect(design, 'previewState', {label:'Preview state animation', options:['running','starting','stopping','stopped','disabled','crashed','offline']});
+  }
+})();
+</script>
