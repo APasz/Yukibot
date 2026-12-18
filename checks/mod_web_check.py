@@ -9001,8 +9001,9 @@ class ModWebTests(unittest.TestCase):
         self.assertIsNone(deployment.deployed_at)
 
     def test_about_supported_apps_follow_configured_app_scopes(self) -> None:
+        applications = ModWebService._about_supported_apps()
         self.assertEqual(
-            ModWebService._about_supported_app_names(),
+            tuple(app.label for app in applications),
             (
                 "Minecraft",
                 "7 Days to Die",
@@ -9012,6 +9013,10 @@ class ModWebTests(unittest.TestCase):
                 "Factorio",
                 "Satisfactory",
             ),
+        )
+        self.assertEqual(
+            tuple(app.scope for app in applications),
+            tuple(scope.value for scope in config.AppScopes),
         )
 
     def test_dev_notification_preview_actions_cover_every_notification_type(

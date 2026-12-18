@@ -532,7 +532,9 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
                 assert "_nicegui" not in page.text and "socket.io" not in page.text
             about = client.get("/api/about/config")
             assert about.status_code == 200
-            assert about.json()["supported_apps"] == [scope.display_name for scope in config.AppScopes]
+            assert about.json()["supported_apps"] == [
+                {"scope": scope.value, "label": scope.display_name} for scope in config.AppScopes
+            ]
             assert about.headers["cache-control"] == "no-store"
             granted = client.post(
                 "/api/network/bandwidth/portal",

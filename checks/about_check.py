@@ -89,7 +89,9 @@ def test_about_is_public_read_only_and_not_cached(about: AboutFixture) -> None:
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
     assert body["identity"] is None and body["deployment"] is None
-    assert body["supported_apps"] == [scope.display_name for scope in config.AppScopes]
+    assert body["supported_apps"] == [
+        {"scope": scope.value, "label": scope.display_name} for scope in config.AppScopes
+    ]
     assert body["repository_url"] == "https://github.com/APasz/Yukibot"
     assert client.post("/api/about/config", json={}).status_code == 405
 
@@ -191,17 +193,17 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
                     )
 
             page.goto(os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=about")
-            expect(page).to_have_title("About Yukibot")
+            expect(page).to_have_title("About · Yukibot")
             expect(page.locator(".site-header").get_by_role("heading", name="About", level=1, exact=True)).to_be_visible()
             expect(page.locator("main h1")).to_have_count(0)
             project = page.get_by_role("region", name="Project", exact=True)
             for contributor in ("NaiTechie", "AiviA", "APasz"):
                 expect(project).to_contain_text(contributor)
-            chip = page.get_by_role("button", name="Build abcdef1", exact=True)
+            build_chip = page.get_by_role("button", name="Build abcdef1", exact=True)
             tooltip = page.get_by_role("tooltip")
-            expect(chip).to_be_visible()
-            expect(chip).to_have_text("abcdef1")
-            chip.hover()
+            expect(build_chip).to_be_visible()
+            expect(build_chip).to_have_text("abcdef1")
+            build_chip.hover()
             expect(tooltip).to_contain_text(revision)
             expect(tooltip).to_contain_text("31 Jul 2026")
             expect(tooltip).to_contain_text("14:30:00")
@@ -211,15 +213,42 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             screenshot("build-tooltip")
             page.keyboard.press("Escape")
             expect(tooltip).not_to_be_visible()
-            chip.focus()
+            build_chip.focus()
             expect(tooltip).to_be_visible()
             page.mouse.move(0, 0)
             expect(tooltip).to_be_visible()
             page.keyboard.press("Escape")
             expect(tooltip).not_to_be_visible()
-            expect(chip).to_be_focused()
+            expect(build_chip).to_be_focused()
+            expect(page.locator(".about-apps > li")).to_have_count(len(config.AppScopes))
             for app in config.AppScopes:
-                expect(page.get_by_text(app.display_name, exact=True)).to_be_visible()
+                app_chip = page.locator(".about-apps > li").filter(has_text=app.display_name)
+                expect(app_chip).to_be_visible()
+                icon = app_chip.locator(".app-icon img")
+                expect(icon).to_be_visible()
+                expect(icon).to_have_js_property("complete", True)
+                assert icon.evaluate("image => image.naturalWidth > 0")
+            for font_size in ("100%", "200%"):
+                page.evaluate("size => document.documentElement.style.fontSize = size", font_size)
+                assert page.locator(".about-apps > li").evaluate_all("""chips => chips.every(chip => {
+                    const icon = chip.querySelector('.app-icon').getBoundingClientRect();
+                    const bounds = chip.getBoundingClientRect();
+                    const style = getComputedStyle(chip);
+                    return Math.abs(icon.left - bounds.left - parseFloat(style.borderLeftWidth)) < 0.5
+                        && Math.abs(icon.top - bounds.top - parseFloat(style.borderTopWidth)) < 0.5
+                        && Math.abs(bounds.bottom - icon.bottom - parseFloat(style.borderBottomWidth)) < 0.5;
+                })"""), f"App icons must fill their chips at {font_size} text size"
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                assert page.locator(".header-location").evaluate("""location => {
+                    const bounds = location.getBoundingClientRect();
+                    return Array.from(document.querySelectorAll('.account-nav > *')).every(control => {
+                        const rect = control.getBoundingClientRect();
+                        return rect.width === 0 || rect.height === 0
+                            || rect.left >= bounds.right - 0.5 || rect.right <= bounds.left + 0.5
+                            || rect.top >= bounds.bottom - 0.5 || rect.bottom <= bounds.top + 0.5;
+                    });
+                }"""), f"Header controls must not overlap the page title at {font_size} text size"
+            page.evaluate("document.documentElement.style.removeProperty('font-size')")
             expect(page.get_by_role("link", name="GitHub", exact=True)).to_have_attribute(
                 "href", configuration["repository_url"]
             )
@@ -251,26 +280,35 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             )
             screenshot("page")
 
+            minecraft_chip = page.locator(".about-apps > li").filter(has_text="Minecraft")
+            minecraft_chip.locator("img").dispatch_event("error")
+            expect(minecraft_chip.locator("svg")).to_be_visible()
+            expect(minecraft_chip.get_by_text("Minecraft", exact=True)).to_be_visible()
+
+            configuration["supported_apps"].append({"scope": "custom-app", "label": "Custom app"})
             configuration["deployment"]["deployed_at"] = "2026-12-14T04:30:00Z"
             page.reload()
+            custom_chip = page.locator(".about-apps > li").filter(has_text="Custom app")
+            expect(custom_chip.locator("svg")).to_be_visible()
+            expect(custom_chip.get_by_text("Custom app", exact=True)).to_be_visible()
             if width < 768:
-                chip.tap()
+                build_chip.tap()
             else:
-                chip.click()
+                build_chip.click()
             expect(tooltip).to_contain_text("15:30:00")
             page.get_by_role("heading", name="About", level=1, exact=True).click()
             expect(tooltip).not_to_be_visible()
 
             configuration["deployment"]["deployed_at"] = None
             page.reload()
-            chip.click()
+            build_chip.click()
             expect(tooltip).to_contain_text(revision)
             expect(tooltip.locator("time")).to_have_count(0)
 
             configuration["deployment"] = None
             page.reload()
             expect(page.get_by_text("Minecraft", exact=True)).to_be_visible()
-            expect(chip).to_have_count(0)
+            expect(build_chip).to_have_count(0)
             page.route("**/api/about/config", lambda route: route.fulfill(status=503), times=1)
             page.reload()
             toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")

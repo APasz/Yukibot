@@ -435,7 +435,11 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     state: {
       configuration: {
         identity,
-        supported_apps: ['Minecraft', 'Factorio', 'Garry’s Mod'],
+        supported_apps: [
+          { scope: 'minecraft', label: 'Minecraft' },
+          { scope: 'factorio', label: 'Factorio' },
+          { scope: 'sevendays', label: '7 Days to Die' },
+        ],
         repository_url: 'https://github.com/APasz/Yukibot',
       },
       error: serverError,

@@ -1,6 +1,6 @@
 <script lang="ts" module>
   const sizes = { small: 20, medium: 32, large: 48 };
-  export type AppIconSize = keyof typeof sizes;
+  export type AppIconSize = keyof typeof sizes | 'fill';
 </script>
 
 <script lang="ts">
@@ -9,11 +9,16 @@
 
   let { scope, size = 'medium' }: { scope: string; size?: AppIconSize } = $props();
   const source = $derived(appIconSource(scope));
-  const pixels = $derived(sizes[size]);
+  const pixels = $derived(size === 'fill' ? undefined : sizes[size]);
   let failedSource = $state<string | null>(null);
 </script>
 
-<span class="app-icon" style:--app-icon-size={`${pixels}px`} aria-hidden="true">
+<span
+  class="app-icon"
+  class:fill={size === 'fill'}
+  style:--app-icon-size={pixels === undefined ? '100%' : `${pixels}px`}
+  aria-hidden="true"
+>
   {#key source}
     {#if source && source !== failedSource}
       <img
@@ -49,5 +54,14 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+  .fill {
+    position: relative;
+  }
+  .fill img,
+  .fill :global(.icon) {
+    position: absolute;
+    inset: 0;
+    object-fit: cover;
   }
 </style>

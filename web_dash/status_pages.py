@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import lru_cache
 from typing import NoReturn, assert_never
 from urllib.parse import quote
 
@@ -10,7 +11,7 @@ import identity
 
 from fastapi import HTTPException, Request
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from web_api.about_routes import AboutConfiguration
+from web_api.about_routes import AboutApplication, AboutConfiguration
 from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
 from web_api.preview_routes import (
     FRONTEND_FAILURE_PREVIEWS, HTTP_ERROR_PREVIEW_STATUSES, SIGN_IN_ERROR_PREVIEWS,
@@ -402,13 +403,14 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
         return AboutConfiguration(
             identity=account,
             deployment=browser_deployment(),
-            supported_apps=self._about_supported_app_names(),
+            supported_apps=self._about_supported_apps(),
             repository_url=_MOD_WEB_REPOSITORY_URL,
         )
 
     @staticmethod
-    def _about_supported_app_names() -> tuple[str, ...]:
-        return tuple(scope.display_name for scope in config.AppScopes)
+    @lru_cache(maxsize=1)
+    def _about_supported_apps() -> tuple[AboutApplication, ...]:
+        return tuple(AboutApplication(scope=scope.value, label=scope.display_name) for scope in config.AppScopes)
 
     def dev_preview_configuration(self) -> DevPreviewConfiguration:
         special: dict[str, SignInPagePreview | FrontendFailurePreview] = {

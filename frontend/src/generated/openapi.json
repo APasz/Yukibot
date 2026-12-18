@@ -1654,6 +1654,25 @@
   },
   "components": {
     "schemas": {
+      "AboutApplication": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "label"
+        ],
+        "title": "AboutApplication"
+      },
       "AboutConfiguration": {
         "properties": {
           "identity": {
@@ -1678,7 +1697,7 @@
           },
           "supported_apps": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/AboutApplication"
             },
             "type": "array",
             "title": "Supported Apps"

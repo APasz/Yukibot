@@ -778,12 +778,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AboutApplication */
+        AboutApplication: {
+            /** Scope */
+            scope: string;
+            /** Label */
+            label: string;
+        };
         /** AboutConfiguration */
         AboutConfiguration: {
             identity: components["schemas"]["BrowserIdentity"] | null;
             deployment?: components["schemas"]["BrowserDeployment"] | null;
             /** Supported Apps */
-            supported_apps: string[];
+            supported_apps: components["schemas"]["AboutApplication"][];
             /** Repository Url */
             repository_url: string;
         };

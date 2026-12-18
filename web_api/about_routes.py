@@ -10,12 +10,19 @@ from pydantic import BaseModel, ConfigDict
 from .browser import FRONTEND_ROOT, BrowserDeployment, BrowserIdentity, frontend_page, no_browser_cache
 
 
+class AboutApplication(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    scope: str
+    label: str
+
+
 class AboutConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     identity: BrowserIdentity | None
     deployment: BrowserDeployment | None = None
-    supported_apps: tuple[str, ...]
+    supported_apps: tuple[AboutApplication, ...]
     repository_url: str
 
 

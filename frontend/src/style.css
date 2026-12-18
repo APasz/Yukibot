@@ -184,6 +184,13 @@ h2 {
   gap: 16px;
   border-bottom: 1px solid var(--mod-border);
 }
+.site-header:not(:has(.account-identity)) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.site-header:not(:has(.account-identity)) .account-nav {
+  flex-basis: auto;
+}
 .header-location {
   display: flex;
   align-items: center;
