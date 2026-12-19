@@ -14,6 +14,28 @@ class AppInstallProfile(enum.StrEnum):
     STANDARD = "standard"
     UNDEAD_LEGACY = "undead_legacy"
 
+    @property
+    def base_scope(self) -> str | None:
+        """The required app scope, or None for a universal profile."""
+        match self:
+            case AppInstallProfile.STANDARD:
+                return None
+            case AppInstallProfile.UNDEAD_LEGACY:
+                return "sevendays"
+
+    @property
+    def display_name(self) -> str:
+        match self:
+            case AppInstallProfile.STANDARD:
+                return "Standard"
+            case AppInstallProfile.UNDEAD_LEGACY:
+                return "Undead Legacy"
+
+    def validate_scope(self, scope: str | None) -> None:
+        required = self.base_scope
+        if required is not None and scope != required:
+            raise ValueError(f"{self.display_name} requires the {required} app scope.")
+
 
 class AppInstallInput(enum.StrEnum):
     """A typed app-specific value requested by an installation recipe."""

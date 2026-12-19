@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Final, Protocol, cast
 
 import config
 from .app_install_models import (
@@ -25,7 +25,7 @@ from .app_install_models import (
     NodeAppInstallRequest as NodeAppInstallRequest,
     NodeFactorioCredentialSource,
     NodeFactorioCredentialSources,
-    _STANDARD_INSTALL_PROFILE,
+    STANDARD_INSTALL_PROFILES,
     _required_text,
     _mapping_sequence,
 )
@@ -72,6 +72,16 @@ from .operations import (
 log = logging.getLogger(__name__)
 
 _INSTALL_LOG_LINE_MAX_LENGTH = 1_000
+_SEVENDAYS_INSTALL_PROFILES: Final = (
+    NodeAppInstallProfile(profile=AppInstallProfile.STANDARD, label="Vanilla"),
+    NodeAppInstallProfile(
+        profile=AppInstallProfile.UNDEAD_LEGACY,
+        label=AppInstallProfile.UNDEAD_LEGACY.display_name,
+        steam_branch_id=UNDEAD_LEGACY_RELEASE.steam_branch,
+        game_version=UNDEAD_LEGACY_RELEASE.game_version,
+        overhaul_version=UNDEAD_LEGACY_RELEASE.version,
+    ),
+)
 
 
 class _InstallCancellationRequested(Exception):
@@ -324,7 +334,7 @@ class NodeAppInstallerService:
             operation = self._operations.create(
                 kind=NodeOperationKind.APP_INSTALL,
                 node_name=self._node_name(),
-                subject=validated.plan.scope,
+                subject=NodeAppInstallStatus.operation_subject(validated.plan.scope, validated.request.profile),
                 requested_by_user_id=actor_user_id,
                 progress=NodeOperationProgress(summary="Queued."),
                 resource_keys=(directory_resource_key, instance_resource_key),
@@ -731,15 +741,9 @@ class NodeAppInstallerService:
                 for install_input in recipe.inputs
             ),
             profiles=(
-                (
-                    NodeAppInstallProfile(profile=AppInstallProfile.STANDARD, label="Vanilla"),
-                    NodeAppInstallProfile(
-                        profile=AppInstallProfile.UNDEAD_LEGACY, label="Undead Legacy",
-                        steam_branch_id=UNDEAD_LEGACY_RELEASE.steam_branch,
-                        game_version=UNDEAD_LEGACY_RELEASE.game_version,
-                        overhaul_version=UNDEAD_LEGACY_RELEASE.version,
-                    ),
-                ) if recipe.scope == "sevendays" else (_STANDARD_INSTALL_PROFILE,)
+                _SEVENDAYS_INSTALL_PROFILES
+                if recipe.scope == AppInstallProfile.UNDEAD_LEGACY.base_scope
+                else STANDARD_INSTALL_PROFILES
             ),
         )
 
@@ -792,7 +796,7 @@ class NodeAppInstallerService:
             manager=manager, scope=request.scope, discover_branches=request.profile is AppInstallProfile.STANDARD,
         )
         if request.profile is AppInstallProfile.UNDEAD_LEGACY:
-            if recipe.scope != "sevendays":
+            if recipe.scope != request.profile.base_scope:
                 raise ValueError("Undead Legacy is only supported for fresh 7D2D instances.")
             if request.branch_id != UNDEAD_LEGACY_RELEASE.steam_branch:
                 raise ValueError(f"Undead Legacy {UNDEAD_LEGACY_RELEASE.version} requires game {UNDEAD_LEGACY_RELEASE.game_version}.")

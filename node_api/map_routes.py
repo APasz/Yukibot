@@ -5,10 +5,9 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from typing import Any
 from urllib.parse import quote
 
-from fastapi import HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
 from _async_utils import run_blocking
@@ -32,7 +31,7 @@ def _response_headers(proxy_response: NodeMapProxyResponse) -> dict[str, str]:
     return headers
 
 def register_map_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],

@@ -23,6 +23,7 @@ from pydantic import SecretStr
 import config
 from _async_utils import run_blocking
 from apps._config import (
+    MOD_PAGE_PROVIDER_BY_LAUNCHER,
     BulkLauncherMetadataDiscovery,
     BulkLauncherMetadataEntry,
     BulkLauncherMetadataStatus,
@@ -47,6 +48,7 @@ from apps._config import (
     ModrinthModMetadata,
     ModType,
     known_mod_page_provider_for_url,
+    known_mod_page_providers,
     launcher_provider_label,
     mod_capabilities_for_scope,
 )
@@ -1593,11 +1595,7 @@ async def discover_bulk_launcher_metadata(
     for target in targets:
         modrinth_match = modrinth_matches.get(target.mod_name)
         curseforge_match = curseforge_matches.get(target.mod_name)
-        existing_page_providers = {
-            provider
-            for page in target.existing_mod_pages
-            if (provider := known_mod_page_provider_for_url(page.url)) is not None
-        }
+        existing_page_providers = known_mod_page_providers(target.existing_mod_pages)
         if (
             modrinth_match is None
             and target.existing_platforms.modrinth is not None
@@ -1694,19 +1692,11 @@ async def discover_mod_pages(
         supported=capabilities.launcher_metadata_providers,
         requested=providers,
     )
-    existing_providers = {
-        provider
-        for page in existing_mod_pages
-        if (provider := known_mod_page_provider_for_url(page.url)) is not None
-    }
-    launcher_to_known = {
-        Provider.MODRINTH: KnownModPageProvider.MODRINTH,
-        Provider.CURSEFORGE: KnownModPageProvider.CURSEFORGE,
-    }
+    existing_providers = known_mod_page_providers(existing_mod_pages)
     unresolved_providers = tuple(
         provider
         for provider in selected_providers
-        if launcher_to_known.get(provider) not in existing_providers
+        if MOD_PAGE_PROVIDER_BY_LAUNCHER.get(provider) not in existing_providers
     )
     if not unresolved_providers:
         raise ValueError("Mod Pages already contains all supported project providers.")

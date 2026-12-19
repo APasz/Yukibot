@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
+from apps._install_types import AppInstallProfile
+
 from .browser_contracts import BrowserIdentity, Percent
 
 HOME_HEARTBEAT_SECONDS = 15.0
@@ -43,6 +45,7 @@ class HomeApp(HomeModel):
     fault: str | None = None
     scope: str | None = None
     scope_label: str | None = None
+    install_profile: AppInstallProfile = AppInstallProfile.STANDARD
     player_count: int | None = Field(default=None, ge=0)
     player_capacity: int | None = None
     player_label: str | None = None

@@ -393,6 +393,7 @@ export const noticeScenarios: readonly NoticeScenario[] = [
           job_id: 'preview-job',
           node: 'yuki',
           scope: 'minecraft',
+          profile: 'standard',
           state: 'installing',
           summary: 'Downloading server files',
           progress_percent: 42,
@@ -437,9 +438,10 @@ export const noticeScenarios: readonly NoticeScenario[] = [
       configuration: {
         identity,
         supported_apps: [
-          { scope: 'minecraft', label: 'Minecraft' },
-          { scope: 'factorio', label: 'Factorio' },
-          { scope: 'sevendays', label: '7 Days to Die' },
+          { scope: 'minecraft', label: 'Minecraft', install_profile: 'standard' },
+          { scope: 'factorio', label: 'Factorio', install_profile: 'standard' },
+          { scope: 'sevendays', label: '7 Days to Die', install_profile: 'standard' },
+          { scope: 'sevendays', label: 'Undead Legacy', install_profile: 'undead_legacy' },
         ],
         repository_url: 'https://github.com/APasz/Yukibot',
       },

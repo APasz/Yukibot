@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
 
-from fastapi import HTTPException, Request, WebSocket, WebSocketException, status
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketException, status
 
 from _audit import audit_log
 from apps._app import App
@@ -18,7 +17,7 @@ from node_auth import NodeApiScope
 
 
 def register_console_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],

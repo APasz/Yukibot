@@ -5,7 +5,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, cast
+from typing import Annotated, Final, cast
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
@@ -192,8 +192,8 @@ class NodeAppInstallProfile:
         }
 
 
-_STANDARD_INSTALL_PROFILE = NodeAppInstallProfile(
-    profile=AppInstallProfile.STANDARD, label="Standard"
+STANDARD_INSTALL_PROFILES: Final = (
+    NodeAppInstallProfile(profile=AppInstallProfile.STANDARD, label=AppInstallProfile.STANDARD.display_name),
 )
 
 
@@ -207,7 +207,7 @@ class NodeAppInstallRecipe:
     fields: tuple[NodeAppInstallField, ...] = ()
     default_instance_key: str = DEFAULT_INSTANCE_KEY
     default_subfolder: str = ""
-    profiles: tuple[NodeAppInstallProfile, ...] = (_STANDARD_INSTALL_PROFILE,)
+    profiles: tuple[NodeAppInstallProfile, ...] = STANDARD_INSTALL_PROFILES
 
     def __post_init__(self) -> None:
         if not self.branches:
@@ -242,8 +242,8 @@ class NodeAppInstallRecipe:
             set(profile_ids)
         ) != len(profile_ids):
             raise ValueError("Install profiles must be non-empty and unique.")
-        if self.scope != "sevendays" and AppInstallProfile.UNDEAD_LEGACY in profile_ids:
-            raise ValueError("Undead Legacy requires the 7D2D app scope.")
+        for profile in profile_ids:
+            profile.validate_scope(self.scope)
 
     def install_profile(self, profile_id: AppInstallProfile) -> NodeAppInstallProfile:
         for profile in self.profiles:
@@ -299,7 +299,7 @@ class NodeAppInstallRecipe:
                     )
                 )
                 if "profiles" in payload
-                else (_STANDARD_INSTALL_PROFILE,)
+                else STANDARD_INSTALL_PROFILES
             ),
         )
 
@@ -341,6 +341,9 @@ class NodeAppInstallCatalog:
         }
 
 
+_INSTALL_PROFILE_SEPARATOR: Final = ":"
+
+
 @dataclass(frozen=True, slots=True)
 class NodeAppInstallStatus:
     job_id: str
@@ -354,6 +357,23 @@ class NodeAppInstallStatus:
     log_lines: tuple[str, ...] = ()
     started_at_unix_ms: int | None = None
     finished_at_unix_ms: int | None = None
+    profile: AppInstallProfile = AppInstallProfile.STANDARD
+
+    def __post_init__(self) -> None:
+        self.profile.validate_scope(self.scope)
+
+    @staticmethod
+    def operation_subject(scope: str, profile: AppInstallProfile) -> str:
+        """Keep plain scopes for standard installs. App module names cannot contain a colon."""
+        profile.validate_scope(scope)
+        if profile is AppInstallProfile.STANDARD:
+            return scope
+        return _INSTALL_PROFILE_SEPARATOR.join((scope, profile.value))
+
+    @staticmethod
+    def parse_operation_subject(subject: str) -> tuple[str, AppInstallProfile]:
+        scope, separator, value = subject.partition(_INSTALL_PROFILE_SEPARATOR)
+        return scope, AppInstallProfile(value) if separator else AppInstallProfile.STANDARD
 
     @property
     def running(self) -> bool:
@@ -381,6 +401,7 @@ class NodeAppInstallStatus:
             job_id=_required_text(payload, "job_id", label="install job id"),
             node=_required_text(payload, "node", label="install node"),
             scope=_required_text(payload, "scope", label="install scope"),
+            profile=AppInstallProfile(payload.get("profile", AppInstallProfile.STANDARD)),
             state=state,
             summary=_required_text(payload, "summary", label="install summary"),
             app_name=_optional_text(payload.get("app_name"), label="install app name"),
@@ -417,10 +438,12 @@ class NodeAppInstallStatus:
             state = NodeAppInstallState.INTERRUPTED
         else:
             raise ValueError(f"Unsupported operation state: {operation.state.value}")
+        scope, profile = cls.parse_operation_subject(operation.subject)
         return cls(
             job_id=operation.operation_id,
             node=operation.node_name,
-            scope=operation.subject,
+            scope=scope,
+            profile=profile,
             state=state,
             summary=operation.summary,
             app_name=operation.result_reference,
@@ -436,6 +459,7 @@ class NodeAppInstallStatus:
             "job_id": self.job_id,
             "node": self.node,
             "scope": self.scope,
+            "profile": self.profile.value,
             "state": self.state.value,
             "summary": self.summary,
             "app_name": self.app_name,

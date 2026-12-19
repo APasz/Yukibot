@@ -10,11 +10,11 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from typing import TYPE_CHECKING, cast
+from urllib.parse import quote, urlencode
 
 import requests
-from fastapi import UploadFile
+from fastapi import FastAPI, UploadFile
 from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware
 
@@ -31,8 +31,9 @@ from _file import File_Utils
 from _manager import App_Manager, app_scope_from_name
 from _security import Access_Control, Power_Level
 from _sys import Stats_System
-from apps._app import App
+from apps._app import App, AppActivityProviderEntry, ConfigT
 from apps._config import (
+    AppResourcePointProfile,
     AppTitleFont,
     BulkLauncherMetadataDiscovery,
     LauncherMetadataDiscovery,
@@ -198,23 +199,6 @@ def _is_executor_shutdown_error(error: BaseException) -> bool:
     return isinstance(
         error, RuntimeError
     ) and "cannot schedule new futures after shutdown" in str(error)
-
-
-def _normalised_auth_url(raw: str) -> str:
-    text = raw.strip()
-    try:
-        parsed = urlsplit(text)
-    except ValueError:
-        return text.rstrip("/").casefold()
-    return urlunsplit(
-        (
-            parsed.scheme.casefold(),
-            parsed.netloc.casefold(),
-            parsed.path.rstrip("/"),
-            "",
-            "",
-        )
-    )
 
 
 def _validated_steam_game_server_login_token_status(
@@ -648,7 +632,7 @@ class NodeApiService:
         except asyncio.CancelledError:
             raise
 
-    def register_routes(self, nicegui_app: Any) -> None:
+    def register_routes(self, nicegui_app: FastAPI) -> None:
         if self._routes_registered:
             return
 
@@ -882,7 +866,7 @@ class NodeApiService:
 
     def build_app_entry(
         self,
-        app: App,
+        app: App[ConfigT],
         *,
         transition_state: NodeAppTransitionState | None = None,
         player_count: int | None = None,
@@ -892,12 +876,6 @@ class NodeApiService:
         app_scope = getattr(app, "scope", None)
         update_info = getattr(app, "update_info", None)
         update_status = getattr(app, "update_status", None)
-        raw_activity_provider_entries = getattr(app, "activity_provider_entries", ())
-        activity_provider_entries = (
-            tuple(raw_activity_provider_entries)
-            if isinstance(raw_activity_provider_entries, list | tuple)
-            else ()
-        )
         relay_notice_player_session = getattr(
             app, "relay_notice_player_session_enabled", None
         )
@@ -924,6 +902,7 @@ class NodeApiService:
             scope=app_scope
             if isinstance(app_scope, str)
             else app_scope_from_name(app.name),
+            install_profile=app.install_profile,
             transition_state=(
                 self._app_mutations.transition_state(app.name)
                 if transition_state is None
@@ -967,7 +946,7 @@ class NodeApiService:
             supports_map=app.supports_map,
             join_address=app.cfg.join_address,
             join_direct_ip_address=app.cfg.join_direct_ip_address,
-            resource_points=self._app_resource_point_summary(app),
+            resource_points=self._app_resource_point_summary(app.cfg.resource_points),
             title_font_preset=getattr(
                 app.cfg, "title_font_preset", AppTitleFont.AUTO.value
             ),
@@ -996,16 +975,22 @@ class NodeApiService:
             ),
             rcon_requires_online_players=rcon_requires_online_players,
             steam_game_server_login_token_status=steam_game_server_login_token_status,
-            activity_providers=tuple(
-                NodeAppActivityProviderEntry(
-                    provider_id=entry.provider_id,
-                    label=entry.label,
-                    enabled=entry.enabled,
-                    current_value=entry.current_value,
-                    detail_value=entry.detail_value,
-                )
-                for entry in activity_provider_entries
-            ),
+            activity_providers=self._activity_provider_entries(app.activity_provider_entries),
+        )
+
+    @staticmethod
+    def _activity_provider_entries(
+        entries: Sequence[AppActivityProviderEntry],
+    ) -> tuple[NodeAppActivityProviderEntry, ...]:
+        return tuple(
+            NodeAppActivityProviderEntry(
+                provider_id=entry.provider_id,
+                label=entry.label,
+                enabled=entry.enabled,
+                current_value=entry.current_value,
+                detail_value=entry.detail_value,
+            )
+            for entry in entries
         )
 
     @staticmethod
@@ -1023,22 +1008,18 @@ class NodeApiService:
         return f"#{color:06X}"
 
     @staticmethod
-    def _app_resource_point_summary(app: App) -> NodeAppResourcePointSummary | None:
-        resource_points = getattr(getattr(app, "cfg", None), "resource_points", None)
-        running_points = getattr(resource_points, "running", None)
-        startup_points = getattr(resource_points, "startup_points", None)
-        if running_points is None or startup_points is None:
-            return None
+    def _app_resource_point_summary(profile: AppResourcePointProfile) -> NodeAppResourcePointSummary:
+        startup = profile.startup_points
         return NodeAppResourcePointSummary(
-            cpu_points_running=getattr(running_points, "cpu_points", 0),
-            cpu_points_startup=getattr(startup_points, "cpu_points", 0),
-            ram_points_running=getattr(running_points, "ram_points", 0),
-            ram_points_startup=getattr(startup_points, "ram_points", 0),
-            startup_defined=getattr(resource_points, "startup", None) is not None,
+            cpu_points_running=profile.running.cpu_points,
+            cpu_points_startup=startup.cpu_points,
+            ram_points_running=profile.running.ram_points,
+            ram_points_startup=startup.ram_points,
+            startup_defined=profile.startup is not None,
         )
 
     @staticmethod
-    def _app_footprint_paths(app: App) -> tuple[Path, ...]:
+    def _app_footprint_paths(app: App[ConfigT]) -> tuple[Path, ...]:
         candidates: list[Path] = [app.directory]
         for optional_path in (
             app.cfg.mods_dir,
@@ -1090,7 +1071,7 @@ class NodeApiService:
 
     async def build_app_runtime_summary(
         self,
-        app: App,
+        app: App[ConfigT],
         *,
         include_storage: bool = True,
         include_footprint: bool = True,
@@ -1142,16 +1123,7 @@ class NodeApiService:
                         xcp,
                     )
         try:
-            activity_providers = tuple(
-                NodeAppActivityProviderEntry(
-                    provider_id=entry.provider_id,
-                    label=entry.label,
-                    enabled=entry.enabled,
-                    current_value=entry.current_value,
-                    detail_value=entry.detail_value,
-                )
-                for entry in await app.activity_provider_entries_with_values()
-            )
+            activity_providers = self._activity_provider_entries(await app.activity_provider_entries_with_values())
         except Exception as xcp:
             log.warning(
                 "Node API activity provider snapshot failed: node=%s app=%s error=%s",

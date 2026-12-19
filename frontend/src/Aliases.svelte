@@ -33,7 +33,6 @@
   let manualPanel = $state<HTMLDetailsElement>();
   let noticeElement = $state<HTMLDivElement>();
   let saveBarHeight = $state(0);
-  let identityRequest = 0;
   let syncUserId: string | null = null;
   const pendingSyncMessage = 'Alias changes are saved locally; remote synchronization is pending.';
   let syncMessage = $state(preview?.notice?.text ?? pendingSyncMessage);
@@ -120,20 +119,19 @@
     window.history.replaceState(null, '', url);
   }
 
-  function updateUserOption(profile: AliasProfile): void {
-    if (
-      !configuration ||
-      configuration.users.some(
-        (user) => user.user_id === profile.user_id && user.label === profile.label,
-      )
-    )
-      return;
-    const users = configuration.users.filter((user) => user.user_id !== profile.user_id);
-    users.push({ user_id: profile.user_id, label: profile.label });
-    configuration = {
-      ...configuration,
-      users: users.sort((a, b) => a.label.localeCompare(b.label)),
-    };
+  function updateSavedProfile(profile: AliasProfile): void {
+    if (!configuration) return;
+    let { identity, users } = configuration;
+    const alias = profile.values.display_name || null;
+    if (profile.user_id === identity.user_id && alias !== identity.display_alias)
+      identity = { ...identity, display_alias: alias };
+    if (!users.some((user) => user.user_id === profile.user_id && user.label === profile.label)) {
+      users = users.filter((user) => user.user_id !== profile.user_id);
+      users.push({ user_id: profile.user_id, label: profile.label });
+      users.sort((a, b) => a.label.localeCompare(b.label));
+    }
+    if (identity !== configuration.identity || users !== configuration.users)
+      configuration = { ...configuration, identity, users };
   }
 
   function aliasData<T>(result: { data?: T; error?: unknown; response: Response }): T {
@@ -173,7 +171,7 @@
       draft = next;
       syncMessage = pendingSyncMessage;
       drafts.delete(userId);
-      if (!draft.createManual) updateUserOption(draft.profile);
+      if (!saved) updateSavedProfile(next.profile);
       selectedId = userId;
       feedback.clear('load');
       updateUserUrl(userId);
@@ -275,29 +273,14 @@
       draft = aliasDraft(result.profile);
       draft.syncPending = result.sync_state === 'pending';
       drafts.delete(result.profile.user_id);
-      updateUserOption(result.profile);
+      updateSavedProfile(result.profile);
       syncMessage = result.message;
       updateUserUrl(result.profile.user_id);
-      if (result.profile.user_id === configuration?.identity.user_id) void refreshIdentity();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) draft.conflicted = true;
       fail(error);
     } finally {
       saving = false;
-    }
-  }
-
-  async function refreshIdentity(): Promise<void> {
-    const request = ++identityRequest;
-    try {
-      const latest = aliasData(
-        await api.GET('/api/aliases/config', { signal: AbortSignal.timeout(15000) }),
-      );
-      if (request === identityRequest && configuration)
-        configuration = { ...configuration, identity: latest.identity };
-    } catch (error) {
-      if (sessionExpired(error)) fail(error);
-      // A saved edit remains successful if refreshing the header is temporarily unavailable.
     }
   }
 
@@ -341,7 +324,7 @@
       });
       if (result.response.status !== 404) {
         const profile = aliasData(result);
-        updateUserOption(profile);
+        updateSavedProfile(profile);
         fail(new Error('This user is already cached. Select them from Editing user.'));
         return;
       }

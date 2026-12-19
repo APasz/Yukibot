@@ -4,7 +4,7 @@ import enum
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import zip_longest
@@ -117,13 +117,8 @@ def mod_capabilities_for_scope(scope: str | None) -> AppModCapabilities:
 
 
 def launcher_provider_label(provider: Provider) -> str:
-    match provider:
-        case Provider.MODRINTH:
-            return "Modrinth"
-        case Provider.CURSEFORGE:
-            return "CurseForge"
-        case _:
-            return provider.value.title()
+    page_provider = MOD_PAGE_PROVIDER_BY_LAUNCHER.get(provider)
+    return page_provider.value if page_provider is not None else provider.value.title()
 
 
 def resolve_config_path(raw: str | Path | None, *, directory: Path | str | None) -> Path | None:
@@ -1287,6 +1282,12 @@ def normalise_mod_page_url(raw: object) -> str:
     return urlunsplit(("https", netloc, parsed.path, _normalise_mod_page_query(parsed), ""))
 
 
+MOD_PAGE_PROVIDER_BY_LAUNCHER: Mapping[Provider, KnownModPageProvider] = {
+    Provider.MODRINTH: KnownModPageProvider.MODRINTH,
+    Provider.CURSEFORGE: KnownModPageProvider.CURSEFORGE,
+}
+
+
 def known_mod_page_provider_for_url(raw: object) -> KnownModPageProvider | None:
     try:
         url = normalise_mod_page_url(raw)
@@ -1314,6 +1315,14 @@ class ModPageLink(BaseModel):
     @classmethod
     def validate_url(cls, raw: object) -> str:
         return normalise_mod_page_url(raw)
+
+
+def known_mod_page_providers(pages: Iterable[ModPageLink]) -> set[KnownModPageProvider]:
+    return {
+        provider
+        for page in pages
+        if (provider := known_mod_page_provider_for_url(page.url)) is not None
+    }
 
 
 _MOD_PAGE_DISPLAY_ORDER: tuple[KnownModPageProvider, ...] = (
@@ -1400,10 +1409,7 @@ class ModPageCandidate(BaseModel):
 
     @model_validator(mode="after")
     def validate_candidate(self) -> ModPageCandidate:
-        expected_page_provider = {
-            Provider.MODRINTH: KnownModPageProvider.MODRINTH,
-            Provider.CURSEFORGE: KnownModPageProvider.CURSEFORGE,
-        }.get(self.provider)
+        expected_page_provider = MOD_PAGE_PROVIDER_BY_LAUNCHER.get(self.provider)
         if expected_page_provider is None:
             raise ValueError(f"unsupported mod page candidate provider: {self.provider.value}")
         if known_mod_page_provider_for_url(self.page.url) is not expected_page_provider:

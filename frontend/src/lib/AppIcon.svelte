@@ -6,12 +6,21 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { appIconSource } from './app-icons';
+  import type { InstallProfile } from './installer';
 
-  let { scope, size = 'medium' }: { scope: string | null | undefined; size?: AppIconSize } =
-    $props();
-  const source = $derived(scope ? appIconSource(scope) : null);
+  let {
+    scope,
+    profile,
+    size = 'medium',
+  }: {
+    scope: string | null | undefined;
+    profile?: InstallProfile;
+    size?: AppIconSize;
+  } = $props();
+  const source = $derived(scope ? appIconSource(scope, profile) : null);
+  // Keep a failed image hidden across recipe refreshes until its URL changes.
+  let visibleSource = $derived(source);
   const pixels = $derived(size === 'fill' ? undefined : sizes[size]);
-  let failedSource = $state<string | null>(null);
 </script>
 
 <span
@@ -21,16 +30,15 @@
   aria-hidden="true"
 >
   {#key source}
-    {#if source && source !== failedSource}
+    {#if visibleSource}
       <img
-        src={source}
+        src={visibleSource}
         alt=""
         width={pixels}
         height={pixels}
         decoding="async"
         onerror={(event) => {
-          const failed = event.currentTarget.getAttribute('src');
-          if (failed === source) failedSource = failed;
+          if (event.currentTarget.getAttribute('src') === source) visibleSource = null;
         }}
       />
     {:else}

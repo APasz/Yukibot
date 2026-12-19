@@ -15,7 +15,9 @@ from nicegui.app.app import App
 from starlette.types import Receive, Scope, Send
 
 import config
+import identity
 from _security import Power_Level
+from checks.name_cache_check import isolated_name_cache
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.process import NodeAppProcessSummary
@@ -36,7 +38,7 @@ from web_api.network_models import (
     NetworkBandwidthDuration,
 )
 from web_api.network_reports import NetworkReportStore
-from web_dash.nicegui_protocols import ModWebFastApiApp, ModWebRouteUi
+from web_dash.nicegui_protocols import ModWebRouteUi, _cast_mod_web_route_ui
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
@@ -48,19 +50,23 @@ from web_dash.user_plate import user_plate_action_icons_by_label
 
 
 @pytest.mark.parametrize("level", [Power_Level.visitor, Power_Level.user, Power_Level.admin, Power_Level.sudo, Power_Level.root])
-def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Level) -> None:
+def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Level, tmp_path: Path) -> None:
     service = ModWebService()
     user = ModWebUser(123, "Player", None, None)
     with (
         patch.object(service, "_require_http_user", return_value=user),
-        patch.object(service, "_web_display_name", return_value="Player nickname"),
+        isolated_name_cache(tmp_path) as names,
         patch.object(service, "_user_avatar_uri", return_value="https://example.invalid/avatar.png"),
         patch.object(service, "_user_level", return_value=level),
         patch.object(service, "_user_has_level", side_effect=lambda _user, required: level >= required),
         patch.object(config, "mirror_hosting_enabled", return_value=True),
     ):
+        names.by_id[user.discord_id] = identity.UserNames(
+            display_overrides=identity.DisplayNameOverrides(value="Player nickname")
+        )
         account = service.network_identity(Request({"type": "http"}))
-    assert account.display_name == "Player nickname"
+    assert account.display_name == account.display_alias == "Player nickname"
+    assert account.discord_name == user.username
     assert account.avatar_uri == "https://example.invalid/avatar.png"
     assert account.level_label == level.name.title()
     utilities = {link.label: link.href for link in account.utilities}
@@ -517,10 +523,7 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
             service, "network_identity", return_value=identity
         ) as authenticate,
     ):
-        service._register_routes(
-            nicegui_app=cast(ModWebFastApiApp, application),
-            ui=cast(ModWebRouteUi, ui),
-        )
+        service._register_routes(nicegui_app=application, ui=_cast_mod_web_route_ui(ui))
         with TestClient(proxy) as client:
             response = client.get("/api/network/config")
             assert response.status_code == 200, response.text
@@ -533,7 +536,7 @@ def test_diagnostics_routes_work_through_the_registered_dashboard_stack(
             about = client.get("/api/about/config")
             assert about.status_code == 200
             assert about.json()["supported_apps"] == [
-                {"scope": scope.value, "label": scope.display_name} for scope in config.AppScopes
+                app.model_dump(mode="json") for app in service._about_supported_apps()
             ]
             assert about.headers["cache-control"] == "no-store"
             granted = client.post(

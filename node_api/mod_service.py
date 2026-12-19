@@ -26,7 +26,7 @@ from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX
 from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mutation
 from _security import Access_Control, Power_Level
 from _utils import Utilities
-from apps._app import App
+from apps._app import App, ConfigT
 from apps._config import (
     BulkLauncherMetadataDiscovery,
     BulkLauncherMetadataEntry,
@@ -38,7 +38,7 @@ from apps._config import (
     ModPageDiscovery,
     ModPlacement,
     ModType,
-    known_mod_page_provider_for_url,
+    known_mod_page_providers,
 )
 from apps._launcher_metadata import (
     BulkLauncherMetadataTarget,
@@ -99,6 +99,22 @@ def _get_mod_or_404(manager: Mod_Manager, mod_name: str) -> Mod:
         return manager.get(mod_name)
     except ModuleNotFoundError as xcp:
         raise _http_exception(404, str(xcp)) from xcp
+
+
+def _supports_bundle_inspection(manager: Mod_Manager) -> bool:
+    return issubclass(manager.mod_cls, Mod_7D2D)
+
+
+def _needs_launcher_metadata(mod: Mod) -> bool:
+    if mod.mod_type.classification_locked:
+        return False
+    platforms = mod.cfg.platforms
+    if platforms.modrinth is None or platforms.curseforge is None:
+        return True
+    providers = known_mod_page_providers(mod.cfg.mod_pages)
+    return KnownModPageProvider.MODRINTH not in providers or (
+        platforms.curseforge.page_url is not None and KnownModPageProvider.CURSEFORGE not in providers
+    )
 
 
 class _BulkMetadataCancellationRequested(Exception):
@@ -550,9 +566,6 @@ class NodeModService:
     ) -> mod_contracts.NodeModList:
         """Apply one sudo-only GMod source mutation and update its inventory."""
 
-        if not isinstance(refresh_workshop_source, bool):
-            raise TypeError("GMod Workshop source refresh flag must be a bool.")
-
         await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
         gmod = self._require_gmod_workshop_app(app)
         app_key = app.name.casefold()
@@ -671,7 +684,7 @@ class NodeModService:
         require_single_component: bool = False,
     ) -> mod_contracts.NodeModUploadBatchResult:
         manager = self.require_mod_upload_allowed(app=app, placement=placement)
-        if isinstance(manager, Mod_Manager) and issubclass(manager.mod_cls, Mod_7D2D):
+        if _supports_bundle_inspection(manager):
             preview = await self.inspect_mod_uploads(
                 app=app, uploads=uploads, upload_names=upload_names, actor_user_id=actor_user_id, placement=placement,
             )
@@ -729,7 +742,7 @@ class NodeModService:
         if app.mods is None:
             raise _http_exception(409, f"{app.friendly} does not support mods.")
         manager = app.has_mod_manager
-        if inspect and not issubclass(manager.mod_cls, Mod_7D2D):
+        if inspect and not _supports_bundle_inspection(manager):
             raise _http_exception(400, "Bundle inspection is available for 7D2D mods.")
         if placement is ModPlacement.SERVER_DISABLED:
             raise _http_exception(400, "New mod uploads cannot start server-disabled.")
@@ -1187,7 +1200,8 @@ class NodeModService:
         resolved_upload_sources: tuple[app_node_api.NodeModUploadSource, ...] = self._validated_mod_upload_sources(
             upload_sources
         )
-        if isinstance(app.has_mod_manager, Mod_Manager) and issubclass(app.has_mod_manager.mod_cls, Mod_7D2D):
+        manager = app.has_mod_manager
+        if _supports_bundle_inspection(manager):
             uploads: list[UploadFile] = []
             try:
                 for source in resolved_upload_sources:
@@ -1201,7 +1215,6 @@ class NodeModService:
                     await upload.close()
         try:
             require_app_stopped_for_mod_mutation(app)
-            manager: Mod_Manager = app.has_mod_manager
             await manager.reload_mods()
             uploaded_mods: list[Mod] = []
             with tempfile.TemporaryDirectory(prefix="yukibot-mod-upload-") as temp_dir:
@@ -1363,7 +1376,7 @@ class NodeModService:
     async def find_mod_pages(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         mod_name: str,
         resolve_request: mod_contracts.NodeModPageResolveRequest,
         actor_user_id: int,
@@ -1411,26 +1424,7 @@ class NodeModService:
                 existing_platforms=mod.cfg.platforms,
             )
             for mod in mods
-            if not mod.mod_type.classification_locked
-            and (
-                mod.cfg.platforms.modrinth is None
-                or mod.cfg.platforms.curseforge is None
-                or (
-                    mod.cfg.platforms.modrinth is not None
-                    and not any(
-                        known_mod_page_provider_for_url(page.url) is KnownModPageProvider.MODRINTH
-                        for page in mod.cfg.mod_pages
-                    )
-                )
-                or (
-                    mod.cfg.platforms.curseforge is not None
-                    and mod.cfg.platforms.curseforge.page_url is not None
-                    and not any(
-                        known_mod_page_provider_for_url(page.url) is KnownModPageProvider.CURSEFORGE
-                        for page in mod.cfg.mod_pages
-                    )
-                )
-            )
+            if _needs_launcher_metadata(mod)
         )
 
     async def _run_bulk_metadata_discovery(
@@ -1829,7 +1823,7 @@ class NodeModService:
     async def resolve_mod_launcher_metadata(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         mod_name: str,
         resolve_request: mod_contracts.NodeModMetadataResolveRequest,
         actor_user_id: int,

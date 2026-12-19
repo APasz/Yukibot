@@ -16,6 +16,7 @@ const app: HomeApp = {
   color: null,
   state: 'running',
   state_label: 'Running',
+  install_profile: 'standard',
   players: [],
   capabilities: [],
   api_links: [],
@@ -98,8 +99,13 @@ describe('Home presentation contracts', () => {
           icon: 'signal',
           running: [app],
           stale: false,
-          tooltip:
-            'Online · Portal to node 2 ms · Discord 93 ms · System uptime 1h 2m · Bot uptime 37m',
+          label: 'Online',
+          details: [
+            { label: 'Portal to node', value: '2 ms' },
+            { label: 'Discord', value: '93 ms' },
+            { label: 'System uptime', value: '1h 2m' },
+            { label: 'Bot uptime', value: '37m' },
+          ],
         },
       ],
     });
@@ -112,7 +118,7 @@ describe('Home presentation contracts', () => {
     ];
     const view = homeOverview({ nodes }, true);
     expect(view.nodes.map(({ caption }) => caption)).toEqual(['Offline', 'Degraded']);
-    expect(view.nodes.map(({ tooltip }) => tooltip)).toEqual(['Offline', 'Degraded']);
+    expect(view.nodes.map(({ details }) => details)).toEqual([[], []]);
     expect(view.refreshAt).toBe(Infinity);
   });
 
@@ -149,7 +155,10 @@ describe('Home presentation contracts', () => {
           status: 'degraded',
           stale: false,
           caption: 'Degraded for 2h 2m',
-          tooltip: expect.stringContaining('650 ms'),
+          details: [
+            { label: 'Since', value: expect.any(String) },
+            { label: 'Portal to node', value: '650 ms' },
+          ],
         },
         {
           status: 'offline',
@@ -161,11 +170,12 @@ describe('Home presentation contracts', () => {
     const paused = homeOverview({ nodes }, false);
     expect(paused.running).toBe(0);
     expect(paused.refreshAt).toBe(Infinity);
-    expect(
-      paused.nodes.every(
-        (view) =>
-          view.status === 'cached' && view.stale && !view.tooltip.includes('Portal to node'),
-      ),
-    ).toBe(true);
+    for (const cached of paused.nodes) {
+      expect(cached).toMatchObject({
+        status: 'cached',
+        stale: true,
+        details: [{ label: 'Last updated', value: expect.any(String) }],
+      });
+    }
   });
 });

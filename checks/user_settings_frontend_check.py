@@ -13,9 +13,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 import config
-from user_preferences import UserSettingsAuthorityUpgradeRequiredError
+import identity
 from _security import Power_Level
+from checks.name_cache_check import isolated_name_cache
 from mod_web_auth import ModWebUser
+from user_preferences import UserSettingsAuthorityUpgradeRequiredError
 from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
 from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
 from web_api.user_settings_routes import create_user_settings_router
@@ -65,12 +67,13 @@ def settings(tmp_path: Path) -> Iterator[SettingsFixture]:
             "_user_has_level",
             side_effect=lambda _user, level: level <= Power_Level.user,
         ),
-        patch.object(service, "_web_display_name", return_value="Finch"),
+        isolated_name_cache(tmp_path) as names,
         patch.object(service, "_user_avatar_uri", return_value=None),
         patch.object(service, "_user_level_label", return_value="Visitor"),
         patch.object(service, "_user_level_tone", return_value="grey"),
         TestClient(app) as client,
     ):
+        names.by_id[42] = identity.UserNames(account="Finch", nicknames={"Bird"}, games={"minecraft": ("Miner", None)})
         store.set(
             user_id=42,
             settings=ModWebUserSettings(
@@ -99,6 +102,8 @@ def test_settings_page_authentication_and_utility_links(
     assert client.get("/api/user-settings/config").status_code == 401
     assert client.get("/api/user-settings/config", headers={"x-test-level": "guest"}).status_code == 200
     config_data = configuration(settings)
+    assert config_data.identity.discord_name == "Finch"
+    assert config_data.identity.display_alias is None
     assert {option.key: option.default for option in config_data.colors} == {
         "primary_color_hex": "#8B5CF6",
         "positive_color_hex": "#4FBF8B",
@@ -434,8 +439,9 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
         }),
     )
     try:
+        alias = "Finch with a long account display name"
         with (
-            patch.object(service, "_web_display_name", return_value="Finch with a long account display name"),
+            patch.object(identity.Name_Cache().by_id[42].display_overrides, "value", alias),
             patch.object(
                 service,
                 "_user_avatar_uri",
@@ -443,10 +449,19 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
             ),
         ):
             page.reload()
-            expect(page.locator(".account-name")).to_have_text("Finch with a long account display name")
             nav = page.get_by_role("navigation", name="Account and utilities", exact=True)
+            account = nav.get_by_role("button", name="Account · Visitor", exact=True)
+            expect(account).to_have_text("Visitor")
             history = nav.get_by_role("button", name="Notification history", exact=True)
             menu = nav.get_by_label("Utilities", exact=True)
+            history.focus()
+            page.keyboard.press("Shift+Tab")
+            expect(account).to_be_focused()
+            tooltip = nav.get_by_role("tooltip")
+            expect(tooltip).to_have_text(f"Discord · Finch\nAlias · {alias}")
+            expect(tooltip).to_be_in_viewport(ratio=1)
+            page.keyboard.press("Escape")
+            expect(tooltip).not_to_be_visible()
             for viewport_width in dict.fromkeys((width, 1440, 601, 600, 320)):
                 page.set_viewport_size({"width": viewport_width, "height": 1000})
                 expect(menu).to_be_in_viewport(ratio=1)
@@ -457,7 +472,7 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
                     expect(nav.locator(".account-shortcuts a:not([hidden])").first).to_be_visible()
                 page.wait_for_function("""() => {
                     const nav = document.querySelector('.account-nav');
-                    const history = nav.querySelector('button');
+                    const history = nav.querySelector('button.header-control');
                     const menu = nav.querySelector('summary');
                     const pins = [...nav.querySelectorAll('.account-shortcuts a:not([hidden])')];
                     const items = [history, ...pins, menu].map(item => item.getBoundingClientRect());
@@ -493,9 +508,9 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
                     nav.screenshot(path=str(Path(directory) / f"account-toolbar-{viewport_width}.png"))
 
             page.set_viewport_size({"width": 1440, "height": 1000})
-            expect(nav.locator(".account-shortcuts a:not([hidden])").first).to_be_visible()
-            last_visible = nav.locator(".account-shortcuts a:not([hidden])").last
-            last_visible.focus()
+            overflow_pin = nav.locator(".account-shortcuts").get_by_role("link", name="Network", exact=True)
+            expect(overflow_pin).to_be_visible()
+            overflow_pin.focus()
             page.set_viewport_size({"width": 320, "height": 1000})
             expect(menu).to_be_focused()
             history.click()
@@ -506,7 +521,7 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
         store.set(user_id=42, settings=saved)
         page.set_viewport_size({"width": width, "height": 1000})
         page.reload()
-        expect(page.locator(".account-name")).to_have_text("Finch")
+        expect(page.locator(".account-identity")).to_have_accessible_description("Finch")
 
 
 def check_colour_picker(page: Page, width: int) -> None:
@@ -535,6 +550,12 @@ def check_colour_picker(page: Page, width: int) -> None:
 
     expect(picker).to_be_visible()
     expect(picker).to_be_in_viewport(ratio=1)
+    if width == 1440:
+        page.locator(".account-identity").hover()
+        expect(page.get_by_role("tooltip")).to_have_text("Finch")
+        expect(picker).to_be_visible()
+        picker.hover()
+        expect(page.get_by_role("tooltip")).not_to_be_visible()
     expect(picker.locator("summary .contrast-score")).to_be_visible()
     top = picker.evaluate("""async element => {
         await new Promise(requestAnimationFrame);

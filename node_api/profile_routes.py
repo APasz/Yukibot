@@ -1,9 +1,8 @@
 """Authenticated preview and execution of 7D2D profile migrations."""
 
 from collections.abc import Callable
-from typing import Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from apps._app import App
 from apps.sevendays.profiles import ProfileMigrationExecution, ProfileMigrationRequest
@@ -14,7 +13,7 @@ from .route_contracts import NodeAuthenticatedRouteService
 
 
 def register_profile_routes(
-    nicegui_app: Any, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
+    nicegui_app: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
     operations: NodeAppOperationsService, api_prefix: str,
 ) -> None:
     def actor(request: Request, token: str | None, app_name: str) -> int:

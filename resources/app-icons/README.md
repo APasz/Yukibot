@@ -1,11 +1,10 @@
 # App artwork
 
-Local artwork for every built-in app adapter. Images retain the respective
-publishers' and projects' branding. Steam icons are the original 32px app icons;
-BeamMP uses the 64px frame from its official favicon, and Minecraft uses Mojang's
-sample resource-pack icon.
+Local artwork for built-in app adapters and installation profiles. Steam images
+are the original 32px app icons. BeamMP and Undead Legacy use the 64px frames
+from their official favicons. Minecraft uses Mojang's sample resource-pack icon.
 
-| Scope | Source |
+| Scope or profile | Source |
 | --- | --- |
 | `ats` | [American Truck Simulator on Steam](https://store.steampowered.com/app/270880/) · [image](https://shared.fastly.steamstatic.com/community_assets/images/apps/270880/2aec8af4b4b23cb6054d9aea06194621cdd66945.jpg) |
 | `beammp` | [BeamMP](https://beammp.com/) · [favicon](https://beammp.com/favicon.ico) |
@@ -15,8 +14,10 @@ sample resource-pack icon.
 | `minecraft` | [Mojang's Bedrock samples](https://github.com/Mojang/bedrock-samples/blob/main/resource_pack/pack_icon.png) |
 | `satisfactory` | [Satisfactory on Steam](https://store.steampowered.com/app/526870/) · [image](https://shared.fastly.steamstatic.com/community_assets/images/apps/526870/ee3406fe5ec813b1987ad67e37e5cd6fb4f620e6.jpg) |
 | `sevendays` | [7 Days to Die on Steam](https://store.steampowered.com/app/251570/) · [image](https://shared.fastly.steamstatic.com/community_assets/images/apps/251570/f6515dd177b2992aebcb563151fbe836a600f364.jpg) |
+| `undead_legacy` | [Undead Legacy](https://ul.subquake.com/) · [favicon](https://ul.subquake.com/images/favicon.ico) |
 
-Svelte callers use `AppIcon` with an app scope and an optional `small`, `medium`,
-or `large` size. `frontend/src/lib/app-icons.ts` owns scope-to-asset lookup.
+Svelte callers use `AppIcon` with an app scope, an optional installation profile
+and a size of `small`, `medium`, `large` or `fill`. Artwork lookup lives in
+`frontend/src/lib/app-icons.ts`.
 Unrecognised scopes and image-load failures use a generic app symbol. Add artwork
 and its lookup entry when adding an app adapter.

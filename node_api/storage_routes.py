@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Annotated, Any, cast
+from typing import Annotated, cast
 
-from fastapi import File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 
@@ -64,7 +64,7 @@ def _save_upload_transport(form: FormData) -> NodeSaveUploadTransport:
 
 
 def register_storage_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],

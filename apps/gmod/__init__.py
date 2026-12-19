@@ -1553,7 +1553,7 @@ async def _prepare_steam_install(directory: Path, request: AppInstanceCreateRequ
 APP_REGISTRATION = AppRegistration(
     app_type=Gmod,
     template=AppInstanceTemplate(
-        label="Garry's Mod",
+        label=config.AppScopes.gmod.display_name,
         install_inputs=(AppInstallInput.GAME_SERVER_LOGIN_TOKEN,),
         game_server_login_token_app_id=STEAM_GAME_APP_ID,
         join_port=GMOD_DEFAULT_PORT,

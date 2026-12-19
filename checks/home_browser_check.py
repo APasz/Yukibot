@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import Browser, Locator, expect, sync_playwright
 
+from apps._install_types import AppInstallProfile
 from checks.home_frontend_check import ENTRY, NODE, SNAPSHOT, SUMMARY, UPDATED
 from checks.home_frontend_check import home as home
 from node_api.route_contracts import (
@@ -143,6 +144,11 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
     with (
         patch.object(service, "_node_links", return_value=(NODE, other)),
         patch.object(
+            service._node_api,
+            "portal_node_latency_probes_async",
+            return_value={NODE.node_name: PortalNodeLatencyProbe(1, 226, None)},
+        ),
+        patch.object(
             service,
             "_remote_node_monitor_snapshot",
             side_effect=lambda *, node: snapshots[node.node_name],
@@ -184,7 +190,15 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             expect(card.get_by_role("link", name=title, exact=True)).to_have_count(1)
         tooltip = page.get_by_role("tooltip")
         first.locator(".home-node-status").hover()
-        expect(tooltip).to_contain_text("System uptime 1h 2m")
+        expect(tooltip.locator(".home-node-hint-title")).to_have_text("Erin Online")
+        rows = tooltip.locator(".home-node-hint-row")
+        expect(rows).to_have_text(["Portal to node 1 ms", "Discord 226 ms", "System uptime 1h 2m", "Bot uptime 8m"])
+        assert rows.evaluate_all("""rows => rows.every((row, index) => {
+            const value = row.lastElementChild.getBoundingClientRect();
+            return value.right === rows[0].lastElementChild.getBoundingClientRect().right &&
+                (!index || row.getBoundingClientRect().top >= rows[index - 1].getBoundingClientRect().bottom);
+        })""")
+        tooltip.screenshot(path=str(tmp_path / "node-tooltip.png"))
         for selector, text in (
             (".home-measure", "CPU usage · 10%"),
             (".home-point", "8 of 12 CPU points free"),
@@ -330,6 +344,32 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
                 callback(SNAPSHOT)
             page.wait_for_url("**/auth/signin?**")
             assert "next_path=%2Fmod-web" in page.url
+
+
+def test_dashboard_distinguishes_vanilla_and_overhaul_servers(
+    home_server: tuple[str, ModWebService], browser: Browser
+) -> None:
+    base_url, service = home_server
+    vanilla = replace(ENTRY, scope="sevendays", name="sevendays_alpha", friendly="Alpha")
+    overhaul = replace(
+        vanilla, name="sevendays_beta", friendly="Beta", install_profile=AppInstallProfile.UNDEAD_LEGACY
+    )
+    snapshot = replace(SNAPSHOT, app_entries=(vanilla, overhaul))
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=snapshot),
+        patch.object(service, "_subscribe_remote_node_monitor", return_value=lambda: None),
+    ):
+        page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
+        page.goto(base_url)
+        images = page.locator(".home-art img")
+        expect(images).to_have_count(2)
+        expect(page.locator(".home-art")).to_have_text(["7 Days to Die", "Undead Legacy"])
+        expect(images.nth(1)).to_have_attribute("src", re.compile("undead_legacy"))
+        expect(images.first).not_to_have_attribute("src", re.compile("undead_legacy"))
+        expect(images.nth(1)).to_have_js_property("naturalWidth", 64)
+        expect(page.get_by_role("link", name="Beta", exact=True)).to_have_attribute(
+            "href", f"/mod-web/nodes/{NODE.node_name}/mods/{overhaul.name}"
+        )
 
 
 def test_narrow_sticky_heading_keeps_keyboard_focus_visible(
@@ -515,7 +555,8 @@ def test_touch_hints_and_degraded_node(
             expect(status).to_contain_text("-- ms")
             expect(page.locator(".home-app")).to_have_attribute("data-stale", "false")
             hold(status)
-            expect(tooltip).to_contain_text("Degraded since 18 Dec 2026, 21:54:47 UTC")
+            expect(tooltip.locator(".home-node-hint-title")).to_have_text("Erin Degraded")
+            expect(tooltip).to_contain_text("Since 18 Dec 2026, 21:54:47 UTC")
             expect(tooltip).to_contain_text(
                 f"Portal to node {NODE_LATENCY_WARNING_MS} ms"
             )

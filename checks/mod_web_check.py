@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Literal, cast
-from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, create_autospec, patch
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
@@ -22,7 +22,9 @@ from aiohttp.client_reqrep import RequestInfo
 from modmux.models import Provider
 from multidict import CIMultiDict, CIMultiDictProxy
 from nicegui.elements.link import Link
+from nicegui.elements.upload_files import FileUpload, SmallFileUpload
 from nicegui.props import Props
+from starlette.responses import Response
 from starlette.types import Message
 from yarl import URL
 
@@ -94,8 +96,7 @@ from apps.minecraft import (
     MinecraftShapelessRecipe,
 )
 from apps.minecraft.node_api import (
-    NodeMinecraftItemRegistryState,
-    NodeMinecraftRecipeBookState,
+    build_minecraft_recipe_workspace_state,
     NodeMinecraftRecipeMutationAction,
     NodeMinecraftRecipeMutationResult,
     NodeMinecraftRecipeWorkspaceState,
@@ -272,7 +273,7 @@ from web_dash.home import (
     _RestartWeekday,
 )
 from web_dash.links import current_node_app_url, mod_web_node_system_path
-from web_dash.nicegui_protocols import ModWebRouteUi, ModWebUi
+from web_dash.nicegui_protocols import ModWebRouteUi, ModWebUi, _cast_mod_web_route_ui
 from web_dash.operation_stream import ModWebNodeOperationSnapshot
 from web_dash.portal_app_installer import (
     PORTAL_APP_INSTALL_CONFLICT_MESSAGE,
@@ -591,54 +592,25 @@ class ModWebTests(unittest.TestCase):
         self.assertIn("keydown", script)
 
     def test_guarded_reload_uses_browser_recovery_helper(self) -> None:
-        class FakeNavigate:
-            def __init__(self) -> None:
-                self.reload_calls = 0
+        ui = create_autospec(ModWebUi, instance=True, spec_set=True)
 
-            def reload(self) -> None:
-                self.reload_calls += 1
+        ModWebService._guarded_reload(ui=ui, reason="Refreshing after save")
 
-        class FakeUi:
-            def __init__(self) -> None:
-                self.navigate = FakeNavigate()
-                self.javascript_calls: list[tuple[str, float]] = []
-
-            def run_javascript(self, code: str, *, timeout: float = 1.0) -> object:
-                self.javascript_calls.append((code, timeout))
-                return None
-
-        ui = FakeUi()
-
-        ModWebService._guarded_reload(ui=cast(ModWebUi, ui), reason="Refreshing after save")
-
-        self.assertEqual(ui.navigate.reload_calls, 0)
-        self.assertEqual(len(ui.javascript_calls), 1)
-        code, timeout = ui.javascript_calls[0]
-        self.assertEqual(timeout, 0.1)
+        ui.navigate.reload.assert_not_called()
+        ui.run_javascript.assert_called_once()
+        code = ui.run_javascript.call_args.args[0]
+        self.assertEqual(ui.run_javascript.call_args.kwargs["timeout"], 0.1)
         self.assertIn("modWebPortalRecovery.reload", code)
         self.assertIn("Refreshing after save", code)
 
     def test_guarded_reload_falls_back_to_nicegui_reload(self) -> None:
-        class FakeNavigate:
-            def __init__(self) -> None:
-                self.reload_calls = 0
+        ui = create_autospec(ModWebUi, instance=True, spec_set=True)
+        ui.run_javascript.side_effect = RuntimeError("client disconnected")
 
-            def reload(self) -> None:
-                self.reload_calls += 1
+        ModWebService._guarded_reload(ui=ui)
 
-        class FakeUi:
-            def __init__(self) -> None:
-                self.navigate = FakeNavigate()
-
-            def run_javascript(self, code: str, *, timeout: float = 1.0) -> object:
-                del code, timeout
-                raise RuntimeError("client disconnected")
-
-        ui = FakeUi()
-
-        ModWebService._guarded_reload(ui=cast(ModWebUi, ui))
-
-        self.assertEqual(ui.navigate.reload_calls, 1)
+        ui.run_javascript.assert_called_once()
+        ui.navigate.reload.assert_called_once_with()
 
     def test_loading_button_wraps_action_and_clears_after_success(self) -> None:
         button = Mock()
@@ -1375,35 +1347,9 @@ class ModWebTests(unittest.TestCase):
             detail_text="Staging mods.",
         )[0]
 
-        class _FakeUploadFile:
-            name = "alpha.jar"
-            content_type = "application/java-archive"
-
-            def __init__(self, content: bytes) -> None:
-                self._content = content
-
-            async def read(self) -> bytes:
-                return self._content
-
-            async def text(self, encoding: str = "utf-8") -> str:
-                return self._content.decode(encoding)
-
-            def iterate(self, *, chunk_size: int = 1024 * 1024):
-                async def _iterate():
-                    for offset in range(0, len(self._content), chunk_size):
-                        yield self._content[offset : offset + chunk_size]
-
-                return _iterate()
-
-            async def save(self, path: str | Path) -> None:
-                Path(path).write_bytes(self._content)
-
-            def size(self) -> int:
-                return len(self._content)
-
         async def _run_upload() -> Path:
             return await service._persist_uploaded_file_for_transfer(
-                upload_file=_FakeUploadFile(b"mod-payload" * 32),
+                upload_file=SmallFileUpload("alpha.jar", "application/java-archive", b"mod-payload" * 32),
                 transfer_id=transfer_id,
                 active_detail_text="Receiving mods for Minecraft Alpha.",
             )
@@ -1487,35 +1433,10 @@ class ModWebTests(unittest.TestCase):
         user = ModWebUser(discord_id=42, username="finch", global_name="Finch", avatar_hash=None)
         service._user_has_level = lambda *_args, **_kwargs: True  # type: ignore[method-assign]
 
-        class _FakeUploadFile:
-            content_type = "application/java-archive"
-
-            def __init__(self, name: str) -> None:
-                self.name = name
-
-            async def read(self) -> bytes:
-                return b""
-
-            async def text(self, encoding: str = "utf-8") -> str:
-                del encoding
-                return ""
-
-            def iterate(self, *, chunk_size: int = 1024 * 1024):
-                del chunk_size
-
-                async def _iterate():
-                    if False:
-                        yield b""
-
-                return _iterate()
-
-            async def save(self, path: str | Path) -> None:
-                Path(path).write_bytes(b"")
-
-            def size(self) -> int:
-                return 1
-
-        upload_files = tuple(_FakeUploadFile(name) for name in ("alpha.jar", "beta.jar", "gamma.jar", "delta.jar"))
+        upload_files = tuple(
+            SmallFileUpload(name, "application/java-archive", b"x")
+            for name in ("alpha.jar", "beta.jar", "gamma.jar", "delta.jar")
+        )
         observed_batches: list[tuple[str, ...]] = []
 
         async def _fake_wait_for_upload_transfer_capacity(*, user_id: int, requested_slots: int) -> int:
@@ -1525,7 +1446,7 @@ class ModWebTests(unittest.TestCase):
         async def _fake_upload_mod_batch(
             *,
             model: ModWebPageModel,
-            upload_files: tuple[_FakeUploadFile, ...],
+            upload_files: tuple[FileUpload, ...],
             user: ModWebUser,
         ) -> NodeModUploadBatchResult:
             del user
@@ -1540,16 +1461,11 @@ class ModWebTests(unittest.TestCase):
                 mods=uploaded_mods,
             )
 
-        service._wait_for_upload_transfer_capacity = _fake_wait_for_upload_transfer_capacity  # type: ignore[method-assign]
-        service._upload_mod_batch = _fake_upload_mod_batch  # type: ignore[method-assign]
-
-        result = asyncio.run(
-            service._upload_mods(
-                model=model,
-                upload_files=upload_files,
-                user=user,
-            )
-        )
+        with (
+            patch.object(service, "_wait_for_upload_transfer_capacity", _fake_wait_for_upload_transfer_capacity),
+            patch.object(service, "_upload_mod_batch", _fake_upload_mod_batch),
+        ):
+            result = asyncio.run(service._upload_mods(model=model, upload_files=upload_files, user=user))
 
         self.assertEqual(
             observed_batches,
@@ -1766,8 +1682,8 @@ class ModWebTests(unittest.TestCase):
         self.assertNotIn("Description", labels)
 
     def test_mod_info_dialog_keeps_all_sections_in_its_scroll_container(self) -> None:
-        from fastapi import APIRouter
         from nicegui import ui
+        from nicegui.api_router import APIRouter
         from nicegui.client import Client
         from nicegui.elements.label import Label
         from nicegui.page import page
@@ -1777,16 +1693,11 @@ class ModWebTests(unittest.TestCase):
             name="TradersAlwaysOpen", friendly="Traders Always Open",
             description="Makes all traders always open (24/7).",
         )
-        model = replace(
-            self._overview_model_with_config_and_chat(),
-            node_name="yuki", app_name="sevendays_alpha", app_friendly="7 Days to Die",
-            app_scope="sevendays",
-        )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
+        context = page_context(_cast_mod_web_route_ui(ui), (entry,), app_scope="sevendays")
         client = Client(page("/mod-dialog-check", api_router=APIRouter()))
         self.addCleanup(client.delete)
         with client, patch.object(service, "_user_has_level", return_value=True):
-            dialog = service._render_mod_info_dialog(ui=cast(ModWebUi, ui), entry=entry, model=model, user=user)
+            dialog = service._render_mod_info_dialog(ui=context.ui, entry=entry, model=context.model, user=context.user)
         card = dialog.default_slot.children[0]
         shell = card.default_slot.children[0]
         self.assertIn("mod-mod-details-shell", shell.classes)
@@ -4660,7 +4571,7 @@ class ModWebTests(unittest.TestCase):
             instance_key="alpha",
             friendly_name="GMod Alpha",
             subfolder="gmod-alpha",
-            steam_branch_id="public",
+            branch_id="public",
             inputs={AppInstallInput.GAME_SERVER_LOGIN_TOKEN: secret},
         )
 
@@ -5609,9 +5520,11 @@ class ModWebTests(unittest.TestCase):
 
         user = ModWebUser(discord_id=42, username="tester", global_name="Tester", avatar_hash=None)
 
+        original_uri = service._user_avatar_uri(user)
         with patch("web_dash.avatars._user_avatar_icon_data_uri", return_value=None):
             avatar_uri = service._user_avatar_uri(user)
 
+        self.assertEqual(service._user_avatar_uri(user), original_uri)
         self.assertTrue(avatar_uri.startswith("data:image/svg+xml;base64,"))
         encoded_svg = avatar_uri.removeprefix("data:image/svg+xml;base64,")
         svg_markup = base64.b64decode(encoded_svg).decode("utf-8")
@@ -9007,16 +8920,22 @@ class ModWebTests(unittest.TestCase):
             (
                 "Minecraft",
                 "7 Days to Die",
+                "Undead Legacy",
                 "BeamMP",
                 "Euro Truck Simulator 2",
                 "American Truck Simulator",
                 "Factorio",
                 "Satisfactory",
+                "Garry's Mod",
             ),
         )
         self.assertEqual(
-            tuple(app.scope for app in applications),
-            tuple(scope.value for scope in config.AppScopes),
+            {app.scope for app in applications},
+            {
+                module.parent.name
+                for module in (Path(__file__).resolve().parents[1] / "apps").glob("*/__init__.py")
+                if not module.parent.name.startswith("_")
+            },
         )
 
     def test_dev_notification_preview_actions_cover_every_notification_type(
@@ -12062,7 +11981,7 @@ class ModWebTests(unittest.TestCase):
                 captured.update(url=url, headers=headers, timeout=timeout, auto_decompress=auto_decompress)
                 return _ResponseContext()
 
-        async def _request_download() -> tuple[bytes, object]:
+        async def _request_download() -> tuple[bytes, Response]:
             service = ModWebService()
             with (
                 patch.object(config, "MOD_WEB_SERVER", server),
@@ -12897,8 +12816,8 @@ class ModWebTests(unittest.TestCase):
             settings=None,
             console_actions=None,
             mods=self._mod_list(app_name="ets_test", mods=(entry,)),
-            download_all_url=None,
-            download_enabled_url=None,
+            download_all_url="/mods/download",
+            download_enabled_url="/mods/download?enabled_only=true",
             mod_download_urls={},
         )
         source_status = NodeModSourceStatus(
@@ -13931,7 +13850,8 @@ class ModWebTests(unittest.TestCase):
             ) -> None:
                 self.text: str = text
                 self.on_click = on_click
-                self.enabled: bool = True
+                self.enabled = True
+                self.visible = True
                 self.is_deleted = False
                 self.class_value: str | None = None
                 self.props_value: str | None = None
@@ -13993,7 +13913,7 @@ class ModWebTests(unittest.TestCase):
                 self.value = value
                 self.class_value: str | None = None
                 self.props_value: str | None = None
-                self.handlers: dict[str, Callable[[object], None]] = {}
+                self.handlers: dict[str, Callable[..., None]] = {}
                 self.visible = True
 
             def props(self, value: str) -> "FakeInput":
@@ -14015,7 +13935,7 @@ class ModWebTests(unittest.TestCase):
                     self.class_value = self.class_value.replace(remove, "").strip()
                 return self
 
-            def on(self, event_name: str, handler: Callable[[object], None]) -> "FakeInput":
+            def on(self, event_name: str, handler: Callable[..., None]) -> "FakeInput":
                 self.handlers[event_name] = handler
                 return self
 
@@ -14467,7 +14387,7 @@ class ModWebTests(unittest.TestCase):
             assert client_pack_button.on_click is not None
             client_pack_button.on_click()
             for dialog in ui.dialogs:
-                dialog.opened = 0
+                dialog.opened = False
 
             self.assertIn(
                 "If you choose CurseForge and it warns about bundled local files, choose All Files only when "
@@ -14485,19 +14405,17 @@ class ModWebTests(unittest.TestCase):
             asyncio.run(cast(Any, save_button.on_click()))
             self.assertEqual(save_button.props_value, "remove:loading")
             remote_json.assert_awaited_once()
+            payload = remote_json.await_args_list[0].kwargs["json_payload"]
+            self.assertIsNone(payload.get("changelog"))
             self.assertEqual(
-                remote_json.await_args.kwargs["json_payload"].get("changelog"),
-                None,
-            )
-            self.assertEqual(
-                remote_json.await_args.kwargs["json_payload"]["kubejs_scripts"],
+                payload["kubejs_scripts"],
                 [
                     {"relative_path": "server_scripts/events.js", "included": False},
                     {"relative_path": "startup_scripts/registry.js", "included": False},
                 ],
             )
             self.assertEqual(
-                remote_json.await_args.kwargs["json_payload"]["metadata"],
+                payload["metadata"],
                 {
                     "name": "Example Pack",
                     "description": "Example description",
@@ -14639,10 +14557,9 @@ class ModWebTests(unittest.TestCase):
             find_metadata_item = next(
                 item for item in ui.menu_items if item.text == "Find Metadata"
             )
-            self.assertIsNotNone(find_metadata_item.on_click)
-            assert find_metadata_item.on_click is not None
 
             async def click_find_metadata() -> None:
+                assert find_metadata_item.on_click is not None
                 find_metadata_item.on_click()
                 await asyncio.sleep(0)
                 running_status = next(button for button in ui.buttons if button.text == "Metadata: Scanning…")
@@ -15695,6 +15612,7 @@ class ModWebTests(unittest.TestCase):
             )
 
         self.assertEqual(result, expected_result)
+        assert result.mod is not None
         self.assertIs(result.mod.client_pack.policy, ClientPackPolicy.OPTIONAL)
         remote_json.assert_awaited_once_with(
             node=node,
@@ -16331,11 +16249,12 @@ class ModWebTests(unittest.TestCase):
                 self.inputs.append(control)
                 return control
 
-            def select(self, *args: object, **kwargs: object) -> FakeInput:
+            def select(
+                self, *args: object, on_change: Callable[[object], None] | None = None, **kwargs: object,
+            ) -> FakeInput:
                 del args
                 control = FakeInput(value=kwargs.get("value"))
-                on_change = kwargs.get("on_change")
-                if callable(on_change):
+                if on_change is not None:
                     control.handlers["change"] = on_change
                 self.selects.append(control)
                 return control
@@ -18104,7 +18023,7 @@ class ModWebTests(unittest.TestCase):
                 set_draft = Mock()
                 with ui.column() as container:
                     service._render_setting_card(
-                        ui=cast(ModWebUi, ui),
+                        ui=_cast_mod_web_route_ui(ui),
                         setting=setting,
                         draft_value=current_value,
                         draft_values={},
@@ -18118,6 +18037,7 @@ class ModWebTests(unittest.TestCase):
                 for _ in range(2):
                     control.set_value(control._event_args_to_value(event))
                 self.assertEqual(control.value, "11")
+                assert isinstance(control.options, list)
                 self.assertEqual(control.options.count("11"), 1)
                 set_draft.assert_called_with(setting, "11", False)
 
@@ -18125,6 +18045,7 @@ class ModWebTests(unittest.TestCase):
         from nicegui import ui
         from nicegui.client import Client
         from nicegui.elements.input import Input
+        from nicegui.elements.label import Label
         from nicegui.elements.slider import Slider
         from nicegui.elements.switch import Switch
 
@@ -18148,7 +18069,7 @@ class ModWebTests(unittest.TestCase):
                 validity = Mock()
                 with ui.column() as container:
                     service._render_setting_card(
-                        ui=cast(ModWebUi, ui), setting=setting,
+                        ui=_cast_mod_web_route_ui(ui), setting=setting,
                         draft_value=cast(str, service._setting_current_control_value(setting)),
                         draft_values=drafts, set_draft_value=set_draft, set_setting_validity=validity,
                     )
@@ -18171,7 +18092,10 @@ class ModWebTests(unittest.TestCase):
                 mode.set_value(False)
                 self.assertEqual(number.value, "75")
                 self.assertEqual(service._setting_effective_control_value(setting=setting, draft_values=drafts), "75")
-                value_label = next(element for element in container.descendants() if "mod-setting-slider-value" in element.classes)
+                value_label = next(
+                    element for element in container.descendants()
+                    if isinstance(element, Label) and "mod-setting-slider-value" in element.classes
+                )
                 self.assertEqual(value_label.text, "Custom: 75")
 
                 slider.set_value(2)
@@ -18203,7 +18127,7 @@ class ModWebTests(unittest.TestCase):
         set_draft, validity = Mock(), Mock()
         with client, ui.column() as container:
             service._render_setting_card(
-                ui=cast(ModWebUi, ui), setting=setting, draft_value="10", draft_values={},
+                ui=_cast_mod_web_route_ui(ui), setting=setting, draft_value="10", draft_values={},
                 set_draft_value=set_draft, set_setting_validity=validity,
             )
         number = next(element for element in container.descendants() if isinstance(element, Input))
@@ -18231,13 +18155,16 @@ class ModWebTests(unittest.TestCase):
         set_draft = Mock()
         with client, ui.column() as container:
             ModWebService()._render_setting_card(
-                ui=cast(ModWebUi, ui), setting=setting, draft_value="10", draft_values={},
+                ui=_cast_mod_web_route_ui(ui), setting=setting, draft_value="10", draft_values={},
                 set_draft_value=set_draft, set_setting_validity=Mock(),
             )
         for element in container.descendants():
             if isinstance(element, (Slider, Input)):
                 self.assertFalse(element.enabled)
-                element.set_value(0 if isinstance(element, Slider) else "75")
+                if isinstance(element, Slider):
+                    element.set_value(0)
+                else:
+                    element.set_value("75")
         set_draft.assert_not_called()
 
     def test_rebuilt_slider_restores_invalid_draft_feedback_without_editing_the_value(self) -> None:
@@ -18255,7 +18182,7 @@ class ModWebTests(unittest.TestCase):
             with self.subTest(draft=draft), client, ui.column() as container:
                 set_draft, validity = Mock(), Mock()
                 ModWebService()._render_setting_card(
-                    ui=cast(ModWebUi, ui), setting=setting, draft_value=draft, draft_values={"timer": draft},
+                    ui=_cast_mod_web_route_ui(ui), setting=setting, draft_value=draft, draft_values={"timer": draft},
                     set_draft_value=set_draft, set_setting_validity=validity,
                 )
                 feedback = next(element for element in container.descendants()
@@ -18299,7 +18226,7 @@ class ModWebTests(unittest.TestCase):
         set_draft = Mock()
         with client, ui.column() as container:
             ModWebService()._render_setting_card(
-                ui=cast(ModWebUi, ui), setting=setting, draft_value="0.75", draft_values={},
+                ui=_cast_mod_web_route_ui(ui), setting=setting, draft_value="0.75", draft_values={},
                 set_draft_value=set_draft, set_setting_validity=Mock(),
             )
         number = next(element for element in container.descendants() if isinstance(element, Input))
@@ -18327,7 +18254,7 @@ class ModWebTests(unittest.TestCase):
         set_draft = Mock()
         with client, ui.column() as container:
             ModWebService()._render_setting_card(
-                ui=cast(ModWebUi, ui), setting=setting, draft_value="+0.50", draft_values={},
+                ui=_cast_mod_web_route_ui(ui), setting=setting, draft_value="+0.50", draft_values={},
                 set_draft_value=set_draft, set_setting_validity=Mock(),
             )
         number = next(element for element in container.descendants() if isinstance(element, Input))
@@ -20248,6 +20175,16 @@ class ModWebTests(unittest.TestCase):
                 ),
             )
 
+    @staticmethod
+    def _recipe_workspace(
+        mutation: MinecraftShapelessRecipe, registry: MinecraftItemRegistrySnapshot,
+    ) -> NodeMinecraftRecipeWorkspaceState:
+        app = Mock(spec=Minecraft)
+        app.load_kubejs_recipe_book.return_value = MinecraftRecipeBook(mutations=(mutation,))
+        app.load_kubejs_item_registry.return_value = registry
+        app._resolve_existing_yukibot_data_path.return_value.exists.return_value = True
+        return build_minecraft_recipe_workspace_state(app)
+
     def test_remote_minecraft_recipe_summaries_parse_remote_workspace_payload(
         self,
     ) -> None:
@@ -20261,29 +20198,17 @@ class ModWebTests(unittest.TestCase):
             is_current=False,
         )
         user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        workspace_state = NodeMinecraftRecipeWorkspaceState(
-            recipe_book=NodeMinecraftRecipeBookState(
-                data_path=".yukibot/recipes.json",
-                script_path="kubejs/server_scripts/yuki_recipes.js",
-                payload=MinecraftRecipeBook(
-                    mutations=(
-                        MinecraftShapelessRecipe(
-                            output=MinecraftRecipeItemStack("minecraft:gravel"),
-                            ingredients=(MinecraftRecipeIngredient.item("minecraft:flint", count=3),),
-                            recipe_id="kubejs:flint_to_gravel",
-                        ),
-                    )
-                ).to_mapping(),
+        workspace_state = self._recipe_workspace(
+            MinecraftShapelessRecipe(
+                output=MinecraftRecipeItemStack("minecraft:gravel"),
+                ingredients=(MinecraftRecipeIngredient.item("minecraft:flint", count=3),),
+                recipe_id="kubejs:flint_to_gravel",
             ),
-            item_registry=NodeMinecraftItemRegistryState(
-                data_path=".yukibot/registries/items.json",
-                file_exists=True,
-                payload=MinecraftItemRegistrySnapshot(
-                    generated_at_epoch_ms=1234567890,
-                    item_ids=("minecraft:dirt", "minecraft:stone"),
-                    block_item_ids=("minecraft:stone",),
-                    item_types_classified=True,
-                ).to_mapping(),
+            MinecraftItemRegistrySnapshot(
+                generated_at_epoch_ms=1234567890,
+                item_ids=("minecraft:dirt", "minecraft:stone"),
+                block_item_ids=("minecraft:stone",),
+                item_types_classified=True,
             ),
         )
         service._remote_json_async = AsyncMock(return_value=workspace_state.to_mapping())  # type: ignore[method-assign]
@@ -20405,18 +20330,7 @@ class ModWebTests(unittest.TestCase):
             app_friendly="Minecraft Alpha",
             node="erin",
             message="Saved Minecraft recipe change for Minecraft Alpha.",
-            workspace=NodeMinecraftRecipeWorkspaceState(
-                recipe_book=NodeMinecraftRecipeBookState(
-                    data_path=".yukibot/recipes.json",
-                    script_path="kubejs/server_scripts/yuki_recipes.js",
-                    payload=MinecraftRecipeBook(mutations=(mutation,)).to_mapping(),
-                ),
-                item_registry=NodeMinecraftItemRegistryState(
-                    data_path=".yukibot/registries/items.json",
-                    file_exists=True,
-                    payload=MinecraftItemRegistrySnapshot.empty().to_mapping(),
-                ),
-            ),
+            workspace=self._recipe_workspace(mutation, MinecraftItemRegistrySnapshot.empty()),
         ).to_mapping()
         acl = Access_Control()
         acl._roles[42] = Power_Level.sudo
@@ -22293,6 +22207,7 @@ class ModWebTests(unittest.TestCase):
             [("Title font [Minecraft Ten]", AppTitleFont.AUTO.value)],
         )
         title_font_options = ui.selects[0].options
+        assert isinstance(title_font_options, dict)
         self.assertEqual(len(title_font_options), len(AppTitleFont))
         self.assertEqual(title_font_options["auto"], "Auto (by game)")
         self.assertEqual(title_font_options["arial"], "Arial")
@@ -22367,10 +22282,9 @@ class ModWebTests(unittest.TestCase):
         self.assertIn("Remove Token", [button.text for button in root_ui.buttons])
         token_input.value = "token-value"
         save_token_button = next(button for button in root_ui.buttons if button.text == "Save Token")
-        self.assertIsNotNone(save_token_button.on_click)
-        assert save_token_button.on_click is not None
 
         async def _save_token() -> None:
+            assert save_token_button.on_click is not None
             await cast(Awaitable[None], save_token_button.on_click())
 
         asyncio.run(_save_token())
@@ -22653,6 +22567,7 @@ class ModWebTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.text: str | None = None
                 self.rows: list[dict[str, str]] = []
+                self.columns: list[dict[str, str]] = []
                 self.visible: bool | None = None
                 self.props_value: str | None = None
                 self.handlers: dict[str, Callable[[object | None], object]] = {}
@@ -22730,6 +22645,7 @@ class ModWebTests(unittest.TestCase):
 
         class FakeDialog(FakeContainer):
             def __init__(self) -> None:
+                super().__init__()
                 self.opened = False
 
             def open(self) -> None:
@@ -22740,9 +22656,9 @@ class ModWebTests(unittest.TestCase):
 
         class FakeButton(FakeContainer):
             def __init__(self, text: str) -> None:
+                super().__init__()
                 self.text = text
                 self.on_click: Callable[[object | None], None] | None = None
-                self.handlers: dict[str, Callable[[object | None], object]] = {}
 
             def set_enabled(self, enabled: bool) -> None:
                 del enabled
@@ -22755,7 +22671,6 @@ class ModWebTests(unittest.TestCase):
                 self.value = value
                 self.options: dict[str, str] = {}
                 self._props: dict[str, object] = {}
-                self.handlers: dict[str, Callable[[object | None], None]] = {}
 
             def set_value(self, value: object) -> None:
                 self.value = value
@@ -22766,19 +22681,6 @@ class ModWebTests(unittest.TestCase):
 
             def add_slot(self, name: str, template: str | None = None) -> "FakeInput":
                 del name, template
-                return self
-
-            def on(
-                self,
-                event: str,
-                handler: object | None = None,
-                *,
-                js_handler: str | None = None,
-            ) -> "FakeInput":
-                del js_handler
-                if handler is None:
-                    return self
-                self.handlers[event] = cast(Callable[[object | None], None], handler)
                 return self
 
             def trigger(self, event: str, value: object) -> None:
@@ -23348,7 +23250,7 @@ class ModWebTests(unittest.TestCase):
     def test_alias_target_label_does_not_duplicate_unknown_discord_id(self) -> None:
         cache = object.__new__(identity.Name_Cache)
         cache.by_id = {}
-        user = ModWebUser(discord_id=42, username=None, global_name=None, avatar_hash=None)
+        user = ModWebUser(discord_id=123, username="viewer", global_name=None, avatar_hash=None)
 
         label = ModWebService._alias_target_label(name_cache=cache, user_id=42, viewer=user)
 

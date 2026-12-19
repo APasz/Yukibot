@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any
 
-from fastapi import Request, WebSocket, status
+from fastapi import FastAPI, Request, WebSocket, status
 from fastapi.responses import Response
 
 from apps._app import App
@@ -17,7 +16,7 @@ from node_auth import NodeApiScope
 
 
 def register_core_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     list_apps: Callable[[], Awaitable[Sequence[MappingResponse]]],

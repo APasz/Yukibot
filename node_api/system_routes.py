@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from .node_service import NodeManagementService
 from .system import NodeSystemAction
@@ -15,7 +14,7 @@ from node_auth import NodeApiScope
 from restart_targets import RestartTarget
 
 def register_system_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     monitoring: NodeSystemMonitoringService,

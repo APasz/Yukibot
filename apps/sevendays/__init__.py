@@ -46,6 +46,7 @@ from apps._app import (
 )
 from apps._config import (
     App_Config,
+    AppInstallProfile,
     AppVersion,
     KnownModPageProvider,
     Mod_Config,
@@ -3085,6 +3086,12 @@ class SevenDays(App[App_Config]):
     @property
     def undead_legacy_installation(self) -> UndeadLegacyInstallation | None:
         return self._overhaul_installation
+
+    @property
+    def install_profile(self) -> AppInstallProfile:
+        if self.undead_legacy_installation is not None:
+            return AppInstallProfile.UNDEAD_LEGACY
+        return super().install_profile
 
     @property
     def version_display(self) -> str:

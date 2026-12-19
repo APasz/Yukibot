@@ -176,23 +176,22 @@ h2 {
   margin-inline: auto;
 }
 .site-header {
-  --header-control-height: 56px;
+  --header-min-height: 56px;
+  --header-control-height: max(var(--header-min-height), 2.5rem);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   min-height: var(--header-control-height);
-  gap: 16px;
+  column-gap: 16px;
   border-bottom: 1px solid var(--mod-border);
-}
-.site-header:not(:has(.account-identity)) {
-  flex-wrap: wrap;
-  row-gap: 0;
 }
 .site-header:not(:has(.account-identity)) .account-nav {
   flex-basis: auto;
 }
 .header-location {
   display: flex;
+  align-self: stretch;
   align-items: center;
   gap: 12px;
   min-width: 0;
@@ -212,6 +211,7 @@ h2 {
 }
 .brand {
   display: flex;
+  align-self: stretch;
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
@@ -221,19 +221,18 @@ h2 {
 .brand-symbol {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  align-self: stretch;
+  flex-shrink: 0;
+  width: var(--header-control-height);
+  aspect-ratio: 1;
+  font-size: calc(var(--header-control-height) / 2);
+  line-height: 1;
   color: var(--mod-accent-text);
   background: var(--mod-accent-dark);
-  border: 1px solid var(--mod-accent-border);
 }
 @media (max-width: 600px) {
   .brand-name {
     display: none;
-  }
-  .site-header:has(.account-identity) {
-    flex-wrap: wrap;
-    gap: 0;
   }
   .site-header:has(.account-identity) .header-location,
   .site-header:has(.account-identity) .account-nav {
@@ -243,57 +242,42 @@ h2 {
     border-top: 1px solid var(--mod-border);
   }
 }
-.account-nav,
-.account-identity {
+.account-nav {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-.account-nav {
+  min-width: min-content;
   justify-content: end;
   align-self: stretch;
   flex: 1;
-  gap: 0;
 }
 .account-shortcuts {
+  /* Only the permanent controls should contribute to the header's wrap point. */
   display: flex;
-  flex: 0 1 auto;
+  flex: auto;
+  width: 0;
+  max-width: max-content;
   min-width: 0;
-  gap: 0;
-}
-.account-shortcuts:not(:has(a:not([hidden]))) {
-  display: none;
 }
 .account-identity {
+  display: grid;
+  grid-template: 1fr auto / 1fr;
+  align-items: stretch;
   flex: none;
   align-self: stretch;
-  max-width: min(220px, calc(100% - 2 * var(--control-height) - 24px));
-  gap: 8px;
-  padding-inline: 12px;
+  min-width: var(--control-height);
+  min-height: var(--header-control-height);
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.account-identity > .icon {
+  place-self: center;
 }
 .account-avatar {
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
+  contain: size;
+  place-self: stretch;
   object-fit: cover;
-  border: 1px solid var(--mod-border-hot);
-}
-.account-details {
-  display: grid;
-  justify-items: end;
-  gap: 2px;
-  min-width: 0;
-}
-.account-details > * {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.account-name {
-  font-size: 0.8rem;
-  line-height: 1.1;
 }
 .icon {
   width: 18px;
@@ -769,8 +753,9 @@ main {
   border-color: var(--mod-accent-border);
 }
 .level-badge {
-  padding: 0 6px;
+  padding: 0 2px;
   font-size: 0.58rem;
+  line-height: 1.5;
 }
 .level-badge.tone-red {
   color: var(--mod-negative-text);
@@ -1162,8 +1147,8 @@ button.text-button {
     --control-height: 44px;
   }
   .site-header {
-    --header-control-height: 48px;
-    gap: 12px;
+    --header-min-height: 48px;
+    column-gap: 12px;
   }
   .control-grid {
     grid-template-columns: 1fr;
@@ -1206,16 +1191,6 @@ button.text-button {
   }
   main {
     padding-top: 16px;
-  }
-  .brand {
-    font-size: 0;
-    gap: 0;
-  }
-  .brand-symbol {
-    font-size: 0.9rem;
-  }
-  .account-name {
-    max-width: 100px;
   }
   .tabs {
     gap: 0;

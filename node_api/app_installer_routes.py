@@ -9,9 +9,9 @@ folders and instance identities.
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Protocol
 
-from fastapi import Body, Request, Response
+from fastapi import Body, FastAPI, Request, Response
 from pydantic import ValidationError
 
 from _audit import audit_log
@@ -87,7 +87,7 @@ class NodeAppInstallerRouteAuth(Protocol):
 
 
 def register_app_installer_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAppInstallerRouteAuth,
     installer: NodeAppInstallerRouteService,

@@ -106,10 +106,9 @@ function nodePresentation(node: HomeNode, connected: boolean, now: number) {
   const status = statusFor(node, connected);
   const state = nodeStates[status];
   const { label, stale } = state;
-  const details: string[] = [];
+  const details: { label: string; value: string }[] = [];
   let caption = status === 'online' ? '' : label;
   let refreshAt = Infinity;
-  let description: string = label;
   if (state.alert) {
     const timestamp = status === 'offline' ? node.updated_at : node.degraded_since;
     if (timestamp) {
@@ -117,26 +116,28 @@ function nodePresentation(node: HomeNode, connected: boolean, now: number) {
       const duration = alertDuration(since, now);
       caption += ` for ${duration.text}`;
       refreshAt = duration.refreshAt;
-      const exact = exactTimeFormat.format(since);
-      if (status === 'offline') details.push(`Last seen ${exact}`);
-      else description = `${label} since ${exact}`;
+      details.push({
+        label: status === 'offline' ? 'Last seen' : 'Since',
+        value: exactTimeFormat.format(since),
+      });
     }
   } else if (caption && node.updated_at) {
     const updated = new Date(node.updated_at);
     const format =
       updated.toDateString() === new Date(now).toDateString() ? shortTimeFormat : shortDateFormat;
     caption += ` · ${format.format(updated)}`;
-    details.push(`Last updated ${exactTimeFormat.format(updated)}`);
+    details.push({ label: 'Last updated', value: exactTimeFormat.format(updated) });
   }
   if (!stale) {
-    if (node.latency_ms != null) details.push(`Portal to node ${node.latency_ms} ms`);
-    if (node.discord_latency_ms != null) details.push(`Discord ${node.discord_latency_ms} ms`);
-    if (node.system_uptime) details.push(`System uptime ${node.system_uptime}`);
-    if (node.bot_uptime) details.push(`Bot uptime ${node.bot_uptime}`);
+    if (node.latency_ms != null)
+      details.push({ label: 'Portal to node', value: `${node.latency_ms} ms` });
+    if (node.discord_latency_ms != null)
+      details.push({ label: 'Discord', value: `${node.discord_latency_ms} ms` });
+    if (node.system_uptime) details.push({ label: 'System uptime', value: node.system_uptime });
+    if (node.bot_uptime) details.push({ label: 'Bot uptime', value: node.bot_uptime });
   }
-  details.unshift(description);
   const running = node.apps.filter((app) => app.state === 'running');
-  return { node, status, ...state, caption, tooltip: details.join(' · '), refreshAt, running };
+  return { node, status, ...state, caption, details, refreshAt, running };
 }
 
 export type HomeNodeView = ReturnType<typeof nodePresentation>;

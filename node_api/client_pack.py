@@ -38,7 +38,7 @@ from _mod_ops import (
     download_entries as build_mod_download_entries,
 )
 from _security import Access_Control, Power_Level
-from apps._app import App
+from apps._app import App, ConfigT
 from apps._config import (
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
@@ -117,7 +117,7 @@ class NodeClientPackService:
     async def content_hash(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         entries: tuple[ArchiveEntry | ArchiveDataEntry, ...],
     ) -> str:
         version = app.cfg.version
@@ -181,7 +181,7 @@ class NodeClientPackService:
         return content_hash
 
     @staticmethod
-    def overrides_dir(app: App) -> Path | None:
+    def overrides_dir(app: App[ConfigT]) -> Path | None:
         if not app.mod_capabilities.include_client_overrides:
             return None
         configured_dir = app.cfg.client_overrides_dir
@@ -206,7 +206,7 @@ class NodeClientPackService:
         return fallback_dir
 
     @staticmethod
-    def kubejs_scripts(app: App) -> tuple[ClientPackKubeJsScript, ...]:
+    def kubejs_scripts(app: App[ConfigT]) -> tuple[ClientPackKubeJsScript, ...]:
         if not isinstance(app, Minecraft):
             return ()
         return discover_client_pack_kubejs_scripts(
@@ -215,7 +215,7 @@ class NodeClientPackService:
         )
 
     @staticmethod
-    def metadata(app: App) -> ClientPackMetadataConfig | None:
+    def metadata(app: App[ConfigT]) -> ClientPackMetadataConfig | None:
         if not isinstance(app, Minecraft):
             return None
         if app.cfg.client_pack_metadata is not None:
@@ -223,7 +223,7 @@ class NodeClientPackService:
         return ClientPackMetadataConfig(name=app.friendly, description=app.cfg.notes or "")
 
     @staticmethod
-    def _preview_overrides_dir(app: App) -> Path | None:
+    def _preview_overrides_dir(app: App[ConfigT]) -> Path | None:
         if not app.mod_capabilities.include_client_overrides:
             return None
         configured_dir = app.cfg.client_overrides_dir
@@ -245,7 +245,7 @@ class NodeClientPackService:
         except OSError as xcp:
             return f"Could not read {options_path}: {xcp}"
 
-    def file_previews(self, app: App) -> tuple[ClientPackFilePreview, ...]:
+    def file_previews(self, app: App[ConfigT]) -> tuple[ClientPackFilePreview, ...]:
         if not isinstance(app, Minecraft):
             return ()
         server_address = app.cfg.join_direct_ip_address or app.cfg.join_address
@@ -271,7 +271,7 @@ class NodeClientPackService:
         self,
         selection: ClientPackSelection,
         *,
-        app: App,
+        app: App[ConfigT],
         include_kubejs_scripts: bool,
         include_servers_dat: bool | None = None,
         include_options_txt: bool | None = None,
@@ -334,7 +334,7 @@ class NodeClientPackService:
                 snapshots.append(ClientPackModSnapshot(name=mod.name, friendly=mod.friendly, version=mod.version))
         return tuple(sorted(snapshots, key=lambda mod: mod.friendly.casefold()))
 
-    def automated_changelog(self, app: App) -> str:
+    def automated_changelog(self, app: App[ConfigT]) -> str:
         if not app.mod_capabilities.supports_client_pack:
             return ""
         try:
@@ -357,7 +357,7 @@ class NodeClientPackService:
     async def update_config(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         update: NodeClientPackConfigUpdateRequest,
         actor_user_id: int,
     ) -> dict[str, object]:
@@ -515,7 +515,7 @@ class NodeClientPackService:
     async def _preflight_curseforge_client_pack(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         entries: tuple[ArchiveEntry | ArchiveDataEntry, ...],
     ) -> None:
         if not isinstance(app, Minecraft):
@@ -533,7 +533,7 @@ class NodeClientPackService:
     def _minecraft_pack_spec(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         purpose: PackPurpose,
         pack_format: PackFormat,
         version_id: str,
@@ -604,7 +604,7 @@ class NodeClientPackService:
     async def build_mod_download_response(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         request: NodeDownloadRequest,
         _publish_lock_held: bool = False,
     ) -> FileResponse:
@@ -834,7 +834,7 @@ class NodeClientPackService:
     def archive_name(
         self,
         *,
-        app: App,
+        app: App[ConfigT],
         entries: tuple[ArchiveEntry | ArchiveDataEntry, ...],
         request: NodeDownloadRequest,
         client_pack_version: str | None = None,

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from apps._app import App
 from .app_operations import NodeAppOperationsService
@@ -16,7 +15,7 @@ from node_auth import NodeApiScope
 
 
 def register_settings_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],

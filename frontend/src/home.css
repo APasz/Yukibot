@@ -109,6 +109,41 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.home-node-hint {
+  display: grid;
+  gap: 2px;
+  font-weight: 400;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
+}
+.home-node-hint > span {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1.5rem;
+}
+.home-node-hint-title {
+  font-weight: 600;
+}
+.home-node-hint-title > span {
+  color: var(--home-alert, var(--mod-muted));
+}
+.home-node[data-availability='online'] .home-node-hint-title > span {
+  color: var(--mod-positive);
+}
+.home-node-hint-title + .home-node-hint-row {
+  margin-top: 3px;
+  padding-top: 5px;
+  border-top: var(--home-divider);
+}
+.home-node-hint-row {
+  color: var(--mod-muted);
+}
+.home-node-hint-row strong {
+  color: var(--mod-text);
+  font-weight: 600;
+  text-align: end;
+}
 .home-node-bar:hover,
 .home-app-identity:hover,
 a.home-summary:is(:hover, :focus-visible) {

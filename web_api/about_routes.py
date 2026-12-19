@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict
 
+from apps._install_types import AppInstallProfile
+
 from .browser import FRONTEND_ROOT, BrowserDeployment, BrowserIdentity, frontend_page, no_browser_cache
 
 
@@ -15,6 +17,7 @@ class AboutApplication(BaseModel):
 
     scope: str
     label: str
+    install_profile: AppInstallProfile = AppInstallProfile.STANDARD
 
 
 class AboutConfiguration(BaseModel):

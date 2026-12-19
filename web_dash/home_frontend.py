@@ -10,7 +10,6 @@ from fastapi import HTTPException, Request
 
 from _async_utils import run_blocking
 from _security import Power_Level
-from config import AppScopes
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppTransitionState
 from node_api.route_contracts import high_node_latency
@@ -40,7 +39,7 @@ from .home import ModWebHomeMixin
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
-from .utils import _format_uptime_seconds
+from .utils import _app_display_name, _format_uptime_seconds
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
 _FEATURE_ORDER = {name: index for index, name in enumerate(("mods", "chat", "map"))}
@@ -165,11 +164,6 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         )
         if player_label is None and entry.player_count is not None:
             player_label = str(entry.player_count)
-        scope_label = (
-            AppScopes(entry.scope).display_name
-            if entry.scope is not None and entry.scope in AppScopes
-            else entry.scope
-        )
         return HomeApp(
             name=entry.name,
             title=entry.friendly,
@@ -183,7 +177,8 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             if fault is None
             else "\n".join(part for part in (fault.summary, fault.remediation) if part),
             scope=entry.scope,
-            scope_label=scope_label,
+            scope_label=_app_display_name(entry.scope, entry.install_profile) if entry.scope else None,
+            install_profile=entry.install_profile,
             player_count=entry.player_count,
             player_capacity=entry.player_capacity,
             player_label=player_label,

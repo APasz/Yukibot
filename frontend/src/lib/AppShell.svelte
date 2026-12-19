@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import type { Deployment, Identity } from './types';
   import Icon from './Icon.svelte';
+  import TooltipControl from './TooltipControl.svelte';
   import NotificationHost from './notifications/NotificationHost.svelte';
   import { notificationsFor } from './notifications/runtime';
   import type { NotificationCenter, NotificationView } from './notifications/center';
@@ -37,6 +38,7 @@
     notificationCenter?: NotificationCenter;
     notificationContent?: Snippet<[NotificationView]>;
   } = $props();
+  let avatarUri = $derived(identity?.avatar_uri);
   const center = $derived(notificationCenter ?? notificationsFor(identity?.user_id ?? null));
   const deployedAt = $derived(
     deployment?.deployed_at
@@ -80,16 +82,17 @@
       frame = 0;
       const focused = document.activeElement;
       // Measure the full row before hiding overflow so shortcuts can return after a resize.
-      for (const link of links) link.hidden = false;
+      for (const link of links) {
+        if (link.hidden) link.hidden = false;
+      }
       const right = pinned.getBoundingClientRect().right;
-      const overflow = links.map((link) => ({
-        link,
-        hidden: link.getBoundingClientRect().right > right + 0.5,
-      }));
-      overflow.forEach(({ link, hidden }) => {
-        link.hidden = hidden;
-        if (link.hidden && link === focused) utilities?.querySelector('summary')?.focus();
-      });
+      let overflow = false;
+      for (const link of links) {
+        overflow ||= link.getBoundingClientRect().right > right + 0.5;
+        if (!overflow) continue;
+        link.hidden = true;
+        if (link === focused) utilities?.querySelector('summary')?.focus();
+      }
     };
 
     function schedule(): void {
@@ -168,21 +171,33 @@
       </div>
       <nav class="account-nav" aria-label="Account and utilities" bind:this={accountNav}>
         {#if identity}
-          <div class="account-identity">
-            <div class="account-details">
-              <span class="account-name">{identity.display_name}</span>
-              {#if identity.level_label}<span
-                  class={`badge level-badge tone-${identity.level_tone}`}
-                  >{identity.level_label}</span
-                >{/if}
-            </div>
-            {#if identity.avatar_uri}<img
+          {@const discord = identity.discord_name ?? identity.display_name}
+          {@const alias = identity.display_alias}
+          <TooltipControl
+            class="account-identity"
+            label={identity.level_label ? `Account · ${identity.level_label}` : 'Account'}
+            tooltip={alias && alias !== discord
+              ? `Discord · ${discord}\nAlias · ${alias}`
+              : discord}
+            aboveOnTouch={identity.tooltip_above_on_touch_device}
+          >
+            {#if avatarUri}
+              <img
                 class="account-avatar"
-                src={identity.avatar_uri}
-                alt={`${identity.display_name} avatar`}
+                src={avatarUri}
+                alt=""
                 referrerpolicy="no-referrer"
-              />{/if}
-          </div>
+                onerror={() => (avatarUri = null)}
+              />
+            {:else}
+              <Icon name="badge" />
+            {/if}
+            {#if identity.level_label}
+              <span class={`badge level-badge tone-${identity.level_tone}`}
+                >{identity.level_label}</span
+              >
+            {/if}
+          </TooltipControl>
         {/if}
         {#if !identity && signInHref}<a class="sign-in-link" href={signInHref}>Sign in</a>{/if}
         <button

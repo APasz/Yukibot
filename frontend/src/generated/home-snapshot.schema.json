@@ -1,5 +1,13 @@
 {
   "$defs": {
+    "AppInstallProfile": {
+      "enum": [
+        "standard",
+        "undead_legacy"
+      ],
+      "title": "AppInstallProfile",
+      "type": "string"
+    },
     "HomeApp": {
       "additionalProperties": false,
       "properties": {
@@ -68,6 +76,10 @@
           ],
           "default": null,
           "title": "Scope Label"
+        },
+        "install_profile": {
+          "$ref": "#/$defs/AppInstallProfile",
+          "default": "standard"
         },
         "player_count": {
           "anyOf": [

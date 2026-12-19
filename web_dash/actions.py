@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING, cast
 from modmux.models import Provider
 
 from apps._config import (
-    KnownModPageProvider,
+    MOD_PAGE_PROVIDER_BY_LAUNCHER,
     LauncherMetadataMatchReason,
     LauncherProviderUrls,
     ModPageMatchConfidence,
-    known_mod_page_provider_for_url,
+    known_mod_page_providers,
 )
 from apps._mod_catalog import ModAction, ModReference, ModSourceKind
 from apps.minecraft import MinecraftRecipeMutation
@@ -320,20 +320,12 @@ class ModWebActionsMixin(ModWebServiceSupport):
         launcher_urls: LauncherProviderUrls,
         mod_pages: tuple[ModPageLink, ...],
     ) -> frozenset[Provider]:
-        known_provider_by_launcher = {
-            Provider.MODRINTH: KnownModPageProvider.MODRINTH,
-            Provider.CURSEFORGE: KnownModPageProvider.CURSEFORGE,
-        }
-        existing_page_providers = {
-            page_provider
-            for page in mod_pages
-            if (page_provider := known_mod_page_provider_for_url(page.url)) is not None
-        }
+        existing_page_providers = known_mod_page_providers(mod_pages)
         return frozenset(
             provider
             for provider in providers
             if not launcher_urls.has_provider(provider)
-            and known_provider_by_launcher[provider] not in existing_page_providers
+            and MOD_PAGE_PROVIDER_BY_LAUNCHER[provider] not in existing_page_providers
         )
 
     @staticmethod

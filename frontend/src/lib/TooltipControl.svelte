@@ -16,7 +16,7 @@
     tone?: 'negative' | 'warning' | 'neutral';
     style?: string;
     href?: string;
-    tooltip: string;
+    tooltip: string | Snippet;
     label?: string;
     aboveOnTouch: boolean;
     children: Snippet;
@@ -34,7 +34,9 @@
   const holdMs = 450;
   let hold: ReturnType<typeof setTimeout> | undefined;
   let held = false;
-  const accessibleName = $derived(label ?? (href ? undefined : tooltip));
+  const accessibleName = $derived(
+    label ?? (!href && typeof tooltip === 'string' ? tooltip : undefined),
+  );
 
   function cancelDismissal(): void {
     clearTimeout(dismissal);
@@ -83,6 +85,8 @@
     cancelDismissal();
     above = !touch || aboveOnTouch;
     if (!open) {
+      // Older engines map unknown popover modes to manual, which loses Escape dismissal.
+      if (hint.popover === 'manual') hint.popover = 'auto';
       hint.showPopover();
       hint.scrollTop = 0;
     }
@@ -176,12 +180,14 @@
   bind:this={hint}
   {id}
   role="tooltip"
-  popover="auto"
+  popover="hint"
   onpointerenter={cancelDismissal}
   onpointerleave={leave}
   onpointerdown={(event) => event.preventDefault()}
-  onbeforetoggle={(event) => (open = event.newState === 'open')}>{tooltip}</span
+  onbeforetoggle={(event) => (open = event.newState === 'open')}
 >
+  {#if typeof tooltip === 'string'}{tooltip}{:else}{@render tooltip()}{/if}
+</span>
 
 <style>
   [popover] {
@@ -198,5 +204,6 @@
     border-top: 2px solid var(--mod-accent);
     box-shadow: 0 3px 14px #0009;
     font-size: 0.8rem;
+    white-space: pre-line;
   }
 </style>

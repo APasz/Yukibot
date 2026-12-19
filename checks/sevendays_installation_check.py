@@ -22,13 +22,15 @@ import config
 from _manager import AppDetailsUpdate, App_Manager
 from _mod_ops import ArchiveDataEntry, ClientPackSelection, ClientPackValidationError, WritableArchiveEntry, client_pack_content_hash
 from archive_safety import ZipArchiveLimits, validated_zip_entries
-from apps._config import AppVersion, App_Config, Mod_Config, ModClassificationOverride, ModDownloadBlockReason, ModPlacement, ModType, SteamUpdateConfig
+from apps._config import AppInstallProfile, AppVersion, App_Config, Mod_Config, ModClassificationOverride, ModDownloadBlockReason, ModPlacement, ModType, SteamUpdateConfig
 from apps.sevendays import Mod_7D2D, SevenDays, SevenDays_Settings
 from apps.sevendays import installation
 from apps.sevendays import client_pack
 from node_api import client_pack as node_client_pack
+from node_api.app_state import NodeAppEntry
 from node_api.client_pack import NodeClientPackService
 from node_api.mod import NodeDownloadRequest
+from node_api.service import NodeApiService
 
 
 _CORE = b"supported overhaul core"
@@ -478,6 +480,12 @@ def test_loaded_overhaul_uses_its_launcher_and_disables_steam_updater(
     app = SevenDays(Mock(), Mock(), app_config)
     assert app.cmd_start == ["sh", installation.UNDEAD_LEGACY_LAUNCHER]
     assert app.updater is None
+    assert app.install_profile is AppInstallProfile.UNDEAD_LEGACY
+    entry = NodeApiService().build_app_entry(app)
+    assert entry.scope == "sevendays"
+    payload = entry.to_mapping()
+    assert payload["install_profile"] == "undead_legacy"
+    assert NodeAppEntry.from_mapping(payload).install_profile is AppInstallProfile.UNDEAD_LEGACY
     assert not app.steam_update_supported
     manager = object.__new__(App_Manager)
     manager._sync_app_steam_updater(app=app, previous_steam_update=None, next_steam_update=app_config.steam_update)
@@ -636,26 +644,15 @@ def test_repair_does_not_download_for_healthy_or_incompatible_installations(
 ) -> None:
     download = AsyncMock()
     monkeypatch.setattr(installation, "_download_archive", download)
-    arguments = dict(cache_directory=tmp_path / "cache", report=lambda _: None, release=_RELEASE)
-    asyncio.run(
-        installation.repair_undead_legacy_installation(app_directory, game_version=AppVersion(main="2.6"), **arguments)
+    repair = partial(
+        installation.repair_undead_legacy_installation,
+        app_directory, cache_directory=tmp_path / "cache", report=lambda _: None, release=_RELEASE,
     )
+    asyncio.run(repair(game_version=AppVersion(main="2.6")))
     with pytest.raises(ValueError, match="requires attention"):
-        asyncio.run(
-            installation.repair_undead_legacy_installation(
-                app_directory, game_version=AppVersion(main="3.4"), **arguments
-            )
-        )
+        asyncio.run(repair(game_version=AppVersion(main="3.4")))
     with pytest.raises(ValueError, match="different version"):
-        asyncio.run(
-            installation.repair_undead_legacy_installation(
-                app_directory,
-                game_version=AppVersion(main="2.6"),
-                cache_directory=tmp_path / "cache",
-                report=lambda _: None,
-                release=replace(_RELEASE, version="2.8"),
-            )
-        )
+        asyncio.run(repair(game_version=AppVersion(main="2.6"), release=replace(_RELEASE, version="2.8")))
     download.assert_not_awaited()
 
 
@@ -768,7 +765,7 @@ def test_configuration_repair_cancellation_waits_for_the_worker_before_unlocking
     action = next(action for action in overhaul_app.console_actions if action.key == "repair_undead_legacy")
 
     async def exercise() -> None:
-        task = asyncio.create_task(action.execute(overhaul_app, None))
+        task = asyncio.ensure_future(action.execute(overhaul_app, None))
         try:
             async with asyncio.timeout(2):
                 while not started.is_set():
@@ -857,7 +854,7 @@ def test_repair_refuses_running_servers_and_prevents_concurrent_launch(
             await release.wait()
 
         monkeypatch.setattr("apps.sevendays.repair_undead_legacy_installation", repair)
-        task = asyncio.create_task(action.execute(overhaul_app, None))
+        task = asyncio.ensure_future(action.execute(overhaul_app, None))
         try:
             await asyncio.wait_for(started.wait(), timeout=1)
             with pytest.raises(RuntimeError, match="maintenance is already"):

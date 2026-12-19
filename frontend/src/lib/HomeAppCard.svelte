@@ -69,7 +69,7 @@
   <div class="home-app-main">
     <div class="home-app-identity">
       <span class="home-art">
-        <AppIcon scope={app.scope} size="fill" />
+        <AppIcon scope={app.scope} profile={app.install_profile} size="fill" />
         {#if app.scope_label}<span class="sr-only">{app.scope_label}</span>{/if}
       </span>
       <TooltipControl

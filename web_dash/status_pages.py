@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import identity
 
+from apps._install_types import AppInstallProfile
 from fastapi import HTTPException, Request
 from node_api.route_contracts import high_node_latency
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -35,6 +36,7 @@ from .status_support import *
 from .browser import browser_deployment
 from .remote_node_monitor import RemoteNodeAvailability
 from .ui_helpers import ModWebUiHelpersMixin
+from .utils import _app_display_name
 
 
 class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
@@ -406,7 +408,12 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
     @staticmethod
     @lru_cache(maxsize=1)
     def _about_supported_apps() -> tuple[AboutApplication, ...]:
-        return tuple(AboutApplication(scope=scope.value, label=scope.display_name) for scope in config.AppScopes)
+        return tuple(
+            AboutApplication(scope=scope.value, label=_app_display_name(scope, profile), install_profile=profile)
+            for scope in config.AppScopes
+            for profile in AppInstallProfile
+            if profile.base_scope is None or profile.base_scope == scope
+        )
 
     def dev_preview_configuration(self) -> DevPreviewConfiguration:
         special: dict[str, SignInPagePreview | FrontendFailurePreview] = {

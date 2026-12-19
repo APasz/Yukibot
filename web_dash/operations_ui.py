@@ -8,12 +8,13 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
+from node_api.app_install_models import NodeAppInstallStatus
 from node_api.operation_service import (
     NodeOperationStreamEvent,
     NodeOperationStreamEventKind,
     NodeOperationView,
 )
-from node_api.operations import NodeOperationState
+from node_api.operations import NodeOperationKind, NodeOperationState
 from node_auth import NodeApiScope
 
 from .links import mod_web_node_system_path
@@ -32,6 +33,7 @@ from .runtime_imports import (
 )
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
+from .utils import _app_display_name
 
 if TYPE_CHECKING:
     from nicegui.element import Element
@@ -72,6 +74,17 @@ class ModWebOperationRow:
     @property
     def stale(self) -> bool:
         return self.availability is not RemoteNodeAvailability.ONLINE
+
+    @property
+    def subject_label(self) -> str:
+        record = self.operation.record
+        if record.kind is NodeOperationKind.APP_INSTALL:
+            try:
+                return _app_display_name(*NodeAppInstallStatus.parse_operation_subject(record.subject))
+            except ValueError:
+                # Keep operations from nodes with newer profiles visible and cancellable.
+                return record.subject
+        return record.subject
 
     @property
     def detail_key(self) -> _ModWebOperationDetailKey:
@@ -976,7 +989,7 @@ class ModWebOperationsMixin(ModWebServiceSupport):
                             "mod-list-button danger"
                         )
                 with ui.column().classes("gap-1"):
-                    ui.label(record.subject).classes("font-bold mod-title-small")
+                    ui.label(row.subject_label).classes("font-bold mod-title-small")
                     with ui.row().classes("gap-2 flex-wrap items-center"):
                         if record.app_name is not None:
                             ui.label(record.app_name).classes("mod-subtitle text-xs")

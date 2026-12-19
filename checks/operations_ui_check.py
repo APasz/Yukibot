@@ -4,7 +4,9 @@ import asyncio
 import unittest
 from dataclasses import replace
 
+from apps._install_types import AppInstallProfile
 from mod_web_auth import ModWebUser
+from node_api.app_install_models import NodeAppInstallStatus
 from node_api.operation_service import (
     NodeOperationStreamEvent,
     NodeOperationStreamEventKind,
@@ -21,6 +23,7 @@ from web_dash.portal_app_installer import PortalAppInstallOperation
 from web_dash.operation_stream import ModWebNodeOperationSnapshot
 from web_dash.operations_ui import (
     ModWebOperationActivityFilter,
+    ModWebOperationRow,
     ModWebOperationsMixin,
     operation_detail_path,
 )
@@ -110,6 +113,22 @@ class _AppInstallerRequestHarness(ModWebAppInstallerMixin):
 
 
 class OperationsUiCheck(unittest.TestCase):
+    def test_operation_labels_resolve_only_known_app_install_subjects(self) -> None:
+        operation = _operation(
+            operation_id="install", node_name="alpha", state=NodeOperationState.RUNNING, created_at_unix_ms=10
+        )
+        overhaul = NodeAppInstallStatus.operation_subject("sevendays", AppInstallProfile.UNDEAD_LEGACY)
+        for kind, subject, label in (
+            (NodeOperationKind.APP_INSTALL, overhaul, "Undead Legacy"),
+            (NodeOperationKind.APP_INSTALL, "sevendays", "7 Days to Die"),
+            (NodeOperationKind.APP_INSTALL, "gmod", "Garry's Mod"),
+            (NodeOperationKind.APP_INSTALL, "custom:future", "custom:future"),
+            (NodeOperationKind.APP_UPDATE, "gmod", "gmod"),
+        ):
+            record = replace(operation.record, kind=kind, subject=subject)
+            row = ModWebOperationRow(_node("alpha"), replace(operation, record=record), RemoteNodeAvailability.ONLINE)
+            self.assertEqual(row.subject_label, label)
+
     def test_portal_aggregation_merges_local_and_remote_authoritative_node_snapshots(
         self,
     ) -> None:

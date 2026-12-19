@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Protocol
+from typing import Protocol
 
-from fastapi import Request, WebSocket
+from fastapi import FastAPI, Request, WebSocket
 
 from _audit import audit_log
 from _security import Power_Level
@@ -51,7 +51,7 @@ class NodeOperationRouteAuth(Protocol):
 
 
 def register_operation_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeOperationRouteAuth,
     operation_api: NodeOperationApiService,

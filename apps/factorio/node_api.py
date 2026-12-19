@@ -22,8 +22,8 @@ from _async_utils import run_blocking
 from _file import File_Utils
 from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mutation
 from _utils import Utilities
-from apps._app import App
-from apps._config import KnownModPageProvider, ModPlacement, known_mod_page_provider_for_url
+from apps._app import App, ConfigT
+from apps._config import AppVersion, KnownModPageProvider, ModPlacement, known_mod_page_provider_for_url
 from apps._mod import Mod, Mod_Manager
 from apps._node_api import JsonValue, NodeModUploadSource, optional_int, optional_string, required_bool, required_string
 from apps.factorio import (
@@ -1023,6 +1023,10 @@ def _get_mod_or_404(manager: Mod_Manager, mod_name: str) -> Mod:
         raise _http_exception(404, str(xcp)) from xcp
 
 
+def _factorio_game_version(app: App[ConfigT]) -> AppVersion | None:
+    return app.detect_installed_version() or app.cfg.version
+
+
 def _factorio_mod_portal_credentials(app: App) -> FactorioModPortalCredentials:
     try:
         return factorio_mod_portal_credentials_from_server_settings(factorio_server_settings_path(app.directory))
@@ -1048,7 +1052,7 @@ async def install_mod_from_link(
             downloads: tuple[FactorioModPortalDownload, ...] = await download_factorio_mods_from_portal(
                 page_url=url,
                 destination_dir=Path(temp_dir),
-                factorio_version=app.detect_installed_version() or app.cfg.version,
+                factorio_version=_factorio_game_version(app),
                 credentials=credentials,
                 selected_mod_ids=selected_mod_ids,
                 requested_mod_version=version,
@@ -1079,7 +1083,7 @@ async def resolve_mod_link_dependencies(
     try:
         resolution = await resolve_factorio_mod_portal_candidates(
             page_url=url,
-            factorio_version=app.detect_installed_version() or app.cfg.version,
+            factorio_version=_factorio_game_version(app),
             requested_mod_version=version,
         )
     except ValueError as xcp:
@@ -1144,7 +1148,7 @@ async def list_installed_mod_versions(
 
 
 async def factorio_mod_versions(*, app: App, node_name: str, url: str) -> NodeModPortalVersionList:
-    game_version = app.detect_installed_version() or app.cfg.version
+    game_version = _factorio_game_version(app)
     try:
         versions = await list_factorio_mod_portal_release_options(
             page_url=url,
@@ -1197,7 +1201,7 @@ async def check_factorio_mod_update(
     try:
         resolution = await resolve_factorio_mod_portal_candidates(
             page_url=page_url,
-            factorio_version=app.detect_installed_version() or app.cfg.version,
+            factorio_version=_factorio_game_version(app),
             requested_mod_version=version,
         )
     except ValueError as xcp:
@@ -1307,7 +1311,7 @@ async def update_mod(
                 downloads: tuple[FactorioModPortalDownload, ...] = await download_factorio_mods_from_portal(
                     page_url=update_check.page_url,
                     destination_dir=temp_path,
-                    factorio_version=app.detect_installed_version() or app.cfg.version,
+                    factorio_version=_factorio_game_version(app),
                     credentials=credentials,
                     selected_mod_ids=selected_mod_ids,
                     requested_mod_version=version,

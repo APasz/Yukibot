@@ -54,6 +54,30 @@
           "title": "Is Admin",
           "type": "boolean"
         },
+        "discord_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Discord Name"
+        },
+        "display_alias": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Alias"
+        },
         "avatar_uri": {
           "anyOf": [
             {

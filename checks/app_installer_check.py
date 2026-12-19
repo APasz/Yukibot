@@ -20,9 +20,12 @@ from _manager import (
     AppInstanceCreationPlan,
     AppInstanceInstallDefaults,
     AppSteamInstallRecipe,
+    ManagedApp,
 )
 from _security import Power_Level
 from apps._config import AppInstallProfile, SteamUpdateBranch, SteamUpdateConfig, SteamUpdateLogin
+from apps._install_types import FactorioCredentialKind
+from apps.factorio.installation import FactorioInstallCredentials
 from apps.sevendays.installation import UNDEAD_LEGACY_RELEASE
 from node_api.app_installer import (
     NodeAppInstallCatalog,
@@ -39,6 +42,7 @@ from node_api.app_installer import (
     NodeAppInstallState,
     NodeAppInstallStatus,
 )
+from node_api.app_install_models import NodeFactorioCredentialSources
 from node_api.app_installer_routes import register_app_installer_routes
 from node_api.node_routes import register_node_management_routes
 from node_api.operations import (
@@ -53,6 +57,7 @@ from node_auth import NodeApiScope
 
 class _InstallerManager:
     def __init__(self, *, root: Path) -> None:
+        self.apps: dict[str, ManagedApp] = {}
         self.recipe = AppSteamInstallRecipe(
             scope="demo",
             label="Demo App",
@@ -84,6 +89,9 @@ class _InstallerManager:
         self.on_create_instance: Callable[[AppInstanceCreateRequest], None] | None = None
         self.loaded_instances: list[tuple[str, str]] = []
         self.discarded_instances: list[tuple[str, str]] = []
+
+    def get(self, name: str) -> ManagedApp:
+        return self.apps[name]
 
     def list_install_recipes(self) -> tuple[AppSteamInstallRecipe, ...]:
         return (self.recipe,)
@@ -145,6 +153,14 @@ class _RouteService:
             default_branch_id="public",
             branches=(NodeAppInstallBranch(branch_id="public", label="Stable"),),
         )
+
+    async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources:
+        return NodeFactorioCredentialSources(node=self.node_name, sources=())
+
+    async def factorio_credentials(
+        self, *, actor_user_id: int, app_name: str, kind: FactorioCredentialKind,
+    ) -> FactorioInstallCredentials:
+        raise AssertionError("These installs must not request saved Factorio credentials.")
 
     async def preflight_install(
         self,
@@ -257,6 +273,11 @@ class AppInstallerCheck(unittest.TestCase):
         before_revision = operations.get(operation.operation_id).detail_revision
         service._record_preparation_progress(operation.operation_id, "Downloading Undead Legacy.")
         running = operations.get(operation.operation_id)
+        legacy = NodeAppInstallStatus.from_operation(running)
+        self.assertIs(legacy.profile, AppInstallProfile.STANDARD)
+        payload = legacy.to_mapping()
+        del payload["profile"]
+        self.assertEqual(NodeAppInstallStatus.from_mapping(payload), legacy)
         self.assertEqual(running.summary, "Downloading Undead Legacy.")
         self.assertEqual(running.log_lines, ("Downloading Undead Legacy.",))
         self.assertEqual(running.detail_revision, before_revision + 1)
@@ -353,7 +374,7 @@ class AppInstallerCheck(unittest.TestCase):
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
                 request = NodeAppInstallRequest(
                     scope="demo", instance_key="alpha", friendly_name="Alpha", subfolder="demo-alpha",
-                    steam_branch_id="public", profile=AppInstallProfile.UNDEAD_LEGACY,
+                    branch_id="public", profile=AppInstallProfile.UNDEAD_LEGACY,
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 with self.assertRaisesRegex(ValueError, "only supported for fresh 7D2D"):
@@ -408,7 +429,7 @@ class AppInstallerCheck(unittest.TestCase):
                 manager.on_create_instance = before_registration
                 request = NodeAppInstallRequest(
                     scope="sevendays", instance_key="alpha", friendly_name="UL Alpha", subfolder="demo-alpha",
-                    steam_branch_id=UNDEAD_LEGACY_RELEASE.steam_branch, profile=AppInstallProfile.UNDEAD_LEGACY,
+                    branch_id=UNDEAD_LEGACY_RELEASE.steam_branch, profile=AppInstallProfile.UNDEAD_LEGACY,
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 with (
@@ -429,6 +450,9 @@ class AppInstallerCheck(unittest.TestCase):
                     else:
                         self.fail("Overhaul installation did not finish cleanup.")
                 self.assertEqual(status.state, expected)
+                self.assertEqual(status.scope, "sevendays")
+                self.assertIs(status.profile, AppInstallProfile.UNDEAD_LEGACY)
+                self.assertEqual(NodeAppInstallStatus.from_mapping(status.to_mapping()), status)
                 self.assertIsNotNone(cached)
                 assert cached is not None
                 self.assertTrue(cached.exists())
@@ -607,7 +631,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
 
@@ -634,7 +658,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "preflight-secret"},
                 )
 
@@ -682,7 +706,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
 
@@ -736,7 +760,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                 )
 
                 with self.assertRaisesRegex(ValueError, "Admin password is required"):
@@ -768,7 +792,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 steamcmd_started = False
@@ -842,7 +866,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "admin-secret"},
                 )
 
@@ -893,7 +917,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
 
@@ -950,7 +974,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 loading_started = asyncio.Event()
@@ -1009,7 +1033,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 steamcmd_started = asyncio.Event()
@@ -1073,7 +1097,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 steamcmd_started = asyncio.Event()
@@ -1208,7 +1232,7 @@ class AppInstallerCheck(unittest.TestCase):
                     instance_key="alpha",
                     friendly_name="Demo Alpha",
                     subfolder="demo-alpha",
-                    steam_branch_id="public",
+                    branch_id="public",
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 second_request = first_request.model_copy(

@@ -42,12 +42,19 @@
   <header class="home-node-heading" bind:offsetHeight={headingHeight}>
     <div class="home-node-bar">
       <h2>
-        <TooltipControl
-          class="home-node-title"
-          href={node.href}
-          tooltip={`${node.label} · ${view.tooltip}`}
-          {aboveOnTouch}
-        >
+        <TooltipControl class="home-node-title" href={node.href} {aboveOnTouch}>
+          {#snippet tooltip()}
+            <span class="home-node-hint">
+              <span class="home-node-hint-title">
+                <strong>{node.label}</strong> <span>{view.label}</span>
+              </span>
+              {#each view.details as detail (detail.label)}
+                <span class="home-node-hint-row">
+                  <span>{detail.label}</span> <strong>{detail.value}</strong>
+                </span>
+              {/each}
+            </span>
+          {/snippet}
           {#if node.avatar_href}
             <img
               src={node.avatar_href}

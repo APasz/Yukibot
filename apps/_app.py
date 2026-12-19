@@ -25,6 +25,7 @@ from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
 from apps._config import (
     App_Config,
+    AppInstallProfile,
     AppModCapabilities,
     AppVersion,
     ClientPackModSnapshot,
@@ -659,6 +660,10 @@ class App(Generic[ConfigT], ABC):
         if self.save_file_write_level_override is not None:
             overrides["save_file_write_level_override"] = self.save_file_write_level_override.name
         return overrides
+
+    @property
+    def install_profile(self) -> AppInstallProfile:
+        return AppInstallProfile.STANDARD
 
     @property
     def steam_update_supported(self) -> bool:

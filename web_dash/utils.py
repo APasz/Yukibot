@@ -1,6 +1,15 @@
 from __future__ import annotations
 
 from _utils import format_player_capacity as _format_player_capacity
+from apps._install_types import AppInstallProfile
+from config import AppScopes
+
+
+def _app_display_name(scope: str, profile: AppInstallProfile) -> str:
+    if profile is not AppInstallProfile.STANDARD:
+        profile.validate_scope(scope)
+        return profile.display_name
+    return AppScopes(scope).display_name if scope in AppScopes else scope
 
 
 def _resolve_app_scope(*, app_name: str, app_scope: str | None) -> str:
@@ -38,6 +47,7 @@ def _http_exception(status_code: int, detail: str) -> Exception:
 
 
 __all__: tuple[str, ...] = (
+    "_app_display_name",
     "_format_player_capacity",
     "_format_uptime_seconds",
     "_http_exception",

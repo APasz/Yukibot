@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
 
-from fastapi import HTTPException, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 
 from _security import Power_Level
 from apps._app import App
@@ -16,7 +15,7 @@ from .route_contracts import NodeAuthenticatedRouteService
 from node_auth import NodeApiScope
 
 def register_chat_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],

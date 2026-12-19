@@ -26,7 +26,7 @@ from pydantic_settings.sources import DotEnvSettingsSource
 from _authority import write_json_object
 
 from archive_safety import ZipArchiveLimits
-from bot_profiles import BotProfileName
+from bot_profiles import BotProfileName as BotProfileName
 from country import Country as Country
 from deployment_metadata import DeploymentMetadata, load_deployment_metadata, parse_optional_deployment_revision
 from env_files import environment_file_path as _environment_file_path
@@ -261,6 +261,7 @@ class AppScopes(enum.StrEnum):
     ats = "ats"
     factorio = "factorio"
     satisfactory = "satisfactory"
+    gmod = "gmod"
 
     @property
     def display_name(self) -> str:
@@ -279,6 +280,8 @@ class AppScopes(enum.StrEnum):
                 return "Factorio"
             case AppScopes.satisfactory:
                 return "Satisfactory"
+            case AppScopes.gmod:
+                return "Garry's Mod"
 
 
 class ID_Platforms(enum.StrEnum):

@@ -44,6 +44,8 @@ class BrowserIdentity(BaseModel):
     user_id: str
     display_name: str
     is_admin: bool
+    discord_name: str | None = None
+    display_alias: str | None = None
     avatar_uri: str | None = None
     level_label: str | None = None
     level_tone: BadgeTone = "grey"

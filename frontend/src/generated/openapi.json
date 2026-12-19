@@ -1713,6 +1713,10 @@
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "install_profile": {
+            "$ref": "#/components/schemas/AppInstallProfile",
+            "default": "standard"
           }
         },
         "additionalProperties": false,
@@ -2072,6 +2076,28 @@
           "is_admin": {
             "type": "boolean",
             "title": "Is Admin"
+          },
+          "discord_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discord Name"
+          },
+          "display_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Alias"
           },
           "avatar_uri": {
             "anyOf": [
@@ -2763,6 +2789,10 @@
               }
             ],
             "title": "Scope Label"
+          },
+          "install_profile": {
+            "$ref": "#/components/schemas/AppInstallProfile",
+            "default": "standard"
           },
           "player_count": {
             "anyOf": [
@@ -6004,6 +6034,10 @@
               }
             ],
             "title": "Finished At Unix Ms"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/AppInstallProfile",
+            "default": "standard"
           }
         },
         "additionalProperties": false,

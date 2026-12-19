@@ -16,6 +16,14 @@ describe('app artwork', () => {
     for (const scope of scopes) expect(appIconSource(scope), scope).not.toBeNull();
   });
 
+  it('distinguishes Undead Legacy from vanilla 7 Days to Die', () => {
+    const vanilla = appIconSource('sevendays');
+    expect(appIconSource('sevendays', 'standard')).toBe(vanilla);
+    expect(appIconSource('sevendays', 'undead_legacy')).toContain('undead_legacy.png');
+    expect(appIconSource('sevendays', 'undead_legacy')).not.toBe(vanilla);
+    expect(appIconSource('gmod', 'undead_legacy')).toBe(appIconSource('gmod'));
+  });
+
   it.each(['custom_app', '', '__proto__', 'constructor', 'toString'])(
     'uses the generic icon for an unrecognised scope: %s',
     (scope) => expect(appIconSource(scope)).toBeNull(),

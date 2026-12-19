@@ -58,7 +58,6 @@ from .runtime_imports import (
     RelayTTSQueue,
     RestartTarget,
     asyncio,
-    cast,
     config,
     escape,
     threading,
@@ -349,4 +348,4 @@ class ModWebService(
             from nicegui import ui
         except ImportError as xcp:
             raise RuntimeError("NiceGUI is not installed. Run `uv sync` to install web UI dependencies.") from xcp
-        return cast(ModWebFastApiApp, cast(object, nicegui_app)), _cast_mod_web_route_ui(ui)
+        return nicegui_app, _cast_mod_web_route_ui(ui)

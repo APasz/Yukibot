@@ -113,7 +113,9 @@ def test_connected_errors_and_collapsed_details(browser_server: tuple[str, threa
                 details.press("Enter")
                 expect(page.locator(".status-details pre")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            expect(page.get_by_text("APasz", exact=True)).to_be_visible()
+            account = page.get_by_role("button", name="Account · User", exact=True)
+            expect(account).to_have_accessible_description("APasz")
+            expect(account.locator("svg")).to_be_visible()
             assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--mod-accent').trim()") == "#e879f9"
             assert not any("/api/" in url or "_nicegui" in url or "socket.io" in url for url in requests)
             assert errors == []

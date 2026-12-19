@@ -53,7 +53,7 @@ from .constants import (
 from .home_frontend import ModWebHomeFrontendMixin
 from .mirrors import ModWebMirrorsMixin
 from .network_service import ModWebNetworkMixin
-from .nicegui_protocols import ModWebFastApiApp, ModWebNotificationType, ModWebRouteCallable, ModWebRouteUi
+from .nicegui_protocols import ModWebFastApiApp, ModWebLifecycle, ModWebNotificationType, ModWebRouteCallable, ModWebRouteUi
 from .status_aliases import ModWebStatusAliasesMixin
 from .status_user_settings import ModWebStatusUserSettingsMixin
 from .runtime_imports import (
@@ -211,6 +211,16 @@ class ModWebRoutesMixin(
                 return False
         return (target.path or "/") == request_path and target.query == normalized_request_query
 
+    def _register_lifecycle_handlers(self, app: ModWebLifecycle) -> None:
+        def _handle_page_exception(xcp: Exception) -> None:
+            # Let FastAPI deliver the standalone response instead of a second NiceGUI client.
+            raise xcp
+
+        app.on_page_exception(_handle_page_exception)
+        app.on_startup(self._on_startup)
+        app.on_shutdown(self.close_network_reports)
+        app.on_shutdown(self._on_shutdown)
+
     def _register_routes(self, *, nicegui_app: ModWebFastApiApp, ui: ModWebRouteUi) -> None:
         protected_pages: list[Pattern[str]] = []
 
@@ -238,7 +248,6 @@ class ModWebRoutesMixin(
                 self._node_api.bandwidth, prefix=PORTAL_BANDWIDTH_PREFIX
             )
         )
-        nicegui_app.on_shutdown(self.close_network_reports)
 
         @nicegui_app.middleware("http")
         async def _log_mod_web_request(
@@ -401,13 +410,7 @@ class ModWebRoutesMixin(
                 raise exception
             return await self._resolve_exception_handler_result(previous_exception_handler(request, exception))
 
-        def _handle_page_exception(xcp: Exception) -> object:
-            # Let FastAPI deliver the standalone response instead of a second NiceGUI client.
-            raise xcp
-
-        nicegui_app.on_page_exception(_handle_page_exception)
-        nicegui_app.on_startup(self._on_startup)
-        nicegui_app.on_shutdown(self._on_shutdown)
+        self._register_lifecycle_handlers(nicegui_app)
         self._backend.register_node_api_routes(nicegui_app)
 
         @nicegui_app.get("/mod-web/assets/theme.css")

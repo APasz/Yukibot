@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from fastapi import APIRouter
+from nicegui.app.app import App as ModWebFastApiApp
 
 from mod_web_toasts import ModWebNotificationType
 
 from .runtime_imports import (
     TYPE_CHECKING,
+    Awaitable,
     Button,
     Callable,
     Card,
@@ -60,28 +61,14 @@ class ModWebRunnerUi(Protocol):
     def run(self, **kwargs: object) -> None: ...
 
 
-class ModWebFastApiApp(Protocol):
-    exception_handlers: MutableMapping[object, Callable[..., object]]
+class ModWebLifecycle(Protocol):
+    """Callback signatures used by the portal's NiceGUI lifecycle hooks."""
 
-    def include_router(self, router: APIRouter) -> None: ...
-
-    def middleware(self, middleware_type: str) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]: ...
-
-    def add_middleware(self, middleware_class: type[object], **options: object) -> None: ...
-
-    def exception_handler(self, exception: object) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]: ...
-
-    def on_page_exception(self, handler: Callable[[Exception], object]) -> None: ...
+    def on_page_exception(self, handler: Callable[[Exception], None]) -> None: ...
 
     def on_startup(self, handler: Callable[[], None]) -> None: ...
 
-    def on_shutdown(self, handler: Callable[[], object]) -> None: ...
-
-    def get(self, path: str) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]: ...
-
-    def put(self, path: str) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]: ...
-
-    def post(self, path: str) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]: ...
+    def on_shutdown(self, handler: Callable[[], Awaitable[None] | None]) -> None: ...
 
 
 class ModWebRefreshable(Protocol[RefreshableParams, RefreshableReturn]):
@@ -283,6 +270,7 @@ __all__: tuple[str, ...] = (
     "AsyncRefresh",
     "ModWebEventArgumentsContainer",
     "ModWebFastApiApp",
+    "ModWebLifecycle",
     "ModWebNotificationType",
     "ModWebNavigate",
     "ModWebRefreshable",

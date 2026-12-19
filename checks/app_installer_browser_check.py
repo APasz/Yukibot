@@ -136,10 +136,18 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
             page.screenshot(
                 path=str(directory / f"app-icons-choices-{width}.png"), full_page=True
             )
+            deferred: list[Route] = []
+            page.route("**/apps/gmod", lambda route: deferred.append(route), times=1)
             game.click()
+            header_status = page.locator(".wizard-header").get_by_role("status")
+            expect(header_status).to_have_text("Loading branches")
             icon = page.locator(".selected-app .app-icon")
             expect(icon.locator("img")).to_be_visible()
             icon.locator("img").dispatch_event("error")
+            expect(icon.locator("svg")).to_be_visible()
+            assert len(deferred) == 1
+            deferred[0].fulfill(json=RECIPE.to_mapping())
+            expect(header_status).to_have_text("Branches loaded")
             expect(icon.locator("img")).to_have_count(0)
             expect(icon.locator("svg")).to_be_visible()
             page.get_by_role("button", name="Back", exact=True).click()
@@ -724,9 +732,21 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
                 )
             ).to_be_visible()
             if scope == "sevendays":
-                page.get_by_role(
-                    "combobox", name="Installation", exact=True
-                ).select_option("undead_legacy")
+                artwork = page.locator(".selected-app .app-icon img")
+                vanilla = artwork.get_attribute("src")
+                assert vanilla
+                installation = page.get_by_role("combobox", name="Installation", exact=True)
+                installation.select_option("undead_legacy")
+                overhaul = artwork.get_attribute("src")
+                assert overhaul and overhaul != vanilla
+                artwork.dispatch_event("error")
+                expect(page.locator(".selected-app .app-icon svg")).to_be_visible()
+                installation.select_option("standard")
+                expect(artwork).to_have_attribute("src", vanilla)
+                installation.select_option("undead_legacy")
+                expect(artwork).to_have_attribute("src", overhaul)
+                expect(artwork).not_to_have_js_property("naturalWidth", 0)
+                expect(page.locator(".selected-app .game-label")).to_have_text("Undead Legacy")
                 expect(
                     page.get_by_role(
                         "img", name="Pinned to a specific version branch.", exact=True
@@ -735,7 +755,9 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
                 page.get_by_role("button", name="Next", exact=True).click()
                 expect(page.get_by_label("Server name", exact=True)).to_have_value("7D2D Undead Legacy")
                 page.get_by_role("button", name="Back", exact=True).click()
-                page.get_by_role("combobox", name="Installation", exact=True).select_option("standard")
+                installation.select_option("standard")
+                expect(artwork).to_have_attribute("src", vanilla)
+                expect(page.locator(".selected-app .game-label")).to_have_text(recipe.label)
                 page.get_by_role("button", name="Next", exact=True).click()
                 expect(page.get_by_label("Server name", exact=True)).to_have_value(recipe.label)
                 page.get_by_role("button", name="Back", exact=True).click()
@@ -796,6 +818,8 @@ def test_monitor_preserves_log_disclosure_and_follows_output(
             reads += 1
             status = replace(
                 STATUS,
+                scope="sevendays",
+                profile=AppInstallProfile.UNDEAD_LEGACY,
                 summary=f"Status read {reads}",
                 state=state,
                 progress_percent=100.0,
@@ -822,6 +846,7 @@ def test_monitor_preserves_log_disclosure_and_follows_output(
             output = page.get_by_label("Installer output", exact=True)
             summary = page.locator("details.install-log > summary")
             expect(summary).to_be_visible()
+            expect(page.locator(".selected-app img")).to_have_js_property("naturalWidth", 64)
             expect(output).not_to_be_visible()
             assert page.locator(".progress-row > span").evaluate("""element => {
                 const label = element.getBoundingClientRect();

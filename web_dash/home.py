@@ -3503,10 +3503,7 @@ class ModWebHomeMixin(ModWebServiceSupport):
 
     @staticmethod
     def _bot_avatar_uri_fallback() -> str:
-        resource_avatar_uri: str | None = mod_web_avatars._user_avatar_icon_data_uri(Power_Level.user)
-        if resource_avatar_uri is not None:
-            return resource_avatar_uri
-        return mod_web_avatars._user_avatar_fallback_svg_data_uri(Power_Level.user)
+        return mod_web_avatars._user_avatar_data_uri(Power_Level.user)
 
     @staticmethod
     def _avatar_url_text(candidate: object | None) -> str | None:

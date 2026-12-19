@@ -47,6 +47,8 @@ from apps._app import (
 from apps._config import (
     CLIENT_PACK_CHANGELOG_MAX_LENGTH,
     App_Config,
+    AppInstallProfile,
+    AppResourcePointProfile,
     AppTitleFont,
     AppVersion,
     BulkLauncherMetadataDiscovery,
@@ -59,6 +61,7 @@ from apps._config import (
     ClientPackNameChange,
     ClientPackPolicy,
     ClientPackRelease,
+    CurseForgeModMetadata,
     LauncherMetadataDiscovery,
     LauncherMetadataResolution,
     LauncherProviderUrls,
@@ -205,6 +208,7 @@ from node_api.app_state import (
     NodeAppMutationAction,
     NODE_APP_MUTATION_ADAPTER,
     NodeAppMutationResult,
+    NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
     NodeAppTransitionState,
@@ -317,6 +321,28 @@ class _DummyApp(App[Any]):
 
     async def stop(self) -> bool:
         return True
+
+
+class _RelayApp(_DummyApp):
+    _relay_enabled = False
+
+    @property
+    def relay_advancements_enabled(self) -> bool:
+        return self._relay_enabled
+
+    @property
+    def relay_advancement_term(self) -> str:
+        return "Advancement"
+
+    def apply_relay_advancements_enabled(self, enabled: bool) -> None:
+        self._relay_enabled = enabled
+
+
+class _DayCounter(AppActivityProvider[_DummyApp]):
+    metadata = AppActivityProviderMetadata(provider_id="day", label="Day Counter")
+
+    async def get(self) -> str:
+        return "D2"
 
 
 class _SteamGameServerLoginTokenApp(_DummyApp):
@@ -449,10 +475,15 @@ class _DummySettingsApp(App_Settings):
         self.saved = True
 
 
-def _build_app(mod_manager: object, *, running: bool = False) -> _DummyApp:
-    if isinstance(mod_manager, Mock) and isinstance(mod_manager.list_mods.return_value, Mock):
-        mod_manager.list_mods.return_value = ()
-    app = object.__new__(_DummyApp)
+def _build_app(
+    mod_manager: object, *, running: bool = False, app_type: type[_DummyApp] = _DummyApp,
+) -> _DummyApp:
+    if isinstance(mod_manager, Mock):
+        if isinstance(mod_manager.list_mods.return_value, Mock):
+            mod_manager.list_mods.return_value = ()
+        if isinstance(mod_manager.mod_cls, Mock):
+            mod_manager.mod_cls = _TestMod
+    app = object.__new__(app_type)
     app.name = "minecraft_alpha"
     app.friendly = "Minecraft Alpha"
     app.scope = "minecraft"
@@ -504,6 +535,15 @@ def _build_console_action_app(
     app.config_file_read_level_override = None
     app.config_file_write_level_override = None
     app.save_file_write_level_override = None
+    return app
+
+
+def _build_factorio_app(directory: Path) -> Factorio:
+    app = object.__new__(Factorio)
+    app.name = "factorio_lab"
+    app.friendly = "Factorio Lab"
+    app.scope = "factorio"
+    app.directory = directory
     return app
 
 
@@ -801,6 +841,7 @@ class NodeApiTests(unittest.TestCase):
             }
         )
 
+        assert isinstance(request, NodeAppTokenRequest)
         self.assertEqual(request.steam_game_server_login_token, "token-value")
         self.assertNotIn("token-value", repr(request))
         self.assertNotIn("steam_game_server_login_token", request.model_dump())
@@ -1544,7 +1585,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         self.assertEqual(response.media_type, "image/svg+xml")
-        self.assertIn("<svg", response.body.decode("utf-8"))
+        self.assertIn("<svg", str(response.body, "utf-8"))
 
     def test_append_minecraft_recipe_mutation_persists_and_returns_workspace_state(
         self,
@@ -2155,10 +2196,9 @@ class NodeApiTests(unittest.TestCase):
         mapped = event.to_mapping()
         restored = NodeChatStreamEvent.from_mapping(mapped)
 
-        self.assertEqual(
-            mapped["app_stats"]["version_source"],
-            AppVersionSource.INSTALLED_FILES.value,
-        )
+        stats = mapped["app_stats"]
+        assert isinstance(stats, dict)
+        self.assertEqual(stats["version_source"], AppVersionSource.INSTALLED_FILES.value)
         self.assertEqual(restored, event)
 
     def test_app_runtime_summary_defaults_version_source_to_startup(self) -> None:
@@ -2274,11 +2314,12 @@ class NodeApiTests(unittest.TestCase):
         mapped = event.to_mapping()
         restored = NodeAppStateStreamEvent.from_mapping(mapped)
 
-        self.assertEqual(
-            mapped["app_stats"]["runtime_fault"]["code"],
-            AppRuntimeFaultCode.GMOD_STEAM_GAME_SERVER_LOGIN_TOKEN_REJECTED.value,
-        )
-        self.assertEqual(mapped["app_stats"]["runtime_fault"]["remediation"], "Replace the token, then restart.")
+        stats = mapped["app_stats"]
+        assert isinstance(stats, dict)
+        fault = stats["runtime_fault"]
+        assert isinstance(fault, dict)
+        self.assertEqual(fault["code"], AppRuntimeFaultCode.GMOD_STEAM_GAME_SERVER_LOGIN_TOKEN_REJECTED.value)
+        self.assertEqual(fault["remediation"], "Replace the token, then restart.")
         self.assertEqual(restored, event)
 
     def test_node_state_stream_event_round_trips_mapping(self) -> None:
@@ -2799,6 +2840,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
+        assert isinstance(response, FileResponse)
         self.assertEqual(Path(response.path), save_path)
         self.assertEqual(response.filename, "world.zip")
 
@@ -3345,7 +3387,7 @@ class NodeApiTests(unittest.TestCase):
         )
         self.assertEqual(versions.to_mapping()["game_version"], "2.0.68")
 
-    def test_install_mod_from_link_passes_requested_factorio_version(self) -> None:
+    def test_install_mod_from_link_uses_configured_factorio_version_when_undetected(self) -> None:
         manager = Mock()
         app = SimpleNamespace(
             name="factorio_lab",
@@ -3363,7 +3405,7 @@ class NodeApiTests(unittest.TestCase):
                 scope="factorio",
                 version=AppVersion(main="2.0.68"),
             ),
-            detect_installed_version=Mock(return_value=AppVersion(main="2.0.68")),
+            detect_installed_version=Mock(return_value=None),
         )
 
         async def fake_download(
@@ -4567,6 +4609,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(entry.enabled)
         self.assertFalse(entry.supports_chat)
         self.assertTrue(entry.steam_update_supported)
+        self.assertIs(entry.install_profile, AppInstallProfile.STANDARD)
         mapped = entry.to_mapping()
         mapped["steam_update_supported"] = False
         self.assertFalse(NodeAppEntry.from_mapping(mapped).steam_update_supported)
@@ -4832,8 +4875,7 @@ class NodeApiTests(unittest.TestCase):
             def public_map_url(self) -> str | None:
                 return "https://example.invalid/squaremap/?world=minecraft_overworld"
 
-        app = _build_app(Mock())
-        app.__class__ = _MappedApp
+        app = _build_app(Mock(), app_type=_MappedApp)
         app.am_receiver = _DummyReceiver()
         app.chat_relay_outbound = True
         service = NodeApiService()
@@ -4875,10 +4917,17 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(len(entries), 1)
         self.assertTrue(entries[0].supports_updates)
-        self.assertIsNotNone(entries[0].update_info)
-        self.assertEqual(entries[0].update_info.selected_branch_label, "Stable")  # type: ignore[union-attr]
-        self.assertIsNotNone(entries[0].update_status)
-        self.assertEqual(entries[0].update_status.progress_percent, 42.5)  # type: ignore[union-attr]
+        assert entries[0].update_info is not None
+        self.assertEqual(entries[0].update_info.selected_branch_label, "Stable")
+        assert entries[0].update_status is not None
+        self.assertEqual(entries[0].update_status.progress_percent, 42.5)
+
+    def test_node_app_entry_rejects_incompatible_or_unknown_profiles(self) -> None:
+        mapped = NodeApiService().build_app_entry(_build_app(Mock())).to_mapping()
+        with self.assertRaisesRegex(ValueError, "requires the sevendays app scope"):
+            NodeAppEntry.from_mapping({**mapped, "install_profile": "undead_legacy"})
+        with self.assertRaisesRegex(ValueError, "install_profile"):
+            NodeAppEntry.from_mapping({**mapped, "install_profile": "unknown"})
 
     def test_build_app_entry_captures_dashboard_metadata(self) -> None:
         class _MappedApp(_DummyApp):
@@ -4890,8 +4939,7 @@ class NodeApiTests(unittest.TestCase):
             def public_map_url(self) -> str | None:
                 return "https://example.invalid/squaremap/?world=minecraft_overworld"
 
-        app = _build_app(Mock())
-        app.__class__ = _MappedApp
+        app = _build_app(Mock(), app_type=_MappedApp)
         app.cfg.title_font_preset = AppTitleFont.MINECRAFT_TEN.value
         app.cfg.notes = "Keep two slots reserved for staff."
         app.cfg.lifecycle_notice_started = False
@@ -4901,10 +4949,9 @@ class NodeApiTests(unittest.TestCase):
         app.cfg.client_pack_published_changelog = "Added client performance fixes."
         app.cfg.join_host = "play.example.test"
         app.cfg.join_port = 25565
-        app.cfg.resource_points = SimpleNamespace(
-            running=SimpleNamespace(cpu_points=3, ram_points=6),
-            startup_points=SimpleNamespace(cpu_points=5, ram_points=8),
-            startup=True,
+        app.cfg.resource_points = AppResourcePointProfile(
+            running=config.ResourcePointSet(cpu_points=3, ram_points=6),
+            startup=config.ResourcePointSet(cpu_points=5, ram_points=8),
         )
         app.chat_relay_outbound = True
         app.am_receiver = _DummyReceiver()
@@ -4949,14 +4996,24 @@ class NodeApiTests(unittest.TestCase):
         self.assertIsNone(entry.relay_notice_progress_label)
         self.assertIsNone(entry.relay_advancements_enabled)
         self.assertIsNone(entry.relay_advancement_term)
-        self.assertIsNotNone(entry.resource_points)
         self.assertEqual(
-            entry.resource_points.cpu_points_running if entry.resource_points is not None else None,
-            3,
+            entry.resource_points,
+            NodeAppResourcePointSummary(
+                cpu_points_running=3, cpu_points_startup=5, ram_points_running=6, ram_points_startup=8,
+                startup_defined=True,
+            ),
         )
+
+    def test_build_app_entry_defaults_startup_points_to_running_points(self) -> None:
+        app = _build_app(Mock())
+        app.cfg.resource_points = AppResourcePointProfile(running=config.ResourcePointSet(cpu_points=2, ram_points=3))
+        entry = NodeApiService().build_app_entry(app)
         self.assertEqual(
-            entry.resource_points.cpu_points_startup if entry.resource_points is not None else None,
-            5,
+            entry.resource_points,
+            NodeAppResourcePointSummary(
+                cpu_points_running=2, cpu_points_startup=2, ram_points_running=3, ram_points_startup=3,
+                startup_defined=False,
+            ),
         )
 
     def test_local_and_http_app_access_preserve_metadata_and_console_permissions(self) -> None:
@@ -4997,14 +5054,13 @@ class NodeApiTests(unittest.TestCase):
                 self.assertEqual(await remote.console_actions(), local_console)
             self.assertFalse(local_console.actions[0].can_run)
             self.assertEqual(local_entry.notes, "Reserve two player slots.")
-            self.assertEqual(reader.await_args.kwargs["scopes"], (NodeApiScope.APP_CONTROL,))
+            self.assertEqual(reader.await_args_list[-1].kwargs["scopes"], (NodeApiScope.APP_CONTROL,))
             acl.can.assert_any_call(42, Power_Level.sudo)
 
         asyncio.run(exercise())
 
     def test_build_app_entry_exposes_only_steam_game_server_login_token_status(self) -> None:
-        app = _build_app(Mock())
-        app.__class__ = _SteamGameServerLoginTokenApp
+        app = _build_app(Mock(), app_type=_SteamGameServerLoginTokenApp)
         steam_app = cast(_SteamGameServerLoginTokenApp, app)
         steam_app._steam_game_server_login_token = "token-value"
 
@@ -5019,18 +5075,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(NodeAppEntry.from_mapping(mapped), entry)
 
     def test_build_app_entry_captures_relay_advancement_metadata(self) -> None:
-        class _RelayApp(_DummyApp):
-            @property
-            def relay_advancements_enabled(self) -> bool | None:
-                return bool(getattr(self, "_relay_advancements_enabled_state", False))
-
-            @property
-            def relay_advancement_term(self) -> str:
-                return "Advancement"
-
-        app = _build_app(Mock())
-        app.__class__ = _RelayApp
-        app._relay_advancements_enabled_state = False
+        app = _build_app(Mock(), app_type=_RelayApp)
 
         entry = NodeApiService().build_app_entry(app)
 
@@ -5054,14 +5099,8 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(entry.rcon_requires_online_players)
 
     def test_build_app_entry_captures_activity_provider_metadata(self) -> None:
-        class _ActivityProvider(AppActivityProvider):
-            metadata = AppActivityProviderMetadata(provider_id="day", label="Day Counter")
-
-            async def get(self) -> str | None:
-                return None
-
         app = _build_app(Mock())
-        app.set_activity_providers((_ActivityProvider(app),))
+        app.set_activity_providers((_DayCounter(app),))
         app.cfg.disabled_activity_provider_ids = ("day",)
 
         entry = NodeApiService().build_app_entry(app)
@@ -5072,11 +5111,15 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(entry.activity_providers[0].enabled)
 
     def test_app_activity_provider_requires_explicit_metadata(self) -> None:
-        with self.assertRaises(TypeError):
-
-            class _InvalidActivityProvider(AppActivityProvider):
+        def define_provider() -> type[AppActivityProvider[_DummyApp]]:
+            class _InvalidActivityProvider(AppActivityProvider[_DummyApp]):
                 async def get(self) -> str | None:
                     return None
+
+            return _InvalidActivityProvider
+
+        with self.assertRaisesRegex(TypeError, "must define AppActivityProviderMetadata"):
+            define_provider()
 
     def test_build_app_entry_captures_generic_relay_notice_metadata(self) -> None:
         class _RelayNoticeApp(_DummyApp):
@@ -5088,8 +5131,7 @@ class NodeApiTests(unittest.TestCase):
             def relay_progress_notice_term(self) -> str:
                 return "Research"
 
-        app = _build_app(Mock())
-        app.__class__ = _RelayNoticeApp
+        app = _build_app(Mock(), app_type=_RelayNoticeApp)
         app.cfg.relay_notice_player_session = False
         app.cfg.relay_notice_player_death = False
         app.cfg.relay_notice_progress = False
@@ -5111,8 +5153,7 @@ class NodeApiTests(unittest.TestCase):
             def map_proxy_url(self) -> str | None:
                 return "http://localhost:8080"
 
-        app = _build_app(Mock())
-        app.__class__ = _MappedApp
+        app = _build_app(Mock(), app_type=_MappedApp)
         response = Mock(status_code=200)
         response.content = (
             b'{"worlds":[{"name":"minecraft_overworld","display_name":"Overworld","type":"normal","order":2},'
@@ -5197,8 +5238,7 @@ class NodeApiTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            app = _build_app(Mock())
-            app.__class__ = _MappedApp
+            app = _build_app(Mock(), app_type=_MappedApp)
             app.directory = root_path
             with patch("node_api.map_service.requests.Session.get") as get_mock:
                 manifest = NodeApiService().maps.build_manifest(app)
@@ -5222,8 +5262,7 @@ class NodeApiTests(unittest.TestCase):
             asset_path.mkdir(parents=True, exist_ok=True)
             expected_content = b"png-bits"
             (asset_path / "squaremap-spawn_icon.png").write_bytes(expected_content)
-            app = _build_app(Mock())
-            app.__class__ = _MappedApp
+            app = _build_app(Mock(), app_type=_MappedApp)
             app.directory = root_path
             with patch("node_api.map_service.requests.Session.get") as get_mock:
                 response = NodeApiService().maps.proxy_response(
@@ -5241,8 +5280,7 @@ class NodeApiTests(unittest.TestCase):
             def public_map_url(self) -> str | None:
                 return "https://example.invalid/squaremap/"
 
-        app = _build_app(Mock())
-        app.__class__ = _MappedApp
+        app = _build_app(Mock(), app_type=_MappedApp)
         response = Mock(status_code=200, content=b"{}")
         response.headers = {"Content-Type": "application/json"}
         with patch("node_api.map_service.requests.Session.get", return_value=response) as get:
@@ -5277,8 +5315,7 @@ class NodeApiTests(unittest.TestCase):
         live_response.headers = {"Content-Type": "application/json"}
 
         with TemporaryDirectory() as temp_dir:
-            app = _build_app(Mock())
-            app.__class__ = _MappedApp
+            app = _build_app(Mock(), app_type=_MappedApp)
             app.directory = Path(temp_dir)
             service = NodeApiService()
             with patch("node_api.map_service.requests.Session.get", return_value=live_response):
@@ -5307,8 +5344,7 @@ class NodeApiTests(unittest.TestCase):
         live_response.headers = {"Content-Type": "application/json"}
 
         with TemporaryDirectory() as temp_dir:
-            app = _build_app(Mock())
-            app.__class__ = _MappedApp
+            app = _build_app(Mock(), app_type=_MappedApp)
             app.directory = Path(temp_dir)
             service = NodeApiService()
             with patch("node_api.map_service.requests.Session.get", return_value=live_response):
@@ -5342,8 +5378,7 @@ class NodeApiTests(unittest.TestCase):
                 return "https://example.invalid/squaremap/?world=minecraft_overworld"
 
         with TemporaryDirectory() as temp_dir:
-            app = _build_app(Mock())
-            app.__class__ = _MappedApp
+            app = _build_app(Mock(), app_type=_MappedApp)
             app.directory = Path(temp_dir)
             service = NodeApiService()
             draft = MapAnnotationDraft.from_mapping(
@@ -6696,6 +6731,35 @@ class NodeApiTests(unittest.TestCase):
         )
         manager.update_properties.assert_not_called()
 
+    def test_bulk_metadata_targets_only_include_recoverable_missing_pages(self) -> None:
+        modrinth = ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example")
+        curseforge = ModPageLink(name="CurseForge", url="https://www.curseforge.com/minecraft/mc-mods/example")
+        platforms = ModPlatformMetadata(
+            modrinth=ModrinthModMetadata(
+                page_url=modrinth.url,
+                project_id="project-id",
+                version_id="version-id",
+                download_url="https://cdn.modrinth.com/example.jar",
+            ),
+            curseforge=CurseForgeModMetadata(project_id=1, file_id=2, page_url=curseforge.url),
+        )
+        manager = Mock()
+        manager.list_mods.return_value = [
+            _TestMod(Mod_Config(name=name, directory=Path("."), mod_pages=pages, platforms=metadata))
+            for name, pages, metadata in (
+                ("complete.jar", (modrinth, curseforge), platforms),
+                ("missing-modrinth.jar", (curseforge,), platforms),
+                ("missing-curseforge.jar", (modrinth,), platforms),
+                ("no-curseforge-url.jar", (modrinth,), ModPlatformMetadata(
+                    modrinth=platforms.modrinth, curseforge=CurseForgeModMetadata(project_id=1, file_id=2),
+                )),
+            )
+        ]
+        targets = NodeModService._bulk_launcher_metadata_targets(
+            manager=manager, discovery_request=NodeBulkLauncherMetadataRequest(),
+        )
+        self.assertEqual(tuple(target.mod_name for target in targets), ("missing-modrinth.jar", "missing-curseforge.jar"))
+
     def test_bulk_metadata_discovery_uses_all_non_builtin_mods_without_mutating(
         self,
     ) -> None:
@@ -6740,7 +6804,8 @@ class NodeApiTests(unittest.TestCase):
             acl.perm_check.await_args_list,
             [call(42, Power_Level.sudo), call(42, Power_Level.sudo)],
         )
-        targets = discover_metadata.await_args.kwargs["targets"]
+        (discovery,) = discover_metadata.await_args_list
+        targets = discovery.kwargs["targets"]
         self.assertEqual(len(targets), 1)
         self.assertEqual(targets[0].mod_name, mod.name)
         manager.apply_discovered_launcher_metadata.assert_not_called()
@@ -7825,7 +7890,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         acl.perm_check.assert_awaited_once_with(42, Power_Level.admin)
         preflight_pack.assert_awaited_once()
-        export_spec = preflight_pack.await_args.args[1]
+        export_spec = preflight_pack.await_args_list[0].args[1]
         self.assertEqual(export_spec.format, PackFormat.CURSEFORGE)
         self.assertEqual(export_spec.purpose, PackPurpose.CLIENT)
         app.publish_client_pack.assert_not_called()
@@ -7932,6 +7997,7 @@ class NodeApiTests(unittest.TestCase):
             with self.assertLogs("node_api.client_pack", level="WARNING") as captured:
                 resolved = NodeClientPackService.overrides_dir(app)
 
+            assert resolved is not None
             self.assertEqual(resolved, Path(temp_dir) / ".yukibot" / "client-overrides")
             self.assertTrue(resolved.is_dir())
         self.assertIn("Created fallback client overrides directory", "\n".join(captured.output))
@@ -7965,8 +8031,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(getattr(raised.exception, "status_code"), 409)
 
     def test_mutate_app_sets_steam_game_server_login_token_without_auditing_secret(self) -> None:
-        app = _build_app(Mock())
-        app.__class__ = _SteamGameServerLoginTokenApp
+        app = _build_app(Mock(), app_type=_SteamGameServerLoginTokenApp)
         steam_app = cast(_SteamGameServerLoginTokenApp, app)
         steam_app._steam_game_server_login_token = None
         service = NodeApiService()
@@ -8012,8 +8077,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.message, "Updated Steam game server login token for Minecraft Alpha.")
 
     def test_mutate_app_clears_steam_game_server_login_token(self) -> None:
-        app = _build_app(Mock())
-        app.__class__ = _SteamGameServerLoginTokenApp
+        app = _build_app(Mock(), app_type=_SteamGameServerLoginTokenApp)
         steam_app = cast(_SteamGameServerLoginTokenApp, app)
         steam_app._steam_game_server_login_token = "token-value"
         service = NodeApiService()
@@ -8061,8 +8125,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.message, "Removed Steam game server login token from Minecraft Alpha.")
 
     def test_mutate_app_redacts_game_server_login_token_writer_failures(self) -> None:
-        app = _build_app(Mock())
-        app.__class__ = _LeakySteamGameServerLoginTokenApp
+        app = _build_app(Mock(), app_type=_LeakySteamGameServerLoginTokenApp)
         steam_app = cast(_LeakySteamGameServerLoginTokenApp, app)
         service = NodeApiService()
         service.set_manager(cast(Any, Mock()))
@@ -8409,21 +8472,8 @@ class NodeApiTests(unittest.TestCase):
         asyncio.run(_run())
 
     def test_mutate_app_update_details_passes_relay_advancement_toggle(self) -> None:
-        class _RelayApp(_DummyApp):
-            @property
-            def relay_advancements_enabled(self) -> bool | None:
-                return bool(getattr(self, "_relay_advancements_enabled_state", False))
-
-            @property
-            def relay_advancement_term(self) -> str:
-                return "Advancement"
-
-            def apply_relay_advancements_enabled(self, enabled: bool) -> None:
-                self._relay_advancements_enabled_state = enabled
-
-        app = _build_app(Mock())
-        app.__class__ = _RelayApp
-        app._relay_advancements_enabled_state = True
+        app = _build_app(Mock(), app_type=_RelayApp)
+        app.apply_relay_advancements_enabled(True)
         manager = Mock()
         manager.start_blocker = Mock(return_value=None)
         manager.update_app_details = Mock(return_value="Demo Alpha")
@@ -8485,8 +8535,7 @@ class NodeApiTests(unittest.TestCase):
             def relay_progress_notice_term(self) -> str:
                 return "Research"
 
-        app = _build_app(Mock())
-        app.__class__ = _RelayNoticeApp
+        app = _build_app(Mock(), app_type=_RelayNoticeApp)
         manager = Mock()
         manager.start_blocker = Mock(return_value=None)
         manager.update_app_details = Mock(return_value="Demo Alpha")
@@ -9870,15 +9919,8 @@ class NodeApiTests(unittest.TestCase):
     def test_build_live_app_runtime_summary_includes_activity_provider_values(
         self,
     ) -> None:
-        class _ActivityProvider(AppActivityProvider):
-            metadata = AppActivityProviderMetadata(provider_id="day", label="Day Counter")
-
-            async def get(self) -> str | None:
-                return "D2"
-
-        app = _build_app(Mock())
-        app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
-        app.set_activity_providers((_ActivityProvider(app),))
+        app = _build_app(Mock(), running=True)
+        app.set_activity_providers((_DayCounter(app),))
         service = NodeApiService()
 
         summary = asyncio.run(service.build_live_app_runtime_summary(app))
@@ -10904,8 +10946,7 @@ class NodeApiTests(unittest.TestCase):
                         ),
                     )
 
-            app = _build_app(Mock())
-            app.__class__ = _ConfigDownloadApp
+            app = _build_app(Mock(), app_type=_ConfigDownloadApp)
 
             with patch("node_api.storage_service.File_Utils.compress", new=AsyncMock(return_value=archive_path)) as compress:
                 service = NodeApiService()
@@ -10917,6 +10958,7 @@ class NodeApiTests(unittest.TestCase):
                     )
                 )
 
+        assert isinstance(response, FileResponse)
         self.assertEqual(Path(response.path), archive_path)
         compress.assert_awaited_once_with(
             (first_path, second_path),
@@ -10927,14 +10969,7 @@ class NodeApiTests(unittest.TestCase):
 
     def test_factorio_mod_settings_state_reports_missing_file(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            app = SimpleNamespace(
-                name="factorio_lab",
-                friendly="Factorio Lab",
-                scope="factorio",
-                directory=Path(temp_dir),
-            )
-
-            state = NodeApiService().factorio_mod_settings_state(app=cast(App[Any], app))
+            state = NodeApiService().factorio_mod_settings_state(app=_build_factorio_app(Path(temp_dir)))
 
         self.assertIsInstance(state, NodeFactorioModSettings)
         self.assertFalse(state.file_exists)
@@ -10971,14 +11006,7 @@ class NodeApiTests(unittest.TestCase):
             settings_path = app_dir / "mods" / "mod-settings.dat"
             settings_path.parent.mkdir()
             settings_path.write_bytes(b"factorio-settings")
-            app = SimpleNamespace(
-                name="factorio_lab",
-                friendly="Factorio Lab",
-                scope="factorio",
-                directory=app_dir,
-            )
-
-            state = NodeApiService().factorio_mod_settings_state(app=cast(App[Any], app))
+            state = NodeApiService().factorio_mod_settings_state(app=_build_factorio_app(app_dir))
 
         self.assertTrue(state.file_exists)
         self.assertEqual(state.size_bytes, len(b"factorio-settings"))
@@ -10993,26 +11021,13 @@ class NodeApiTests(unittest.TestCase):
             settings_path = app_dir / "mods" / "mod-settings.dat"
             settings_path.parent.mkdir()
             settings_path.write_bytes(b"factorio-settings")
-            app = SimpleNamespace(
-                name="factorio_lab",
-                friendly="Factorio Lab",
-                scope="factorio",
-                directory=app_dir,
-            )
-
-            state = NodeApiService().delete_factorio_mod_settings(app=cast(App[Any], app))
+            state = NodeApiService().delete_factorio_mod_settings(app=_build_factorio_app(app_dir))
 
             self.assertFalse(settings_path.exists())
 
         self.assertFalse(state.file_exists)
 
     def test_list_apps_uses_lowest_config_root_read_level(self) -> None:
-        app = _build_app(Mock())
-        app.manage_embed_color = 0x22C55E
-        app.config_file_read_level_override = Power_Level.user
-        app.config_file_write_level_override = Power_Level.sudo
-        app.save_file_write_level_override = Power_Level.user
-
         class _ConfigRootsApp(_DummyApp):
             @property
             def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
@@ -11032,7 +11047,11 @@ class NodeApiTests(unittest.TestCase):
                     ),
                 )
 
-        app.__class__ = _ConfigRootsApp
+        app = _build_app(Mock(), app_type=_ConfigRootsApp)
+        app.manage_embed_color = 0x22C55E
+        app.config_file_read_level_override = Power_Level.user
+        app.config_file_write_level_override = Power_Level.sudo
+        app.save_file_write_level_override = Power_Level.user
         manager = cast(Any, SimpleNamespace(apps={app.name: app}))
 
         service = NodeApiService()
@@ -11070,14 +11089,15 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(download.is_archive)
         self.assertEqual(download.filename, "Minecraft_Alpha_DirectoryMod.zip")
         self.assertEqual(download.path, archive_path)
-        archive_entries, archive_name = compress.await_args.args
+        (compression,) = compress.await_args_list
+        archive_entries, archive_name = compression.args
         self.assertEqual(tuple(entry.source_path for entry in archive_entries), (mod_path,))
         self.assertEqual(
             tuple(entry.archive_path.as_posix() for entry in archive_entries),
             ("DirectoryMod",),
         )
         self.assertEqual(archive_name, "Minecraft_Alpha_DirectoryMod.zip")
-        self.assertTrue(compress.await_args.kwargs["unique_output"])
+        self.assertTrue(compression.kwargs["unique_output"])
 
     def test_single_disabled_file_mod_download_uses_logical_filename(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -11138,7 +11158,8 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(Path(response.path), archive_path)
-        archive_entries, archive_name = compress.await_args.args
+        (compression,) = compress.await_args_list
+        archive_entries, archive_name = compression.args
         self.assertEqual(
             tuple(entry.source_path for entry in archive_entries),
             (first_path, second_path),
@@ -11182,7 +11203,8 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(Path(response.path), archive_path)
-        archive_entries, _archive_name = compress.await_args.args
+        (compression,) = compress.await_args_list
+        archive_entries, _archive_name = compression.args
         self.assertEqual(
             tuple(entry.archive_path.as_posix() for entry in archive_entries),
             ("first.jar", "third.jar"),
@@ -11372,6 +11394,7 @@ class NodeApiTests(unittest.TestCase):
                         ),
                     )
                 )
+                assert response.filename is not None
                 self.assertNotEqual(Path(response.path).name, response.filename)
                 self.assertTrue(
                     Path(response.path).stem.startswith(f"{Path(response.filename).stem}-")

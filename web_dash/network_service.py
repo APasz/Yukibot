@@ -11,6 +11,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 from fastapi import HTTPException, Request
 
 import config
+import identity
 from _async_utils import run_blocking
 from _security import Power_Level
 from mod_web_auth import ModWebUser
@@ -86,9 +87,12 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             BrowserUtilityLink(label=spec.label, href=spec.href, icon=spec.icon, new_tab=spec.url is None)
             for spec in actions
         )
+        names = identity.Name_Cache()
         return BrowserIdentity(
             user_id=str(user.discord_id),
             display_name=self._web_display_name(user),
+            discord_name=names.discord_identity_label(user.global_name, user.username),
+            display_alias=names.get_display_override(user.discord_id),
             is_admin=self._user_has_level(user, Power_Level.admin),
             avatar_uri=self._user_avatar_uri(user),
             level_label=self._user_level_label(user),

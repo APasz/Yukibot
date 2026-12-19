@@ -109,7 +109,6 @@ def _user_avatar_fallback_svg_data_uri(level: Power_Level) -> str:
     return f"data:image/svg+xml;base64,{encoded_svg}"
 
 
-@lru_cache(maxsize=None)
 def _user_avatar_data_uri(level: Power_Level) -> str:
     return _user_avatar_icon_data_uri(level) or _user_avatar_fallback_svg_data_uri(level)
 

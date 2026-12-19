@@ -202,15 +202,14 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             page.clock.install()
             expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
             expect(page.get_by_role("link", name="Home", exact=True)).to_have_count(0)
-            expect(page.get_by_text(identity.display_name, exact=True)).to_be_visible()
+            account = page.get_by_role("button", name="Account · Root", exact=True)
+            expect(account).to_have_accessible_description(identity.display_name)
             expect(
                 page.get_by_role("heading", name="Network", exact=True, level=1)
             ).to_be_visible()
             expect(page.get_by_role("contentinfo", name="Deployment")).to_have_count(0)
             expect(page.get_by_text("Root", exact=True)).to_be_visible()
-            expect(
-                page.get_by_role("img", name=f"{identity.display_name} avatar")
-            ).to_be_visible()
+            expect(account.locator("img")).to_be_visible()
             page.get_by_label("Utilities", exact=True).click()
             expect(page.get_by_role("link", name="Discord Time")).to_have_attribute(
                 "href", "/mod-web?utility=discord_time"

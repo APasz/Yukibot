@@ -801,6 +801,8 @@ export interface components {
             scope: string;
             /** Label */
             label: string;
+            /** @default standard */
+            install_profile: components["schemas"]["AppInstallProfile"];
         };
         /** AboutConfiguration */
         AboutConfiguration: {
@@ -920,6 +922,10 @@ export interface components {
             display_name: string;
             /** Is Admin */
             is_admin: boolean;
+            /** Discord Name */
+            discord_name?: string | null;
+            /** Display Alias */
+            display_alias?: string | null;
             /** Avatar Uri */
             avatar_uri?: string | null;
             /** Level Label */
@@ -1182,6 +1188,8 @@ export interface components {
             scope?: string | null;
             /** Scope Label */
             scope_label?: string | null;
+            /** @default standard */
+            install_profile: components["schemas"]["AppInstallProfile"];
             /** Player Count */
             player_count?: number | null;
             /** Player Capacity */
@@ -2328,6 +2336,8 @@ export interface components {
             started_at_unix_ms?: number | null;
             /** Finished At Unix Ms */
             finished_at_unix_ms?: number | null;
+            /** @default standard */
+            profile: components["schemas"]["AppInstallProfile"];
         };
         /** NodeAppProcessSummary */
         NodeAppProcessSummary: {

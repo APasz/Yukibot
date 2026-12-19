@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 import errno
 from collections.abc import Callable
-from typing import Any, cast
+from typing import cast
 
-from fastapi import Request, UploadFile, HTTPException
+from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -54,7 +54,7 @@ from node_auth import NodeApiScope
 
 
 def register_mod_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],

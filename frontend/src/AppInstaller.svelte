@@ -88,7 +88,10 @@
   const previousStep = $derived<InstallerStep | null>(steps[steps.indexOf(step) - 1] ?? null);
   const fieldStep = $derived(step !== 'node' && step !== 'app');
   const node = $derived(configuration?.nodes.find((node) => node.node_name === nodeName));
-  const profile = $derived(recipe && draft ? selectedProfile(recipe, draft) : null);
+  const profile = $derived(recipe && draft ? selectedProfile(recipe, draft.profile) : null);
+  const appLabel = $derived(
+    profile && profile.profile !== 'standard' ? profile.label : recipe?.label,
+  );
   const installLog = $derived(job?.status.log_lines.join('\n') ?? '');
   const installFailed = $derived(
     job?.status.state === 'failed' || job?.status.state === 'interrupted',
@@ -453,9 +456,7 @@
 
   function changeProfile(value: string): void {
     if (!recipe || !draft) return;
-    const profile = recipe.profiles.find((profile) => profile.profile === value);
-    if (!profile) throw new Error('The selected installation profile is unavailable.');
-    draft = changeInstallProfile(recipe, draft, profile.profile);
+    draft = changeInstallProfile(recipe, draft, value);
   }
 
   async function review(): Promise<void> {
@@ -751,7 +752,11 @@
       <section class="panel panel-stack status-panel" aria-label="Install status">
         <div class="status-heading panel-heading">
           <h2 class="selected-app">
-            {#if job}<AppIcon scope={job.status.scope} size="small" />{/if}Install status
+            {#if job}<AppIcon
+                scope={job.status.scope}
+                profile={draft?.profile ?? job.status.profile}
+                size="small"
+              />{/if}Install status
           </h2>
           <span class="heading-meta muted"
             >{job?.status.state.replaceAll('_', ' ') ?? 'Connecting'}</span
@@ -851,9 +856,9 @@
           {#if headerStatus || (fieldStep && recipe)}
             <div class="wizard-meta heading-meta">
               <span class="muted wizard-node" title={node?.label}>{node?.label}</span>
-              {#if recipe}<p class="muted selected-app" title={recipe.label}>
-                  <AppIcon scope={recipe.scope} size="small" /><span class="game-label"
-                    >{recipe.label}</span
+              {#if recipe}<p class="muted selected-app" title={appLabel}>
+                  <AppIcon scope={recipe.scope} profile={draft?.profile} size="small" /><span
+                    class="game-label">{appLabel}</span
                   >
                 </p>{/if}
               {#if headerStatus}<div class="wizard-status" role="status" aria-atomic="true">

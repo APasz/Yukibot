@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import unittest
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -21,6 +23,14 @@ def _make_cache(pointer: Path) -> identity.Name_Cache:
     cache.by_alias = {}
     cache.by_platform_id = {}
     return cache
+
+
+@contextmanager
+def isolated_name_cache(tmp_path: Path) -> Generator[identity.Name_Cache]:
+    """Exercise normal name resolution without reading or migrating the user's cache."""
+    cache = _make_cache(tmp_path / "discord_names.json")
+    with patch.object(identity, "Name_Cache", return_value=cache):
+        yield cache
 
 
 def _make_member(
@@ -49,11 +59,12 @@ class NameCacheTests(unittest.TestCase):
             cache = _make_cache(Path(tmp) / "discord_names.json")
             cache.by_id[1] = identity.UserNames(account="Finch")
             before = cache.serializable()
+            invalid = "Invalid\nname"
             for user_id in (1, 2):
-                for invalid_field in ("account", "display_name"):
-                    with self.subTest(user_id=user_id, field=invalid_field):
+                for account, display in ((invalid, None), (None, invalid)):
+                    with self.subTest(user_id=user_id, account=account, display_name=display):
                         with self.assertRaisesRegex(ValueError, "single line"):
-                            cache.upsert_manual_user(user_id, **{invalid_field: "Invalid\nname"})
+                            cache.upsert_manual_user(user_id, account=account, display_name=display)
                         self.assertEqual(cache.serializable(), before)
                         self.assertFalse(cache.pointer.exists())
 

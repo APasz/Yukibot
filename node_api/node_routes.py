@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 import config
 from .node_service import NodeManagementService
@@ -13,7 +12,7 @@ from .route_contracts import HttpExceptionFactory, NodeAuthenticatedRouteService
 from node_auth import NodeApiScope
 
 def register_node_management_routes(
-    nicegui_app: Any,
+    nicegui_app: FastAPI,
     *,
     auth: NodeAuthenticatedRouteService,
     management: NodeManagementService,

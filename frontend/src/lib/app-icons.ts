@@ -6,10 +6,13 @@ import gmod from '../../../resources/app-icons/gmod.jpg?url';
 import minecraft from '../../../resources/app-icons/minecraft.png?url';
 import satisfactory from '../../../resources/app-icons/satisfactory.jpg?url';
 import sevendays from '../../../resources/app-icons/sevendays.jpg?url';
+import undeadLegacy from '../../../resources/app-icons/undead_legacy.png?url';
+import type { InstallProfile } from './installer';
 
 const sources = { ats, beammp, ets, factorio, gmod, minecraft, satisfactory, sevendays };
 export type AppIconScope = keyof typeof sources;
 
-export function appIconSource(scope: string): string | null {
+export function appIconSource(scope: string, profile: InstallProfile = 'standard'): string | null {
+  if (scope === 'sevendays' && profile === 'undead_legacy') return undeadLegacy;
   return Object.hasOwn(sources, scope) ? sources[scope as AppIconScope] : null;
 }

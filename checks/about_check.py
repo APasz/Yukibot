@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Access_Control, Power_Level
+from checks.name_cache_check import isolated_name_cache
 from deployment_metadata import DeploymentMetadata
 from mod_web_auth import ModWebAuthService, ModWebUser
 from web_api.about_routes import create_about_router
@@ -53,7 +54,7 @@ def about(tmp_path: Path) -> Iterator[AboutFixture]:
     try:
         with (
             patch.object(auth, "current_user", side_effect=current_user),
-            patch.object(service, "_web_display_name", side_effect=lambda user: user.display_name),
+            isolated_name_cache(tmp_path),
             patch.object(config, "MOD_WEB_DEPLOYMENT_METADATA", None),
             patch.object(config, "MOD_WEB_BUILD_SHA", None),
             patch.object(config, "INDEV", False),
@@ -89,8 +90,12 @@ def test_about_is_public_read_only_and_not_cached(about: AboutFixture) -> None:
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
     assert body["identity"] is None and body["deployment"] is None
-    assert body["supported_apps"] == [
-        {"scope": scope.value, "label": scope.display_name} for scope in config.AppScopes
+    apps = body["supported_apps"]
+    assert [(app["scope"], app["label"]) for app in apps if app["install_profile"] == "standard"] == [
+        (scope.value, scope.display_name) for scope in config.AppScopes
+    ]
+    assert [app for app in apps if app["install_profile"] != "standard"] == [
+        {"scope": "sevendays", "label": "Undead Legacy", "install_profile": "undead_legacy"}
     ]
     assert body["repository_url"] == "https://github.com/APasz/Yukibot"
     assert client.post("/api/about/config", json={}).status_code == 405
@@ -103,6 +108,7 @@ def test_about_keeps_authorized_account_navigation(about: AboutFixture, level: P
     assert response.status_code == 200
     account = response.json()["identity"]
     assert account["user_id"] == str(Access_Control.dev_bypass_user_id(level))
+    assert account["discord_name"] == f'{account["display_name"]} [Dev {level.name.title()}]'
     assert account["level_label"] == level.name.title()
     utilities = {link["label"]: link for link in account["utilities"]}
     assert utilities["About"]["href"] == "/auth/about"
@@ -220,14 +226,17 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             page.keyboard.press("Escape")
             expect(tooltip).not_to_be_visible()
             expect(build_chip).to_be_focused()
-            expect(page.locator(".about-apps > li")).to_have_count(len(config.AppScopes))
-            for app in config.AppScopes:
-                app_chip = page.locator(".about-apps > li").filter(has_text=app.display_name)
+            apps = configuration["supported_apps"]
+            expect(page.locator(".about-apps > li")).to_have_count(len(apps))
+            for app in apps:
+                app_chip = page.locator(".about-apps > li").filter(has_text=app["label"])
                 expect(app_chip).to_be_visible()
                 icon = app_chip.locator(".app-icon img")
                 expect(icon).to_be_visible()
                 expect(icon).to_have_js_property("complete", True)
                 assert icon.evaluate("image => image.naturalWidth > 0")
+                if app["install_profile"] == "undead_legacy":
+                    assert "undead_legacy" in (icon.get_attribute("src") or "")
             for font_size in ("100%", "200%"):
                 page.evaluate("size => document.documentElement.style.fontSize = size", font_size)
                 assert page.locator(".about-apps > li").evaluate_all("""chips => chips.every(chip => {
@@ -248,6 +257,19 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
                             || rect.top >= bounds.bottom - 0.5 || rect.bottom <= bounds.top + 0.5;
                     });
                 }"""), f"Header controls must not overlap the page title at {font_size} text size"
+                if signed_in:
+                    assert page.locator(".site-header").evaluate("""header => {
+                        const bounds = selector => header.querySelector(selector).getBoundingClientRect();
+                        const logo = bounds('.brand-symbol');
+                        const location = bounds('.header-location');
+                        const avatar = bounds('.account-avatar');
+                        const badge = bounds('.level-badge');
+                        const account = bounds('.account-identity');
+                        return logo.top === location.top && logo.bottom === location.bottom &&
+                            logo.left === location.left && avatar.top === account.top &&
+                            avatar.height >= badge.height && avatar.bottom === badge.top && badge.bottom === account.bottom &&
+                            [avatar, badge].every(box => box.left === account.left && box.right === account.right);
+                    }"""), f"Logo and stacked account must fill their header edges at {font_size} text size"
             page.evaluate("document.documentElement.style.removeProperty('font-size')")
             expect(page.get_by_role("link", name="GitHub", exact=True)).to_have_attribute(
                 "href", configuration["repository_url"]
@@ -255,7 +277,17 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
             expect(page.get_by_role("link", name="Home", exact=True)).to_have_count(0)
             if signed_in:
-                expect(page.get_by_text(configuration["identity"]["display_name"], exact=True)).to_be_visible()
+                account = page.locator(".account-identity")
+                expect(account).to_have_text("Sudo")
+                if width < 768:
+                    account.tap()
+                else:
+                    account.hover()
+                expect(tooltip).to_have_text(configuration["identity"]["discord_name"])
+                expect(tooltip).to_be_in_viewport(ratio=1)
+                screenshot("tooltip")
+                page.keyboard.press("Escape")
+                expect(tooltip).not_to_be_visible()
                 page.get_by_label("Utilities", exact=True).click()
                 expect(page.get_by_role("link", name="About", exact=True)).to_have_attribute("aria-current", "page")
                 expect(page.get_by_role("link", name="Log out", exact=True)).to_have_attribute("href", "/auth/logout")
@@ -279,6 +311,12 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
                 "footer => footer.getBoundingClientRect().top >= document.querySelector('main').getBoundingClientRect().bottom"
             )
             screenshot("page")
+
+            if signed_in:
+                account = page.locator(".account-identity")
+                account.locator("img").dispatch_event("error")
+                expect(account.locator("svg")).to_be_visible()
+                expect(account).to_have_text("Sudo")
 
             minecraft_chip = page.locator(".about-apps > li").filter(has_text="Minecraft")
             minecraft_chip.locator("img").dispatch_event("error")

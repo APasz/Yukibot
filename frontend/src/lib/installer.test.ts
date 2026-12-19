@@ -119,6 +119,12 @@ describe('installer drafts', () => {
     expect(refreshInstallDraft({ ...live, fields: [] }, draft).inputs).toEqual({});
   });
 
+  it('rejects a profile outside the available choices before changing the draft', () => {
+    const draft = installDraft(recipe);
+    expect(() => changeInstallProfile(recipe, draft, 'unknown')).toThrow('profile is unavailable');
+    expect(draft).toEqual(installDraft(recipe));
+  });
+
   it('keeps an overhaul branch on refresh and clears it when the profile disappears', () => {
     const draft = changeInstallProfile(recipe, installDraft(recipe), 'undead_legacy');
     draft.archiveSource = '/archives/ul.zip';

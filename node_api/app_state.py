@@ -38,6 +38,7 @@ from _security import Access_Control, Power_Level
 from apps._app import App, AppRuntimeFault, AppVersionSource, ChatRelaySupport
 from apps._app_details import AppDetailsUpdate, AppFriendlyName
 from apps._config import (
+    AppInstallProfile,
     AppTitleFont,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
@@ -348,7 +349,7 @@ def _parse_app_transition_state(
         raise ValueError(f"{key} is invalid.") from error
 
 
-def _transition_state_value(value: NodeAppTransitionState) -> str:
+def _enum_value(value: StrEnum) -> str:
     return value.value
 
 
@@ -362,10 +363,13 @@ class NodeAppEntry:
     supports_mods: StrictBool
     supports_configs: StrictBool
     scope: Annotated[NodeNonBlankString, AfterValidator(str.strip)] | None = None
+    install_profile: Annotated[AppInstallProfile, PlainSerializer(_enum_value)] = field(
+        default=AppInstallProfile.STANDARD, kw_only=True
+    )
     transition_state: Annotated[
         NodeAppTransitionState,
         PlainValidator(_parse_app_transition_state),
-        PlainSerializer(_transition_state_value),
+        PlainSerializer(_enum_value),
     ] = NodeAppTransitionState.NONE
     player_count: StrictInt | None = None
     player_capacity: StrictInt | None = None
@@ -425,6 +429,7 @@ class NodeAppEntry:
     activity_providers: NodeRecords[NodeMapping[NodeAppActivityProviderEntry]] = ()
 
     def __post_init__(self) -> None:
+        self.install_profile.validate_scope(self.scope)
         if self.map_url is not None:
             object.__setattr__(self, "supports_map", True)
 

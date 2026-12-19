@@ -20,13 +20,15 @@ import identity
 from _security import Power_Level
 from _authority import NameMutationKind
 from mod_web_auth import ModWebUser
+from user_preferences import ModWebUserSettings
 from web_api.aliases_models import AliasProfile, AliasSaveRequest
 from web_api.aliases_routes import create_aliases_router
-from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware, BrowserIdentity
+from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
 from web_dash.service import ModWebService
 
 
 type AliasesFixture = tuple[TestClient, identity.Name_Cache, ModWebService]
+_SCOPES_WITH_CUSTOM = tuple(scope.value for scope in config.AppScopes) + ("custom-app",)
 
 
 @pytest.fixture
@@ -54,10 +56,6 @@ def aliases(tmp_path: Path) -> Iterator[AliasesFixture]:
     def has_level(_user: ModWebUser, required: Power_Level) -> bool:
         return level.get() >= required
 
-    def browser_identity(request: Request) -> BrowserIdentity:
-        viewer(request, required_level=Power_Level.visitor)
-        return BrowserIdentity(user_id="42", display_name="Finch", is_admin=False)
-
     level = ContextVar("alias_test_level", default=Power_Level.visitor)
     app = FastAPI()
     app.add_middleware(BrowserBodyLimitMiddleware)
@@ -81,7 +79,8 @@ def aliases(tmp_path: Path) -> Iterator[AliasesFixture]:
         patch.object(service, "_require_http_user", side_effect=viewer),
         patch.object(service, "_user_has_level", side_effect=has_level),
         patch.object(service, "_alias_known_scopes", return_value=("factorio", "minecraft")),
-        patch.object(service, "browser_identity", side_effect=browser_identity),
+        patch.object(service, "_user_level", side_effect=lambda _user: level.get()),
+        patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
         patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
         TestClient(app) as client,
     ):
@@ -139,8 +138,7 @@ def test_target_permissions_are_enforced_on_reads_and_writes(aliases: AliasesFix
 
 def test_configuration_uses_app_display_names_and_keeps_custom_scopes(aliases: AliasesFixture) -> None:
     client, _, service = aliases
-    scopes = tuple(scope.value for scope in config.AppScopes) + ("custom-app",)
-    with patch.object(service, "_alias_known_scopes", return_value=scopes):
+    with patch.object(service, "_alias_known_scopes", return_value=_SCOPES_WITH_CUSTOM):
         response = client.get("/api/aliases/config", headers={"x-test-level": "visitor"})
     assert response.status_code == 200
     expected = {scope.value: scope.display_name for scope in config.AppScopes} | {"custom-app": "custom-app"}
@@ -494,7 +492,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
         time.sleep(0.01)
     try:
         with (
-            patch.object(service, "_alias_known_scopes", return_value=tuple(scope.value for scope in config.AppScopes)),
+            patch.object(service, "_alias_known_scopes", return_value=_SCOPES_WITH_CUSTOM),
             patch.object(config, "MOD_WEB_BUILD_SHA", "abcdef1"),
             sync_playwright() as playwright,
         ):
@@ -508,6 +506,18 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.on("request", lambda request: writes.append(request.url) if request.method == "PUT" else None)
             page.goto(f"http://127.0.0.1:{port}/mod-web/aliases")
             expect(page.locator(".site-header").get_by_role("heading", name="Identity & Aliases", level=1, exact=True)).to_be_visible()
+            account = page.locator(".account-identity")
+            expect(account).to_have_accessible_description("Finch")
+            if width == 768:
+                for viewport, size in ((601, "150%"), (601, "200%"), (768, "200%")):
+                    page.set_viewport_size({"width": viewport, "height": 1000})
+                    page.evaluate("size => document.documentElement.style.fontSize = size", size)
+                    assert account.evaluate("""account => {
+                        const bounds = account.getBoundingClientRect();
+                        const title = document.querySelector('.header-location').getBoundingClientRect();
+                        return bounds.top >= title.bottom || bounds.left >= title.right;
+                    }"""), f"Account overlaps the page title at {viewport}px, {size} text"
+                page.evaluate("document.documentElement.style.removeProperty('font-size')")
             expect(page.get_by_role("link", name="Yukibot", exact=True)).to_have_attribute("href", "/mod-web")
             assert page.locator(".aliases-page").evaluate("element => getComputedStyle(element).display") == "grid"
             assert page.locator(".alias-save-bar").evaluate("element => getComputedStyle(element).position") == "sticky"
@@ -603,6 +613,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
             assert cache.get_display_override(42) == "Saved display"
+            expect(account).to_have_accessible_description("Discord · Finch Alias · Saved display")
             assert cache.by_id[42].nicknames == {"Old name", "Saved alias"}
             with (
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
@@ -651,6 +662,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
                 page.screenshot(path=str(Path(directory) / f"aliases-conflict-{width}.png"))
             page.get_by_role("button", name="Load saved profile").click()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Newer saved display")
+            expect(account).to_have_accessible_description("Discord · Finch Alias · Newer saved display")
             page.get_by_role("textbox", name="Display name", exact=True).fill("Saved display")
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
@@ -692,6 +704,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(aliases: Aliases
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
             assert cache.by_id[123].is_manual
+            expect(account).to_have_accessible_description("Discord · Finch Alias · Saved display")
             assert urlsplit(page.url).query == "user=123"
             page.reload()
             expect(page.get_by_label("Editing user")).to_have_value("123")

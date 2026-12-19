@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from logging import Logger
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from startup_logging import install_startup_exception_logger
 
@@ -39,7 +39,6 @@ from _resolator import Resolutator
 from _security import Access_Control
 from _sys import Stats_System
 from _utils import File_Cleaner, Utilities
-from apps._app import App
 from cmd_alias import AliasEditorService, CMD_Alias
 from cmd_app import group_app
 from cmd_app_console import AppConsoleService
@@ -97,7 +96,7 @@ _PORTAL_MIRROR_SYNC_PACE_SECONDS: float = 15.0
 
 @dataclass(frozen=True, slots=True)
 class RestartAutoLaunchSelection:
-    apps: tuple[App, ...] = ()
+    apps: tuple[ManagedApp, ...] = ()
     error_lines: tuple[str, ...] = ()
 
     @property
@@ -106,7 +105,7 @@ class RestartAutoLaunchSelection:
 
 
 def _consume_restart_auto_launch_selection(app_manager: App_Manager) -> RestartAutoLaunchSelection:
-    selected_apps: list[App] = []
+    selected_apps: list[ManagedApp] = []
     error_lines: list[str] = []
     try:
         auto_start_app_names: tuple[str, ...] = app_manager.consume_restart_auto_start_apps()
@@ -117,10 +116,10 @@ def _consume_restart_auto_launch_selection(app_manager: App_Manager) -> RestartA
             selected_apps.append(app_manager.get(auto_start_app_name))
         except Exception as xcp:
             error_lines.append(str(xcp))
-    return RestartAutoLaunchSelection(apps=tuple[App[Any], ...](selected_apps), error_lines=tuple(error_lines))
+    return RestartAutoLaunchSelection(apps=tuple(selected_apps), error_lines=tuple(error_lines))
 
 
-def _restart_auto_launch_sort_key(app_manager: App_Manager, app: App) -> tuple[int, str]:
+def _restart_auto_launch_sort_key(app_manager: App_Manager, app: ManagedApp) -> tuple[int, str]:
     blocker: AppStartBlocker | None = app_manager.start_blocker(app)
     if blocker is None:
         return (0, app.friendly.casefold())
@@ -129,7 +128,7 @@ def _restart_auto_launch_sort_key(app_manager: App_Manager, app: App) -> tuple[i
     return (1, app.friendly.casefold())
 
 
-def _restart_auto_launch_priority(app: App) -> tuple[int, int, int, int, str]:
+def _restart_auto_launch_priority(app: ManagedApp) -> tuple[int, int, int, int, str]:
     startup_points = app.cfg.resource_points.startup_points
     running_points = app.cfg.resource_points.running
     startup_cpu_delta = startup_points.cpu_points - running_points.cpu_points
@@ -145,9 +144,9 @@ def _restart_auto_launch_priority(app: App) -> tuple[int, int, int, int, str]:
 
 def _restart_auto_launch_fits_after_ready(
     app_manager: App_Manager,
-    candidate: App,
+    candidate: ManagedApp,
     *,
-    active_apps: tuple[App, ...],
+    active_apps: tuple[ManagedApp, ...],
 ) -> bool:
     if any(active_app.scope == candidate.scope for active_app in active_apps):
         return False
@@ -164,15 +163,15 @@ def _restart_auto_launch_fits_after_ready(
     )
 
 
-def _plan_restart_auto_launch_sequence(app_manager: App_Manager, auto_apps: tuple[App, ...]) -> tuple[App, ...]:
-    queued_apps: tuple[App[Any], ...] = tuple[App[Any], ...](app for app in auto_apps if not app.check_running())
+def _plan_restart_auto_launch_sequence(app_manager: App_Manager, auto_apps: tuple[ManagedApp, ...]) -> tuple[ManagedApp, ...]:
+    queued_apps: tuple[ManagedApp, ...] = tuple(app for app in auto_apps if not app.check_running())
     if not queued_apps:
         return ()
 
     active_apps: tuple[ManagedApp, ...] = app_manager.running_apps()
 
-    def _search(active: tuple[App, ...], remaining: tuple[App, ...]) -> tuple[App, ...]:
-        best_sequence: tuple[App, ...] = ()
+    def _search(active: tuple[ManagedApp, ...], remaining: tuple[ManagedApp, ...]) -> tuple[ManagedApp, ...]:
+        best_sequence: tuple[ManagedApp, ...] = ()
         for candidate in sorted(remaining, key=_restart_auto_launch_priority):
             if not _restart_auto_launch_fits_after_ready(app_manager, candidate, active_apps=active):
                 continue
@@ -187,7 +186,7 @@ def _plan_restart_auto_launch_sequence(app_manager: App_Manager, auto_apps: tupl
 
 async def _launch_restart_auto_apps(
     app_manager: App_Manager,
-    auto_apps: tuple[App, ...],
+    auto_apps: tuple[ManagedApp, ...],
     *,
     delay_seconds: float = _RESTART_AUTO_LAUNCH_DELAY_SECONDS,
 ) -> None:
@@ -200,7 +199,7 @@ async def _launch_restart_auto_apps(
     else:
         log.info("Auto-launch starting for %s", auto_app_names)
 
-    remaining_apps: list[App] = list(auto_apps)
+    remaining_apps: list[ManagedApp] = list(auto_apps)
     error_lines: list[str] = []
     while remaining_apps:
         already_running_apps = tuple(app for app in remaining_apps if app.check_running())

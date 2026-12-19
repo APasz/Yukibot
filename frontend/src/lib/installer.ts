@@ -39,7 +39,7 @@ export function installBranches(recipe: InstallRecipe): InstallBranch[] {
 }
 
 export function releaseKind(recipe: InstallRecipe, draft: InstallDraft): ReleaseKind | null {
-  if (selectedProfile(recipe, draft).steam_branch_id) return 'pinned';
+  if (selectedProfile(recipe, draft.profile).steam_branch_id) return 'pinned';
   const branch = recipe.branches.find((branch) => branch.branch_id === draft.branch);
   return branch ? installBranchKind(branch) : null;
 }
@@ -102,25 +102,27 @@ export function installDraft(recipe: InstallRecipe): InstallDraft {
   };
 }
 
+function findProfile(recipe: InstallRecipe, value: string) {
+  return recipe.profiles.find((option) => option.profile === value);
+}
+
 export function selectedProfile(
   recipe: InstallRecipe,
-  draft: InstallDraft,
+  value: string,
 ): InstallRecipe['profiles'][number] {
-  const profile = recipe.profiles.find((profile) => profile.profile === draft.profile);
+  const profile = findProfile(recipe, value);
   if (!profile) throw new Error('The selected installation profile is unavailable.');
   return profile;
 }
 
 export function refreshInstallDraft(recipe: InstallRecipe, draft: InstallDraft): InstallDraft {
-  const profile = recipe.profiles.find((profile) => profile.profile === draft.profile);
+  const profile = findProfile(recipe, draft.profile);
   if (!profile) draft = changeInstallProfile(recipe, draft, 'standard');
   const inputs: InstallInputs = {};
   for (const field of recipe.fields) inputs[field.key] = draft.inputs[field.key] ?? '';
   return {
     ...draft,
     inputs,
-    profile: profile?.profile ?? 'standard',
-    archiveSource: profile ? draft.archiveSource : '',
     branch:
       profile?.steam_branch_id ??
       (recipe.branches.some((branch) => branch.branch_id === draft.branch)
@@ -134,16 +136,16 @@ export function refreshInstallDraft(recipe: InstallRecipe, draft: InstallDraft):
 export function changeInstallProfile(
   recipe: InstallRecipe,
   draft: InstallDraft,
-  profile: InstallProfile,
+  value: string,
 ): InstallDraft {
-  const selection = selectedProfile(recipe, { ...draft, profile });
+  const selection = selectedProfile(recipe, value);
   const automaticName = draft.friendlyName === defaultServerName(recipe, draft.profile);
   return {
     ...draft,
-    profile,
+    profile: selection.profile,
     branch: selection.steam_branch_id ?? recipe.default_branch_id,
     archiveSource: '',
-    friendlyName: automaticName ? defaultServerName(recipe, profile) : draft.friendlyName,
+    friendlyName: automaticName ? defaultServerName(recipe, selection.profile) : draft.friendlyName,
   };
 }
 
@@ -248,7 +250,7 @@ export function installRequest(
     throw new Error('Game port must be between 1 and 65535.');
   if (![draft.instanceKey, draft.friendlyName, draft.subfolder].every((value) => value.trim()))
     throw new Error('Server name, instance ID and install folder are required.');
-  const profile = selectedProfile(recipe, draft);
+  const profile = selectedProfile(recipe, draft.profile);
   if (
     !profile.steam_branch_id &&
     !recipe.branches.some((branch) => branch.branch_id === draft.branch)
@@ -292,7 +294,7 @@ export function clearInstallSecrets(recipe: InstallRecipe, draft: InstallDraft):
 }
 
 export function releaseLabel(recipe: InstallRecipe, draft: InstallDraft): string {
-  const profile = selectedProfile(recipe, draft);
+  const profile = selectedProfile(recipe, draft.profile);
   return profile.steam_branch_id
     ? `7D2D ${profile.game_version} / ${profile.label} ${profile.overhaul_version}`
     : (recipe.branches.find((branch) => branch.branch_id === draft.branch)?.label ?? draft.branch);

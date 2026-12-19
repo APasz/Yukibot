@@ -81,10 +81,10 @@
       <div class="panel-heading"><h2 id="about-applications">Supported applications</h2></div>
       {#if configuration}
         <ul class="about-apps">
-          {#each configuration.supported_apps as app (app.scope)}
+          {#each configuration.supported_apps as app (`${app.scope}:${app.install_profile}`)}
             <li class="badge">
-              <AppIcon scope={app.scope} size="fill" /><span class="about-app-label"
-                >{app.label}</span
+              <AppIcon scope={app.scope} profile={app.install_profile} size="fill" /><span
+                class="about-app-label">{app.label}</span
               >
             </li>
           {/each}
