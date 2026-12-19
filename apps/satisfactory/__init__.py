@@ -19,12 +19,12 @@ from pathlib import Path
 from re import Pattern
 from ssl import SSLContext
 from threading import Lock as ThreadLock
-from typing import Any, Final, Protocol, Self, TypeVar, cast
+from typing import Final, Protocol, Self, TypeVar, cast
 from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
 import hikari
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 from satisfactory_api_client import AsyncSatisfactoryAPI
 from satisfactory_api_client.data.advanced_game_settings import AdvancedGameSettings
 from satisfactory_api_client.data.minimum_privilege_level import MinimumPrivilegeLevel
@@ -35,6 +35,7 @@ from satisfactory_api_client.exceptions import APIError
 import config
 from _discord import DC_Bound, DC_Relay
 from _file import File_Utils, atomic_write_files
+from _json_data import decode_json, is_dict, is_mapping
 from _security import Power_Level
 from apps._app import (
     App,
@@ -60,7 +61,7 @@ from apps._blueprint_files import (
     validate_blueprint_session_name,
     validate_blueprint_upload_pair,
 )
-from apps._config import App_Config, AppVersion, SteamUpdatePreset, normalise_optional_port, resolve_config_path
+from apps._config import App_Config, AppVersion, SteamUpdatePreset, normalise_optional_port, resolve_config_field_path
 from apps._config_files import prepare_instance_config_update
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstallInput, AppInstanceTemplate
@@ -305,7 +306,7 @@ def detect_satisfactory_version(*, directory: Path, server_log: Path | None) -> 
         if not pointer.exists():
             continue
         try:
-            payload = json.loads(pointer.read_text(config.STR_ENCODE))
+            payload = decode_json(pointer.read_text(config.STR_ENCODE))
         except (OSError, json.JSONDecodeError) as xcp:
             log.warning("Failed to inspect SML plugin manifest %s: %s", pointer, xcp)
             continue
@@ -372,7 +373,7 @@ def _coerce_integral_value(raw: object, *, label: str) -> int:
 
 
 def _string_object_mapping(value: object, *, label: str) -> dict[str, object]:
-    if not isinstance(value, Mapping):
+    if not is_mapping(value):
         raise ValueError(f"{label} must be a mapping")
     result: dict[str, object] = {}
     for key, item in value.items():
@@ -392,12 +393,10 @@ def _satisfactory_api_response_text(payload: object) -> str | None:
     if isinstance(payload, str):
         stripped_payload: str = payload.strip()
         return stripped_payload or None
-    if isinstance(payload, Mapping):
+    if is_mapping(payload):
         return json.dumps(dict(payload), ensure_ascii=True, sort_keys=True)
-    if isinstance(payload, list):
+    if isinstance(payload, (list, tuple)):
         return json.dumps(payload, ensure_ascii=True)
-    if isinstance(payload, tuple):
-        return json.dumps(list(payload), ensure_ascii=True)
     return str(payload)
 
 
@@ -479,9 +478,8 @@ class SatisfactoryBlueprintOwnershipStore:
         if not self._path.exists():
             return SatisfactoryBlueprintOwnershipIndex()
         try:
-            payload = json.loads(self._path.read_text(config.STR_ENCODE))
-            return SatisfactoryBlueprintOwnershipIndex.model_validate(payload)
-        except (OSError, json.JSONDecodeError, ValidationError) as xcp:
+            return SatisfactoryBlueprintOwnershipIndex.model_validate_json(self._path.read_bytes())
+        except (OSError, ValidationError) as xcp:
             log.warning("Resetting invalid Satisfactory blueprint ownership index %s: %s", self._path, xcp)
             return SatisfactoryBlueprintOwnershipIndex()
 
@@ -510,9 +508,9 @@ class Satisfactory_Config(App_Config):
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_address(cls, raw: object) -> object:
-        if not isinstance(raw, dict):
+        if not is_dict(raw):
             return raw
-        payload: dict[str, object] = _string_object_mapping(raw, label="Satisfactory config")
+        payload = _string_object_mapping(raw, label="Satisfactory config")
         address: object | None = payload.get("address")
         if address is None:
             return payload
@@ -550,8 +548,8 @@ class Satisfactory_Config(App_Config):
         return port
 
     @field_validator("verify_ssl_chain_path", mode="before")
-    def resolve_verify_ssl_chain_path(cls, raw: str | Path | None, info) -> Path | None:
-        return resolve_config_path(raw, directory=info.data.get("directory", ""))
+    def resolve_verify_ssl_chain_path(cls, raw: str | Path | None, info: ValidationInfo) -> Path | None:
+        return resolve_config_field_path(raw, info)
 
 
 class SatisfactoryServerState(BaseModel):
@@ -617,8 +615,6 @@ class SatisfactoryServerState(BaseModel):
         state_payload: object | None = payload.get("serverGameState")
         if state_payload is None:
             state_payload = payload.get("ServerGameState")
-        if not isinstance(state_payload, Mapping):
-            raise ValueError("server game state payload must be a mapping")
         return cls.model_validate(_string_object_mapping(state_payload, label="server game state payload"))
 
 
@@ -667,16 +663,12 @@ class SatisfactoryServerOptionsSnapshot(BaseModel):
         pending_options = payload.get("pendingServerOptions")
         if pending_options is None:
             pending_options = payload.get("PendingServerOptions")
-        if server_options is not None and not isinstance(server_options, Mapping):
-            raise ValueError("server options payload must be a mapping")
-        if pending_options is not None and not isinstance(pending_options, Mapping):
-            raise ValueError("pending server options payload must be a mapping")
         effective_options = (
-            dict(_string_object_mapping(server_options, label="server options payload"))
-            if isinstance(server_options, Mapping)
+            _string_object_mapping(server_options, label="server options payload")
+            if server_options is not None
             else {}
         )
-        if isinstance(pending_options, Mapping):
+        if pending_options is not None:
             effective_options.update(_string_object_mapping(pending_options, label="pending server options payload"))
         return cls.model_validate(effective_options)
 
@@ -760,11 +752,9 @@ class SatisfactoryAdvancedGameSettingsSnapshot(BaseModel):
         advanced_game_settings = payload.get("advancedGameSettings")
         if advanced_game_settings is None:
             advanced_game_settings = payload.get("AdvancedGameSettings")
-        if advanced_game_settings is not None and not isinstance(advanced_game_settings, Mapping):
-            raise ValueError("advanced game settings payload must be a mapping")
         effective_options = (
-            dict(_string_object_mapping(advanced_game_settings, label="advanced game settings payload"))
-            if isinstance(advanced_game_settings, Mapping)
+            _string_object_mapping(advanced_game_settings, label="advanced game settings payload")
+            if advanced_game_settings is not None
             else {}
         )
         creative_mode_enabled: object | None = payload.get("creativeModeEnabled")
@@ -802,7 +792,7 @@ class SatisfactorySettingsSnapshot(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_flat_payload(cls, raw: object) -> object:
-        if not isinstance(raw, Mapping):
+        if not is_mapping(raw):
             return raw
         payload = _string_object_mapping(raw, label="satisfactory settings snapshot")
         if "server_options" in payload or "advanced_game_settings" in payload:
@@ -957,11 +947,11 @@ class SatisfactorySessionSaveSnapshot(BaseModel):
         if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
             raise TypeError("save headers payload must be a sequence")
         headers: list[Mapping[str, object] | SatisfactorySaveHeader] = []
-        for item in cast(Sequence[object], raw):
+        for item in raw:
             if isinstance(item, SatisfactorySaveHeader):
                 headers.append(item)
                 continue
-            if not isinstance(item, Mapping):
+            if not is_mapping(item):
                 raise TypeError("save header payload must be a mapping")
             headers.append(_string_object_mapping(item, label="save header payload"))
         return tuple(headers)
@@ -983,11 +973,11 @@ class SatisfactorySessionEnumerationSnapshot(BaseModel):
         if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
             raise TypeError("sessions payload must be a sequence")
         sessions: list[Mapping[str, object] | SatisfactorySessionSaveSnapshot] = []
-        for item in cast(Sequence[object], raw):
+        for item in raw:
             if isinstance(item, SatisfactorySessionSaveSnapshot):
                 sessions.append(item)
                 continue
-            if not isinstance(item, Mapping):
+            if not is_mapping(item):
                 raise TypeError("session payload must be a mapping")
             sessions.append(_string_object_mapping(item, label="session payload"))
         return tuple(sessions)
@@ -1123,21 +1113,23 @@ class SatisfactoryBridge:
                 self._api = await self._build_api()
             return self._api
 
-    async def _call(self, method_name: str, *args: object) -> SatisfactoryAPIResponse:
-        method = getattr(await self._client(), method_name)
-        response = await method(*args)
+    @staticmethod
+    async def _call[**P](method: Callable[P, Awaitable[object]], *args: P.args, **kwargs: P.kwargs) -> object:
+        response = await method(*args, **kwargs)
         if not isinstance(response, SatisfactoryAPIResponse):
-            raise TypeError(f"{method_name} returned {type(response).__name__}, expected Response")
-        return response
+            raise TypeError(f"{method.__name__} returned {type(response).__name__}, expected Response")
+        return response.data
 
     async def query_server_state(self) -> SatisfactoryServerState:
-        payload: object = (await self._call("query_server_state")).data
+        client = await self._client()
+        payload = await self._call(client.query_server_state)
         return SatisfactoryServerState.from_api_payload(
             _string_object_mapping(payload, label="query_server_state payload")
         )
 
     async def read_server_options(self) -> SatisfactoryServerOptionsSnapshot:
-        payload: object = (await self._call("get_server_options")).data
+        client = await self._client()
+        payload = await self._call(client.get_server_options)
         return SatisfactoryServerOptionsSnapshot.from_api_payload(
             _string_object_mapping(payload, label="get_server_options payload"),
         )
@@ -1148,14 +1140,19 @@ class SatisfactoryBridge:
         *,
         auto_load_session_name: str | None = None,
     ) -> None:
+        client = None
         if auto_load_session_name is not None:
-            await self._call("set_auto_load_session_name", auto_load_session_name)
-        server_options: ServerOptions = settings.to_sdk_server_options()
+            client = await self._client()
+            await self._call(client.set_auto_load_session_name, auto_load_session_name)
+        server_options = settings.to_sdk_server_options()
         if server_options.to_dict():
-            await self._call("apply_server_options", server_options)
+            if client is None:
+                client = await self._client()
+            await self._call(client.apply_server_options, server_options)
 
     async def read_advanced_game_settings(self) -> SatisfactoryAdvancedGameSettingsSnapshot:
-        payload: object = (await self._call("get_advanced_game_settings")).data
+        client = await self._client()
+        payload = await self._call(client.get_advanced_game_settings)
         return SatisfactoryAdvancedGameSettingsSnapshot.from_api_payload(
             _string_object_mapping(payload, label="get_advanced_game_settings payload")
         )
@@ -1163,7 +1160,8 @@ class SatisfactoryBridge:
     async def apply_advanced_game_settings(self, settings: SatisfactoryAdvancedGameSettingsSnapshot) -> None:
         advanced_game_settings: AdvancedGameSettings = settings.to_sdk_advanced_game_settings()
         if advanced_game_settings.to_dict():
-            await self._call("apply_advanced_game_settings", advanced_game_settings)
+            client = await self._client()
+            await self._call(client.apply_advanced_game_settings, advanced_game_settings)
 
     async def read_settings(self) -> SatisfactorySettingsSnapshot:
         state: SatisfactoryServerState = await self.query_server_state()
@@ -1183,37 +1181,42 @@ class SatisfactoryBridge:
         await self.apply_advanced_game_settings(settings.advanced_game_settings)
 
     async def enumerate_sessions(self) -> SatisfactorySessionEnumerationSnapshot:
-        payload: object = (await self._call("enumerate_sessions")).data
+        client = await self._client()
+        payload = await self._call(client.enumerate_sessions)
         return SatisfactorySessionEnumerationSnapshot.from_api_payload(
             _string_object_mapping(payload, label="enumerate_sessions payload")
         )
 
     async def save_game(self, save_name: str) -> str | None:
-        payload: object = (await self._call("save_game", save_name)).data
+        client = await self._client()
+        payload = await self._call(client.save_game, save_name)
         return _satisfactory_api_response_text(payload)
 
     async def delete_save_file(self, save_name: str) -> str | None:
-        payload: object = (await self._call("delete_save_file", save_name)).data
+        client = await self._client()
+        payload = await self._call(client.delete_save_file, save_name)
         return _satisfactory_api_response_text(payload)
 
     async def download_save_game(self, save_name: str) -> bytes:
-        payload: object = (await self._call("download_save_game", save_name)).data
+        client = await self._client()
+        payload = await self._call(client.download_save_game, save_name)
         if not isinstance(payload, bytes):
             raise TypeError(f"download_save_game returned {type(payload).__name__}, expected bytes")
         return payload
 
     async def upload_save_game(self, *, save_name: str, source_path: Path) -> str | None:
-        payload: object = (
-            await (await self._client()).upload_save_game_file(save_name=save_name, source_path=source_path)
-        ).data
+        client = await self._client()
+        payload = await self._call(client.upload_save_game_file, save_name=save_name, source_path=source_path)
         return _satisfactory_api_response_text(payload)
 
     async def shutdown(self) -> str | None:
-        payload: object = (await self._call("shutdown")).data
+        client = await self._client()
+        payload = await self._call(client.shutdown)
         return _satisfactory_api_response_text(payload)
 
     async def run_command(self, command: str) -> str | None:
-        payload: object = (await self._call("run_command", command)).data
+        client = await self._client()
+        payload = await self._call(client.run_command, command)
         return _satisfactory_api_response_text(payload)
 
     def update_password(self, password: str) -> None:
@@ -1429,7 +1432,7 @@ class SatisfactorySettings(App_Settings):
         )
 
     @staticmethod
-    def _optional_setting_value(setting: Setting[Any], expected_type: type[SettingValueT]) -> SettingValueT | None:
+    def _optional_setting_value(setting: Setting[SettingValueT], expected_type: type[SettingValueT]) -> SettingValueT | None:
         if isinstance(setting.value, hikari.UndefinedType):
             return None
         if expected_type is int and isinstance(setting.value, bool):
@@ -1439,7 +1442,7 @@ class SatisfactorySettings(App_Settings):
         return setting.value
 
     @staticmethod
-    def _assign_setting(setting: Setting[Any], value: object | None) -> None:
+    def _assign_setting(setting: Setting[SettingValueT], value: SettingValueT | None) -> None:
         setting.value = hikari.UNDEFINED if value is None else value
 
     def _apply_snapshot(self, snapshot: SatisfactorySettingsSnapshot) -> None:
@@ -2421,7 +2424,7 @@ class Satisfactory(App[Satisfactory_Config]):
             self.cfg.provider_alt_text = alt_text
         with contextlib.suppress(Exception):
             for session_name in filter(None, (state.active_session_name, state.auto_load_session_name)):
-                self._ensure_shared_blueprint_session_link(cast(str, session_name))
+                self._ensure_shared_blueprint_session_link(session_name)
 
     async def _match_version(self, line: str) -> None:
         if match := _SATISFACTORY_BUILD_RE.search(line):

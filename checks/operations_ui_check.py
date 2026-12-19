@@ -22,7 +22,6 @@ from web_dash.app_installer import ModWebAppInstallerMixin
 from web_dash.portal_app_installer import PortalAppInstallOperation
 from web_dash.operation_stream import ModWebNodeOperationSnapshot
 from web_dash.operations_ui import (
-    ModWebOperationActivityFilter,
     ModWebOperationRow,
     ModWebOperationsMixin,
     operation_detail_path,
@@ -202,34 +201,6 @@ class OperationsUiCheck(unittest.TestCase):
         self.assertEqual(
             tuple(row.operation.record.operation_id for row in rows),
             ("portal-active", "alpha-active", "beta-active", "completed"),
-        )
-        self.assertEqual(
-            tuple(
-                row.operation.record.operation_id
-                for row in ModWebOperationsMixin._filtered_operation_rows(
-                    rows=rows,
-                    node_name="beta",
-                    kind=NodeOperationKind.MOD_METADATA_APPLY.value,
-                    app_name="MINECRAFT_ALPHA",
-                    state=NodeOperationState.RUNNING.value,
-                    activity=ModWebOperationActivityFilter.ACTIVE,
-                )
-            ),
-            ("beta-active",),
-        )
-        self.assertEqual(
-            tuple(
-                row.operation.record.operation_id
-                for row in ModWebOperationsMixin._filtered_operation_rows(
-                    rows=rows,
-                    node_name="",
-                    kind="",
-                    app_name="",
-                    state="",
-                    activity=ModWebOperationActivityFilter.COMPLETED,
-                )
-            ),
-            ("completed",),
         )
 
     def test_portal_aggregation_marks_only_offline_node_data_stale(
@@ -416,135 +387,6 @@ class OperationsUiCheck(unittest.TestCase):
         self.assertNotIn("log_lines", operation_payload)
         self.assertEqual(operation_payload["detail_revision"], 7)
 
-    def test_detail_revision_controls_expanded_detail_reload_without_streaming_log_bodies(
-        self,
-    ) -> None:
-        previous = _operation(
-            operation_id="first",
-            node_name="alpha",
-            state=NodeOperationState.RUNNING,
-            created_at_unix_ms=10,
-            summary="Downloading.",
-            log_lines=("stdout: One.",),
-        )
-        log_only_change = _operation(
-            operation_id="first",
-            node_name="alpha",
-            state=NodeOperationState.RUNNING,
-            created_at_unix_ms=10,
-            summary="Downloading.",
-            log_lines=("stdout: Two.",),
-            detail_revision=1,
-        )
-        detail_only_change = replace(
-            previous,
-            record=replace(
-                previous.record,
-                detail="Extracting archive.",
-                detail_revision=1,
-            ),
-        )
-        unrevised_detail_change = replace(
-            previous,
-            record=replace(previous.record, detail="Extracting archive."),
-        )
-        progress_only_change = replace(
-            previous,
-            record=replace(previous.record, progress_percent=50.0),
-        )
-        state_only_change = replace(
-            previous,
-            record=replace(previous.record, state=NodeOperationState.CANCEL_REQUESTED),
-        )
-        summary_only_change = replace(
-            previous,
-            record=replace(previous.record, summary="Extracting."),
-        )
-
-        event = NodeOperationStreamEvent(
-            kind=NodeOperationStreamEventKind.UPDATED,
-            node_name="alpha",
-            operation=log_only_change,
-        )
-        payload = event.to_mapping()
-        operation_payload = payload["operation"]
-        self.assertIsInstance(operation_payload, dict)
-        assert isinstance(operation_payload, dict)
-        self.assertNotIn("log_lines", operation_payload)
-        self.assertEqual(operation_payload["detail_revision"], 1)
-        stream_summary = event.operation
-        self.assertIsNotNone(stream_summary)
-        assert stream_summary is not None
-        self.assertEqual(stream_summary.record.log_lines, ())
-        self.assertTrue(
-            ModWebOperationsMixin._operation_detail_revision_changed(
-                previous,
-                stream_summary,
-            )
-        )
-        self.assertTrue(
-            ModWebOperationsMixin._operation_detail_refresh_required(
-                previous,
-                stream_summary,
-                details_open=True,
-            )
-        )
-        self.assertFalse(
-            ModWebOperationsMixin._operation_detail_refresh_required(
-                previous,
-                stream_summary,
-                details_open=False,
-            )
-        )
-        self.assertTrue(
-            ModWebOperationsMixin._operation_detail_refresh_required(
-                previous,
-                detail_only_change,
-                details_open=True,
-            )
-        )
-        for summary_change in (
-            progress_only_change,
-            state_only_change,
-            summary_only_change,
-        ):
-            self.assertFalse(
-                ModWebOperationsMixin._operation_detail_revision_changed(
-                    previous,
-                    summary_change,
-                )
-            )
-            self.assertFalse(
-                ModWebOperationsMixin._operation_detail_refresh_required(
-                    previous,
-                    summary_change,
-                    details_open=True,
-                )
-            )
-        # The retained-detail revision, rather than a summary field comparison,
-        # is the source of truth for a reload decision.
-        self.assertFalse(
-            ModWebOperationsMixin._operation_detail_revision_changed(
-                previous,
-                unrevised_detail_change,
-            )
-        )
-        self.assertFalse(
-            ModWebOperationsMixin._operation_detail_refresh_required(
-                previous,
-                unrevised_detail_change,
-                details_open=True,
-            )
-        )
-        # An initial stream snapshot still needs the separately fetched detail.
-        self.assertTrue(
-            ModWebOperationsMixin._operation_detail_refresh_required(
-                None,
-                progress_only_change,
-                details_open=True,
-            )
-        )
-
     def test_detail_load_uses_the_authoritative_operation_endpoint(self) -> None:
         node = _node("alpha")
         operation = _operation(
@@ -577,7 +419,7 @@ class OperationsUiCheck(unittest.TestCase):
             ModWebOperationsMixin._operation_detail_from_operations_ui(
                 harness,
                 node=node,
-                operation=operation,
+                operation_id=operation.record.operation_id,
                 user=user,
             )
         )

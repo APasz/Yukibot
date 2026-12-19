@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import io
+import asyncio
 import json
 import logging
 import math
@@ -8,29 +8,32 @@ import random
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
+from threading import Lock
 from time import time
-from typing import Any
+from typing import Literal, TypedDict, TypeGuard
 
 import aiohttp
 import hikari
 import lightbulb
+from pydantic import JsonValue
 
 import _errors
 import config
-from currency_conversion import CurrencyConverter
-from standard_drinks import format_standard_drink_range, standard_drink_conversion, standard_drink_units
 from _async_utils import run_blocking
 from _discord import Distils
+from _file import atomic_write_files
+from _json_data import decode_json
 from _security import Access_Control
 from _utils import Utilities
+from currency_conversion import CurrencyConverter
+from standard_drinks import format_standard_drink_range, standard_drink_conversion, standard_drink_units
 
 log = logging.getLogger(__name__)
 
-group_misc = lightbulb.Group("misc", "Misc comands")  # type: ignore
+group_misc = lightbulb.Group("misc", "Misc commands")
 
 
 class TZ_LOCS(StrEnum):
@@ -98,58 +101,34 @@ def _user_tz_name(user_id: hikari.Snowflakeish) -> str | None:
     return str(tz_loc) if tz_loc else None
 
 
-def _tz_offset_label(tz_name: str) -> str:
-    tz = Utilities.parse_timezone(tz_name)
-    if tz is None:
-        return "+00:00"
-
-    offset = datetime.now(tz).utcoffset() or timedelta()
-    total_minutes = int(offset.total_seconds() // 60)
-    sign = "+" if total_minutes >= 0 else "-"
-    minutes = abs(total_minutes)
-    hours, mins = divmod(minutes, 60)
-    return f"{sign}{hours:02d}:{mins:02d}"
+def _fixed_timezone_choices() -> dict[str, str]:
+    choices = {"+00:00": "UTC"}
+    for minutes in Utilities.FIXED_TIMEZONE_MINUTES:
+        value = Utilities.timezone_offset_label(minutes)
+        location = COMMON_OFFSET_LOCATIONS.get(value, "")
+        choices[f"{value.removeprefix('UTC')} {location}".rstrip()] = value
+    return choices
 
 
-def _tz_location_label(tz_name: str) -> str:
-    if tz_name.startswith("UTC"):
-        return COMMON_OFFSET_LOCATIONS.get(tz_name, "")
-    return tz_name.rsplit("/", 1)[-1].replace("_", " ")
-
-
-def _format_tz_label(tz_name: str) -> str:
-    offset = _tz_offset_label(tz_name)
-    location = _tz_location_label(tz_name)
-    return f"{offset} {location}".strip()
-
-
-def _build_timezone_offsets() -> list[str]:
-    offsets: list[str] = ["UTC"]
-    for total_minutes in range(-(12 * 60), (14 * 60) + 1, 15):
-        sign = "+" if total_minutes >= 0 else "-"
-        minutes = abs(total_minutes)
-        hours, mins = divmod(minutes, 60)
-        offsets.append(f"UTC{sign}{hours:02d}:{mins:02d}")
-    return offsets
-
-
-TIMEZONE_OFFSETS = _build_timezone_offsets()
+_FIXED_TIMEZONE_CHOICES = _fixed_timezone_choices()
 
 
 async def ac_timezones(ctx: lightbulb.AutocompleteContext[str]) -> None:
-    choices: dict[str, object] = {}
+    choices: dict[str, str] = {}
     user_tz = _user_tz_name(ctx.interaction.user.id)
-    special = sorted({str(tz_loc) for tz_loc in USER_TZ.values()})
+    special = sorted(set(USER_TZ.values()), key=lambda name: (name != user_tz, name))
+    # Named zones follow daylight saving, so only fixed offsets can be precomputed.
+    now = datetime.now(timezone.utc)
+    for name in special:
+        zone = Utilities.parse_timezone(name)
+        if zone is None:
+            continue
+        label = Utilities.utc_offset_text(now.astimezone(zone))
+        city = name.rsplit("/", 1)[-1].replace("_", " ")
+        choices[f"{label} {city}"] = str(name)
+    choices.update(_FIXED_TIMEZONE_CHOICES)
 
-    if user_tz and user_tz in special:
-        special = [user_tz] + [tz_name for tz_name in special if tz_name != user_tz]
-
-    for tz_name in special:
-        choices[_format_tz_label(tz_name)] = tz_name
-    for offset in TIMEZONE_OFFSETS:
-        choices[_format_tz_label(offset)] = offset
-
-    await Distils.ac_focused_mutate(ctx, choices, lambda k, v: (k, str(v)))
+    await Distils.ac_focused(ctx, choices.items())
 
 
 @group_misc.register
@@ -168,7 +147,7 @@ class CMD_MiscCurrency(
     )
 
     @lightbulb.invoke
-    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control):
+    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control) -> None:
         await acl.perm_check(ctx.user.id, acl.LvL.guest)
         await ctx.defer()
         log.info("Misc.Currency: %s", ctx.user.display_name)
@@ -179,29 +158,25 @@ class CMD_MiscCurrency(
             raise _errors.Missing("Number")
         if not token:
             raise _errors.Unparseable(f"Input: {self.value}")
-        if not (src := config.CURRENCY_MAP.get(token, None)):
+        if (src := config.CURRENCY_MAP.get(token)) is None:
             raise _errors.Unsupported(f"Currency: {token}")
+        amount = parsed_amount.amount
         if self.to:
             targets = [config.Currency[self.to.upper()]]
+            batch = None
         else:
-            targets = [c for c in config.SUPPORTED_CURRENCY if c != src]
+            targets = [currency for currency in config.SUPPORTED_CURRENCY if currency != src]
+            batch = await CurrencyConverter.convert_all_with_metadata(amount=amount, src=src)
 
-        conversions = {}
+        lines: list[str] = []
         for target in targets:
-            result = await CurrencyConverter.convert(parsed_amount.amount, src, target)
-            conversions[target] = result
+            result = batch.amounts[target] if batch is not None else await CurrencyConverter.convert(amount, src, target)
+            formatted = f"{result:,.3f}" if result is not None else "**error**"
+            lines.append(f"{target.name}: {formatted}")
 
-        def _fmt(v: Decimal | None) -> str:
-            return f"{v:,.3f}" if isinstance(v, (Decimal, float, int)) else "**error**"
-
-        lines = [f"{t.name}: {_fmt(v)}" for t, v in conversions.items()]
-
-        if parsed_amount.expression:
-            header = f"**{parsed_amount.amount:,.3f} {src.name.upper()}** ({parsed_amount.expression}) converts to:\n"
-        else:
-            header = f"**{parsed_amount.amount:,.3f} {src.name.upper()}** converts to:\n"
-
-        await ctx.respond(header + "\n".join(sorted(lines, key=str.upper)))
+        expression = f" ({parsed_amount.expression})" if parsed_amount.expression else ""
+        header = f"**{amount:,.3f} {src.name}**{expression} converts to:\n"
+        await ctx.respond(header + "\n".join(sorted(lines)))
 
 
 @group_misc.register
@@ -223,7 +198,7 @@ class CMD_STDDrink(
     )
 
     @lightbulb.invoke
-    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control):
+    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control) -> None:
         await acl.perm_check(ctx.user.id, acl.LvL.guest)
         log.info(f"Misc.STDDrink; value={self.value} {self.from_unit} > {self.to_unit}: {ctx.user.display_name}")
 
@@ -236,16 +211,17 @@ class CMD_STDDrink(
 
         await ctx.respond(f"{self.from_unit} {self.value} converts to {self.to_unit} {result}")
 
+
 @group_misc.register
 class CMD_MiscPFP(
     lightbulb.SlashCommand,
     name="pfp",
     description="Show your profile picture or another user's",
 ):
-    user = lightbulb.user("user", "Optional target user", default=None)  # type: ignore
+    user = lightbulb.user("user", "Optional target user", default=None)
 
     @lightbulb.invoke
-    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control):
+    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control) -> None:
         await acl.perm_check(ctx.user.id, acl.LvL.guest)
         await ctx.defer()
         log.info(f"Misc.PFP: {ctx.user.display_name} > {self.user}")
@@ -271,9 +247,204 @@ MAX_INLINE_LEN = 1800
 MAX_ITEMS = 10_000
 EMBED_MAX_FIELDS = 25
 EMBED_MAX_TOTAL = 6000
+EMBED_FIELD_NAME_LIMIT = 256
+EMBED_FIELD_VALUE_LIMIT = 1024
 EMBEDS_MAX_PER_MESSAGE = 10
-RANLIST_STORE_ROOT = Path("./data/ranlists")
-RANLIST_STORE_ROOT.mkdir(parents=True, exist_ok=True)
+RANLIST_STORE_ROOT = Path("data/ranlists")
+_STORE_WRITE_LOCK = Lock()
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    """Keep a stable comparison key separate from the original output value."""
+
+    key: str
+    payload: str | list[JsonValue] | dict[str, JsonValue]
+    weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.weight) or self.weight <= 0:
+            raise ValueError(f"Weight for '{self.key}' must be a positive finite number")
+
+    @property
+    def is_json(self) -> bool:
+        return not isinstance(self.payload, str)
+
+
+def _weight(name: str, value: JsonValue) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"Weight for '{name}' must be numeric")
+    try:
+        return float(value)
+    except (ValueError, OverflowError) as error:
+        raise ValueError(f"Weight for '{name}' must be numeric") from error
+
+
+def _serialise_items(items: Sequence[Item]) -> list[JsonValue]:
+    # Older readers need is_json even though the payload determines the format.
+    return [
+        {"key": item.key, "payload": item.payload, "weight": item.weight, "is_json": item.is_json}
+        for item in items
+    ]
+
+
+def _deserialise_items(raw: JsonValue) -> list[Item]:
+    if not isinstance(raw, list):
+        raise ValueError("Saved list must contain an array of items")
+    items: list[Item] = []
+    for position, row in enumerate(raw, start=1):
+        if not isinstance(row, dict):
+            raise ValueError(f"Invalid saved item at position {position}")
+        key, payload = row.get("key"), row.get("payload")
+        if not isinstance(key, str) or not isinstance(payload, (str, list, dict)):
+            raise ValueError(f"Invalid saved item at position {position}")
+        items.append(Item(key, payload, _weight(key, row.get("weight", 1.0))))
+    return items
+
+
+def _split_inline_list(text: str) -> list[str]:
+    text = text.strip()
+    if "\n" in text or "\r" in text:
+        parts = text.splitlines()
+    elif any(separator in text for separator in ",;|"):
+        parts = re.split(r"[,;|]", text)
+    else:
+        return text.split()
+    return [name for part in parts if (name := part.strip())]
+
+
+def _items_from_txt(data: str) -> list[Item]:
+    return [Item(name, name) for name in _split_inline_list(data)]
+
+
+def _weighted_items(pairs: Iterable[tuple[str, JsonValue]]) -> list[Item]:
+    return [
+        Item(name, name, _weight(name, value))
+        for key, value in pairs
+        if (name := key.strip())
+    ]
+
+
+def _weighted_pair(row: dict[str, JsonValue]) -> tuple[str, JsonValue]:
+    if "item" in row:
+        return str(row["item"]), row.get("weight", 1.0)
+    return next(iter(row.items()))
+
+
+def _is_weighted_rows(values: list[JsonValue]) -> TypeGuard[list[dict[str, JsonValue]]]:
+    return all(isinstance(row, dict) and ("item" in row or len(row) == 1) for row in values)
+
+
+def _items_from_json_any(data: str) -> list[Item]:
+    try:
+        values = decode_json(data)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid JSON: {error}") from error
+
+    if isinstance(values, dict):
+        return _weighted_items(values.items())
+    if not isinstance(values, list):
+        raise ValueError("Expected a JSON list or an object mapping names to weights")
+
+    # Only interpret weights when every row has a supported weighted shape.
+    if values and _is_weighted_rows(values):
+        return _weighted_items(_weighted_pair(row) for row in values)
+
+    items: list[Item] = []
+    for value in values:
+        if isinstance(value, str):
+            if name := value.strip():
+                items.append(Item(name, name))
+        elif isinstance(value, (dict, list)):
+            key = json.dumps(value, sort_keys=True, separators=(",", ":"))
+            items.append(Item(key, value))
+        else:
+            raise ValueError(f"Unsupported JSON item type in list: {type(value).__name__}")
+    return items
+
+
+def _weighted_shuffle(items: Sequence[Item]) -> list[Item]:
+    if all(item.weight == 1.0 for item in items):
+        shuffled = list(items)
+        random.shuffle(shuffled)
+        return shuffled
+    # Independent exponential draws give a weighted permutation without replacement.
+    return sorted(items, key=lambda item: random.expovariate(item.weight))
+
+
+class _Wagon(TypedDict):
+    ID: str
+    Class: str
+    Operator: str
+
+
+def _is_wagon(value: JsonValue) -> TypeGuard[_Wagon]:
+    return (
+        isinstance(value, dict)
+        and value.keys() == _Wagon.__required_keys__
+        and all(isinstance(field, str) and field.strip() for field in value.values())
+    )
+
+
+def _dedupe(items: Iterable[Item]) -> list[Item]:
+    unique: dict[str, Item] = {}
+    for item in items:
+        unique.setdefault(item.key, item)
+    return list(unique.values())
+
+
+def _build_wagon_embeds(items: Sequence[Item]) -> list[hikari.Embed] | None:
+    """Use the JSON attachment if any field or the entire message would overflow."""
+    embeds: list[hikari.Embed] = []
+    seen: set[str] = set()
+    total = 0
+    for item in items:
+        wagon = item.payload
+        if not _is_wagon(wagon):
+            return None
+        name = wagon["ID"].strip()
+        if name in seen:
+            continue
+        if len(seen) % EMBED_MAX_FIELDS == 0:
+            if len(embeds) == EMBEDS_MAX_PER_MESSAGE:
+                return None
+            title = "Randomised Wagons"
+            embeds.append(hikari.Embed(title=title))
+            total += len(title)
+        seen.add(name)
+        value = f"Class: {wagon['Class']}\nOperator: {wagon['Operator']}"
+        total += len(name) + len(value)
+        if len(name) > EMBED_FIELD_NAME_LIMIT or len(value) > EMBED_FIELD_VALUE_LIMIT or total > EMBED_MAX_TOTAL:
+            return None
+        embeds[-1].add_field(name=name, value=value, inline=False)
+    return embeds or None
+
+
+type _ListOutput = (
+    tuple[str, None, None, None]
+    | tuple[None, bytes, Literal["application/json"], None]
+    | tuple[None, None, None, list[hikari.Embed]]
+)
+
+
+def _format_output(items: Sequence[Item]) -> _ListOutput:
+    if not any(item.is_json for item in items):
+        return "\n".join(str(item.payload) for item in items), None, None, None
+    if embeds := _build_wagon_embeds(items):
+        return None, None, None, embeds
+    data = json.dumps([item.payload for item in items], ensure_ascii=False, indent=4)
+    return None, data.encode(), "application/json", None
+
+
+type _Store = dict[str, dict[str, JsonValue]]
+type _Scope = Literal["guild", "user"]
+
+
+@dataclass(frozen=True, slots=True)
+class _GuildTarget:
+    guild_id: int
+    name: str
+    guild_name: str
 
 
 def _store_path_for_user(user_id: hikari.Snowflakeish) -> Path:
@@ -284,534 +455,177 @@ def _store_path_for_guild(guild_id: hikari.Snowflakeish) -> Path:
     return RANLIST_STORE_ROOT / f"guild_{guild_id}.json"
 
 
-async def _load_store_path(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-
-    def _read():
-        with path.open("r", encoding="utf-8") as f:
-            return json.load(f)
-
-    return await run_blocking(_read)
-
-
-async def _save_store_path(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    def _write():
-        tmp = path.with_suffix(".json.tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=4)
-        tmp.replace(path)
-
-    await run_blocking(_write)
-
-
-async def _load_user_store(user_id: hikari.Snowflakeish) -> dict[str, Any]:
-    return await _load_store_path(_store_path_for_user(user_id))
-
-
-async def _save_user_store(user_id: hikari.Snowflakeish, data: dict[str, Any]) -> None:
-    await _save_store_path(_store_path_for_user(user_id), data)
-
-
-async def _load_guild_store(guild_id: hikari.Snowflakeish) -> dict[str, Any]:
-    return await _load_store_path(_store_path_for_guild(guild_id))
-
-
-async def _save_guild_store(guild_id: hikari.Snowflakeish, data: dict[str, Any]) -> None:
-    await _save_store_path(_store_path_for_guild(guild_id), data)
-
-
-@dataclass(frozen=True)
-class Item:
-    # 'key' is the stable dedupe key (string). For strings it's the cleaned text.
-    # For JSON objects/arrays it's a canonical JSON dump.
-    key: str
-    # 'payload' is what we’ll emit at the end (string or JSON value).
-    payload: Any
-    weight: float = 1.0
-    # 'is_json' flags whether payload is non-string JSON (affects output format).
-    is_json: bool = False
-
-
-def _serialise_items(items: list[Item]) -> list[dict[str, Any]]:
-    # Keep everything we need to reconstruct Items exactly.
-    out = []
-    for it in items:
-        out.append(
-            {
-                "key": it.key,
-                "payload": it.payload,
-                "weight": it.weight,
-                "is_json": it.is_json,
-            }
-        )
-    return out
-
-
-def _deserialise_items(raw: list[dict[str, Any]]) -> list[Item]:
-    out: list[Item] = []
-    for d in raw:
-        out.append(
-            Item(
-                key=d["key"],
-                payload=d["payload"],
-                weight=float(d.get("weight", 1.0)),
-                is_json=bool(d.get("is_json", False)),
-            )
-        )
-    return out
-
-
-def _canon_json_key(obj: Any) -> str:
-    # Stable, whitespace-free canonicalisation for dedupe and ordering keys
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
-
-
-def _split_inline_list(s: str) -> list[str]:
-    s = s.strip()
-    if not s:
-        return []
-    if "\n" in s or "\r" in s:
-        parts = s.splitlines()
-    else:
-        if any(sep in s for sep in (",", ";", "|")):
-            for sep in (",", ";", "|"):
-                s = s.replace(sep, "\n")
-            parts = s.splitlines()
-        else:
-            parts = s.split()
-    return [p.strip() for p in parts if p.strip()]
-
-
-def _items_from_txt(data: str) -> list[Item]:
-    names = _split_inline_list(data)
-    return [Item(key=n, payload=n, weight=1.0, is_json=False) for n in names]
-
-
-def _items_from_json_any(data: str) -> list[Item]:
+def _load_store_path(path: Path) -> _Store:
+    """Leave item payloads untouched until the user selects a list."""
     try:
-        obj = json.loads(data)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON: {e}") from e
-
-    items: list[Item] = []
-
-    # Case 1: list of strings
-    if isinstance(obj, list) and all(isinstance(x, str) for x in obj):
-        for x in obj:
-            n = x.strip()
-            if n:
-                items.append(Item(key=n, payload=n, weight=1.0, is_json=False))
-        return items
-
-    # Case 2: dict of {name: weight}
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            name = str(k).strip()
-            if not name:
-                continue
-            try:
-                w = float(v)
-            except Exception:
-                raise ValueError(f"Weight for '{k}' must be numeric, got {type(v).__name__}")
-            if not math.isfinite(w) or w <= 0:
-                raise ValueError(f"Weight for '{k}' must be a positive finite number")
-            items.append(Item(key=name, payload=name, weight=w, is_json=False))
-        return items
-
-    # Case 3: list of dicts
-    if isinstance(obj, list) and all(isinstance(x, dict) for x in obj):
-        # Try weighted variants first
-        ok = True
-        tmp: list[Item] = []
-        for el in obj:
-            if "item" in el:
-                name = str(el["item"]).strip()
-                if not name:
-                    continue
-                w = float(el.get("weight", 1.0))
-                if not math.isfinite(w) or w <= 0:
-                    raise ValueError(f"Weight for '{name}' must be a positive finite number")
-                tmp.append(Item(key=name, payload=name, weight=w, is_json=False))
-            elif len(el) == 1:
-                ((k, v),) = el.items()
-                name = str(k).strip()
-                if not name:
-                    continue
-                w = float(v)
-                if not math.isfinite(w) or w <= 0:
-                    raise ValueError(f"Weight for '{name}' must be a positive finite number")
-                tmp.append(Item(key=name, payload=name, weight=w, is_json=False))
-            else:
-                ok = False
-                break
-
-        if ok and tmp:
-            return tmp
-
-        # Otherwise: treat each dict as an opaque JSON item with uniform weight
-        items = [Item(key=_canon_json_key(el), payload=el, weight=1.0, is_json=True) for el in obj]
-        return items
-
-    # Case 4: list with mixed JSON types (strings/dicts/arrays)
-    if isinstance(obj, list):
-        items = []
-        for el in obj:
-            if isinstance(el, str):
-                n = el.strip()
-                if n:
-                    items.append(Item(key=n, payload=n, weight=1.0, is_json=False))
-            elif isinstance(el, (dict, list)):
-                items.append(Item(key=_canon_json_key(el), payload=el, weight=1.0, is_json=True))
-            else:
-                raise ValueError(f"Unsupported JSON item type in list: {type(el).__name__}")
-        if items:
-            return items
-
-    raise ValueError(
-        "Unsupported JSON shape. Use list[str], dict[str, number], list[{'item','weight'}], or list[dict]."
-    )
+        data = decode_json(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("Saved lists must be a JSON object")
+    store: _Store = {}
+    for name, entry in data.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"Invalid saved list '{name}'")
+        store[name] = entry
+    return store
 
 
-def _weighted_shuffle(items: Sequence[Item]) -> list[Item]:
-    if all(abs(it.weight - 1.0) < 1e-12 for it in items):
-        out = list(items)
-        random.shuffle(out)
-        return out
-
-    keyed = []
-    for it in items:
-        w = float(it.weight)
-        if not math.isfinite(w) or w <= 0:
-            raise ValueError(f"Invalid weight for item with key '{it.key}': {w}")
-        u = max(random.random(), 1e-12)
-        key = -math.log(u) / w
-        keyed.append((key, it))
-    keyed.sort(key=lambda kv: kv[0])
-    return [it for _, it in keyed]
-
-
-def _dedupe(items: Iterable[Item]) -> list[Item]:
-    seen: set[str] = set()
-    out: list[Item] = []
-    for it in items:
-        if it.key in seen:
-            continue
-        seen.add(it.key)
-        out.append(it)
-    return out
+def _link_target(entry: dict[str, JsonValue]) -> _GuildTarget | None:
+    kind = entry.get("type", "local")
+    if kind == "local":
+        return None
+    if kind != "link":
+        raise ValueError(f"Unknown saved list type: {kind}")
+    target = entry.get("target")
+    if not isinstance(target, dict):
+        raise ValueError("Saved link is missing its target")
+    guild_id, name = target.get("guild_id"), target.get("name")
+    if not isinstance(guild_id, (str, int)) or not str(guild_id).isdecimal() or not isinstance(name, str):
+        raise ValueError("Invalid saved link target")
+    guild_name = target.get("guild_name")
+    label = guild_name if isinstance(guild_name, str) and guild_name else str(guild_id)
+    return _GuildTarget(int(guild_id), name, label)
 
 
-def _is_wagon_list(items: list[Item]) -> bool:
-    # All payloads must be dicts with exactly these keys
-    for it in items:
-        if not isinstance(it.payload, dict):
-            return False
-        d = it.payload
-        if set(d.keys()) != {"ID", "Class", "Operator"}:
-            return False
-        # quick sanity types
-        if not all(isinstance(d[k], str) and d[k].strip() for k in ("ID", "Class", "Operator")):
-            return False
-    return True
+def _store_bytes(store: _Store) -> bytes:
+    return json.dumps(store, ensure_ascii=False, indent=4).encode()
 
 
-def _dedupe_wagons_by_id(items: list[Item]) -> list[Item]:
-    seen: set[str] = set()
-    out: list[Item] = []
-    for it in items:
-        wid = it.payload["ID"].strip()
-        if wid in seen:
-            continue
-        seen.add(wid)
-        out.append(it)
-    return out
+def _store_list(
+    user_id: int, username: str, guild_id: int | None, guild_name: str, name: str, items: Sequence[Item]
+) -> None:
+    saved_at = int(time())
+    entry: dict[str, JsonValue] = {
+        "items": _serialise_items(items),
+        "meta": {
+            "author_id": str(user_id) if guild_id is not None else user_id,
+            "author_tag": username,
+            "saved_at": saved_at,
+            "count": len(items),
+        },
+    }
+    user_path = _store_path_for_user(user_id)
+    # Hold one lock across both read-modify-write operations, including linked DM saves.
+    with _STORE_WRITE_LOCK:
+        user = _load_store_path(user_path)
+        writes: dict[Path, bytes] = {}
+        if guild_id is not None:
+            target = _GuildTarget(guild_id, name, guild_name)
+        else:
+            target = _link_target(user[name]) if name in user else None
 
+        if target is None:
+            entry["type"] = "local"
+            user[name] = entry
+            writes[user_path] = _store_bytes(user)
+        else:
+            guild_path = _store_path_for_guild(target.guild_id)
+            guild = _load_store_path(guild_path)
+            guild[target.name] = entry
+            writes[guild_path] = _store_bytes(guild)
+            if guild_id is not None:
+                user[name] = {
+                    "type": "link",
+                    "target": {"guild_id": guild_id, "guild_name": guild_name, "name": name},
+                    "meta": {"created_by": user_id, "created_at": saved_at},
+                }
+                writes[user_path] = _store_bytes(user)
 
-def _build_wagon_embeds(items: list[Item]) -> list[hikari.Embed]:
-    """
-    Build paginated embeds. Each item becomes one field:
-    Name: "ID"
-    Value: "Class
-            Operator"
-    """
-    embeds: list[hikari.Embed] = []
-    # chunk into groups of up to 25
-    for i in range(0, len(items), EMBED_MAX_FIELDS):
-        chunk = items[i : i + EMBED_MAX_FIELDS]
-
-        emb = hikari.Embed(
-            title="Randomised Wagons",
-        )
-        total_chars = len(emb.title or "") + len(emb.description or "")
-
-        for it in chunk:
-            title = f"{it.payload['ID']}"
-            value = f"Class: {it.payload['Class']}\nOperator: {it.payload['Operator']}"
-            # keep field sizes conservative
-            title = title[:256]
-            value = value[:1024]
-            # rough guard against 6k cap
-            if total_chars + len(title) + len(value) + 20 >= EMBED_MAX_TOTAL:
-                break
-            emb.add_field(name=title, value=value, inline=False)
-            total_chars += len(title) + len(value) + 20
-
-        embeds.append(emb)
-        if len(embeds) >= EMBEDS_MAX_PER_MESSAGE:
-            # We won’t explode the message with more; caller should fallback to file beyond this.
-            break
-
-    return embeds
-
-
-def _format_output(items: Sequence[Item]) -> tuple[str | None, bytes | None, str | None, list[hikari.Embed] | None]:
-    """
-    Extended: now returns optional embeds too
-    Preference order:
-        1) If wagon-list shape and fits, return embeds
-        2) Else if any JSON items, return JSON blob
-        3) Else text
-    """
-    # 1) Special-case wagons
-    if items and all(it.is_json for it in items) and _is_wagon_list(list(items)):
-        wagons = _dedupe_wagons_by_id(list(items))
-        # If too many to fit in 10 embeds * 25 fields, just bail to JSON file
-        if len(wagons) <= EMBEDS_MAX_PER_MESSAGE * EMBED_MAX_FIELDS:
-            embeds = _build_wagon_embeds(wagons)
-            # If somehow produced zero fields (shouldn’t), fall through to file
-            if embeds and any(e.fields for e in embeds):
-                return None, None, None, embeds
-        # fallback to JSON file below
-
-    # 2) JSON output if any non-string JSON payloads
-    if any(it.is_json for it in items):
-        payloads = [it.payload for it in items]
-        data = json.dumps(payloads, ensure_ascii=False, indent=4).encode("utf-8")
-        return None, data, "application/json", None
-
-    # 3) Plain text
-    text = "\n".join(str(it.payload) for it in items)
-    return text, None, None, None
+        RANLIST_STORE_ROOT.mkdir(parents=True, exist_ok=True)
+        atomic_write_files(writes)
 
 
 async def _save_set(ctx: lightbulb.Context, name: str, items: list[Item]) -> None:
-    uid = ctx.user.id
-    gid = ctx.guild_id
-    if gid:  # guild context: write guild + link in user
-        gstore = await _load_guild_store(gid)
-        gstore[name] = {
-            "items": _serialise_items(items),
-            "meta": {
-                "author_id": str(uid),
-                "author_tag": ctx.user.username,
-                "saved_at": int(time()),
-                "count": len(items),
-            },
-        }
-        await _save_guild_store(gid, gstore)
-
-        ustore = await _load_user_store(uid)
-        guild = ctx.interaction.get_guild()
-        ustore[name] = {
-            "type": "link",
-            "target": {"guild_id": hikari.Snowflake(gid), "guild_name": guild.name if guild else "", "name": name},
-            "meta": {"created_by": hikari.Snowflake(uid), "created_at": int(time())},
-        }
-        await _save_user_store(uid, ustore)
-        return
-
-    # DM: user store only, unless name is a link
-    ustore = await _load_user_store(uid)
-    existing = ustore.get(name)
-    if existing and existing.get("type") == "link":
-        tgt = existing["target"]
-        gstore = await _load_guild_store(hikari.Snowflake(tgt["guild_id"]))
-        gstore[tgt["name"]] = {
-            "items": _serialise_items(items),
-            "meta": {
-                "author_id": hikari.Snowflake(uid),
-                "author_tag": ctx.user.username,
-                "saved_at": int(time()),
-                "count": len(items),
-            },
-        }
-        await _save_guild_store(hikari.Snowflake(tgt["guild_id"]), gstore)
-    else:
-        ustore[name] = {
-            "type": "local",
-            "items": _serialise_items(items),
-            "meta": {
-                "author_id": hikari.Snowflake(uid),
-                "author_tag": ctx.user.username,
-                "saved_at": int(time()),
-                "count": len(items),
-            },
-        }
-        await _save_user_store(uid, ustore)
+    guild = ctx.interaction.get_guild() if ctx.guild_id is not None else None
+    await run_blocking(
+        _store_list, ctx.user.id, ctx.user.username, ctx.guild_id, guild.name if guild else "", name, items
+    )
 
 
-def _encode_selector(scope: str, name: str) -> str:
+def _encode_selector(scope: _Scope, name: str) -> str:
     return f"{'g' if scope == 'guild' else 'u'}:{name}"
 
 
-def _decode_selector(s: str) -> tuple[str, str] | None:
-    # Returns ("guild"|"user", name) or None if it's a legacy unscoped value.
-    if not isinstance(s, str):
-        return None  # pyright: ignore[reportUnreachable]
-    if len(s) > 2 and s[1] == ":" and s[0] in ("g", "u"):
-        return ("guild" if s[0] == "g" else "user", s[2:])
+def _decode_selector(value: str) -> tuple[_Scope, str] | None:
+    prefix, _, name = value.partition(":")
+    if name and prefix in ("g", "u"):
+        return ("guild" if prefix == "g" else "user", name)
     return None
 
 
-async def _ac_pairs_for_dm(user_id: hikari.Snowflakeish) -> dict[str, object]:
-    u = await _load_user_store(user_id)
-    pairs: dict[str, object] = {}
+def _autocomplete_targets(user_id: hikari.Snowflakeish) -> dict[str, _GuildTarget | None]:
+    targets: dict[str, _GuildTarget | None] = {}
+    for name, entry in _load_store_path(_store_path_for_user(user_id)).items():
+        try:
+            targets[name] = _link_target(entry)
+        except ValueError as error:
+            log.warning("Skipping invalid random list link for user %s: %s", user_id, error)
+    return targets
 
-    for n, entry in sorted(u.items()):
-        et = entry.get("type", "local")
-        if et == "local":
-            # purely private
-            label = f"🔒 • {n}"
-            pairs[label] = _encode_selector("user", n)
-        elif et == "link":
-            tgt = entry.get("target", {})
-            tgt_gid = tgt.get("guild_id")
-            tgt_gname = tgt.get("guild_name", tgt_gid)
-            # call it public link so user knows it’s backed by a guild
-            label = f"🔗 • {n} [{tgt_gname}]"
-            pairs[label] = _encode_selector("user", n)
-        else:
-            continue
 
+async def _ac_pairs_for_dm(user_id: hikari.Snowflakeish) -> dict[str, str]:
+    user = await run_blocking(_autocomplete_targets, user_id)
+    pairs: dict[str, str] = {}
+    for name, target in sorted(user.items()):
+        label = f"🔗 • {name} [{target.guild_name}]" if target else f"🔒 • {name}"
+        pairs[label] = _encode_selector("user", name)
     return pairs
 
 
-# 👥
-# 🔗
-# 🔒
-
-
-async def _ac_pairs_for_guild(user_id: hikari.Snowflakeish, guild_id: hikari.Snowflakeish) -> dict[str, object]:
-    uid = int(user_id)
-    gid = int(guild_id)
-
-    u = await _load_user_store(uid)
-    g = await _load_guild_store(gid)
-
-    guild_names = set(g.keys())
-
-    # Partition user entries into locals vs links (and note links targeting this guild+name)
-    user_local: set[str] = set()
-    user_link_same_guild: set[str] = set()
-    user_link_other: dict[str, tuple[int, str]] = {}  # name -> (target_gid, target_name)
-
-    for n, entry in u.items():
-        et = entry.get("type", "local")
-        if et == "local":
-            user_local.add(n)
-        elif et == "link":
-            tgt = entry.get("target", {})
-            tgt_gid = int(tgt.get("guild_id", 0))
-            tgt_name = str(tgt.get("name", ""))
-            if tgt_gid == gid and tgt_name == n:
-                user_link_same_guild.add(n)
-            else:
-                user_link_other[n] = (tgt_gid, tgt_name)
-        else:
-            # Unknown types are ignored on purpose
+async def _ac_pairs_for_guild(user_id: hikari.Snowflakeish, guild_id: hikari.Snowflakeish) -> dict[str, str]:
+    user, guild = await asyncio.gather(
+        run_blocking(_autocomplete_targets, user_id),
+        run_blocking(_load_store_path, _store_path_for_guild(guild_id)),
+    )
+    pairs: dict[str, str] = {}
+    for name in sorted(guild.keys() | user.keys()):
+        target = user.get(name)
+        if name in guild:
+            conflict = name in user and target is None
+            pairs[f"👥 • {name}" if conflict else name] = _encode_selector("guild", name)
+        if name not in user or (target and target.guild_id == guild_id and target.name == name):
             continue
-
-    pairs: dict[str, object] = {}
-
-    # 1) Add guild entries
-    for n in sorted(guild_names):
-        pairs[n] = _encode_selector("guild", n)
-
-    # 2) Add user locals where there is NO guild entry with same name -> show as plain (no lock)
-    for n in sorted(user_local - guild_names):
-        pairs[n] = _encode_selector("user", n)
-
-    # 3) Real conflicts: guild name AND user-local with same name -> show both, distinguished
-    for n in sorted(user_local & guild_names):
-        pairs[f"👥 • {n}"] = _encode_selector("guild", n)
-        pairs[f"🔒 • {n}"] = _encode_selector("user", n)
-
-    # 4) User links to OTHER guilds: they don’t conflict with this guild’s name space, so show plainly.
-    #    If they collide with an existing plain label, prefix to avoid label collision.
-    for n, (tgid, tname) in sorted(user_link_other.items()):
-        label = n
-        if label in pairs:  # avoid label overwrite
-            label = f"{n} (linked)"
-        pairs[label] = _encode_selector("user", n)
-
-    # 5) IGNORE user_link_same_guild completely (that’s the confusing duplicate)
+        label = name
+        if name in guild:
+            label = f"{name} (linked)" if target else f"🔒 • {name}"
+        pairs[label] = _encode_selector("user", name)
     return pairs
 
 
 async def ac_use_saved(ctx: lightbulb.AutocompleteContext[str]) -> None:
     uid = ctx.interaction.user.id
     gid = ctx.interaction.guild_id
+    pairs = await _ac_pairs_for_guild(uid, gid) if gid is not None else await _ac_pairs_for_dm(uid)
+    await Distils.ac_focused(ctx, pairs.items())
 
-    pairs = await _ac_pairs_for_guild(uid, gid) if gid else await _ac_pairs_for_dm(uid)
 
-    def caller(label: str, token: object) -> tuple[str, str]:
-        return (label, str(token))
+def _load_items(user_id: int, guild_id: int | None, value: str) -> list[Item]:
+    """Legacy unscoped selectors prefer the current guild over the private store."""
+    selector = _decode_selector(value)
+    scope, name = selector if selector else (None, value)
+    if scope == "guild" and guild_id is None:
+        raise KeyError("Guild-scoped list selected outside a guild")
+    if guild_id is not None and scope != "user":
+        guild = _load_store_path(_store_path_for_guild(guild_id))
+        if name in guild:
+            return _deserialise_items(guild[name].get("items"))
+        if scope == "guild":
+            raise KeyError(f"No guild list named '{name}'")
 
-    await Distils.ac_focused_mutate(ctx, pairs, caller)
+    entry = _load_store_path(_store_path_for_user(user_id)).get(name)
+    if entry is None:
+        kind = "private" if scope == "user" else "saved"
+        raise KeyError(f"No {kind} list named '{name}'")
+    if target := _link_target(entry):
+        entry = _load_store_path(_store_path_for_guild(target.guild_id)).get(target.name)
+        if entry is None:
+            raise KeyError(f"Linked guild set '{target.name}' no longer exists")
+    return _deserialise_items(entry.get("items"))
 
 
 async def _resolve_saved(ctx: lightbulb.Context, value: str) -> list[Item]:
-    uid = int(ctx.user.id)
-    gid = ctx.guild_id
-    parsed = _decode_selector(value)
-
-    if parsed:
-        scope, name = parsed
-        if scope == "guild":
-            if not gid:
-                raise KeyError("Guild-scoped list selected outside a guild")
-            gstore = await _load_guild_store(int(gid))
-            entry = gstore.get(name)
-            if not entry:
-                raise KeyError(f"No guild list named '{name}'")
-            return _deserialise_items(entry["items"])
-        else:
-            ustore = await _load_user_store(uid)
-            entry = ustore.get(name)
-            if not entry:
-                raise KeyError(f"No private list named '{name}'")
-            etype = entry.get("type", "local")
-            if etype == "local":
-                return _deserialise_items(entry["items"])
-            if etype == "link":
-                tgt_gid = int(entry["target"]["guild_id"])
-                gstore = await _load_guild_store(tgt_gid)
-                gentry = gstore.get(entry["target"]["name"])
-                if not gentry:
-                    raise KeyError(f"Linked guild set '{entry['target']['name']}' no longer exists")
-                return _deserialise_items(gentry["items"])
-            raise ValueError(f"Unknown entry type for '{name}': {etype}")
-
-    # Legacy path: unscoped string. Prefer guild if present, else user.
-    if gid:
-        gstore = await _load_guild_store(int(gid))
-        if value in gstore:
-            return _deserialise_items(gstore[value]["items"])
-    ustore = await _load_user_store(uid)
-    entry = ustore.get(value)
-    if not entry:
-        raise KeyError(f"No saved list named '{value}'")
-    if entry.get("type", "local") == "local":
-        return _deserialise_items(entry["items"])
-    tgt_gid = int(entry["target"]["guild_id"])
-    gstore = await _load_guild_store(tgt_gid)
-    gentry = gstore.get(entry["target"]["name"])
-    if not gentry:
-        raise KeyError(f"Linked guild set '{entry['target']['name']}' no longer exists")
-    return _deserialise_items(gentry["items"])
+    return await run_blocking(_load_items, ctx.user.id, ctx.guild_id, value)
 
 
 @group_misc.register
@@ -843,7 +657,7 @@ class CMD_RanList(
     )
 
     @lightbulb.invoke
-    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control):
+    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control) -> None:
         await acl.perm_check(ctx.user.id, acl.LvL.guest)
         log.info(
             "Misc.RanList; list_str=%r file=%r use_saved=%r (parsed=%r) save_as=%r user=%s",
@@ -857,8 +671,6 @@ class CMD_RanList(
 
         items: list[Item] = []
 
-        # 1) If use_saved provided, load that and skip new input
-
         if self.use_saved:
             try:
                 items = await _resolve_saved(ctx, self.use_saved)
@@ -869,7 +681,6 @@ class CMD_RanList(
                 await ctx.respond(f"Failed to load saved list: {e}", flags=hikari.MessageFlag.EPHEMERAL)
                 return
         else:
-            # 2) Else parse incoming text/file as before
             if self.list_str:
                 items.extend(_items_from_txt(self.list_str))
 
@@ -898,11 +709,7 @@ class CMD_RanList(
                     await ctx.respond(f"Input error: {ve}", flags=hikari.MessageFlag.EPHEMERAL)
                     return
 
-        # Dedupe
-        if items:
-            # Special-case wagon format still handled by _is_wagon_list if you kept that code.
-            items = _dedupe(items)
-
+        items = _dedupe(items)
         if not items:
             await ctx.respond("No items found.", flags=hikari.MessageFlag.EPHEMERAL)
             return
@@ -913,41 +720,36 @@ class CMD_RanList(
             )
             return
 
-        # 3) Optional save
         if self.save_as:
             name = self.save_as.strip()
             if not name:
                 await ctx.respond("Save name cannot be empty.", flags=hikari.MessageFlag.EPHEMERAL)
                 return
-            await _save_set(ctx, name, items)
+            try:
+                await _save_set(ctx, name, items)
+            except (OSError, ValueError):
+                log.exception("Could not save random list")
+                await ctx.respond("Could not save the list.", flags=hikari.MessageFlag.EPHEMERAL)
+                return
 
-        # 4) Shuffle and respond (uses the embed/JSON/text logic you already have)
-        try:
-            shuffled = _weighted_shuffle(items)
-        except ValueError as ve:
-            await ctx.respond(f"Weight error: {ve}", flags=hikari.MessageFlag.EPHEMERAL)
-            return
+        shuffled = _weighted_shuffle(items)
+        text, blob, _, embeds = _format_output(shuffled)
+        count = sum(len(embed.fields) for embed in embeds) if embeds else len(shuffled)
+        preface = f"Randomised {count} unique item(s):"
 
-        text, blob, mime, embeds = _format_output(shuffled)
-        preface = f"Randomised {len(shuffled)} unique item(s):"
-
-        if embeds is not None and len(embeds) <= EMBEDS_MAX_PER_MESSAGE:
+        if embeds is not None:
             await ctx.respond(preface, embeds=embeds)
             return
 
         if blob is not None:
-            fname = "randomised_list.json" if mime == "application/json" else "randomised_list.txt"
-            file = hikari.Bytes(io.BytesIO(blob), fname)
-            await ctx.respond(preface, attachment=file)
+            await ctx.respond(preface, attachment=hikari.Bytes(blob, "randomised_list.json"))
             return
 
         out_text = text or ""
         if len(preface) + 1 + len(out_text) <= MAX_INLINE_LEN:
             await ctx.respond(f"{preface}\n```\n{out_text}\n```")
         else:
-            bio = io.BytesIO(out_text.encode("utf-8"))
-            file = hikari.Bytes(bio, "randomised_list.txt")
-            await ctx.respond(preface, attachment=file)
+            await ctx.respond(preface, attachment=hikari.Bytes(out_text.encode(), "randomised_list.txt"))
 
 
 @group_misc.register
@@ -968,7 +770,7 @@ class CMD_TimeFormat(
     zone = lightbulb.string(
         "timezone",
         "Timezone for inputs without tz. Supports UTC offsets or IANA names (e.g. Europe/London)",
-        autocomplete=ac_timezones,  # type: ignore
+        autocomplete=ac_timezones,
         default=None,
     )
     output = lightbulb.string(
@@ -985,7 +787,7 @@ class CMD_TimeFormat(
     )
 
     @lightbulb.invoke
-    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control, utils: Utilities):
+    async def invoke(self, ctx: lightbulb.Context, acl: Access_Control, utils: Utilities) -> None:
         await acl.perm_check(ctx.user.id, acl.LvL.guest)
         log.info(
             "Misc.TimeFormat; time=%s tz=%s round=%s fmt=%s user=%s",

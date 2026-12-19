@@ -4,21 +4,25 @@ import asyncio
 import json
 import logging
 import random
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, NotRequired, TypedDict, TypeGuard, cast
 
 import hikari
 from hikari.snowflakes import Snowflake
 from modmux import Muxer, Provider, SteamCreds
 from modmux.modmux_errors import ModMuxError
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, SecretStr, field_validator
 
 import config
+from _file import atomic_write_bytes
+from _json_data import decode_json, is_dict, is_list
 from identity import Name_Cache
 
 log = logging.getLogger(__name__)
+_MAX_USER_ID = hikari.Snowflake.max()
 
 PLATFORMS = ("desktop", "mobile", "web")
 STATUS_TYPES = (
@@ -33,10 +37,10 @@ STATUS_TYPES = (
     "idle-web",
     "offline",
 )
-STATUS_TYPES_SET = set(STATUS_TYPES)
+STATUS_TYPES_SET: set[str] = set(STATUS_TYPES)
 
 ACTIVITY_TYPES = ("games", "music", "streaming", "other")
-ACTIVITY_TYPES_SET = set(ACTIVITY_TYPES)
+ACTIVITY_TYPES_SET: set[str] = set(ACTIVITY_TYPES)
 ONLINE_STATUSES = {"online", "idle", "dnd"}
 NICKNAME_MODES = ("online", "offline", "idle", "dnd")
 NICKNAME_MODES_SET = set(NICKNAME_MODES)
@@ -125,6 +129,51 @@ IGNORED_ACTIVITY_NAMES: set[str] = {
 IGNORED_USER_IDS: set[hikari.Snowflake] = set[Snowflake]()
 
 
+def _is_rule_collection(value: object) -> TypeGuard[Iterable[object]]:
+    return isinstance(value, (list, tuple, set))
+
+
+def _rule_filter(value: object, allowed: set[str]) -> set[str]:
+    if isinstance(value, str):
+        value = (value,)
+    if not _is_rule_collection(value):
+        return allowed.copy()
+    return {key for item in value if (key := str(item).strip().lower()) in allowed}
+
+
+def _game_names(value: object) -> set[str]:
+    if isinstance(value, str):
+        value = (value,)
+    if not _is_rule_collection(value):
+        return set()
+    return {name.casefold() for item in value if (name := str(item).strip())}
+
+
+type _GameNames = Annotated[set[str], BeforeValidator(_game_names)]
+type _SilentSelector = tuple[str | None, str | None, str | None]
+
+
+class _SilentRule(TypedDict):
+    silent: bool
+    status_type: NotRequired[str]
+    activity: NotRequired[str]
+    game: NotRequired[str]
+
+
+def _silent_rows(entries: Iterable[tuple[_SilentSelector, bool]]) -> list[_SilentRule]:
+    rows: list[_SilentRule] = []
+    for (status, activity, game), silent in entries:
+        row: _SilentRule = {"silent": silent}
+        if status:
+            row["status_type"] = status
+        if activity:
+            row["activity"] = activity
+        if game:
+            row["game"] = game
+        rows.append(row)
+    return rows
+
+
 class WatchRule(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -132,34 +181,22 @@ class WatchRule(BaseModel):
     activities: set[str] = Field(default_factory=lambda: set[str](ACTIVITY_TYPES))
     games_mode: str = "all"
     "all | include | exclude"
-    games: set[str] = Field(default_factory=set)
+    games: _GameNames = Field(default_factory=set)
     "casefold game names"
     silent: bool = True
     "Whether notifications should suppress push/ping delivery"
-    silent_rules: list[dict[str, object]] = Field(default_factory=list)
+    silent_rules: list[_SilentRule] = Field(default_factory=list)
     "Per-notification silent overrides; each item may include status_type, activity, or game"
 
     @field_validator("types", mode="before")
     @classmethod
-    def _validate_types(cls, value: object):
-        if value is None:
-            return set(STATUS_TYPES)
-        if isinstance(value, str):
-            value = [value]
-        if isinstance(value, (list, tuple, set)):
-            return {str(v).strip().lower() for v in value if str(v).strip().lower() in STATUS_TYPES_SET}
-        return set(STATUS_TYPES)
+    def _validate_types(cls, value: object) -> set[str]:
+        return _rule_filter(value, STATUS_TYPES_SET)
 
     @field_validator("activities", mode="before")
     @classmethod
-    def _validate_activities(cls, value: object):
-        if value is None:
-            return set(ACTIVITY_TYPES)
-        if isinstance(value, str):
-            value = [value]
-        if isinstance(value, (list, tuple, set)):
-            return {str(v).strip().lower() for v in value if str(v).strip().lower() in ACTIVITY_TYPES_SET}
-        return set(ACTIVITY_TYPES)
+    def _validate_activities(cls, value: object) -> set[str]:
+        return _rule_filter(value, ACTIVITY_TYPES_SET)
 
     @field_validator("games_mode", mode="before")
     @classmethod
@@ -167,30 +204,16 @@ class WatchRule(BaseModel):
         mode: str = str(value).strip().lower() if value is not None else "all"
         return mode if mode in {"all", "include", "exclude"} else "all"
 
-    @field_validator("games", mode="before")
-    @classmethod
-    def _validate_games(cls, value: object):
-        if value is None:
-            return set()
-        if isinstance(value, str):
-            value = [value]
-        if isinstance(value, (list, tuple, set)):
-            return {str(v).strip().casefold() for v in value if str(v).strip()}
-        return set()
-
     @field_validator("silent_rules", mode="before")
     @classmethod
-    def _validate_silent_rules(cls, value: object):
-        if value is None:
-            return []
-        if not isinstance(value, (list, tuple, set)):
+    def _validate_silent_rules(cls, value: object) -> list[_SilentRule]:
+        if not _is_rule_collection(value):
             return []
 
-        merged: dict[tuple[str | None, str | None, str | None], bool] = {}
+        merged: dict[_SilentSelector, bool] = {}
         for entry in value:
-            if not isinstance(entry, dict):
+            if not is_dict(entry):
                 continue
-
             status_raw = entry.get("status_type")
             activity_raw = entry.get("activity")
             game_raw = entry.get("game")
@@ -214,17 +237,13 @@ class WatchRule(BaseModel):
                 continue
             merged[(status, act, gm)] = bool(silent_raw)
 
-        normalised: list[dict[str, object]] = []
-        for (status, act, gm), is_silent in merged.items():
-            row: dict[str, object] = {"silent": is_silent}
-            if status is not None:
-                row["status_type"] = status
-            if act is not None:
-                row["activity"] = act
-            if gm is not None:
-                row["game"] = gm
-            normalised.append(row)
-        return normalised
+        return _silent_rows(merged.items())
+
+    def silent_overrides(self) -> dict[_SilentSelector, bool]:
+        return {
+            (row.get("status_type"), row.get("activity"), row.get("game")): row["silent"]
+            for row in self.silent_rules
+        }
 
     def to_json(self) -> dict[str, object]:
         data = self.model_dump(mode="json")
@@ -234,15 +253,15 @@ class WatchRule(BaseModel):
         data["silent_rules"] = sorted(
             self.silent_rules,
             key=lambda entry: (
-                str(entry.get("status_type", "")),
-                str(entry.get("activity", "")),
-                str(entry.get("game", "")),
+                entry.get("status_type", ""),
+                entry.get("activity", ""),
+                entry.get("game", ""),
             ),
         )
         return data
 
     @classmethod
-    def from_json(cls, raw: dict[str, object]) -> WatchRule:
+    def from_json(cls, raw: object) -> WatchRule:
         return cls.model_validate(raw if isinstance(raw, dict) else {})
 
 
@@ -250,7 +269,7 @@ class DrinkRule(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     mode: str = "include"
-    games: set[str] = Field(default_factory=set)
+    games: _GameNames = Field(default_factory=set)
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -258,24 +277,13 @@ class DrinkRule(BaseModel):
         mode: str = str(value).strip().lower() if value is not None else "include"
         return mode if mode in DRINK_MODES else "include"
 
-    @field_validator("games", mode="before")
-    @classmethod
-    def _validate_games(cls, value: object):
-        if value is None:
-            return set()
-        if isinstance(value, str):
-            value = [value]
-        if isinstance(value, (list, tuple, set)):
-            return {str(v).strip().casefold() for v in value if str(v).strip()}
-        return set()
-
     def to_json(self) -> dict[str, object]:
         data = self.model_dump(mode="json")
         data["games"] = sorted(self.games)
         return data
 
     @classmethod
-    def from_json(cls, raw: dict[str, object]) -> "DrinkRule":
+    def from_json(cls, raw: object) -> "DrinkRule":
         return cls.model_validate(raw if isinstance(raw, dict) else {})
 
 
@@ -369,12 +377,19 @@ class Online_Tracker(metaclass=config.Singleton):
             hydrated += 1
         return hydrated
 
-    def _read(self):
+    @classmethod
+    def _user_entries(cls, raw: JsonValue) -> Iterator[tuple[hikari.Snowflake, JsonValue]]:
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                if (user_id := cls.parse_user_id(key)) is not None:
+                    yield user_id, value
+
+    def _read(self) -> None:
         if not self.pointer.exists():
             self._dump()
             return
         try:
-            raw = json.loads(self.pointer.read_text(config.STR_ENCODE))
+            raw = decode_json(self.pointer.read_text(config.STR_ENCODE))
         except Exception:
             log.exception("Online_Tracker config read failed, resetting")
             self.rules = {}
@@ -391,100 +406,74 @@ class Online_Tracker(metaclass=config.Singleton):
             self._dump()
             return
 
-        watchers = raw.get("watchers", {}) if isinstance(raw, dict) else {}
-        if not isinstance(watchers, dict):
-            watchers = {}
-
+        if not isinstance(raw, dict):
+            raw = {}
         loaded_rules: dict[hikari.Snowflake, dict[hikari.Snowflake, WatchRule]] = {}
-        for watcher_id, entries in watchers.items():
-            if not str(watcher_id).isdigit() or not isinstance(entries, dict):
-                continue
-            watcher = hikari.Snowflake(watcher_id)
-            loaded_rules[watcher] = {}
-            for target_id, raw_rule in entries.items():
-                if not str(target_id).isdigit() or not isinstance(raw_rule, dict):
-                    continue
-                loaded_rules[watcher][hikari.Snowflake(target_id)] = WatchRule.from_json(raw_rule)
-            if not loaded_rules[watcher]:
-                loaded_rules.pop(watcher, None)
+        for watcher, entries in self._user_entries(raw.get("watchers")):
+            targets = {
+                target: WatchRule.from_json(rule)
+                for target, rule in self._user_entries(entries)
+                if isinstance(rule, dict)
+            }
+            if targets:
+                loaded_rules[watcher] = targets
 
         self.rules = loaded_rules
         self._rebuild_watch_index()
-        self._load_equiv_games(raw.get("equiv_games", []) if isinstance(raw, dict) else [])
+        self._load_equiv_games(raw.get("equiv_games"))
 
-        ignored_raw: object = []
-        if isinstance(raw, dict):
-            if "ignored_users" in raw:
-                ignored_raw = raw.get("ignored_users", [])
-            else:
-                ignored_block = raw.get("ignored", {})
-                if isinstance(ignored_block, dict):
-                    ignored_raw = ignored_block.get("users", [])
-
-        ignored_users = set() if isinstance(raw, dict) and "ignored_users" in raw else set(IGNORED_USER_IDS)
+        ignored_users: set[hikari.Snowflake] = set()
+        if "ignored_users" in raw:
+            ignored_raw = raw["ignored_users"]
+        else:
+            ignored_users.update(IGNORED_USER_IDS)
+            legacy_ignored = raw.get("ignored")
+            ignored_raw = legacy_ignored.get("users") if isinstance(legacy_ignored, dict) else None
         if isinstance(ignored_raw, list):
             for entry in ignored_raw:
-                if user_id := self._parse_snowflake(entry):
+                if user_id := self.parse_user_id(entry):
                     ignored_users.add(user_id)
         self.ignored_user_ids = ignored_users
 
-        seen = raw.get("seen_games", []) if isinstance(raw, dict) else []
-        self.seen_games = {str(v).strip() for v in seen if str(v).strip()}
-        self._seen_games_cf = {name.casefold(): name for name in self.seen_games}
+        seen = raw.get("seen_games")
+        self.seen_games = (
+            {name for item in seen if (name := str(item).strip())}
+            if isinstance(seen, (list, dict))
+            else set()
+        )
 
-        seen_user_raw = raw.get("seen_games_by_user", {}) if isinstance(raw, dict) else {}
-        if not isinstance(seen_user_raw, dict):
-            seen_user_raw = {}
         seen_user: dict[hikari.Snowflake, dict[str, str]] = {}
-        for user_id, games in seen_user_raw.items():
-            if not str(user_id).isdigit():
+        for user_id, games in self._user_entries(raw.get("seen_games_by_user")):
+            if not isinstance(games, (list, dict)):
                 continue
-            uid = hikari.Snowflake(user_id)
-            user_games: dict[str, str] = {}
-            if isinstance(games, list):
-                for game in games:
-                    text = str(game).strip()
-                    if text:
-                        user_games[text.casefold()] = text
-            elif isinstance(games, dict):
-                for _, game in games.items():
-                    text = str(game).strip()
-                    if text:
-                        user_games[text.casefold()] = text
+            names = games.values() if isinstance(games, dict) else games
+            user_games = {name.casefold(): name for game in names if (name := str(game).strip())}
             if user_games:
-                seen_user[uid] = user_games
+                seen_user[user_id] = user_games
 
         self.seen_games_by_user = seen_user
         for user_games in seen_user.values():
             self.seen_games.update(user_games.values())
         self._seen_games_cf = {name.casefold(): name for name in self.seen_games}
 
-        drink_raw = raw.get("drink", {}) if isinstance(raw, dict) else {}
-        if not isinstance(drink_raw, dict):
-            drink_raw = {}
-        loaded_drink: dict[hikari.Snowflake, DrinkRule] = {}
-        for user_id, entry in drink_raw.items():
-            if not str(user_id).isdigit() or not isinstance(entry, dict):
-                continue
-            loaded_drink[hikari.Snowflake(user_id)] = DrinkRule.from_json(entry)
-        self.drink_rules = loaded_drink
+        self.drink_rules = {
+            uid: DrinkRule.from_json(entry)
+            for uid, entry in self._user_entries(raw.get("drink"))
+            if isinstance(entry, dict)
+        }
 
-        nick_raw = raw.get("nicknames", {}) if isinstance(raw, dict) else {}
-        if not isinstance(nick_raw, dict):
-            nick_raw = {}
         loaded_nick: dict[hikari.Snowflake, dict[str, dict[str, str]]] = {}
-        for user_id, mode_map in nick_raw.items():
-            if not str(user_id).isdigit() or not isinstance(mode_map, dict):
+        for uid, mode_map in self._user_entries(raw.get("nicknames")):
+            if not isinstance(mode_map, dict):
                 continue
-            uid = hikari.Snowflake(user_id)
             parsed_modes: dict[str, dict[str, str]] = {}
             for mode, raw_platforms in mode_map.items():
-                mode_key = str(mode).strip().lower()
+                mode_key = mode.strip().lower()
                 if mode_key not in NICKNAME_MODES_SET or not isinstance(raw_platforms, dict):
                     continue
                 parsed_platforms: dict[str, str] = {}
                 for platform, nick in raw_platforms.items():
-                    platform_key = str(platform).strip().lower()
+                    platform_key = platform.strip().lower()
                     nick_text = str(nick).strip()
                     if platform_key in NICKNAME_PLATFORM_SET and 0 < len(nick_text) <= 32:
                         parsed_platforms[platform_key] = nick_text
@@ -495,7 +484,7 @@ class Online_Tracker(metaclass=config.Singleton):
         self.nick_rules = loaded_nick
         self._nick_managed_users = set(loaded_nick.keys())
 
-    def _dump(self):
+    def _dump(self) -> None:
         serial = {
             "watchers": {
                 str(watcher): {str(target): rule.to_json() for target, rule in targets.items()}
@@ -517,7 +506,8 @@ class Online_Tracker(metaclass=config.Singleton):
                 for user_id, mode_map in sorted(self.nick_rules.items(), key=lambda kv: int(kv[0]))
             },
         }
-        self.pointer.write_text(json.dumps(serial, sort_keys=True, indent=4), config.STR_ENCODE)
+        payload = json.dumps(serial, sort_keys=True, indent=4).encode(config.STR_ENCODE)
+        atomic_write_bytes(self.pointer.resolve(), payload)
 
     @staticmethod
     def _norm_game(name: str) -> str:
@@ -525,14 +515,14 @@ class Online_Tracker(metaclass=config.Singleton):
 
     @classmethod
     def _normalise_equiv_games(cls, raw: object) -> tuple[frozenset[str], ...]:
-        if not isinstance(raw, (list, tuple, set)):
+        if not _is_rule_collection(raw):
             return ()
 
         merged_groups: list[set[str]] = []
         for entry in raw:
-            if not isinstance(entry, (list, tuple, set)):
+            if not _is_rule_collection(entry):
                 continue
-            group = {cls._norm_game(str(name)) for name in entry if cls._norm_game(str(name))}
+            group = {game for name in entry if (game := cls._norm_game(str(name)))}
             if len(group) < 2:
                 continue
 
@@ -618,14 +608,17 @@ class Online_Tracker(metaclass=config.Singleton):
         return now_ignored
 
     @staticmethod
-    def _parse_snowflake(value: object) -> hikari.Snowflake | None:
-        if isinstance(value, hikari.Snowflake):
-            return value
-        if isinstance(value, int):
-            return hikari.Snowflake(value)
-        if isinstance(value, str) and value.isdigit():
-            return hikari.Snowflake(value)
-        return None
+    def parse_user_id(value: object) -> hikari.Snowflake | None:
+        if isinstance(value, str):
+            if not value.isdecimal():
+                return None
+            try:
+                value = int(value)
+            except ValueError:
+                return None
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 < value <= _MAX_USER_ID:
+            return None
+        return value if isinstance(value, hikari.Snowflake) else hikari.Snowflake(value)
 
     def _rebuild_watch_index(self):
         self._watchers_by_target.clear()
@@ -680,7 +673,7 @@ class Online_Tracker(metaclass=config.Singleton):
         return self._display_game(user_id, self._norm_game(game))
 
     def set_rule_games_mode(self, watcher_id: hikari.Snowflake, target_id: hikari.Snowflake, mode: str) -> bool:
-        mode_key = str(mode).strip().lower()
+        mode_key = mode.strip().lower()
         if mode_key not in {"all", "include", "exclude"}:
             raise ValueError(f"Unknown games mode: {mode}")
 
@@ -713,56 +706,6 @@ class Online_Tracker(metaclass=config.Singleton):
             parts.append(f"game:{game}")
         return " + ".join(parts) if parts else "default"
 
-    @staticmethod
-    def _silent_rules_to_map(rule: WatchRule) -> dict[tuple[str | None, str | None, str | None], bool]:
-        mapped: dict[tuple[str | None, str | None, str | None], bool] = {}
-        for entry in rule.silent_rules:
-            if not isinstance(entry, dict):
-                continue
-            status_raw = entry.get("status_type")
-            activity_raw = entry.get("activity")
-            game_raw = entry.get("game")
-            silent_raw = entry.get("silent", True)
-            status_type = str(status_raw).strip().lower() if status_raw is not None else ""
-            activity = str(activity_raw).strip().lower() if activity_raw is not None else ""
-            game = str(game_raw).strip().casefold() if game_raw is not None else ""
-            if status_type and status_type not in STATUS_TYPES_SET:
-                continue
-            if activity and activity not in ACTIVITY_TYPES_SET:
-                continue
-            if activity and game:
-                continue
-            status = status_type or None
-            act = activity or None
-            gm = game or None
-            if status is None and act is None and gm is None:
-                continue
-            mapped[(status, act, gm)] = bool(silent_raw)
-        return mapped
-
-    @staticmethod
-    def _silent_rules_from_map(
-        mapped: dict[tuple[str | None, str | None, str | None], bool],
-    ) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for (status_type, activity, game), is_silent in sorted(
-            mapped.items(),
-            key=lambda item: (
-                str(item[0][0] or ""),
-                str(item[0][1] or ""),
-                str(item[0][2] or ""),
-            ),
-        ):
-            row: dict[str, object] = {"silent": is_silent}
-            if status_type:
-                row["status_type"] = status_type
-            if activity:
-                row["activity"] = activity
-            if game:
-                row["game"] = game
-            rows.append(row)
-        return rows
-
     def set_rule_silent_filtered(
         self,
         watcher_id: hikari.Snowflake,
@@ -774,7 +717,7 @@ class Online_Tracker(metaclass=config.Singleton):
         silent: bool,
     ) -> list[str]:
         rule, _ = self.ensure_rule(watcher_id, target_id)
-        selectors: list[tuple[str | None, str | None, str | None]] = []
+        selectors: list[_SilentSelector] = []
 
         status_norm: str | None = None
         activity_norm: str | None = None
@@ -810,7 +753,7 @@ class Online_Tracker(metaclass=config.Singleton):
         if not selectors:
             return []
 
-        mapped = self._silent_rules_to_map(rule)
+        mapped = rule.silent_overrides()
         changes: list[str] = []
         for selector in selectors:
             if mapped.get(selector) == silent:
@@ -820,14 +763,16 @@ class Online_Tracker(metaclass=config.Singleton):
         if not changes:
             return []
 
-        rule.silent_rules = self._silent_rules_from_map(mapped)
+        rule.silent_rules = _silent_rows(
+            sorted(mapped.items(), key=lambda item: tuple(part or "" for part in item[0]))
+        )
         self._dump()
         return changes
 
     @staticmethod
     def _resolve_silent_candidates(
-        overrides: dict[tuple[str | None, str | None, str | None], bool],
-        candidates: list[tuple[str | None, str | None, str | None]],
+        overrides: dict[_SilentSelector, bool],
+        candidates: Iterable[_SilentSelector],
     ) -> bool | None:
         matched = [overrides[candidate] for candidate in candidates if candidate in overrides]
         if not matched:
@@ -843,7 +788,7 @@ class Online_Tracker(metaclass=config.Singleton):
         activity_kind: str | None = None,
         game_name: str | None = None,
     ) -> bool:
-        overrides = self._silent_rules_to_map(rule)
+        overrides = rule.silent_overrides()
         if not overrides:
             return rule.silent
 
@@ -851,7 +796,7 @@ class Online_Tracker(metaclass=config.Singleton):
         game_keys = self._equivalent_game_names(game_name) if game_name else frozenset[str]()
         kind = activity_kind if activity_kind in ACTIVITY_TYPES_SET else None
 
-        level3: list[tuple[str | None, str | None, str | None]] = []
+        level3: list[_SilentSelector] = []
         if status_list and game_keys:
             for status in status_list:
                 level3.extend((status, None, game_key) for game_key in sorted(game_keys))
@@ -861,12 +806,12 @@ class Online_Tracker(metaclass=config.Singleton):
         if resolved is not None:
             return resolved
 
-        level2 = [(status, None, None) for status in status_list]
-        resolved = self._resolve_silent_candidates(overrides, level2)  # pyright: ignore[reportArgumentType]
+        level2 = ((status, None, None) for status in status_list)
+        resolved = self._resolve_silent_candidates(overrides, level2)
         if resolved is not None:
             return resolved
 
-        level1: list[tuple[str | None, str | None, str | None]] = []
+        level1: list[_SilentSelector] = []
         if game_keys:
             level1.extend((None, None, game_key) for game_key in sorted(game_keys))
         if kind:
@@ -946,25 +891,25 @@ class Online_Tracker(metaclass=config.Singleton):
             "nicknames": nick_entries,
         }
 
-    def apply_user_config(self, watcher_id: hikari.Snowflake, payload: dict[str, object] | Any) -> dict[str, int]:
-        if not isinstance(payload, dict):
+    def apply_user_config(self, watcher_id: hikari.Snowflake, payload: object) -> dict[str, int]:
+        if not is_dict(payload):
             raise ValueError("Payload must be a JSON object")
 
         watches = payload.get("watches", [])
-        if not isinstance(watches, list):
+        if not is_list(watches):
             raise ValueError("watches must be a list")
         nicknames = payload.get("nicknames", [])
-        if not isinstance(nicknames, list):
+        if not is_list(nicknames):
             raise ValueError("nicknames must be a list")
 
         replaced: dict[hikari.Snowflake, WatchRule] = {}
         skipped_ignored_users = 0
 
         for entry in watches:
-            if not isinstance(entry, dict):
+            if not is_dict(entry):
                 continue
             raw_uid = entry.get("user_id")
-            target_id = self._parse_snowflake(raw_uid)
+            target_id = self.parse_user_id(raw_uid)
             if not target_id:
                 continue
             if self.is_ignored_user(target_id):
@@ -981,7 +926,7 @@ class Online_Tracker(metaclass=config.Singleton):
         self._rebuild_watch_index()
 
         drink_raw = payload.get("drink")
-        if isinstance(drink_raw, dict):
+        if is_dict(drink_raw):
             drink = DrinkRule.from_json(drink_raw)
             drink.games = {g for g in drink.games if not self._is_ignored_activity_name(g)}
             self.drink_rules[watcher_id] = drink
@@ -990,7 +935,7 @@ class Online_Tracker(metaclass=config.Singleton):
 
         replaced_nicks: dict[str, dict[str, str]] = {}
         for entry in nicknames:
-            if not isinstance(entry, dict):
+            if not is_dict(entry):
                 continue
             try:
                 nick = self._norm_nick_text(str(entry.get("nick", "")))
@@ -1260,7 +1205,7 @@ class Online_Tracker(metaclass=config.Singleton):
     @classmethod
     def _parse_nick_clear_token(cls, token: str) -> tuple[str, str, list[str]]:
         try:
-            raw = json.loads(token)
+            raw = decode_json(token)
         except Exception as xcp:
             raise ValueError("invalid nick_clear option") from xcp
         if not isinstance(raw, dict):
@@ -1562,8 +1507,8 @@ class Online_Tracker(metaclass=config.Singleton):
             return "offline"
         if isinstance(value, str):
             text = value.strip().lower()
-        elif hasattr(value, "name"):
-            text = str(getattr(value, "name")).strip().lower()
+        elif isinstance(name := getattr(value, "name", None), str):
+            text = name.strip().lower()
         else:
             text = str(value).split(".")[-1].strip().lower()
         if text in {"do_not_disturb", "do-not-disturb"}:
@@ -1573,11 +1518,10 @@ class Online_Tracker(metaclass=config.Singleton):
         return text or "offline"
 
     @staticmethod
-    def _activity_start_at(activity: object) -> datetime | None:
-        timestamps = getattr(activity, "timestamps", None)
-        if not timestamps:
+    def _activity_start_at(activity: hikari.RichActivity) -> datetime | None:
+        if not getattr(activity, "timestamps", None):
             return None
-        start = getattr(timestamps, "start", None)
+        start = getattr(activity.timestamps, "start", None)
         if not start:
             return None
         if isinstance(start, datetime):
@@ -1629,7 +1573,7 @@ class Online_Tracker(metaclass=config.Singleton):
         sessions = self._game_sessions.get(user_id)
         if not sessions:
             return None
-        deltas = []
+        deltas: list[timedelta] = []
         for game in matching_games:
             if started := sessions.get(game.casefold()):
                 deltas.append(now - started)
@@ -1649,6 +1593,17 @@ class Online_Tracker(metaclass=config.Singleton):
             return "streaming"
         return "other"
 
+    @classmethod
+    def _platform_statuses(cls, status: hikari.ClientStatus | Mapping[str, object] | None) -> dict[str, str]:
+        if status is None:
+            return {}
+        platforms: dict[str, str] = {}
+        for platform in PLATFORMS:
+            value = status.get(platform) if isinstance(status, Mapping) else getattr(status, platform, None)
+            if value is not None:
+                platforms[platform] = cls._status_name(value)
+        return platforms
+
     def _snapshot_from_presence(self, presence: hikari.MemberPresence | None) -> PresenceSnapshot:
         if not presence:
             return PresenceSnapshot(
@@ -1662,22 +1617,13 @@ class Online_Tracker(metaclass=config.Singleton):
 
         status = self._status_name(getattr(presence, "visible_status", None) or getattr(presence, "status", None))
 
-        platforms: dict[str, str] = {}
-        client_status = getattr(presence, "client_status", None)
-        for platform in PLATFORMS:
-            value = None
-            if isinstance(client_status, dict):
-                value = client_status.get(platform)
-            elif client_status is not None:
-                value = getattr(client_status, platform, None)
-            if value is not None:
-                platforms[platform] = self._status_name(value)
+        platforms = self._platform_statuses(presence.client_status)
 
         activities: dict[tuple[str, str], str] = {}
         game_starts: dict[str, datetime | None] = {}
         ignored_games: set[str] = set()
         ignored_activities: set[str] = set()
-        for activity in list(getattr(presence, "activities", []) or []):
+        for activity in presence.activities:
             raw_name = (
                 getattr(activity, "name", None)
                 or getattr(activity, "details", None)
@@ -1848,7 +1794,7 @@ class Online_Tracker(metaclass=config.Singleton):
         try:
             async with Muxer(creds=[SteamCreds(api_key=self._steam_api_key)]) as mux:
                 author = await asyncio.wait_for(mux.get_user(Provider.STEAM, steam_id), timeout=STEAM_LOOKUP_TIMEOUT)
-            game_name = self._steam_game_from_raw(author.raw if isinstance(author.raw, dict) else {})
+            game_name = self._steam_game_from_raw(author.raw)
             self._steam_lookup_cache[steam_id] = (now, game_name)
             return game_name
         except (ModMuxError, asyncio.TimeoutError) as xcp:

@@ -37,7 +37,6 @@ from .nicegui_protocols import (
     _cast_mod_web_route_ui,
 )
 from .operation_stream import ModWebNodeOperationSnapshot
-from .operations_ui import ModWebOperationsMixin
 from .page_handlers import ModWebPageHandlersMixin
 from .portal_app_installer import (
     ModWebPortalAppInstallerMixin,
@@ -53,7 +52,6 @@ from .runtime_imports import (
     MaintenanceService,
     ModWebUser,
     NodeAppStateStreamEvent,
-    NodeStateStreamEvent,
     NodeSystemActionHandler,
     RelayTTSQueue,
     RestartTarget,
@@ -67,7 +65,6 @@ from .stream_broker import (
     ConsoleStreamKey,
     RemoteAppStreamKey,
     RemoteChatStreamKey,
-    RemoteNodeStreamKey,
     RemoteOperationStreamKey,
     SharedAsyncStreamBroker,
 )
@@ -91,7 +88,6 @@ class ModWebService(
     ModWebTabsMixin,
     ModWebModelsMixin,
     ModWebPortalAppInstallerMixin,
-    ModWebOperationsMixin,
     ModWebHomeMixin,
     ModWebStatusMixin,
     ModWebAppPageMixin,
@@ -119,9 +115,6 @@ class ModWebService(
         self._portal_app_install_recovery_lock = asyncio.Lock()
         self._portal_app_install_multiple_warning_active = False
         self._portal_app_install_recovery_error: str | None = None
-        self._remote_node_state_broker: SharedAsyncStreamBroker[RemoteNodeStreamKey, NodeStateStreamEvent] = (
-            SharedAsyncStreamBroker()
-        )
         self._remote_app_state_broker: SharedAsyncStreamBroker[
             RemoteAppStreamKey, NodeAppStateStreamEvent
         ] = SharedAsyncStreamBroker()

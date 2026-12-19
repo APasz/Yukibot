@@ -39,6 +39,14 @@ class AppPortConflict:
     blocking_claim: AppPortClaim
 
 
+@dataclass(frozen=True, slots=True)
+class AppAdmissionSummary:
+    capacity: config.NodeCapacityProfile
+    usage: config.ResourcePointSet
+    running: tuple[ManagedApp, ...]
+    blocked_ids: tuple[str, ...]
+
+
 class AppAdmission:
     """Own pending starts and port reservations, and evaluate node admission rules."""
 
@@ -206,16 +214,48 @@ class AppAdmission:
     def active_resource_point_usage(self) -> config.ResourcePointSet:
         return self._resource_point_usage(self._start_admission_apps())
 
+    def summary(self) -> AppAdmissionSummary:
+        """Evaluate telemetry against one set of process readings and capacity limits."""
+        capacity = self._capacity()
+        running: list[ManagedApp] = []
+        stopped: list[ManagedApp] = []
+        active: list[ManagedApp] = []
+        for app in sorted(
+            self.apps.values(), key=lambda item: item.friendly.casefold()
+        ):
+            if app.check_running():
+                running.append(app)
+                active.append(app)
+            else:
+                stopped.append(app)
+                if app.name.casefold() in self.pending_names:
+                    active.append(app)
+        usage = self._resource_point_usage(active)
+        blocked: list[str] = []
+        for app in stopped:
+            others, points = active, usage
+            if app.name.casefold() in self.pending_names:
+                # A pending start must not compete against its own reservations.
+                others = [other for other in active if other is not app]
+                points = self._resource_point_usage(others)
+            if app.platform_support_error() or self._start_conflict(
+                app, others, capacity, points
+            ):
+                blocked.append(app.name)
+        return AppAdmissionSummary(capacity, usage, tuple(running), tuple(blocked))
+
     def capacity_conflict(self, app: ManagedApp) -> AppStartBlocker | None:
+        active_apps = self._start_admission_apps(exclude_name=app.name)
         return self._capacity_conflict(
-            app, self._start_admission_apps(exclude_name=app.name)
+            app, self._capacity(), self._resource_point_usage(active_apps)
         )
 
     def _capacity_conflict(
-        self, app: ManagedApp, active_apps: Sequence[ManagedApp]
+        self,
+        app: ManagedApp,
+        capacity: config.NodeCapacityProfile,
+        active_points: config.ResourcePointSet,
     ) -> AppStartBlocker | None:
-        capacity = self._capacity()
-        active_points = self._resource_point_usage(active_apps)
         required_points = app.cfg.resource_points.startup_points
         budgets = (
             (
@@ -261,6 +301,15 @@ class AppAdmission:
                 message=f"{app.friendly} is already running.",
             )
         active_apps = self._start_admission_apps(exclude_name=app.name)
+        return self._start_conflict(app, active_apps)
+
+    def _start_conflict(
+        self,
+        app: ManagedApp,
+        active_apps: Sequence[ManagedApp],
+        capacity: config.NodeCapacityProfile | None = None,
+        usage: config.ResourcePointSet | None = None,
+    ) -> AppStartBlocker | None:
         if blocked_by := self._scope_conflict(app, active_apps):
             return AppStartBlocker(
                 kind=AppStartBlockerKind.SAME_SCOPE,
@@ -272,4 +321,8 @@ class AppAdmission:
             )
         if port_conflict := self.listening_port_conflict(app, other_apps=active_apps):
             return self._network_port_start_blocker(app, port_conflict)
-        return self._capacity_conflict(app, active_apps)
+        return self._capacity_conflict(
+            app,
+            capacity if capacity is not None else self._capacity(),
+            usage if usage is not None else self._resource_point_usage(active_apps),
+        )

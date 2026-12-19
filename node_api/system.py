@@ -9,16 +9,42 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import TypeVar, cast
 
 from apps._node_api import optional_int, optional_string, required_bool, required_int, required_string
-from maintenance import MAX_RESTART_INTERVAL_MINUTES, MIN_RESTART_INTERVAL_MINUTES
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from restart_state import RestartKind
-from restart_targets import RestartTarget
+from restart_targets import RestartTarget, validate_restart_interval
 
 SYSTEM_HISTORY_INTERVAL_SECONDS: int = 10
-SYSTEM_HISTORY_RETENTION_SECONDS: int = 60 * 60
+SYSTEM_HISTORY_RETENTION_SECONDS: int = 24 * 60 * 60
+
+
+class UsageThreshold(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    warning: int = Field(ge=0, le=100)
+    critical: int = Field(ge=0, le=100)
+
+    @model_validator(mode="after")
+    def ordered(self) -> UsageThreshold:
+        if self.warning >= self.critical:
+            raise ValueError("Warning must be lower than critical.")
+        return self
+
+
+class NodeThresholds(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    cpu: UsageThreshold
+    ram: UsageThreshold
+    storage: UsageThreshold
+
+    @classmethod
+    def defaults(cls) -> NodeThresholds:
+        threshold = UsageThreshold(warning=75, critical=90)
+        return cls(cpu=threshold, ram=threshold, storage=threshold)
+
 
 _Item = TypeVar("_Item")
 
@@ -129,6 +155,7 @@ class NodeSystemSummary:
     deployment_version: str | None = None
     deployment_revision: str | None = None
     deployed_at_epoch_seconds: int | None = None
+    thresholds: NodeThresholds | None = None
 
     def __post_init__(self) -> None:
         for field_name, value in (
@@ -170,6 +197,7 @@ class NodeSystemSummary:
             deployment_version=optional_string(payload, "deployment_version"),
             deployment_revision=optional_string(payload, "deployment_revision"),
             deployed_at_epoch_seconds=optional_int(payload, "deployed_at_epoch_seconds"),
+            thresholds=NodeThresholds.model_validate(payload["thresholds"]) if payload.get("thresholds") is not None else None,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -197,6 +225,7 @@ class NodeSystemSummary:
             "deployment_version": self.deployment_version,
             "deployment_revision": self.deployment_revision,
             "deployed_at_epoch_seconds": self.deployed_at_epoch_seconds,
+            "thresholds": self.thresholds.model_dump() if self.thresholds else None,
         }
 
 
@@ -206,14 +235,25 @@ class NodeSystemSample:
     cpu_percent: int | None
     ram_percent: int | None
     storage_percent: int | None
+    interval_seconds: int = SYSTEM_HISTORY_INTERVAL_SECONDS
+
+    def __post_init__(self) -> None:
+        if self.interval_seconds < 1 or self.captured_at_epoch_seconds < 0:
+            raise ValueError("Invalid sample timing.")
+        for value in (self.cpu_percent, self.ram_percent, self.storage_percent):
+            if value is not None and not 0 <= value <= 100:
+                raise ValueError("System usage must be between 0 and 100 percent.")
 
     @classmethod
-    def from_summary(cls, summary: NodeSystemSummary) -> "NodeSystemSample":
+    def from_summary(
+        cls, summary: NodeSystemSummary, *, interval_seconds: int = SYSTEM_HISTORY_INTERVAL_SECONDS
+    ) -> "NodeSystemSample":
         captured_at = summary.captured_at_epoch_seconds
         if captured_at is None:
             raise ValueError("System summary capture time is required for history samples.")
         return cls(
             captured_at_epoch_seconds=captured_at,
+            interval_seconds=interval_seconds,
             cpu_percent=summary.cpu_percent,
             ram_percent=summary.ram_percent,
             storage_percent=summary.storage_percent,
@@ -221,11 +261,12 @@ class NodeSystemSample:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeSystemSample":
-        captured_at = required_int(payload, "captured_at_epoch_seconds")
-        if captured_at < 0:
-            raise ValueError("System sample capture time must not be negative.")
         return cls(
-            captured_at_epoch_seconds=captured_at,
+            captured_at_epoch_seconds=required_int(payload, "captured_at_epoch_seconds"),
+            interval_seconds=(
+                required_int(payload, "interval_seconds")
+                if "interval_seconds" in payload else SYSTEM_HISTORY_INTERVAL_SECONDS
+            ),
             cpu_percent=optional_int(payload, "cpu_percent"),
             ram_percent=optional_int(payload, "ram_percent"),
             storage_percent=optional_int(payload, "storage_percent"),
@@ -234,6 +275,7 @@ class NodeSystemSample:
     def to_mapping(self) -> dict[str, object]:
         return {
             "captured_at_epoch_seconds": self.captured_at_epoch_seconds,
+            "interval_seconds": self.interval_seconds,
             "cpu_percent": self.cpu_percent,
             "ram_percent": self.ram_percent,
             "storage_percent": self.storage_percent,
@@ -249,8 +291,7 @@ class NodeSystemHistory:
     def __post_init__(self) -> None:
         if self.retention_seconds <= 0 or self.sample_interval_seconds <= 0:
             raise ValueError("System history timing values must be positive.")
-        timestamps = tuple(sample.captured_at_epoch_seconds for sample in self.samples)
-        if timestamps != tuple(sorted(timestamps)):
+        if any(a.captured_at_epoch_seconds > b.captured_at_epoch_seconds for a, b in pairwise(self.samples)):
             raise ValueError("System history samples must be chronological.")
 
     @classmethod
@@ -530,8 +571,7 @@ class NodeRestartScheduleEntry:
     skipped_through_timestamp: int | None
 
     def __post_init__(self) -> None:
-        if not MIN_RESTART_INTERVAL_MINUTES <= self.interval_minutes <= MAX_RESTART_INTERVAL_MINUTES:
-            raise ValueError("Node restart schedule interval is invalid.")
+        validate_restart_interval(self.interval_minutes)
         if self.enabled and (self.anchor_timestamp is None or self.next_restart_timestamp is None):
             raise ValueError("Enabled node restart schedules require anchor and next-restart timestamps.")
         if not self.enabled and self.next_restart_timestamp is not None:

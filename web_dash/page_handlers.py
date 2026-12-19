@@ -32,9 +32,6 @@ from .runtime_imports import (
     NodeModSummary,
     NodeSaveList,
     NodeSettingList,
-    NodeStateStreamEvent,
-    NodeSystemCapabilities,
-    NodeSystemHistory,
     NodeSystemSummary,
     Power_Level,
     Request,
@@ -56,7 +53,6 @@ from .types import (
     ModWebNodeAppSection,
     ModWebNodeLink,
     ModWebNodeStatus,
-    ModWebNodeSystemTabLoadResult,
     ModWebPageLoadWarning,
     ModWebPageModel,
     ModWebSevenDaysSandboxOptionsSummary,
@@ -229,7 +225,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             try:
                 results = await asyncio.gather(
                     *(monitor.close() for monitor in monitors),
-                    self._remote_node_state_broker.close(),
                     self._remote_app_state_broker.close(),
                     self._remote_operation_stream_broker.close(),
                     self._remote_chat_broker.close(),
@@ -488,183 +483,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 include_runtime_updates=False,
             )
         return ModWebAppTabLoadResult(model=loaded_model, chat_surface=chat_surface)
-
-    async def _render_node_system_page(self, *, ui: ModWebUi, node_name: str, request: Request) -> None:
-        user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
-        if user is None:
-            return
-        query_params = getattr(request, "query_params", None)
-        query_get = getattr(query_params, "get", None)
-        requested_tab = query_get("tab") if callable(query_get) else None
-        requested_operation_id = query_get("operation_id") if callable(query_get) else None
-        initial_tab_id = requested_tab.strip() if isinstance(requested_tab, str) else None
-        initial_operation_id = (
-            requested_operation_id.strip()
-            if isinstance(requested_operation_id, str) and requested_operation_id.strip()
-            else None
-        )
-
-        async def _load_system_history(node: ModWebNodeLink) -> NodeSystemHistory:
-            try:
-                return await self._remote_node_system_history_async(node, user)
-            except Exception as xcp:
-                log_method = log.info if self._remote_node_error_is_transient(xcp) else log.warning
-                log_method("Remote mod web node system history unavailable: node=%s error=%s", node.node_name, xcp)
-                return NodeSystemHistory.empty()
-
-        async def _load_system_app_entries(node: ModWebNodeLink) -> tuple[NodeAppEntry, ...]:
-            if not self._user_has_level(user, Power_Level.sudo):
-                return ()
-            return await self._remote_apps_async(node, user)
-
-        async def _load_initial_system_capabilities(node: ModWebNodeLink) -> NodeSystemCapabilities | None:
-            if not self._user_has_level(user, Power_Level.sudo):
-                return None
-            try:
-                return await self._remote_node_system_capabilities_async(node, user)
-            except Exception as xcp:
-                log_method = log.info if self._remote_node_error_is_transient(xcp) else log.warning
-                log_method("Remote node system capabilities unavailable: node=%s error=%s", node.node_name, xcp)
-                return None
-
-        try:
-            node = self._remote_node_link(node_name)
-            status = await self._probe_node_status_async(node)
-            if not status.alive:
-                raise ConnectionError(status.detail or "Remote node health check failed.")
-            (
-                system_summary,
-                system_history,
-                app_entries,
-                initial_system_capabilities,
-            ) = await asyncio.gather(
-                self._remote_node_system_summary_async(node, user),
-                _load_system_history(node),
-                _load_system_app_entries(node),
-                _load_initial_system_capabilities(node),
-            )
-        except Exception as xcp:
-            if not self._remote_node_error_is_transient(xcp):
-                log.exception("Remote mod web node system page render failed: node=%s", node_name)
-                self._render_remote_node_unavailable_page(ui=ui, node_name=node_name, exception=xcp)
-                return
-            log.info("Remote mod web node temporarily unavailable: node=%s error=%s", node_name, xcp)
-            retry_url = self._request_path(request)
-            self._render_remote_node_unavailable_page(
-                ui=ui,
-                node_name=node_name,
-                exception=xcp,
-                retry_url=retry_url,
-            )
-            return
-
-        async def _load_system_tab(tab_id: str) -> ModWebNodeSystemTabLoadResult:
-            if not self._user_has_level(user, Power_Level.sudo):
-                raise PermissionError("Sudo access is required to load node system controls.")
-
-            async def _system_capabilities() -> NodeSystemCapabilities:
-                if initial_system_capabilities is not None:
-                    return initial_system_capabilities
-                return await self._remote_node_system_capabilities_async(node, user)
-
-            match tab_id:
-                case "system":
-                    restart_schedules, restart_state, system_capabilities = await asyncio.gather(
-                        self._remote_restart_schedules_async(node, user),
-                        self._remote_restart_state_async(node, user),
-                        _system_capabilities(),
-                    )
-                    return ModWebNodeSystemTabLoadResult(
-                        restart_schedules=restart_schedules,
-                        restart_state=restart_state,
-                        system_capabilities=system_capabilities,
-                    )
-                case "properties":
-                    system_capabilities = await _system_capabilities()
-                    can_manage_node_configuration = self._user_has_level(user, Power_Level.root)
-                    node_font_sources_job = (
-                        self._node_font_sources(node_name=node.node_name, user=user)
-                        if system_capabilities.supports_node_font_sources
-                        else asyncio.sleep(0, result=None)
-                    )
-                    node_capacity_job = (
-                        self._node_capacity(node_name=node.node_name, user=user)
-                        if can_manage_node_configuration and system_capabilities.supports_node_capacity
-                        else asyncio.sleep(0, result=None)
-                    )
-                    app_installer_settings_job = (
-                        self._app_installer_settings(node_name=node.node_name, user=user)
-                        if (
-                            can_manage_node_configuration
-                            and system_capabilities.supports_app_installer_settings
-                        )
-                        else asyncio.sleep(0, result=None)
-                    )
-                    node_disk_settings_job = (
-                        self._node_disk_settings(node_name=node.node_name, user=user)
-                        if can_manage_node_configuration and system_capabilities.supports_node_disk_settings
-                        else asyncio.sleep(0, result=None)
-                    )
-                    (
-                        node_font_sources,
-                        node_capacity,
-                        app_installer_settings,
-                        node_disk_settings,
-                    ) = await asyncio.gather(
-                        node_font_sources_job,
-                        node_capacity_job,
-                        app_installer_settings_job,
-                        node_disk_settings_job,
-                    )
-                    return ModWebNodeSystemTabLoadResult(
-                        node_capacity=node_capacity,
-                        app_installer_settings=app_installer_settings,
-                        node_font_sources=node_font_sources,
-                        node_disk_settings=node_disk_settings,
-                        system_capabilities=system_capabilities,
-                    )
-                case "discord":
-                    system_capabilities = await _system_capabilities()
-                    discord_settings = (
-                        await self._discord_settings(node_name=node.node_name, user=user)
-                        if system_capabilities.supports_discord_settings
-                        else None
-                    )
-                    return ModWebNodeSystemTabLoadResult(
-                        discord_settings=discord_settings,
-                        system_capabilities=system_capabilities,
-                    )
-                case "logs":
-                    return ModWebNodeSystemTabLoadResult(
-                        system_logs=await self._remote_node_system_log_catalog_async(node, user),
-                    )
-                case _:
-                    raise ValueError(f"Unknown node system tab: {tab_id!r}")
-
-        def subscribe_node_state_updates(
-            on_update: Callable[[NodeStateStreamEvent], None],
-        ) -> Callable[[], None]:
-            return self._create_remote_node_state_subscription(
-                node=node,
-                user=user,
-                on_update=on_update,
-            )
-
-        self._render_node_system_dashboard(
-            ui=ui,
-            node=node,
-            user=user,
-            initial_system_summary=system_summary,
-            initial_system_history=system_history,
-            initial_node_status=status,
-            initial_app_entries=app_entries,
-            initial_system_capabilities=initial_system_capabilities,
-            load_system_tab=_load_system_tab,
-            refresh_node_status=lambda: self._probe_node_status_async(node, log_failures=False),
-            subscribe_node_state_updates=subscribe_node_state_updates,
-            initial_tab_id=initial_tab_id,
-            initial_operation_id=initial_operation_id,
-        )
 
     async def _render_node_mods_page(self, *, ui: ModWebUi, node_name: str, app_name: str, request: Request) -> None:
         user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)

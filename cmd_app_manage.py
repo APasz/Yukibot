@@ -1,23 +1,17 @@
 from __future__ import annotations
 
-import enum
-import importlib
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from logging import Logger
-from typing import Any, Generic, Protocol, TypeVar, cast
 
 import hikari
 import lightbulb
-from hikari.snowflakes import Snowflake
 from hikari_ui import (
     Editor,
     EditorButton,
     EditorFileUpload,
     EditorLayout,
-    EditorPageState,
     EditorRequest,
     EditorResponse,
     ModalKit,
@@ -29,10 +23,11 @@ from hikari_ui import (
 from hikari_ui.layout import EditorContext
 
 import _errors
-import config
+import cmd_app_manage_actions as manage_actions
+import cmd_app_manage_render as manage_render
 from _discord import DC_Relay
 from _editor_session import startup_editor_prefix
-from _manager import App_Manager, AppInstanceCreateRequest
+from _manager import App_Manager, AppInstanceCreateRequest, ManagedApp
 from _mod_ops import (
     refresh_mod_index,
     remove_mods,
@@ -44,23 +39,48 @@ from _mod_ops import (
 from _security import Access_Control
 from _utils import Utilities
 from apps._app import App
-from apps._config import RelayChannelSource
-from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult
 from apps._mod import Mod
 from apps._settings import Setting, Settings_Manager
-from config import VoiceTargetConfig
+from cmd_app_common import (
+    APP_MANAGE_ACTION_LEVELS,
+    PAGE_SIZE,
+    STATE_VALUE_SEPARATOR,
+    AppManageActionKind as AppManageActionKind,
+    AppManageLockActionKind,
+    AppManagementLock,
+    AppManageMode as AppManageMode,
+    AppManageState as AppManageState,
+    CreateView,
+    EditorStatus,
+    LandingView,
+    ModsView,
+    ModUploadRequestMeta,
+    RelayVoiceTargetService,
+    SettingChoicesView,
+    SettingsView,
+    allows_modal_entry,
+    app_override_channels,
+    cached_guild_channel,
+    coerce_status,
+    encode_state_value,
+    error_status,
+    manager_default_chat_channels,
+    page_for_item_index,
+    parse_optional_index,
+    recent_value_at as _setting_recent_value_at,
+    setting_can_edit as _setting_can_edit,
+    setting_display_value as _setting_display_value,
+    setting_requires_choice_browser,
+)
 
 log: Logger = logging.getLogger(__name__)
 
 _APP_MANAGE_PREFIX = "app-manage:"
 _APP_MANAGE_LOCK_PREFIX = "app-manage-lock:"
-_APP_CONSOLE_PREFIX = "app-console:"
 _APP_SETTING_MODAL_PREFIX = "app-setting:"
-_APP_CONSOLE_MODAL_PREFIX = "app-console-value:"
 _APP_CREATE_MODAL_PREFIX = "app-create:"
 _APP_CREATE_SATISFACTORY_MODAL_PREFIX = "app-create-satisfactory:"
 _APP_SETTING_VALUE_FIELD_ID = "value"
-_APP_CONSOLE_VALUE_FIELD_ID = "value"
 _APP_CREATE_INSTANCE_KEY_FIELD_ID = "instance_key"
 _APP_CREATE_FRIENDLY_NAME_FIELD_ID = "friendly_name"
 _APP_CREATE_SUBFOLDER_FIELD_ID = "subfolder"
@@ -69,346 +89,6 @@ _APP_CREATE_SERVER_LOG_FILE_FIELD_ID = "server_log_file"
 _APP_CREATE_ADMIN_PASSWORD_FIELD_ID = "admin_password"
 _MOD_UPLOAD_TTL: timedelta = timedelta(minutes=10)
 _INTERACTION_RESPONSE_TTL: timedelta = timedelta(minutes=15)
-_PAGE_SIZE = 25
-_RELAY_CHANNEL_TYPES: tuple[hikari.ChannelType, ...] = (
-    hikari.ChannelType.GUILD_TEXT,
-    hikari.ChannelType.GUILD_NEWS,
-)
-_RELAY_VOICE_CHANNEL_TYPES: tuple[hikari.ChannelType, ...] = (
-    hikari.ChannelType.GUILD_VOICE,
-    hikari.ChannelType.GUILD_STAGE,
-)
-_STATE_VALUE_SEPARATOR = "~"
-_EMBED_SPACER = "᲼"
-_EMBED_SUBTEXT = "-# "
-
-ValueT = TypeVar("ValueT")
-
-
-@dataclass(frozen=True, slots=True)
-class EditorStatus:
-    text: str
-    is_error: bool = False
-
-
-class RelayVoiceTargetService(Protocol):
-    def voice_target(self, guild_id: hikari.Snowflakeish) -> config.VoiceTargetConfig | None: ...
-
-    def voice_targets(self) -> Mapping[hikari.Snowflake, config.VoiceTargetConfig]: ...
-
-    def set_voice_target_config(
-        self,
-        guild_id: hikari.Snowflakeish,
-        *,
-        voice_channel: hikari.Snowflakeish,
-        primary_tts_channel: hikari.Snowflakeish,
-        primary_tts_listen_enabled: bool | None = None,
-        secondary_tts_channel: hikari.Snowflakeish | None = None,
-        secondary_tts_listen_enabled: bool | None = None,
-        relay_tts_enabled: bool | None = None,
-    ) -> config.VoiceTargetConfig: ...
-
-
-class _AppManageActionsModule(Protocol):
-    async def handle_app_download_action(
-        self,
-        host: object,
-        *,
-        req: EditorRequest,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        app: App,
-    ) -> None: ...
-
-    async def handle_mod_download_action(
-        self,
-        host: object,
-        *,
-        req: EditorRequest,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        app: App,
-        selected_mod: Mod | None,
-    ) -> None: ...
-
-    async def handle_mod_web_action(
-        self,
-        host: object,
-        *,
-        req: EditorRequest,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        app: App,
-    ) -> None: ...
-
-    async def handle_app_update_action(
-        self,
-        host: object,
-        *,
-        req: EditorRequest,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        app: App,
-    ) -> None: ...
-
-    async def consume_mod_upload(
-        self,
-        host: object,
-        *,
-        upload: EditorFileUpload,
-        bot: hikari.GatewayBot,
-        acl: Access_Control,
-        manager: App_Manager,
-    ) -> None: ...
-
-    async def install_uploaded_mod(
-        self,
-        *,
-        app: App,
-        attachment: hikari.Attachment,
-    ) -> Mod: ...
-
-    async def edit_upload_response(
-        self,
-        host: object,
-        *,
-        bot: hikari.GatewayBot,
-        acl: Access_Control,
-        manager: App_Manager,
-        meta: ModUploadRequestMeta,
-        channel_id: hikari.Snowflakeish,
-        status: EditorStatus | str,
-        editor_message_id: hikari.Snowflake | None = None,
-        actor_user_id: hikari.Snowflakeish | None = None,
-        app: App | None = None,
-        state: AppManageState | None = None,
-    ) -> None: ...
-
-    async def force_invalidate_lock(
-        self,
-        host: object,
-        *,
-        bot: hikari.GatewayBot,
-        lock: AppManagementLock,
-        actor_user_id: int,
-    ) -> bool: ...
-
-
-class _AppManageRenderModule(Protocol):
-    def render_landing(
-        self,
-        host: object,
-        *,
-        layout: EditorLayout,
-        actor_user_id: int,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        status: EditorStatus | None,
-        current_guild_id: hikari.Snowflakeish | None = None,
-    ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]: ...
-
-    def render_create(
-        self,
-        host: object,
-        *,
-        layout: EditorLayout,
-        actor_user_id: int,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        status: EditorStatus | None,
-    ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]: ...
-
-    def render_home(
-        self,
-        host: object,
-        *,
-        layout: EditorLayout,
-        actor_user_id: int,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        status: EditorStatus | None,
-        current_guild_id: hikari.Snowflakeish | None = None,
-    ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]: ...
-
-    def render_relay(
-        self,
-        host: object,
-        *,
-        layout: EditorLayout,
-        actor_user_id: int,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        status: EditorStatus | None,
-        current_guild_id: hikari.Snowflakeish | None = None,
-    ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]: ...
-
-    def render_mods(
-        self,
-        host: object,
-        *,
-        layout: EditorLayout,
-        actor_user_id: int,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        status: EditorStatus | None,
-    ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]: ...
-
-    def render_settings(
-        self,
-        host: object,
-        *,
-        layout: EditorLayout,
-        actor_user_id: int,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        status: EditorStatus | None,
-    ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]: ...
-
-    def render_setting_choices(
-        self,
-        host: object,
-        *,
-        layout: EditorLayout,
-        actor_user_id: int,
-        acl: Access_Control,
-        manager: App_Manager,
-        state: AppManageState,
-        status: EditorStatus | None,
-    ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]: ...
-
-    def build_landing_view(self, *, manager: App_Manager, state: AppManageState) -> LandingView: ...
-
-    def build_create_view(self, *, manager: App_Manager) -> CreateView: ...
-
-    def build_mods_view(self, *, app: App, state: AppManageState) -> ModsView: ...
-
-    def build_settings_view(
-        self,
-        *,
-        app: App,
-        state: AppManageState,
-        acl: Access_Control,
-        actor_user_id: int,
-    ) -> SettingsView: ...
-
-    def build_setting_choices_view(
-        self,
-        *,
-        setting: Setting,
-        page: int,
-    ) -> SettingChoicesView: ...
-
-
-class _CmdAppModule(Protocol):
-    def current_node_app_url(self, app_name: str) -> str: ...
-
-
-def _manage_actions_module() -> _AppManageActionsModule:
-    return cast(_AppManageActionsModule, cast(object, importlib.import_module("cmd_app_manage_actions")))
-
-
-def _manage_render_module() -> _AppManageRenderModule:
-    return cast(_AppManageRenderModule, cast(object, importlib.import_module("cmd_app_manage_render")))
-
-
-class AppManageActionKind(enum.StrEnum):
-    BACK_LANDING = "bl"
-    BACK_HOME = "bh"
-    BACK_SETTINGS = "bs"
-    CLEAR_RELAY_CHANNEL = "cr"
-    CLOSE = "cl"
-    CREATE_INSTANCE = "ci"
-    DOWNLOAD_APP = "da"
-    DOWNLOAD_MOD = "dm"
-    OPEN_MOD_WEB = "mw"
-    OPEN_CREATE = "ca"
-    OPEN_CREATE_MODAL = "cm"
-    OPEN_APP = "oa"
-    OPEN_RELAY = "or"
-    OPEN_MODS = "om"
-    SELECT_CREATE_SCOPE = "cs"
-    OPEN_SETTING_CHOICES = "oc"
-    OPEN_SETTINGS = "os"
-    PAGE = "pg"
-    REFRESH = "rf"
-    REUSE_SETTING = "rv"
-    REMOVE_MOD = "rm"
-    REQUEST_MOD_UPLOAD = "ru"
-    SAVE_RELAY_VOICE_CHANNEL = "sv"
-    SAVE_RELAY_CHANNEL = "sr"
-    SAVE_SETTINGS = "sa"
-    SELECT_MOD = "sm"
-    SELECT_SETTING = "ss"
-    TOGGLE_APP = "ta"
-    TOGGLE_RELAY_ADVANCEMENTS = "ra"
-    TOGGLE_COREMOD = "tc"
-    TOGGLE_DOWNLOADABLE = "td"
-    TOGGLE_MOD = "tm"
-    UPDATE_APP = "ua"
-    UPDATE_SETTING = "us"
-    WRITE_SETTING = "ws"
-
-
-class AppManageLockActionKind(enum.StrEnum):
-    FORCE_INVALIDATE = "fi"
-
-
-class AppConsoleActionKind(enum.StrEnum):
-    CLOSE = "cl"
-    EXECUTE_ACTION = "ea"
-    OPEN_ACTION_MODAL = "om"
-    PAGE = "pg"
-    REFRESH = "rf"
-    REUSE_ACTION = "ra"
-    SELECT_ACTION = "sa"
-
-
-class AppManageMode(enum.StrEnum):
-    CREATE = "ct"
-    HOME = "hm"
-    LANDING = "ld"
-    MODS = "md"
-    RELAY = "rl"
-    SETTING_CHOICES = "sc"
-    SETTINGS = "st"
-
-
-APP_CONSOLE_ACTION_LEVELS: dict[AppConsoleActionKind, Access_Control.LvL] = {
-    AppConsoleActionKind.CLOSE: Access_Control.LvL.user,
-    AppConsoleActionKind.EXECUTE_ACTION: Access_Control.LvL.user,
-    AppConsoleActionKind.OPEN_ACTION_MODAL: Access_Control.LvL.user,
-    AppConsoleActionKind.PAGE: Access_Control.LvL.user,
-    AppConsoleActionKind.REFRESH: Access_Control.LvL.user,
-    AppConsoleActionKind.REUSE_ACTION: Access_Control.LvL.user,
-    AppConsoleActionKind.SELECT_ACTION: Access_Control.LvL.user,
-}
-
-
-class AppManageCapability(enum.StrEnum):
-    CHAT = "Chat"
-    DOWNLOAD = "Download"
-    TOGGLE = "Toggle"
-    UPDATE = "Update"
-
-
-APP_MANAGE_CAPABILITY_PERMISSIONS: dict[AppManageCapability, Access_Control.LvL] = {
-    AppManageCapability.CHAT: Access_Control.LvL.sudo,
-    AppManageCapability.DOWNLOAD: Access_Control.LvL.user,
-    AppManageCapability.TOGGLE: Access_Control.LvL.sudo,
-    AppManageCapability.UPDATE: Access_Control.LvL.sudo,
-}
-
-
 def _build_create_modal_schema(
     *,
     require_admin_password: bool,
@@ -467,247 +147,6 @@ def _build_create_modal_schema(
     return ModalSchema(fields)
 
 
-APP_MANAGE_ACTION_LEVELS: dict[AppManageActionKind, Access_Control.LvL] = {
-    AppManageActionKind.BACK_LANDING: Access_Control.LvL.user,
-    AppManageActionKind.BACK_HOME: Access_Control.LvL.user,
-    AppManageActionKind.BACK_SETTINGS: Access_Control.LvL.user,
-    AppManageActionKind.CLEAR_RELAY_CHANNEL: Access_Control.LvL.sudo,
-    AppManageActionKind.CLOSE: Access_Control.LvL.user,
-    AppManageActionKind.CREATE_INSTANCE: Access_Control.LvL.sudo,
-    AppManageActionKind.DOWNLOAD_APP: Access_Control.LvL.user,
-    AppManageActionKind.DOWNLOAD_MOD: Access_Control.LvL.user,
-    AppManageActionKind.OPEN_MOD_WEB: Access_Control.LvL.user,
-    AppManageActionKind.OPEN_CREATE: Access_Control.LvL.sudo,
-    AppManageActionKind.OPEN_CREATE_MODAL: Access_Control.LvL.sudo,
-    AppManageActionKind.OPEN_APP: Access_Control.LvL.user,
-    AppManageActionKind.OPEN_RELAY: Access_Control.LvL.sudo,
-    AppManageActionKind.OPEN_MODS: Access_Control.LvL.user,
-    AppManageActionKind.SELECT_CREATE_SCOPE: Access_Control.LvL.sudo,
-    AppManageActionKind.OPEN_SETTING_CHOICES: Access_Control.LvL.user,
-    AppManageActionKind.OPEN_SETTINGS: Access_Control.LvL.user,
-    AppManageActionKind.PAGE: Access_Control.LvL.user,
-    AppManageActionKind.REFRESH: Access_Control.LvL.user,
-    AppManageActionKind.REUSE_SETTING: Access_Control.LvL.user,
-    AppManageActionKind.REMOVE_MOD: Access_Control.LvL.user,
-    AppManageActionKind.REQUEST_MOD_UPLOAD: Access_Control.LvL.user,
-    AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL: Access_Control.LvL.sudo,
-    AppManageActionKind.SAVE_RELAY_CHANNEL: Access_Control.LvL.sudo,
-    AppManageActionKind.SAVE_SETTINGS: Access_Control.LvL.user,
-    AppManageActionKind.SELECT_MOD: Access_Control.LvL.user,
-    AppManageActionKind.SELECT_SETTING: Access_Control.LvL.user,
-    AppManageActionKind.TOGGLE_APP: Access_Control.LvL.sudo,
-    AppManageActionKind.TOGGLE_RELAY_ADVANCEMENTS: Access_Control.LvL.sudo,
-    AppManageActionKind.TOGGLE_COREMOD: Access_Control.LvL.sudo,
-    AppManageActionKind.TOGGLE_DOWNLOADABLE: Access_Control.LvL.sudo,
-    AppManageActionKind.TOGGLE_MOD: Access_Control.LvL.user,
-    AppManageActionKind.UPDATE_APP: Access_Control.LvL.sudo,
-    AppManageActionKind.UPDATE_SETTING: Access_Control.LvL.user,
-    AppManageActionKind.WRITE_SETTING: Access_Control.LvL.user,
-}
-
-
-@dataclass(frozen=True, slots=True)
-class AppManageState:
-    mode: AppManageMode
-    page: int
-    app_name: str | None = None
-    selected_page_slot: int | None = None
-    selected_setting_index: int | None = None
-
-    @property
-    def is_home(self) -> bool:
-        return self.mode is AppManageMode.HOME
-
-    @property
-    def is_create(self) -> bool:
-        return self.mode is AppManageMode.CREATE
-
-    @property
-    def is_mods(self) -> bool:
-        return self.mode is AppManageMode.MODS
-
-    @property
-    def is_relay(self) -> bool:
-        return self.mode is AppManageMode.RELAY
-
-    @property
-    def is_settings(self) -> bool:
-        return self.mode is AppManageMode.SETTINGS
-
-    @property
-    def is_setting_choices(self) -> bool:
-        return self.mode is AppManageMode.SETTING_CHOICES
-
-
-@dataclass(frozen=True, slots=True)
-class AppConsoleState:
-    page: int
-    app_name: str
-    selected_action_index: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class PagedItems(Generic[ValueT]):
-    visible: tuple[ValueT, ...]
-    total_count: int
-    page_state: EditorPageState
-
-
-@dataclass(frozen=True, slots=True)
-class LandingView:
-    apps: PagedItems[App]
-
-
-@dataclass(frozen=True, slots=True)
-class CreateView:
-    scopes: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class ModsView:
-    mods: PagedItems[Mod]
-    enabled_count: int
-    disabled_count: int
-    coremod_count: int
-    downloadable_count: int
-    selected_mod_slot: int | None
-    selected_mod: Mod | None
-
-
-@dataclass(frozen=True, slots=True)
-class SettingsView:
-    settings: PagedItems[Setting]
-    editable_count: int
-    restricted_count: int
-    selected_setting_slot: int | None
-    selected_setting: Setting | None
-
-
-@dataclass(frozen=True, slots=True)
-class SettingChoiceEntry:
-    label: str
-    raw_value: str
-
-
-@dataclass(frozen=True, slots=True)
-class SettingChoicesView:
-    setting: Setting
-    choices: PagedItems[SettingChoiceEntry]
-
-
-@dataclass(frozen=True, slots=True)
-class ConsoleActionView:
-    actions: PagedItems[ConsoleAction]
-    selected_action: ConsoleAction | None
-    selected_action_slot: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class ConsoleActionExecutionView:
-    status: EditorStatus
-    success: bool
-
-
-@dataclass(frozen=True, slots=True)
-class AppManagementLock:
-    message_id: hikari.Snowflake
-    user_id: hikari.Snowflake
-    app_name: str
-    channel_id: hikari.Snowflake | None = None
-    guild_id: hikari.Snowflake | None = None
-    application_id: hikari.Snowflake | None = None
-    interaction_token: str | None = None
-    response_expires_at: datetime | None = None
-
-    def location_text(self) -> str:
-        if self.channel_id is not None:
-            return f"<#{int(self.channel_id)}>"
-        if self.guild_id is not None:
-            return f"guild `{int(self.guild_id)}`"
-        return "unknown"
-
-    def can_force_close(self, *, now: datetime) -> bool:
-        return (
-            self.application_id is not None
-            and self.interaction_token is not None
-            and self.response_expires_at is not None
-            and self.response_expires_at > now
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class ModUploadRequestMeta:
-    app_name: str
-    page: int
-    selected_mod_slot: int | None
-    application_id: hikari.Snowflake
-    interaction_token: str
-    locale: hikari.Locale
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "page": self.page,
-            "selected_mod_slot": self.selected_mod_slot,
-            "application_id": int(self.application_id),
-            "interaction_token": self.interaction_token,
-            "locale": self.locale.value,
-        }
-
-
-def _page_count(count: int) -> int:
-    return max(1, (count + _PAGE_SIZE - 1) // _PAGE_SIZE)
-
-
-def _clamp_page(page: int, total_pages: int) -> int:
-    if page < 0:
-        return 0
-    if page >= total_pages:
-        return total_pages - 1
-    return page
-
-
-def _page_slice(values: Sequence[ValueT], page: int) -> Sequence[ValueT]:
-    start: int = page * _PAGE_SIZE
-    end: int = start + _PAGE_SIZE
-    return values[start:end]
-
-
-def _paginate(values: Sequence[ValueT], page: int) -> PagedItems[ValueT]:
-    total_pages: int = _page_count(len(values))
-    current_page: int = _clamp_page(page, total_pages)
-    return PagedItems[ValueT](
-        visible=tuple[ValueT, ...](_page_slice(values, current_page)),
-        total_count=len(values),
-        page_state=EditorPageState(page=current_page, total_pages=total_pages),
-    )
-
-
-def _all_apps(manager: App_Manager) -> tuple[App, ...]:
-    return tuple(sorted(manager.apps.values(), key=lambda app: app.friendly.casefold()))
-
-
-def _component_text(value: str, /, *, limit: int = 100) -> str:
-    stripped: str = value.strip()
-    if len(stripped) <= limit:
-        return stripped
-    if limit <= 3:
-        return stripped[:limit]
-    return stripped[: limit - 3].rstrip() + "..."
-
-
-def _display_value(values: Sequence[str]) -> str:
-    return "\n".join(values) if values else "None"
-
-
-def _app_started_response_text(app: App) -> str:
-    lines: list[str] = [f"{app.friendly} Started!"]
-    if app.cfg.join_display_address is not None:
-        lines.append(f"Join: `{app.cfg.join_display_address}`")
-    lines.extend(app.lifecycle_relay_description_lines(started=True))
-    return "\n".join(lines)
-
-
 def _parse_optional_port(raw: str) -> int | None:
     value: str = raw.strip()
     if not value:
@@ -720,66 +159,28 @@ def _parse_optional_port(raw: str) -> int | None:
     return port
 
 
-def _required_level_for_capability(capability: AppManageCapability) -> Access_Control.LvL:
-    return APP_MANAGE_CAPABILITY_PERMISSIONS[capability]
-
-
 def _state_value(state: AppManageState) -> str:
-    app_name: str = state.app_name or ""
-    selected_page_slot: str = "" if state.selected_page_slot is None else str(state.selected_page_slot)
-    selected_setting_index: str = "" if state.selected_setting_index is None else str(state.selected_setting_index)
-    for value in (state.mode.value, app_name, selected_page_slot, selected_setting_index):
-        if _STATE_VALUE_SEPARATOR in value:
-            raise ValueError(f"state value must not contain '{_STATE_VALUE_SEPARATOR}'")
-    return _STATE_VALUE_SEPARATOR.join((state.mode.value, app_name, selected_page_slot, selected_setting_index))
+    return encode_state_value(state.mode.value, state.app_name, state.selected_page_slot, state.selected_setting_index)
 
 
 def _state_from_value(raw: str | None, page: int) -> AppManageState | None:
     if raw is None:
         return AppManageState(mode=AppManageMode.LANDING, page=page)
 
-    parts: list[str] = raw.split(_STATE_VALUE_SEPARATOR)
-    if len(parts) == 2:
-        raw_mode, raw_app_name = parts
-        raw_selected_page_slot = ""
-        raw_selected_setting_index = ""
-    elif len(parts) == 3:
-        raw_mode, raw_app_name, raw_selected_page_slot = parts
-        raw_selected_setting_index = ""
-    elif len(parts) == 4:
-        raw_mode, raw_app_name, raw_selected_page_slot, raw_selected_setting_index = parts
-    elif len(parts) == 5:
-        raw_mode, raw_app_name, raw_selected_page_slot, raw_selected_setting_index, _raw_legacy_relay_state = parts
-    else:
+    parts = raw.split(STATE_VALUE_SEPARATOR)
+    # Legacy buttons can omit selection fields or carry a fifth relay-state field.
+    if not 2 <= len(parts) <= 5:
         return None
-
     try:
-        mode: AppManageMode = AppManageMode(raw_mode)
+        mode = AppManageMode(parts[0])
+        selected_page_slot = parse_optional_index(parts[2]) if len(parts) > 2 else None
+        selected_setting_index = parse_optional_index(parts[3]) if len(parts) > 3 else None
     except ValueError:
         return None
 
-    app_name: str | None = raw_app_name or None
-    selected_page_slot: int | None = None
-    if raw_selected_page_slot:
-        try:
-            selected_page_slot = int(raw_selected_page_slot)
-        except ValueError:
-            return None
-        if selected_page_slot < 0:
-            return None
-
-    selected_setting_index: int | None = None
-    if raw_selected_setting_index:
-        try:
-            selected_setting_index = int(raw_selected_setting_index)
-        except ValueError:
-            return None
-        if selected_setting_index < 0:
-            return None
-
-    state: AppManageState = AppManageState(
+    state = AppManageState(
         mode=mode,
-        app_name=app_name,
+        app_name=parts[1] or None,
         page=page,
         selected_page_slot=selected_page_slot,
         selected_setting_index=selected_setting_index,
@@ -800,341 +201,12 @@ def _state_from_value(raw: str | None, page: int) -> AppManageState | None:
     return state
 
 
-def _console_state_value(state: AppConsoleState) -> str:
-    selected_action_index: str = "" if state.selected_action_index is None else str(state.selected_action_index)
-    for value in (state.app_name, selected_action_index):
-        if _STATE_VALUE_SEPARATOR in value:
-            raise ValueError(f"state value must not contain '{_STATE_VALUE_SEPARATOR}'")
-    return _STATE_VALUE_SEPARATOR.join((state.app_name, selected_action_index))
-
-
-def _console_state_from_value(raw: str | None, page: int) -> AppConsoleState | None:
-    if raw is None:
-        return None
-    parts: list[str] = raw.split(_STATE_VALUE_SEPARATOR)
-    if len(parts) != 2:
-        return None
-    raw_app_name, raw_selected_action_index = parts
-    if not raw_app_name:
-        return None
-    selected_action_index: int | None = None
-    if raw_selected_action_index:
-        try:
-            selected_action_index = int(raw_selected_action_index)
-        except ValueError:
-            return None
-        if selected_action_index < 0:
-            return None
-    return AppConsoleState(
-        page=page,
-        app_name=raw_app_name,
-        selected_action_index=selected_action_index,
-    )
-
-
-def _app_capabilities(app: App) -> tuple[AppManageCapability, ...]:
-    capabilities: list[AppManageCapability] = []
-    if app.directory.exists():
-        capabilities.append(AppManageCapability.DOWNLOAD)
-    if app.supports_chat_relay:
-        capabilities.append(AppManageCapability.CHAT)
-    capabilities.append(AppManageCapability.TOGGLE)
-    if app.updater is not None:
-        capabilities.append(AppManageCapability.UPDATE)
-    return tuple[AppManageCapability, ...](capabilities)
-
-
-def _app_extra_capability_labels(app: App) -> tuple[str, ...]:
-    labels: list[str] = []
-    for capability in _app_capabilities(app):
-        if capability is AppManageCapability.TOGGLE:
-            continue
-        if capability is AppManageCapability.CHAT:
-            chat_label: str | None = app.chat_relay_support.capability_label
-            if chat_label is not None:
-                labels.append(chat_label)
-            continue
-        labels.append(capability.value)
-    if app.mods is not None:
-        labels.append("Mods")
-    if app.settings is not None:
-        labels.append("Settings")
-    return tuple[str, ...](labels)
-
-
-def _app_option_description(app: App) -> str:
-    labels: tuple[str, ...] = _app_extra_capability_labels(app)
-    if not labels:
-        return "No extra actions"
-    return ", ".join(labels)
-
-
-def _app_status_lines(app: App) -> tuple[str, ...]:
-    return app.manager_status_lines
-
-
-def _app_summary_line(app: App) -> str:
-    if app.check_running():
-        return "Running"
-    return app.cfg.enabled_txt
-
-
-@dataclass(frozen=True, slots=True)
-class GuildScopedChannelSummary:
-    current: hikari.Snowflake | None
-    others: tuple[hikari.Snowflake, ...]
-
-
-def _channel_display(channel_id: hikari.Snowflake | None) -> str:
-    if channel_id is None:
-        return "unset"
-    return f"<#{int(channel_id)}>"
-
-
-def _channels_display(channel_ids: Sequence[hikari.Snowflake]) -> str:
-    if not channel_ids:
-        return "unset"
-    return ", ".join(f"<#{int(channel_id)}>" for channel_id in channel_ids)
-
-
-def _manager_default_chat_channels(manager: App_Manager) -> tuple[hikari.Snowflake, ...]:
-    channel_ids: Any | tuple[()] = getattr(manager, "default_chat_channels", ())
-    if isinstance(channel_ids, tuple | list | set | frozenset) and channel_ids:
-        return tuple[Snowflake, ...](hikari.Snowflake(channel_id) for channel_id in channel_ids)
-    channel_id = getattr(manager, "default_chat_channel", None)
-    if channel_id is None:
-        return ()
-    return (hikari.Snowflake(channel_id),)
-
-
-def _app_override_channels(app: App) -> tuple[hikari.Snowflake, ...]:
-    override_channels = tuple(getattr(app, "chat_channel_overrides", ()))
-    if override_channels:
-        return override_channels
-    if getattr(app, "chat_channel_source", RelayChannelSource.NONE) is RelayChannelSource.INSTANCE:
-        return tuple(getattr(app, "chat_channels", ()))
-    return ()
-
-
-def _cached_channel_guild_id(
-    manager: App_Manager,
-    channel_id: hikari.Snowflakeish,
-) -> hikari.Snowflake | None:
-    bot = getattr(manager, "bot", None)
-    if bot is None:
-        return None
-    cache = getattr(bot, "cache", None)
-    if cache is None:
-        return None
-
-    resolved_channel_id = hikari.Snowflake(channel_id)
-    get_guild_channel = getattr(cache, "get_guild_channel", None)
-    get_thread = getattr(cache, "get_thread", None)
-    channel = (get_guild_channel(resolved_channel_id) if callable(get_guild_channel) else None) or (
-        get_thread(resolved_channel_id) if callable(get_thread) else None
-    )
-    if channel is None:
-        channel = DC_Relay._channel_objects.get(resolved_channel_id)
-    guild_id = getattr(channel, "guild_id", None)
-    if guild_id is None or not isinstance(guild_id, int | str | hikari.Snowflake):
-        return None
-    return hikari.Snowflake(guild_id)
-
-
-def _guild_scoped_channel_summary(
-    channel_ids: Sequence[hikari.Snowflake],
-    *,
-    manager: App_Manager,
-    current_guild_id: hikari.Snowflakeish | None,
-) -> GuildScopedChannelSummary:
-    target_guild_id: Snowflake | None = hikari.Snowflake(current_guild_id) if current_guild_id is not None else None
-    current_channel_id: hikari.Snowflake | None = None
-    other_channel_ids: list[hikari.Snowflake] = []
-    seen_channel_ids: set[int] = set[int]()
-
-    for channel_id in channel_ids:
-        resolved_channel_id: Snowflake = hikari.Snowflake(channel_id)
-        channel_key: int = int(resolved_channel_id)
-        if channel_key in seen_channel_ids:
-            continue
-        seen_channel_ids.add(channel_key)
-
-        if target_guild_id is not None and _cached_channel_guild_id(manager, resolved_channel_id) == target_guild_id:
-            if current_channel_id is None:
-                current_channel_id = resolved_channel_id
-                continue
-        other_channel_ids.append(resolved_channel_id)
-
-    return GuildScopedChannelSummary(current=current_channel_id, others=tuple(other_channel_ids))
-
-
-def _relay_summary_display(summary: GuildScopedChannelSummary) -> str:
-    return f"{_channel_display(summary.current)} | {_channels_display(summary.others)}"
-
-
-def _voice_target_map(
-    voice_target_service: RelayVoiceTargetService | None,
-) -> Mapping[hikari.Snowflake, config.VoiceTargetConfig]:
-    if voice_target_service is None:
-        return {}
-    voice_targets: Mapping[Snowflake, VoiceTargetConfig] = voice_target_service.voice_targets()
-    if not isinstance(voice_targets, Mapping):
-        return {}
-    return voice_targets
-
-
-def _voice_channel_summary_for_text_channels(
-    text_channel_ids: Sequence[hikari.Snowflake],
-    *,
-    manager: App_Manager,
-    current_guild_id: hikari.Snowflakeish | None,
-    voice_target_service: RelayVoiceTargetService | None,
-) -> GuildScopedChannelSummary:
-    voice_targets: Mapping[Snowflake, VoiceTargetConfig] = _voice_target_map(voice_target_service)
-    target_guild_id: Snowflake | None = hikari.Snowflake(current_guild_id) if current_guild_id is not None else None
-    current_voice_channel_id: hikari.Snowflake | None = None
-    other_voice_channel_ids: list[hikari.Snowflake] = []
-    seen_voice_channel_ids: set[int] = set[int]()
-
-    for text_channel_id in text_channel_ids:
-        guild_id: Snowflake | None = _cached_channel_guild_id(manager, text_channel_id)
-        if guild_id is None:
-            continue
-        voice_target: VoiceTargetConfig | None = voice_targets.get(guild_id)
-        if (
-            voice_target is None
-            or not voice_target.relay_tts_enabled
-            or voice_target.primary_tts_channel != hikari.Snowflake(text_channel_id)
-        ):
-            continue
-        voice_channel_id: Snowflake = hikari.Snowflake(voice_target.voice_channel)
-        voice_channel_key: int = int(voice_channel_id)
-        if voice_channel_key in seen_voice_channel_ids:
-            continue
-        seen_voice_channel_ids.add(voice_channel_key)
-        if target_guild_id is not None and guild_id == target_guild_id:
-            if current_voice_channel_id is None:
-                current_voice_channel_id = voice_channel_id
-                continue
-        other_voice_channel_ids.append(voice_channel_id)
-
-    return GuildScopedChannelSummary(current=current_voice_channel_id, others=tuple(other_voice_channel_ids))
-
-
-def _default_relay_lines(
-    manager: App_Manager,
-    *,
-    current_guild_id: hikari.Snowflakeish | None = None,
-    voice_target_service: RelayVoiceTargetService | None = None,
-) -> tuple[str, ...]:
-    default_text_channels: tuple[Snowflake, ...] = _manager_default_chat_channels(manager)
-    default_text: GuildScopedChannelSummary = _guild_scoped_channel_summary(
-        default_text_channels,
-        manager=manager,
-        current_guild_id=current_guild_id,
-    )
-    default_voice: GuildScopedChannelSummary = _voice_channel_summary_for_text_channels(
-        default_text_channels,
-        manager=manager,
-        current_guild_id=current_guild_id,
-        voice_target_service=voice_target_service,
-    )
-    return (
-        f"Text: {_relay_summary_display(default_text)}",
-        f"Voice: {_relay_summary_display(default_voice)}",
-    )
-
-
-def _app_relay_lines(
-    app: App,
-    manager: App_Manager,
-    *,
-    current_guild_id: hikari.Snowflakeish | None = None,
-    voice_target_service: RelayVoiceTargetService | None = None,
-) -> tuple[str, ...]:
-    override_text_channels: tuple[Snowflake, ...] = _app_override_channels(app)
-    override_text: GuildScopedChannelSummary = _guild_scoped_channel_summary(
-        override_text_channels,
-        manager=manager,
-        current_guild_id=current_guild_id,
-    )
-    override_voice: GuildScopedChannelSummary = _voice_channel_summary_for_text_channels(
-        override_text_channels,
-        manager=manager,
-        current_guild_id=current_guild_id,
-        voice_target_service=voice_target_service,
-    )
-    default_text_channels: tuple[Snowflake, ...] = _manager_default_chat_channels(manager)
-    default_text: GuildScopedChannelSummary = _guild_scoped_channel_summary(
-        default_text_channels,
-        manager=manager,
-        current_guild_id=current_guild_id,
-    )
-    default_voice: GuildScopedChannelSummary = _voice_channel_summary_for_text_channels(
-        default_text_channels,
-        manager=manager,
-        current_guild_id=current_guild_id,
-        voice_target_service=voice_target_service,
-    )
-    lines: list[str] = [
-        f"Support: {app.chat_relay_support.display_value}",
-        f"Text: {_relay_summary_display(override_text)}",
-        f"Voice: {_relay_summary_display(override_voice)}",
-        f"Default: {_channel_display(default_text.current)} | {_channel_display(default_voice.current)}",
-    ]
-    if app.relay_advancements_enabled is not None:
-        lines.append(
-            f"{app.relay_advancement_term_plural}: {'Enabled' if app.relay_advancements_enabled else 'Disabled'}"
-        )
-    return tuple[str, ...](lines)
-
-
-def _error_status(text: str) -> EditorStatus:
-    return EditorStatus(text=text, is_error=True)
-
-
-def _coerce_status(status: EditorStatus | str | None) -> EditorStatus | None:
-    if status is None or isinstance(status, EditorStatus):
-        return status
-    return EditorStatus(text=status, is_error=status.casefold().startswith("error:"))
-
-
-def _status_text(status: EditorStatus | None) -> str | None:
-    if status is None:
-        return None
-    return status.text
-
-
-def _editor_title(title: str, *, status: EditorStatus | None) -> str:
-    return f"Error | {title}" if status is not None and status.is_error else title
-
-
-def _console_action_result_status_text(result: ConsoleActionResult) -> str:
-    status_text: str = result.summary
-    response_text: str | None = result.text.strip() if result.text else None
-    if response_text:
-        status_text = f"{status_text}\nResult: {response_text}"
-    if result.success:
-        return status_text
-    if status_text.casefold().startswith("error:"):
-        return status_text
-    return f"Error: {status_text}"
-
-
 async def _send_public_action_notice(
     bot: hikari.GatewayBot,
     interaction: hikari.ComponentInteraction | hikari.ModalInteraction,
     message: str,
 ) -> None:
-    channel_id = getattr(interaction, "channel_id", None)
-    if channel_id is None:
-        return
-    await bot.rest.create_message(channel_id, message)
-
-
-def _current_node_app_url(app_name: str) -> str:
-    cmd_app = cast(_CmdAppModule, cast(object, importlib.import_module("cmd_app")))
-    return cmd_app.current_node_app_url(app_name)
+    await bot.rest.create_message(interaction.channel_id, message)
 
 
 def _public_setting_update_text(
@@ -1151,148 +223,6 @@ def _public_setting_update_text(
     )
 
 
-def _public_console_action_text(
-    *,
-    actor_user_id: int,
-    app: App,
-    action: ConsoleAction,
-    raw_value: str | None,
-) -> str:
-    if action.parameter is None or raw_value is None or not raw_value.strip():
-        return f"<@{actor_user_id}> ran {app.friendly} `{action.label}`."
-    value = action.parameter.normalise_input(raw_value.strip())
-    return f"<@{actor_user_id}> ran {app.friendly} `{action.label}` with `{value}`."
-
-
-def _mod_upload_meta_from_mapping(raw: Mapping[str, object]) -> ModUploadRequestMeta | None:
-    app_name = raw.get("app_name")
-    page = raw.get("page")
-    selected_mod_slot = raw.get("selected_mod_slot")
-    application_id = raw.get("application_id")
-    interaction_token = raw.get("interaction_token")
-    raw_locale = raw.get("locale")
-    if not isinstance(app_name, str) or not app_name:
-        return None
-    if not isinstance(page, int) or page < 0:
-        return None
-    if selected_mod_slot is not None and (not isinstance(selected_mod_slot, int) or selected_mod_slot < 0):
-        return None
-    if not isinstance(application_id, int):
-        return None
-    if not isinstance(interaction_token, str) or not interaction_token:
-        return None
-    if not isinstance(raw_locale, str):
-        return None
-    try:
-        locale = hikari.Locale(raw_locale)
-    except ValueError:
-        locale = hikari.Locale.EN_GB
-    return ModUploadRequestMeta(
-        app_name=app_name,
-        page=page,
-        selected_mod_slot=selected_mod_slot,
-        application_id=hikari.Snowflake(application_id),
-        interaction_token=interaction_token,
-        locale=locale,
-    )
-
-
-def _page_for_item_index(index: int) -> int:
-    if index < 0:
-        raise ValueError("index must not be negative")
-    return index // _PAGE_SIZE
-
-
-def _mod_option_description(mod: Mod) -> str:
-    labels = ["Enabled" if mod.cfg.enabled else "Disabled"]
-    if mod.mod_type.classification_locked:
-        labels.append(mod.mod_type.label)
-    elif mod.is_coremod_type:
-        labels.append("Coremod")
-    if not mod.downloadable:
-        labels.append(mod.download_block_label or "Not downloadable")
-    return ", ".join(labels)
-
-
-def _mod_overview_lines(view: ModsView) -> tuple[str, ...]:
-    return (
-        f"total: {view.mods.total_count}",
-        f"enabled: {view.enabled_count}",
-        f"disabled: {view.disabled_count}",
-        f"coremods: {view.coremod_count}",
-        f"downloadable: {view.downloadable_count}",
-    )
-
-
-def _mod_status_lines(
-    mod: Mod,
-    *,
-    acl: Access_Control,
-    actor_user_id: int,
-) -> tuple[str, ...]:
-    lines = [
-        f"name: {mod.name}",
-        f"status: {'Enabled' if mod.cfg.enabled else 'Disabled'}",
-        f"origin: {mod.cfg.origin}",
-        f"version: {mod.cfg.version or 'none'}",
-        f"type: {mod.mod_type.label}",
-        f"coremod: {'Yes' if mod.is_coremod_type else 'No'}",
-        f"downloadable: {'Yes' if mod.downloadable else 'No'}",
-    ]
-    if not mod.downloadable:
-        lines.append(f"download block: {mod.download_block_label or 'Not downloadable'}")
-    if (file_mutation_error := mod.file_mutation_error) is not None:
-        lines.append(f"restriction: {file_mutation_error}")
-    elif mod.is_protected:
-        protected_label = "coremod" if mod.is_coremod_type else f"{mod.mod_type.label.lower()} mod"
-        if acl.can(actor_user_id, acl.LvL.sudo):
-            lines.append(f"restriction: Protected {protected_label}; sudo override is active")
-        else:
-            lines.append(f"restriction: Protected {protected_label}; toggle/remove requires sudo")
-    return tuple(lines)
-
-
-def _setting_can_edit(setting: Setting, *, acl: Access_Control, actor_user_id: int) -> bool:
-    return acl.can(actor_user_id, setting.power_level)
-
-
-def _setting_choice_items(setting: Setting) -> tuple[tuple[str, str], ...]:
-    return setting.choice_items()
-
-
-def _setting_supports_choice_select(setting: Setting) -> bool:
-    choice_count = len(_setting_choice_items(setting))
-    return 0 < choice_count <= 25
-
-
-def _setting_recent_items(setting: Setting) -> tuple[str, ...]:
-    if not setting.supports_recent_inputs:
-        return ()
-    return setting.recent_inputs
-
-
-def _setting_supports_recent_select(setting: Setting) -> bool:
-    return 0 < len(_setting_recent_items(setting)) <= 25
-
-
-def _setting_recent_value_at(setting: Setting, raw_index: str) -> str | None:
-    if not raw_index.isdecimal():
-        return None
-    index = int(raw_index)
-    recent_items = _setting_recent_items(setting)
-    if index < 0 or index >= len(recent_items):
-        return None
-    return recent_items[index]
-
-
-def _setting_requires_choice_browser(setting: Setting) -> bool:
-    return len(_setting_choice_items(setting)) > 25
-
-
-def _setting_allows_modal_entry(setting: Setting) -> bool:
-    return not setting.choices or not setting.strict_choice
-
-
 def _setting_current_input_value(
     setting: Setting,
     *,
@@ -1302,38 +232,12 @@ def _setting_current_input_value(
     return settings_manager.current_input_value(setting, actor_user_id)
 
 
-def _setting_display_value(
-    setting: Setting,
-    *,
-    settings_manager: Settings_Manager,
-    actor_user_id: int,
-) -> str:
-    return settings_manager.display_value(setting, actor_user_id)
-
-
-def _setting_choice_summary(setting: Setting, *, limit: int = 6) -> str:
-    labels = [label for label, _ in _setting_choice_items(setting)]
-    if not labels:
-        return "custom value"
-    if len(labels) <= limit:
-        return ", ".join(labels)
-    return f"{', '.join(labels[:limit])}, +{len(labels) - limit} more"
-
-
-def _setting_option_description(setting: Setting) -> str:
-    descriptors = [setting.value_type.__name__, setting.power_level.name.title()]
-    choice_count = len(_setting_choice_items(setting))
-    if choice_count:
-        descriptors.append(f"{choice_count} choices")
-    return ", ".join(descriptors)
-
-
 def _page_for_setting_key(settings: Sequence[Setting], setting_key: str | None) -> int:
     if setting_key is None:
         return 0
     for index, setting in enumerate(settings):
         if setting.key == setting_key:
-            return _page_for_item_index(index)
+            return page_for_item_index(index)
     return 0
 
 
@@ -1346,129 +250,10 @@ def _page_for_setting_choice(
     choice_label = setting.spec.choice_label_for_value(settings_manager.value_for(setting, actor_user_id))
     if choice_label is None:
         return 0
-    for index, (label, _) in enumerate(_setting_choice_items(setting)):
+    for index, (label, _) in enumerate(setting.choice_items()):
         if label == choice_label:
-            return _page_for_item_index(index)
+            return page_for_item_index(index)
     return 0
-
-
-def _settings_overview_lines(view: SettingsView) -> tuple[str, ...]:
-    return (
-        f"total: {view.settings.total_count}",
-        f"editable: {view.editable_count}",
-        f"restricted: {view.restricted_count}",
-    )
-
-
-def _setting_status_lines(
-    setting: Setting,
-    *,
-    settings_manager: Settings_Manager,
-    acl: Access_Control,
-    actor_user_id: int,
-) -> tuple[str, ...]:
-    can_edit = _setting_can_edit(setting, acl=acl, actor_user_id=actor_user_id)
-    lines = [
-        f"key: {setting.key}",
-        f"type: {setting.value_type.__name__}",
-        (
-            f"value: {_setting_display_value(setting, settings_manager=settings_manager, actor_user_id=actor_user_id)}"
-            if can_edit
-            else f"value: hidden (requires {setting.power_level.name.title()})"
-        ),
-        f"permission: {setting.power_level.name.title()}",
-    ]
-    if settings_manager.has_pending_value(actor_user_id, setting):
-        lines.append("draft: pending save")
-    choice_count = len(_setting_choice_items(setting))
-    if choice_count:
-        lines.append(f"choices: {_setting_choice_summary(setting)}")
-        if choice_count > 25:
-            if _setting_allows_modal_entry(setting):
-                lines.append("input: use the choice browser or value modal below")
-            else:
-                lines.append("input: use the choice browser below")
-        else:
-            lines.append("input: use the choice selector below")
-    else:
-        lines.append("input: use the value modal below")
-    recent_count = len(_setting_recent_items(setting))
-    if recent_count:
-        lines.append(f"recent: {recent_count}")
-    if setting.desc:
-        lines.append(f"details: {setting.desc}")
-    return tuple(lines)
-
-
-def _console_action_choice_items(parameter: ConsoleActionParameter[object] | None) -> tuple[tuple[str, str], ...]:
-    if parameter is None:
-        return ()
-    return parameter.choice_items()
-
-
-def _console_action_supports_choice_select(action: ConsoleAction) -> bool:
-    choice_count = len(_console_action_choice_items(action.parameter))
-    return 0 < choice_count <= 25
-
-
-def _console_action_allows_modal_entry(action: ConsoleAction) -> bool:
-    if action.parameter is None:
-        return False
-    return not action.parameter.choices or not action.parameter.strict_choice
-
-
-def _console_action_recent_items(parameter: ConsoleActionParameter[object] | None) -> tuple[str, ...]:
-    if parameter is None or not parameter.supports_recent_inputs:
-        return ()
-    return parameter.recent_inputs
-
-
-def _console_action_supports_recent_select(action: ConsoleAction) -> bool:
-    return 0 < len(_console_action_recent_items(action.parameter)) <= 25
-
-
-def _console_action_recent_value_at(action: ConsoleAction, raw_index: str) -> str | None:
-    if not raw_index.isdecimal():
-        return None
-    recent_items = _console_action_recent_items(action.parameter)
-    index = int(raw_index)
-    if index < 0 or index >= len(recent_items):
-        return None
-    return recent_items[index]
-
-
-def _console_action_option_description(action: ConsoleAction) -> str:
-    descriptors = [action.power_level.name.title()]
-    if action.parameter is None:
-        descriptors.append("no input")
-    else:
-        descriptors.append(action.parameter.value_type.__name__)
-        choice_count = len(_console_action_choice_items(action.parameter))
-        if choice_count:
-            descriptors.append(f"{choice_count} choices")
-    return ", ".join(descriptors)
-
-
-def _console_action_status_lines_for_view(action: ConsoleAction) -> tuple[str, ...]:
-    lines = [
-        f"key: {action.key}",
-        f"permission: {action.power_level.name.title()}",
-        f"details: {action.description}",
-    ]
-    if action.parameter is None:
-        return tuple(lines)
-    if not _console_action_supports_choice_select(action):
-        lines.append(f"input: {action.parameter.label} ({action.parameter.value_type.__name__})")
-    recent_count = len(_console_action_recent_items(action.parameter))
-    if recent_count:
-        lines.append(f"recent: {recent_count}")
-    if action.parameter.desc:
-        lines.append(f"argument: {action.parameter.desc}")
-    return tuple(lines)
-
-
-async def ac_console_apps(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:
-    await ctx.respond([app.friendly for app in manager.apps.values() if app.supports_console_actions])
 
 
 class AppManageService:
@@ -1521,13 +306,7 @@ class AppManageService:
 
     @staticmethod
     def _interaction_message_id(interaction: hikari.ComponentInteraction) -> hikari.Snowflake | None:
-        message = getattr(interaction, "message", None)
-        if message is None:
-            return None
-        message_id = getattr(message, "id", None)
-        if message_id is None:
-            return None
-        return hikari.Snowflake(message_id)
+        return AppManageService._response_message_id(interaction.message)
 
     @staticmethod
     def _response_message_id(response: object) -> hikari.Snowflake | None:
@@ -1544,17 +323,6 @@ class AppManageService:
             return None
 
     @staticmethod
-    def _interaction_guild_id(
-        interaction: hikari.ComponentInteraction | hikari.ModalInteraction,
-    ) -> hikari.Snowflake | None:
-        guild_id = getattr(interaction, "guild_id", None)
-        if guild_id is None:
-            return None
-        if not isinstance(guild_id, int | str | hikari.Snowflake):
-            return None
-        return hikari.Snowflake(guild_id)
-
-    @staticmethod
     def _ensure_aware_datetime(value: datetime) -> datetime:
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc)
@@ -1565,9 +333,9 @@ class AppManageService:
         *,
         bot: hikari.GatewayBot,
         channel_id: hikari.Snowflakeish,
-    ) -> object | None:
+    ) -> hikari.PartialChannel | None:
         channel_snowflake = hikari.Snowflake(channel_id)
-        channel = bot.cache.get_guild_channel(channel_snowflake) or bot.cache.get_thread(channel_snowflake)
+        channel = cached_guild_channel(bot, channel_snowflake)
         if channel is None:
             try:
                 channel = await bot.rest.fetch_channel(channel_snowflake)
@@ -1588,10 +356,7 @@ class AppManageService:
         channel_id: hikari.Snowflakeish,
     ) -> hikari.Snowflake | None:
         channel = await cls._resolve_channel(bot=bot, channel_id=channel_id)
-        guild_id = getattr(channel, "guild_id", None)
-        if guild_id is None:
-            return None
-        return hikari.Snowflake(guild_id)
+        return channel.guild_id if isinstance(channel, hikari.GuildChannel) else None
 
     @classmethod
     async def _configured_relay_channel_for_guild(
@@ -1632,7 +397,7 @@ class AppManageService:
     ) -> hikari.Snowflake | None:
         return await cls._configured_relay_channel_for_guild(
             bot=bot,
-            channel_ids=_app_override_channels(app),
+            channel_ids=app_override_channels(app),
             guild_id=guild_id,
         )
 
@@ -1646,7 +411,7 @@ class AppManageService:
     ) -> hikari.Snowflake | None:
         return await cls._configured_relay_channel_for_guild(
             bot=bot,
-            channel_ids=_manager_default_chat_channels(manager),
+            channel_ids=manager_default_chat_channels(manager),
             guild_id=guild_id,
         )
 
@@ -1693,7 +458,7 @@ class AppManageService:
     ) -> tuple[hikari.Snowflake, ...]:
         return await cls._next_relay_channels_for_guild(
             bot=bot,
-            channel_ids=_app_override_channels(app),
+            channel_ids=app_override_channels(app),
             guild_id=guild_id,
             selected_channel_id=selected_channel_id,
         )
@@ -1709,7 +474,7 @@ class AppManageService:
     ) -> tuple[hikari.Snowflake, ...]:
         return await cls._next_relay_channels_for_guild(
             bot=bot,
-            channel_ids=_manager_default_chat_channels(manager),
+            channel_ids=manager_default_chat_channels(manager),
             guild_id=guild_id,
             selected_channel_id=selected_channel_id,
         )
@@ -1900,6 +665,8 @@ class AppManageService:
         return None
 
     def start_lock_reason(self, app: App) -> str | None:
+        """An open editor does not block starts. Admission is handled by the manager."""
+        del app
         return None
 
     def start_lock(self, app: App) -> AppManagementLock | None:
@@ -1943,6 +710,8 @@ class AppManageService:
         *,
         message_id: hikari.Snowflake | None = None,
     ) -> str | None:
+        """Editor sessions track ownership without excluding other operators."""
+        del app, message_id
         return None
 
     async def open_editor(
@@ -1955,7 +724,7 @@ class AppManageService:
         initial_mode: AppManageMode = AppManageMode.HOME,
         status: EditorStatus | str | None = None,
     ) -> None:
-        resolved_status = _coerce_status(status)
+        resolved_status = coerce_status(status)
         if initial_app is None:
             state = AppManageState(mode=AppManageMode.LANDING, page=0)
             if resolved_status is None:
@@ -1969,8 +738,7 @@ class AppManageService:
                     resolved_status = EditorStatus(text=f"Opened settings for {initial_app.friendly}.")
                 else:
                     resolved_status = EditorStatus(text=f"Opened {initial_app.friendly}.")
-        status_text = _status_text(resolved_status)
-        assert status_text is not None
+        status_text = resolved_status.text
         locale = self._editor.resolve_locale(ctx.interaction)
         embed, components = self._render_editor(
             actor_user_id=int(ctx.user.id),
@@ -1979,7 +747,7 @@ class AppManageService:
             manager=manager,
             state=state,
             status=resolved_status,
-            current_guild_id=getattr(ctx.interaction, "guild_id", None),
+            current_guild_id=ctx.interaction.guild_id,
         )
         if embed is None:
             response = await ctx.respond(
@@ -2007,8 +775,8 @@ class AppManageService:
             message_id=message_id,
             user_id=ctx.user.id,
             app_name=initial_app.name,
-            channel_id=getattr(ctx.interaction, "channel_id", None),
-            guild_id=getattr(ctx.interaction, "guild_id", None),
+            channel_id=ctx.interaction.channel_id,
+            guild_id=ctx.interaction.guild_id,
             application_id=ctx.interaction.application_id,
             interaction_token=ctx.interaction.token,
             response_expires_at=self._now() + _INTERACTION_RESPONSE_TTL,
@@ -2256,7 +1024,7 @@ class AppManageService:
             manager=manager,
             state=state,
             status=status,
-            current_guild_id=self._interaction_guild_id(req.interaction),
+            current_guild_id=req.interaction.guild_id,
         )
 
     async def _on_navigation_action(
@@ -2273,7 +1041,7 @@ class AppManageService:
 
         if kind is AppManageActionKind.CLOSE:
             self._clear_pending_upload_request(
-                channel_id=getattr(req.interaction, "channel_id", None),
+                channel_id=req.interaction.channel_id,
                 user_id=req.user_id,
             )
             if message_id is not None:
@@ -2298,7 +1066,7 @@ class AppManageService:
                         acl=acl,
                         manager=manager,
                         state=AppManageState(mode=AppManageMode.MODS, page=state.page, app_name=app.name),
-                        status=_error_status(f"Error: {reason}"),
+                        status=error_status(f"Error: {reason}"),
                     )
                 if app.mods is None:
                     return EditorResponse.ephemeral(f"{app.friendly} does not support mods.")
@@ -2310,7 +1078,7 @@ class AppManageService:
                         acl=acl,
                         manager=manager,
                         state=AppManageState(mode=AppManageMode.MODS, page=state.page, app_name=app.name),
-                        status=_error_status(f"Error: mod refresh failed for `{app.friendly}`: {xcp}"),
+                        status=error_status(f"Error: mod refresh failed for `{app.friendly}`: {xcp}"),
                     )
                 return self._action_response(
                     req=req,
@@ -2334,7 +1102,7 @@ class AppManageService:
                         acl=acl,
                         manager=manager,
                         state=state,
-                        status=_error_status(f"Error: settings reload failed for `{app.friendly}`: {xcp}"),
+                        status=error_status(f"Error: settings reload failed for `{app.friendly}`: {xcp}"),
                     )
 
                 next_state = state
@@ -2460,7 +1228,7 @@ class AppManageService:
         acl: Access_Control,
         bot: hikari.GatewayBot,
     ) -> EditorResponse | None:
-        current_guild_id = self._interaction_guild_id(req.interaction)
+        current_guild_id = req.interaction.guild_id
         if kind is AppManageActionKind.OPEN_RELAY:
             if state.mode not in {AppManageMode.LANDING, AppManageMode.HOME}:
                 return EditorResponse.ephemeral("Relay management is not available here.")
@@ -2710,7 +1478,7 @@ class AppManageService:
     ) -> EditorResponse | None:
         if kind is AppManageActionKind.BACK_HOME:
             self._clear_pending_upload_request(
-                channel_id=getattr(req.interaction, "channel_id", None),
+                channel_id=req.interaction.channel_id,
                 user_id=req.user_id,
             )
             return self._action_response(
@@ -2770,7 +1538,7 @@ class AppManageService:
         state: AppManageState,
         manager: App_Manager,
         acl: Access_Control,
-        app: App,
+        app: ManagedApp,
     ) -> EditorResponse | None:
         message_id = self._interaction_message_id(req.interaction)
 
@@ -2782,7 +1550,7 @@ class AppManageService:
                     acl=acl,
                     manager=manager,
                     state=state,
-                    status=_error_status(f"Error: {reason}"),
+                    status=error_status(f"Error: {reason}"),
                 )
             next_state = not app.cfg.enabled
             manager.toggle(app.name, next_state)
@@ -2860,7 +1628,7 @@ class AppManageService:
                 try:
                     app.settings.save(actor_user_id)
                 except Exception as xcp:
-                    status = _error_status(f"Error: settings save failed for `{app.friendly}`: {xcp}")
+                    status = error_status(f"Error: settings save failed for `{app.friendly}`: {xcp}")
                 else:
                     status = f"Saved settings for {app.friendly}."
             next_state = (
@@ -2916,7 +1684,7 @@ class AppManageService:
                     acl=acl,
                     manager=manager,
                     state=failure_state,
-                    status=_error_status(f"Error: setting update failed for `{selected_setting.label}`: {xcp}"),
+                    status=error_status(f"Error: setting update failed for `{selected_setting.label}`: {xcp}"),
                 )
             next_state = (
                 selected_state
@@ -2948,7 +1716,7 @@ class AppManageService:
             return response
 
         if kind is AppManageActionKind.OPEN_SETTING_CHOICES:
-            if not _setting_requires_choice_browser(selected_setting):
+            if not setting_requires_choice_browser(selected_setting):
                 return EditorResponse.ephemeral("This setting does not need a dedicated choice browser.")
             return self._action_response(
                 req=req,
@@ -2963,7 +1731,7 @@ class AppManageService:
                 status=f"Browsing values for {selected_setting.label}.",
             )
 
-        if not _setting_allows_modal_entry(selected_setting):
+        if not allows_modal_entry(selected_setting):
             return EditorResponse.ephemeral("This setting must be changed using its available choices.")
         await req.interaction.create_modal_response(
             f"Set {selected_setting.label}",
@@ -3068,7 +1836,7 @@ class AppManageService:
         reason = self.manage_lock_reason(app, message_id=message_id)
         if reason is not None:
             return self._action_response(
-                req=req, acl=acl, manager=manager, state=next_state, status=_error_status(f"Error: {reason}")
+                req=req, acl=acl, manager=manager, state=next_state, status=error_status(f"Error: {reason}")
             )
 
         match kind:
@@ -3088,10 +1856,10 @@ class AppManageService:
                         app.has_mod_manager, (selected_mod.name,), acl=acl, actor_user_id=actor_user_id
                     )
                 except Exception as xcp:
-                    status = _error_status(f"Error: remove failed for `{selected_mod.friendly}`: {xcp}")
+                    status = error_status(f"Error: remove failed for `{selected_mod.friendly}`: {xcp}")
                 else:
                     if result.errors:
-                        status = _error_status(
+                        status = error_status(
                             f"Error: remove failed for `{selected_mod.friendly}`: {result.errors[0]}"
                         )
                     else:
@@ -3110,7 +1878,7 @@ class AppManageService:
                 acl=acl,
                 manager=manager,
                 state=state,
-                status=_error_status(f"Error: {failure_label} failed for `{selected_mod.friendly}`: {xcp}"),
+                status=error_status(f"Error: {failure_label} failed for `{selected_mod.friendly}`: {xcp}"),
             )
         if kind is AppManageActionKind.TOGGLE_MOD:
             status_text = f"{app.friendly} mod `{mod.friendly}`: {'Enabled' if mod.cfg.enabled else 'Disabled'}."
@@ -3159,7 +1927,7 @@ class AppManageService:
                     acl=acl,
                     manager=manager,
                     state=state,
-                    status=_error_status(f"Error: app instance creation failed: {xcp}"),
+                    status=error_status(f"Error: app instance creation failed: {xcp}"),
                 )
             return EditorResponse.close(
                 f"Created `{instance_name}`. Restart the bot after provisioning the app files to load it."
@@ -3194,7 +1962,7 @@ class AppManageService:
             return EditorResponse.ephemeral(
                 f"Editing `{selected_setting.label}` requires {selected_setting.power_level.name.title()} access."
             )
-        if not _setting_allows_modal_entry(selected_setting):
+        if not allows_modal_entry(selected_setting):
             return EditorResponse.ephemeral("This setting must be changed using its available choices.")
 
         value = req.values.get(_APP_SETTING_VALUE_FIELD_ID, "").strip()
@@ -3210,7 +1978,7 @@ class AppManageService:
                 acl=acl,
                 manager=manager,
                 state=selected_state,
-                status=_error_status(f"Error: setting update failed for `{selected_setting.label}`: {xcp}"),
+                status=error_status(f"Error: setting update failed for `{selected_setting.label}`: {xcp}"),
             )
 
         response = self._build_editor_response(
@@ -3245,7 +2013,6 @@ class AppManageService:
         state: AppManageState,
         app: App,
     ) -> None:
-        manage_actions = _manage_actions_module()
         await manage_actions.handle_app_download_action(
             self,
             req=req,
@@ -3265,7 +2032,6 @@ class AppManageService:
         app: App,
         selected_mod: Mod | None,
     ) -> None:
-        manage_actions = _manage_actions_module()
         await manage_actions.handle_mod_download_action(
             self,
             req=req,
@@ -3285,7 +2051,6 @@ class AppManageService:
         state: AppManageState,
         app: App,
     ) -> None:
-        manage_actions = _manage_actions_module()
         await manage_actions.handle_mod_web_action(
             self,
             req=req,
@@ -3307,9 +2072,6 @@ class AppManageService:
         message_id = self._interaction_message_id(req.interaction)
         if message_id is None:
             return EditorResponse.ephemeral("App manager message is unavailable.")
-        channel_id = getattr(req.interaction, "channel_id", None)
-        if channel_id is None:
-            return EditorResponse.ephemeral("Upload capture requires a channel.")
         reason = self.manage_lock_reason(app, message_id=message_id)
         if reason is not None:
             return self._build_editor_response(
@@ -3318,7 +2080,7 @@ class AppManageService:
                 acl=acl,
                 manager=manager,
                 state=state,
-                status=_error_status(f"Error: {reason}"),
+                status=error_status(f"Error: {reason}"),
             )
         ttl_display = Utilities.format_rdelta(Utilities.create_rdelta(int(_MOD_UPLOAD_TTL.total_seconds())))
         meta = ModUploadRequestMeta(
@@ -3331,7 +2093,7 @@ class AppManageService:
         )
         self._editor.request_file(
             scope_id=message_id,
-            channel_id=channel_id,
+            channel_id=req.interaction.channel_id,
             user_id=req.user_id,
             ttl=_MOD_UPLOAD_TTL,
             meta=meta.to_mapping(),
@@ -3357,7 +2119,6 @@ class AppManageService:
         state: AppManageState,
         app: App,
     ) -> None:
-        manage_actions = _manage_actions_module()
         await manage_actions.handle_app_update_action(
             self,
             req=req,
@@ -3375,7 +2136,6 @@ class AppManageService:
         acl: Access_Control,
         manager: App_Manager,
     ) -> None:
-        manage_actions = _manage_actions_module()
         await manage_actions.consume_mod_upload(
             self,
             upload=upload,
@@ -3390,7 +2150,6 @@ class AppManageService:
         app: App,
         attachment: hikari.Attachment,
     ) -> Mod:
-        manage_actions = _manage_actions_module()
         return await manage_actions.install_uploaded_mod(app=app, attachment=attachment)
 
     async def _edit_upload_response(
@@ -3407,7 +2166,6 @@ class AppManageService:
         app: App | None = None,
         state: AppManageState | None = None,
     ) -> None:
-        manage_actions = _manage_actions_module()
         await manage_actions.edit_upload_response(
             self,
             bot=bot,
@@ -3429,7 +2187,6 @@ class AppManageService:
         lock: AppManagementLock,
         actor_user_id: int,
     ) -> bool:
-        manage_actions = _manage_actions_module()
         return await manage_actions.force_invalidate_lock(
             self,
             bot=bot,
@@ -3456,8 +2213,8 @@ class AppManageService:
         for index, mod in enumerate(mods):
             if mod.name != mod_name:
                 continue
-            page = _page_for_item_index(index)
-            slot = index % _PAGE_SIZE
+            page = page_for_item_index(index)
+            slot = index % PAGE_SIZE
             return AppManageState(mode=AppManageMode.MODS, page=page, app_name=app.name, selected_page_slot=slot)
         return fallback
 
@@ -3527,9 +2284,8 @@ class AppManageService:
         state: AppManageState,
         status: EditorStatus | str,
     ) -> None:
-        resolved_status: EditorStatus | None = _coerce_status(status)
-        status_text: str | None = _status_text(resolved_status)
-        assert status_text is not None
+        resolved_status = coerce_status(status)
+        status_text = resolved_status.text
         embed, components = self._render_editor(
             actor_user_id=actor_user_id,
             locale=locale,
@@ -3537,7 +2293,7 @@ class AppManageService:
             manager=manager,
             state=state,
             status=resolved_status,
-            current_guild_id=self._interaction_guild_id(interaction),
+            current_guild_id=interaction.guild_id,
         )
         await interaction.edit_initial_response(
             content=status_text,
@@ -3556,9 +2312,8 @@ class AppManageService:
         status: EditorStatus | str,
         current_guild_id: hikari.Snowflakeish | None = None,
     ) -> EditorResponse:
-        resolved_status: EditorStatus | None = _coerce_status(status)
-        status_text: str | None = _status_text(resolved_status)
-        assert status_text is not None
+        resolved_status = coerce_status(status)
+        status_text = resolved_status.text
         embed, components = self._render_editor(
             actor_user_id=actor_user_id,
             locale=locale,
@@ -3589,7 +2344,7 @@ class AppManageService:
             locale=locale,
         )
         layout: EditorLayout = EditorLayout(editor_ctx)
-        resolved_status: EditorStatus | None = _coerce_status(status)
+        resolved_status = coerce_status(status)
         if state.is_mods and state.app_name is not None:
             return self._render_mods(
                 layout=layout,
@@ -3667,7 +2422,6 @@ class AppManageService:
         status: EditorStatus | None,
         current_guild_id: hikari.Snowflakeish | None = None,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.render_landing(
             self,
             layout=layout,
@@ -3689,7 +2443,6 @@ class AppManageService:
         state: AppManageState,
         status: EditorStatus | None,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.render_create(
             self,
             layout=layout,
@@ -3711,7 +2464,6 @@ class AppManageService:
         status: EditorStatus | None,
         current_guild_id: hikari.Snowflakeish | None = None,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.render_home(
             self,
             layout=layout,
@@ -3734,7 +2486,6 @@ class AppManageService:
         status: EditorStatus | None,
         current_guild_id: hikari.Snowflakeish | None = None,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.render_relay(
             self,
             layout=layout,
@@ -3756,7 +2507,6 @@ class AppManageService:
         state: AppManageState,
         status: EditorStatus | None,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.render_mods(
             self,
             layout=layout,
@@ -3777,7 +2527,6 @@ class AppManageService:
         state: AppManageState,
         status: EditorStatus | None,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.render_settings(
             self,
             layout=layout,
@@ -3798,7 +2547,6 @@ class AppManageService:
         state: AppManageState,
         status: EditorStatus | None,
     ) -> tuple[hikari.Embed, list[hikari.api.MessageActionRowBuilder]]:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.render_setting_choices(
             self,
             layout=layout,
@@ -3810,15 +2558,12 @@ class AppManageService:
         )
 
     def _build_landing_view(self, *, manager: App_Manager, state: AppManageState) -> LandingView:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.build_landing_view(manager=manager, state=state)
 
     def _build_create_view(self, *, manager: App_Manager) -> CreateView:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.build_create_view(manager=manager)
 
     def _build_mods_view(self, *, app: App, state: AppManageState) -> ModsView:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.build_mods_view(app=app, state=state)
 
     def _build_settings_view(
@@ -3829,7 +2574,6 @@ class AppManageService:
         acl: Access_Control,
         actor_user_id: int,
     ) -> SettingsView:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.build_settings_view(
             app=app,
             state=state,
@@ -3843,7 +2587,6 @@ class AppManageService:
         setting: Setting,
         page: int,
     ) -> SettingChoicesView:
-        manage_render: _AppManageRenderModule = _manage_render_module()
         return manage_render.build_setting_choices_view(setting=setting, page=page)
 
     def _build_state_action(self, kind: AppManageActionKind, state: AppManageState | None) -> str:

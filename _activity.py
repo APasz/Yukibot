@@ -11,6 +11,7 @@ from hikari.impl.gateway_bot import GatewayBot
 
 import config
 from _sys import Stats_CPU, Stats_Disk, Stats_RAM, Stats_System
+from discord_activity import ACTIVITY_TEXT_LIMIT
 
 log: Logger = logging.getLogger(name=__name__)
 
@@ -126,8 +127,8 @@ class Activity_Manager(config.Activity_Manager):
         ordered_statuses.extend(status for status in unmapped_statuses if status.strip())
         if ordered_statuses:
             core_text = self.activity_settings.separator.join(ordered_statuses)
-            return f"{self.activity_settings.prefix}{core_text}{self.activity_settings.suffix}"[:127]
-        return self.activity_settings.fallback_text[:127]
+            return f"{self.activity_settings.prefix}{core_text}{self.activity_settings.suffix}"[:ACTIVITY_TEXT_LIMIT]
+        return self.activity_settings.fallback_text[:ACTIVITY_TEXT_LIMIT]
 
     @override
     def set_activity_settings(self, settings: config.DiscordActivitySettings) -> None:

@@ -38,6 +38,7 @@
     pin: 'm16 3 5 5-4 1-4 4v4l-6-6h4l4-4z M9 15l-6 6',
     branch: 'M6 3v18 M6 15c0-5 12-1 12-7V3 M3 3h6 M3 21h6 M15 3h6',
     refresh: refreshPath,
+    repeat: 'M16 2l4 4-4 4 M20 6H7a4 4 0 0 0-4 4v2 M8 22l-4-4 4-4 M4 18h13a4 4 0 0 0 4-4v-2',
     terminal: 'M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4',
     monitor: 'M3 3h18v14H3z M8 21h8 M12 17v4',
     server: 'M4 3h16v7H4z M4 14h16v7H4z M7 6.5h.01 M7 17.5h.01 M12 6.5h5 M12 17.5h5',

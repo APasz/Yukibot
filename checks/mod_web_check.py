@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import unittest
+from calendar import Day
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
@@ -196,16 +197,9 @@ from node_api.settings import (
     NodeSettingList,
 )
 from node_api.system import (
-    NodeRestartRecord,
-    NodeRestartScheduleState,
-    NodeRestartState,
     NodeSystemAction,
-    NodeSystemCapabilities,
     NodeSystemDiskSummary,
-    NodeSystemHistory,
     NodeSystemLogEntry,
-    NodeSystemLogTail,
-    NodeSystemSample,
     NodeSystemSummary,
 )
 from node_auth import NodeApiScope, verify_node_token
@@ -222,7 +216,6 @@ from relay_notices import (
     PlayerSessionNotice,
     RelayNoticeSource,
 )
-from restart_state import RestartKind
 from web_dash.app_installer import (
     _preflight_install_request,
     _redact_install_error_detail,
@@ -259,18 +252,13 @@ from web_dash.constants import (
     _REMOTE_NODE_OVERVIEW_REQUEST_TIMEOUT_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
 )
-from web_dash.home import (
-    _APP_INSTALLER_POLICY_SELECT_PROPS,
-    _format_restart_hours_input,
-    _format_restart_state_line,
-    _format_restart_timestamp,
-    _ModWebNodeDiskChoice,
-    _ModWebNodeSystemTab,
-    _parse_restart_hours_input,
-    _restart_anchor_timestamp,
-    _restart_interval_from_parts,
-    _restart_interval_parts,
-    _RestartWeekday,
+from web_dash.monitor_controls import (
+    build_app_installer_settings,
+    build_node_disk_preferences,
+    deployment_commit_url,
+    machine_logs as project_machine_logs,
+    restart_anchor_timestamp,
+    scope_states,
 )
 from web_dash.links import current_node_app_url, mod_web_node_system_path
 from web_dash.nicegui_protocols import ModWebRouteUi, ModWebUi, _cast_mod_web_route_ui
@@ -289,7 +277,7 @@ from web_dash.remote_node_monitor import (
 from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
 from web_dash.page_data import AppPageData
-from web_dash.stream_broker import RemoteNodeStreamKey, SharedAsyncStreamBroker
+from web_dash.stream_broker import SharedAsyncStreamBroker
 from web_dash.types import (
     ModDownloadKind,
     ModWebAppLink,
@@ -410,20 +398,6 @@ class _FakeRoleBot:
 
     def get_me(self) -> SimpleNamespace:
         return self._me
-
-
-class _FakeQueryParams:
-    def __init__(self, values_by_key: dict[str, tuple[str, ...]]) -> None:
-        self._values_by_key = values_by_key
-
-    def get(self, key: str, default: str | None = None) -> str | None:
-        values = self._values_by_key.get(key)
-        if not values:
-            return default
-        return values[0]
-
-    def getlist(self, key: str) -> list[str]:
-        return list(self._values_by_key.get(key, ()))
 
 
 class _FakeCleanupClient:
@@ -2960,47 +2934,6 @@ class ModWebTests(unittest.TestCase):
         self.assertTrue(status.alive)
         self.assertEqual(status.discord_service_state, DiscordServiceState.DEGRADED)
 
-    def test_node_discord_service_health_badge_marks_degraded_discord_amber(self) -> None:
-        node = ModWebNodeLink(
-            node_name="erin",
-            label="Erin",
-            url="/mod-web/nodes/erin",
-            api_base_url="https://erin.example/api/node",
-            api_url="/api/node-proxy/erin/apps",
-            is_current=False,
-        )
-
-        badge = ModWebService._node_discord_service_health_badge(
-            ModWebNodeStatus(
-                node=node,
-                alive=True,
-                discord_service_state=DiscordServiceState.DEGRADED,
-            )
-        )
-
-        self.assertEqual(badge.text, "Discord API degraded")
-        self.assertEqual(badge.tone, "warn")
-
-    def test_node_discord_service_health_badge_marks_gateway_outage_without_marking_node_down(self) -> None:
-        node = ModWebNodeLink(
-            node_name="erin",
-            label="Erin",
-            url="/mod-web/nodes/erin",
-            api_base_url="https://erin.example/api/node",
-            api_url="/api/node-proxy/erin/apps",
-            is_current=False,
-        )
-
-        badge = ModWebService._node_discord_service_health_badge(
-            ModWebNodeStatus(
-                node=node,
-                alive=True,
-                discord_service_state=DiscordServiceState.GATEWAY_DEGRADED,
-            )
-        )
-
-        self.assertEqual(badge.text, "Discord gateway unavailable")
-        self.assertEqual(badge.tone, "warn")
 
     def test_probe_node_status_uses_presence_timeout(self) -> None:
         node: ModWebNodeLink = ModWebNodeLink(
@@ -3388,7 +3321,7 @@ class ModWebTests(unittest.TestCase):
     def test_node_system_path_quotes_node_name(self) -> None:
         self.assertEqual(mod_web_node_system_path("node alpha"), "/mod-web/nodes/node%20alpha/system")
 
-    def test_node_system_scope_badges_deduplicate_installed_app_scopes(self) -> None:
+    def test_node_system_scopes_deduplicate_installed_app_scopes(self) -> None:
         entries = (
             NodeAppEntry(
                 name="factorio_lab",
@@ -3429,188 +3362,7 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        badges = ModWebService._node_system_scope_badges(entries)
-
-        self.assertEqual(
-            [(badge.text, badge.tone) for badge in badges],
-            [("Minecraft", "purple"), ("Factorio", "purple"), ("Custom Scope", "grey")],
-        )
-
-    def test_node_system_uptime_badges_show_system_and_bot_uptimes(self) -> None:
-        badges = ModWebService._node_system_uptime_badges(
-            NodeSystemSummary(
-                cpu_percent=None,
-                ram_percent=None,
-                ram_used_bytes=None,
-                ram_total_bytes=None,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-                bot_uptime_seconds=3661,
-                uptime_seconds=90061,
-            )
-        )
-
-        self.assertEqual(
-            badges,
-            (
-                _ModWebBadgeSpec(
-                    text="1d 1h 1m",
-                    tone="black",
-                    icon="dns",
-                    tooltip_text="System uptime",
-                ),
-                _ModWebBadgeSpec(
-                    text="1h 1m",
-                    tone="black",
-                    icon="smart_toy",
-                    tooltip_text="Yukibot uptime",
-                ),
-            ),
-        )
-
-    def test_node_system_operational_badges_match_app_hero_edge_order(self) -> None:
-        badges = ModWebService._node_system_operational_badges(
-            NodeSystemSummary(
-                cpu_percent=None,
-                ram_percent=None,
-                ram_used_bytes=None,
-                ram_total_bytes=None,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-                bot_uptime_seconds=3661,
-                uptime_seconds=90061,
-                cpu_points_available=6,
-                cpu_points_capacity=12,
-                ram_points_available=2,
-                ram_points_capacity=8,
-            )
-        )
-
-        self.assertEqual(
-            [(badge.text, badge.icon, badge.tooltip_text) for badge in badges],
-            [
-                ("1d 1h 1m", "dns", "System uptime"),
-                ("1h 1m", "smart_toy", "Yukibot uptime"),
-                ("6/12", "speed", "CPU"),
-                ("2/8", "memory", "RAM"),
-            ],
-        )
-
-    def test_node_system_operational_badges_omit_resource_points_when_unavailable(
-        self,
-    ) -> None:
-        badges = ModWebService._node_system_operational_badges(
-            NodeSystemSummary(
-                cpu_percent=None,
-                ram_percent=None,
-                ram_used_bytes=None,
-                ram_total_bytes=None,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-                bot_uptime_seconds=3661,
-                uptime_seconds=90061,
-                cpu_points_available=6,
-                cpu_points_capacity=12,
-                ram_points_available=2,
-                ram_points_capacity=8,
-            ),
-            include_resource_points=False,
-        )
-
-        self.assertEqual(
-            [(badge.text, badge.icon, badge.tooltip_text) for badge in badges],
-            [
-                ("1d 1h 1m", "dns", "System uptime"),
-                ("1h 1m", "smart_toy", "Yukibot uptime"),
-            ],
-        )
-
-    def test_node_system_load_trend_and_warnings_report_actionable_signals(
-        self,
-    ) -> None:
-        history = NodeSystemHistory(
-            retention_seconds=3600,
-            sample_interval_seconds=60,
-            samples=(
-                NodeSystemSample(
-                    captured_at_epoch_seconds=0,
-                    cpu_percent=42,
-                    ram_percent=55,
-                    storage_percent=60,
-                ),
-                NodeSystemSample(
-                    captured_at_epoch_seconds=600,
-                    cpu_percent=78,
-                    ram_percent=58,
-                    storage_percent=60,
-                ),
-            ),
-        )
-        summary = NodeSystemSummary(
-            cpu_percent=92,
-            ram_percent=78,
-            ram_used_bytes=None,
-            ram_total_bytes=None,
-            storage_percent=91,
-            storage_free_bytes=None,
-            storage_total_bytes=None,
-            cpu_points_available=0,
-            cpu_points_capacity=8,
-            ram_points_available=2,
-            ram_points_capacity=12,
-            start_blocked_app_ids=("minecraft",),
-        )
-
-        trend_badges = ModWebService._node_system_load_trend_badges(history)
-        warning_badges = ModWebService._node_system_warning_badges(summary)
-
-        self.assertEqual(
-            [(badge.text, badge.tone) for badge in trend_badges],
-            [("CPU +36pp", "red"), ("RAM +3pp", "black")],
-        )
-        self.assertEqual(
-            [(badge.text, badge.tone) for badge in warning_badges],
-            [
-                ("CPU 92%", "red"),
-                ("RAM 78%", "warn"),
-                ("Storage 91%", "red"),
-                ("CPU capacity 0/8", "red"),
-                ("RAM capacity 2/12", "warn"),
-                ("1 app start blocked", "warn"),
-            ],
-        )
-        visitor_warning_badges = ModWebService._node_system_warning_badges(
-            summary,
-            include_operator_details=False,
-        )
-        self.assertEqual(
-            [(badge.text, badge.tone) for badge in visitor_warning_badges],
-            [("CPU 92%", "red"), ("RAM 78%", "warn"), ("Storage 91%", "red")],
-        )
-
-    def test_node_system_current_usage_badges_report_overall_cpu_and_ram(self) -> None:
-        badges = ModWebService()._node_system_current_usage_badges(
-            NodeSystemSummary(
-                cpu_percent=31,
-                ram_percent=44,
-                ram_used_bytes=8 * 1024**3,
-                ram_total_bytes=16 * 1024**3,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            )
-        )
-
-        self.assertEqual(
-            [(badge.text, badge.tone, badge.icon, badge.tooltip_text) for badge in badges],
-            [
-                ("CPU 31%", "grey", "speed", "Overall CPU usage."),
-                ("RAM 44%", "purple", "memory", "Overall RAM usage."),
-            ],
-        )
+        self.assertEqual(scope_states(entries), {"Minecraft": True, "Factorio": True, "Custom Scope": False})
 
     def test_machine_log_entries_only_include_structured_machine_sessions(self) -> None:
         entries = (
@@ -3641,171 +3393,19 @@ class ModWebTests(unittest.TestCase):
             ),
         )
 
-        machine_logs = ModWebService._machine_log_entries(entries)
+        machine_logs = project_machine_logs(entries)
 
         self.assertEqual(
-            [(item.log_class, item.session_index, item.entry.relative_path) for item in machine_logs],
+            [(item.category, item.session, item.path) for item in machine_logs],
             [
                 ("Audit", 2, "_machine/Audit.2.jsonl"),
                 ("System", 0, "_machine/System.jsonl"),
                 ("System", 1, "_machine/System.1.jsonl"),
             ],
         )
-        self.assertEqual(machine_logs[1].log_class_label, "System")
-        self.assertEqual(machine_logs[1].session_label, "Current session")
-        self.assertEqual(machine_logs[2].session_label, "Previous session · .1")
+        self.assertEqual(machine_logs[1].category, "System")
 
-    def test_machine_log_preview_renders_simplified_event_with_hover_context(
-        self,
-    ) -> None:
-        tail = NodeSystemLogTail(
-            node="erin",
-            entry=NodeSystemLogEntry(
-                relative_path="_machine/System.jsonl",
-                size_bytes=120,
-                modified_at_epoch_seconds=100,
-            ),
-            lines=(
-                json.dumps(
-                    {
-                        "timestamp": "2026-07-17T12:34:56.789Z",
-                        "level": "ERROR",
-                        "logger": "node_api.service",
-                        "message": "Unable to load <config>",
-                        "node_name": "erin",
-                        "source": {
-                            "file": "/srv/node_api/service.py",
-                            "line": 42,
-                            "function": "load_config",
-                        },
-                        "exception": "RuntimeError: missing config",
-                    }
-                ),
-                "partial machine event",
-            ),
-            truncated=False,
-        )
-
-        markup = ModWebService._machine_log_tail_markup(tail)
-
-        self.assertIn('class="mod-system-log-event mod-system-log-event-error"', markup)
-        self.assertIn(
-            'data-utc="2026-07-17T12:34:56.789Z" title="UTC: 2026-07-17 12:34:56.789 UTC">12:34:56</time>',
-            markup,
-        )
-        self.assertIn("Unable to load &lt;config&gt;", markup)
-        self.assertIn("node_api.service.load_config:42", markup)
-        self.assertIn("Exception: RuntimeError: missing config", markup)
-        self.assertIn('class="mod-system-log-event mod-system-log-event-warn"', markup)
-        self.assertIn("partial machine event", markup)
-
-    def test_machine_log_time_localisation_formats_client_time_and_full_hover_context(
-        self,
-    ) -> None:
-        javascript = ModWebService._machine_log_local_time_javascript()
-
-        self.assertIn("hourCycle: 'h23'", javascript)
-        self.assertIn("timeZoneName: 'short'", javascript)
-        self.assertIn("Local: ${dateTimeFormatter.format(instant)}", javascript)
-        self.assertIn("UTC: ${instant.toISOString()}", javascript)
-
-    def test_build_node_system_stats_formats_live_summary(self) -> None:
-        stats = ModWebService._build_node_system_stats(
-            NodeSystemSummary(
-                cpu_percent=31,
-                ram_percent=44,
-                ram_used_bytes=8 * 1024**3,
-                ram_total_bytes=16 * 1024**3,
-                storage_percent=55,
-                storage_free_bytes=100 * 1024**3,
-                storage_total_bytes=200 * 1024**3,
-                cpu_per_core_percent=(20, 42),
-                disks=(
-                    NodeSystemDiskSummary(
-                        mountpoint="/",
-                        label="System",
-                        percent=55,
-                        free_bytes=100 * 1024**3,
-                        total_bytes=200 * 1024**3,
-                    ),
-                    NodeSystemDiskSummary(
-                        mountpoint="/mnt/data",
-                        label="Data",
-                        percent=65,
-                        free_bytes=350 * 1024**3,
-                        total_bytes=1000 * 1024**3,
-                    ),
-                ),
-                bot_uptime_seconds=3661,
-                uptime_seconds=90061,
-                cpu_points_available=3,
-                cpu_points_capacity=8,
-                ram_points_available=5,
-                ram_points_capacity=12,
-                running_names=("Factorio Lab", "Minecraft Alpha"),
-            )
-        )
-
-        self.assertEqual(
-            [stat.label for stat in stats],
-            ["CPU", "RAM & Storage"],
-        )
-        self.assertEqual([stat.tone for stat in stats], ["black", "black"])
-        self.assertTrue(stats[0].show_label)
-        self.assertFalse(stats[1].show_label)
-        self.assertEqual(
-            [(line.label, line.value) for line in stats[0].lines],
-            [("Total", "31%"), ("Core 1", "20%"), ("Core 2", "42%")],
-        )
-        self.assertEqual([line.tone for line in stats[0].lines], ["grey", "grey", "purple"])
-        self.assertEqual(
-            [(line.label, line.is_section) for line in stats[1].lines],
-            [("RAM", True), ("Storage", True), ("System", False), ("Data", False)],
-        )
-        self.assertEqual(stats[1].lines[0].value, "44% · 8.0GiB / 16.0GiB")
-        self.assertEqual(stats[1].lines[1].value, "2 configured disks")
-        self.assertEqual(
-            [line.tone for line in stats[1].lines],
-            ["purple", None, "purple", "purple"],
-        )
-
-    def test_node_system_overview_stats_exclude_capacity_and_volume_detail(self) -> None:
-        stats = ModWebService._build_node_system_overview_stats(
-            NodeSystemSummary(
-                cpu_percent=31,
-                ram_percent=44,
-                ram_used_bytes=8 * 1024**3,
-                ram_total_bytes=16 * 1024**3,
-                storage_percent=55,
-                storage_free_bytes=100 * 1024**3,
-                storage_total_bytes=200 * 1024**3,
-            )
-        )
-
-        self.assertEqual(
-            [(stat.label, stat.value, stat.lines) for stat in stats],
-            [("CPU", "31%", ()), ("RAM", "44%", ()), ("Storage", "55%", ())],
-        )
-
-    def test_node_system_tabs_limit_overview_to_visitors(self) -> None:
-        self.assertEqual(_ModWebNodeSystemTab.OVERVIEW.required_level, Power_Level.visitor)
-        self.assertEqual(
-            tuple(tab.label for tab in _ModWebNodeSystemTab),
-            ("Overview", "System", "Operations", "Properties", "Discord", "Logs"),
-        )
-        self.assertEqual(
-            tuple(tab.icon for tab in _ModWebNodeSystemTab),
-            ("dashboard", "autorenew", "pending_actions", "tune", "settings", "article"),
-        )
-        self.assertTrue(
-            all(
-                tab.required_level is Power_Level.sudo
-                for tab in _ModWebNodeSystemTab
-                if tab is not _ModWebNodeSystemTab.OVERVIEW
-            )
-        )
-
-    def test_node_system_deployment_text_identifies_the_current_node_release(self) -> None:
+    def test_deployment_link_identifies_the_current_node_release(self) -> None:
         summary = NodeSystemSummary(
             cpu_percent=None,
             ram_percent=None,
@@ -3819,25 +3419,9 @@ class ModWebTests(unittest.TestCase):
             deployed_at_epoch_seconds=1_785_558_600,
         )
         self.assertEqual(
-            ModWebService._node_system_deployment_identity_text(summary),
-            "abcdef1 | v2026.08.01.1",
-        )
-        self.assertEqual(ModWebService._node_system_deployment_badge_text(summary), "abcdef1")
-        self.assertEqual(
-            ModWebService._node_system_deployment_commit_url(summary),
+            deployment_commit_url(summary),
             "https://github.com/APasz/Yukibot/commit/abcdef1234567890",
         )
-        self.assertEqual(
-            ModWebService._node_system_deployment_tooltip_markup(summary),
-            'abcdef1 | v2026.08.01.1<br>Deployed: '
-            '<time class="mod-system-deployment-time" data-deployed-at-epoch="1785558600">'
-            "2026-08-01 04:30 UTC</time>",
-        )
-        localization_javascript = ModWebService._node_system_deployment_local_time_javascript()
-        self.assertIn("data-deployed-at-epoch", localization_javascript)
-        self.assertIn("getFullYear()", localization_javascript)
-        self.assertIn("pad(deployedAt.getMinutes())", localization_javascript)
-        self.assertIn("MutationObserver", localization_javascript)
 
     def test_node_system_deployment_commit_url_omits_missing_build(self) -> None:
         summary = NodeSystemSummary(
@@ -3851,12 +3435,9 @@ class ModWebTests(unittest.TestCase):
             deployment_version="indev",
         )
 
-        self.assertEqual(ModWebService._node_system_deployment_identity_text(summary), "indev")
-        self.assertEqual(ModWebService._node_system_deployment_badge_text(summary), "indev")
-        self.assertEqual(ModWebService._node_system_deployment_tooltip_markup(summary), "indev")
-        self.assertIsNone(ModWebService._node_system_deployment_commit_url(summary))
+        self.assertIsNone(deployment_commit_url(summary))
 
-    def test_node_bot_avatar_markup_supports_system_hero_class(self) -> None:
+    def test_node_bot_avatar_markup_supports_extra_class(self) -> None:
         service = ModWebService()
         with patch.object(
             service,
@@ -3866,326 +3447,40 @@ class ModWebTests(unittest.TestCase):
             markup = service._node_bot_avatar_markup(
                 node_name="yuki",
                 display_name="Yuki",
-                extra_class="mod-system-hero-avatar",
+                extra_class="custom-avatar",
             )
 
-        self.assertIn('class="mod-user-avatar mod-system-hero-avatar"', markup)
+        self.assertIn('class="mod-user-avatar custom-avatar"', markup)
         self.assertIn('alt="Yuki bot avatar"', markup)
 
-    def test_restart_interval_controls_round_trip_minute_precision(self) -> None:
-        self.assertEqual(_restart_interval_parts(3_077), (2, 3, 17))
-        self.assertEqual(_restart_interval_from_parts(days=2, hours=3, minutes=17), 3_077)
-        self.assertEqual(_format_restart_hours_input(3, 0), "3")
-        self.assertEqual(_format_restart_hours_input(3, 7), "3:07")
-        self.assertEqual(_parse_restart_hours_input("3"), (3, 0))
-        self.assertEqual(_parse_restart_hours_input("03:17"), (3, 17))
-        with self.assertRaisesRegex(ValueError, "H or H:MM"):
-            _parse_restart_hours_input("3.5")
-        with self.assertRaisesRegex(ValueError, "0–59 minutes"):
-            _parse_restart_hours_input("3:60")
-        with self.assertRaisesRegex(ValueError, "between 1 hour and 1 week"):
-            _restart_interval_from_parts(days=0, hours=0, minutes=59)
-
-    def test_restart_anchor_and_display_use_named_timezones(self) -> None:
-        timestamp = _restart_anchor_timestamp(
-            _RestartWeekday.WEDNESDAY,
+    def test_restart_anchor_uses_named_timezones(self) -> None:
+        timestamp = restart_anchor_timestamp(
+            Day.WEDNESDAY,
             "12:30",
             "UTC",
             now_timestamp=1_782_820_800,
         )
 
         self.assertEqual(timestamp, 1_782_909_000)
-        self.assertEqual(
-            _format_restart_timestamp(timestamp, "Australia/Melbourne"),
-            "Wed, 01 Jul 2026 · 22:30 AEST",
-        )
-
-    def test_restart_state_line_formats_explicit_restart_kind(self) -> None:
-        self.assertEqual(
-            _format_restart_state_line(
-                "Bot",
-                1_782_909_000,
-                RestartKind.MANUAL_SYS.value,
-                "Australia/Melbourne",
-            ),
-            "Bot: Wed, 01 Jul 2026 · 22:30 AEST [manual_sys]",
-        )
 
     def test_restart_anchor_rejects_nonexistent_dst_time(self) -> None:
         with self.assertRaisesRegex(ValueError, "does not exist"):
-            _restart_anchor_timestamp(
-                _RestartWeekday.SUNDAY,
+            restart_anchor_timestamp(
+                Day.SUNDAY,
                 "02:30",
                 "Australia/Melbourne",
                 now_timestamp=1_790_776_800,
             )
 
     def test_restart_anchor_uses_next_week_when_day_time_has_passed(self) -> None:
-        timestamp = _restart_anchor_timestamp(
-            _RestartWeekday.WEDNESDAY,
+        timestamp = restart_anchor_timestamp(
+            Day.WEDNESDAY,
             "11:30",
             "UTC",
             now_timestamp=1_782_909_000,
         )
 
         self.assertEqual(timestamp, 1_783_510_200)
-
-    def test_node_system_history_appends_by_sample_interval_and_renders_svg(
-        self,
-    ) -> None:
-        history = NodeSystemHistory(
-            retention_seconds=3600,
-            sample_interval_seconds=10,
-            samples=(
-                NodeSystemSample(
-                    captured_at_epoch_seconds=100,
-                    cpu_percent=20,
-                    ram_percent=30,
-                    storage_percent=40,
-                ),
-            ),
-        )
-        updated = ModWebService._append_node_system_history(
-            history,
-            NodeSystemSummary(
-                cpu_percent=25,
-                ram_percent=35,
-                ram_used_bytes=None,
-                ram_total_bytes=None,
-                storage_percent=45,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-                captured_at_epoch_seconds=110,
-            ),
-        )
-
-        self.assertEqual(len(updated.samples), 2)
-        markup = ModWebService._node_system_history_svg(updated)
-        self.assertIn('aria-label="CPU, RAM, and storage usage over the last hour"', markup)
-        self.assertIn('class="mod-system-chart-line" pathLength="1"', markup)
-        self.assertNotIn("mod-system-chart-line-enter", markup)
-        self.assertIn("#a78bfa", markup)
-        self.assertIn("#38bdf8", markup)
-
-        animated_markup = ModWebService._node_system_history_svg(updated, animate=True)
-        self.assertIn(
-            'class="mod-system-chart-line mod-system-chart-line-enter" pathLength="1"',
-            animated_markup,
-        )
-
-    def test_render_node_system_page_allows_visitors_and_lazily_loads_privileged_tabs(self) -> None:
-        async def exercise() -> None:
-            service = ModWebService()
-            node = ModWebNodeLink(
-                node_name="erin",
-                label="Erin",
-                url="/mod-web/nodes/erin",
-                api_base_url="https://erin.example/api/node",
-                api_url="/api/node-proxy/erin/apps",
-                is_current=False,
-            )
-            user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-            summary = NodeSystemSummary(
-                cpu_percent=20,
-                ram_percent=30,
-                ram_used_bytes=3,
-                ram_total_bytes=10,
-                storage_percent=40,
-                storage_free_bytes=6,
-                storage_total_bytes=10,
-            )
-            authorised_user = AsyncMock(return_value=user)
-            render_dashboard = Mock()
-            history = NodeSystemHistory.empty()
-            restart_schedules = NodeRestartScheduleState(node="erin", schedules=())
-            restart_state = NodeRestartState(
-                node="erin",
-                process=NodeRestartRecord(timestamp=1_782_909_000, kind=RestartKind.MANUAL_BOT),
-            )
-            system_capabilities = NodeSystemCapabilities(
-                actions=(
-                    NodeSystemAction.RESTART_PROCESS,
-                    NodeSystemAction.REBOOT_HOST,
-                ),
-                supports_node_capacity=True,
-                supports_node_font_sources=True,
-                supports_discord_settings=True,
-                supports_app_installer_settings=True,
-            )
-            capacity = config.NodeCapacityProfile(
-                cpu_points_total=12,
-                ram_points_total=24,
-                cpu_points_reserved=2,
-                ram_points_reserved=4,
-            )
-            font_sources = config.NodeFontSourceSettings(google_font_urls=("https://fonts.google.com/specimen/Inter",))
-            app_installer_settings = NodeAppInstallerSettingsState(
-                node="erin",
-                settings=config.AppInstallerSettings(allowed_scopes=("satisfactory",)),
-                available_apps=(NodeAppInstallScopeOption(scope="satisfactory", label="Satisfactory"),),
-            )
-            disk_settings = NodeDiskManagementState(
-                node="erin",
-                disks=(
-                    NodeDiskEntry(
-                        mountpoint="/mnt/data",
-                        display_name="Data",
-                        is_activity=True,
-                        is_primary=True,
-                        is_secondary=False,
-                        is_bot_disk=True,
-                    ),
-                ),
-                preferences=config.PersistedDiskPreferences(),
-            )
-            discord_settings = config.DiscordSettings(
-                activity=config.DiscordActivitySettings(
-                    fallback_text="Watching over Erin",
-                    fields=(config.DiscordActivityField.APP,),
-                )
-            )
-            remote_restart_schedules = AsyncMock(return_value=restart_schedules)
-            remote_restart_state = AsyncMock(return_value=restart_state)
-            remote_system_capabilities = AsyncMock(return_value=system_capabilities)
-            remote_system_logs = AsyncMock()
-            remote_capacity = AsyncMock(return_value=capacity)
-            remote_app_installer_settings = AsyncMock(return_value=app_installer_settings)
-            remote_font_sources = AsyncMock(return_value=font_sources)
-            remote_disk_settings = AsyncMock(return_value=disk_settings)
-            remote_discord_settings = AsyncMock(return_value=discord_settings)
-            remote_apps = AsyncMock(return_value=())
-            ui = cast(ModWebUi, cast(object, SimpleNamespace()))
-            request = cast(
-                Any,
-                SimpleNamespace(
-                    query_params=_FakeQueryParams(
-                        {
-                            "tab": (" operations ",),
-                            "operation_id": (" operation 1 ",),
-                        }
-                    ),
-                    url=SimpleNamespace(path="/mod-web/nodes/erin/system", query=""),
-                ),
-            )
-            with (
-                patch.object(service, "_authorised_page_user", new=authorised_user),
-                patch.object(service, "_remote_node_link", return_value=node),
-                patch.object(
-                    service,
-                    "_probe_node_status_async",
-                    new=AsyncMock(return_value=ModWebNodeStatus(node=node, alive=True, detail="HTTP 204")),
-                ),
-                patch.object(
-                    service,
-                    "_remote_node_system_summary_async",
-                    new=AsyncMock(return_value=summary),
-                ),
-                patch.object(
-                    service,
-                    "_remote_node_system_history_async",
-                    new=AsyncMock(return_value=history),
-                ),
-                patch.object(service, "_remote_apps_async", new=remote_apps),
-                patch.object(service, "_user_has_level", return_value=False),
-                patch.object(
-                    service,
-                    "_remote_restart_schedules_async",
-                    new=remote_restart_schedules,
-                ),
-                patch.object(
-                    service,
-                    "_remote_restart_state_async",
-                    new=remote_restart_state,
-                ),
-                patch.object(
-                    service,
-                    "_remote_node_system_capabilities_async",
-                    new=remote_system_capabilities,
-                ),
-                patch.object(
-                    service,
-                    "_remote_node_system_log_catalog_async",
-                    new=remote_system_logs,
-                ),
-                patch.object(service, "_node_capacity", new=remote_capacity),
-                patch.object(service, "_app_installer_settings", new=remote_app_installer_settings),
-                patch.object(
-                    service,
-                    "_node_font_sources",
-                    new=remote_font_sources,
-                ),
-                patch.object(service, "_node_disk_settings", new=remote_disk_settings),
-                patch.object(service, "_discord_settings", new=remote_discord_settings),
-                patch.object(service, "_render_node_system_dashboard", new=render_dashboard),
-            ):
-                await service._render_node_system_page(
-                    ui=ui,
-                    node_name="erin",
-                    request=request,
-                )
-                remote_restart_schedules.assert_not_awaited()
-                remote_restart_state.assert_not_awaited()
-                remote_system_capabilities.assert_not_awaited()
-                remote_system_logs.assert_not_awaited()
-                remote_capacity.assert_not_awaited()
-                remote_app_installer_settings.assert_not_awaited()
-                remote_font_sources.assert_not_awaited()
-                remote_disk_settings.assert_not_awaited()
-                remote_discord_settings.assert_not_awaited()
-                remote_apps.assert_not_awaited()
-
-                load_system_tab = render_dashboard.call_args.kwargs["load_system_tab"]
-                with patch.object(service, "_user_has_level", return_value=True):
-                    system_tab = await load_system_tab("system")
-                    properties_tab = await load_system_tab("properties")
-                    portal_properties_capabilities = NodeSystemCapabilities(
-                        actions=(NodeSystemAction.RESTART_PROCESS,),
-                    )
-                    remote_system_capabilities.return_value = portal_properties_capabilities
-                    portal_properties_tab = await load_system_tab("properties")
-                    remote_system_capabilities.return_value = system_capabilities
-                    discord_tab = await load_system_tab("discord")
-
-            authorised_user.assert_awaited_once_with(
-                ui=ui,
-                request=request,
-                required_level=Power_Level.visitor,
-            )
-            self.assertEqual(render_dashboard.call_args.kwargs["node"], node)
-            self.assertEqual(render_dashboard.call_args.kwargs["initial_system_summary"], summary)
-            self.assertEqual(render_dashboard.call_args.kwargs["initial_system_history"], history)
-            self.assertEqual(
-                render_dashboard.call_args.kwargs["initial_node_status"],
-                ModWebNodeStatus(node=node, alive=True, detail="HTTP 204"),
-            )
-            self.assertEqual(render_dashboard.call_args.kwargs["initial_app_entries"], ())
-            self.assertEqual(render_dashboard.call_args.kwargs["initial_tab_id"], "operations")
-            self.assertEqual(
-                render_dashboard.call_args.kwargs["initial_operation_id"],
-                "operation 1",
-            )
-            self.assertEqual(system_tab.restart_schedules, restart_schedules)
-            self.assertEqual(system_tab.restart_state, restart_state)
-            self.assertEqual(system_tab.system_capabilities, system_capabilities)
-            self.assertEqual(properties_tab.node_capacity, capacity)
-            self.assertEqual(properties_tab.app_installer_settings, app_installer_settings)
-            self.assertEqual(properties_tab.node_font_sources, font_sources)
-            self.assertEqual(properties_tab.node_disk_settings, disk_settings)
-            self.assertEqual(properties_tab.system_capabilities, system_capabilities)
-            self.assertEqual(portal_properties_tab.system_capabilities, portal_properties_capabilities)
-            self.assertIsNone(portal_properties_tab.node_capacity)
-            self.assertIsNone(portal_properties_tab.app_installer_settings)
-            self.assertIsNone(portal_properties_tab.node_font_sources)
-            self.assertEqual(portal_properties_tab.node_disk_settings, disk_settings)
-            self.assertEqual(discord_tab.discord_settings, discord_settings)
-            self.assertEqual(discord_tab.system_capabilities, system_capabilities)
-            self.assertEqual(remote_capacity.await_count, 1)
-            self.assertEqual(remote_app_installer_settings.await_count, 1)
-            self.assertEqual(remote_font_sources.await_count, 1)
-            self.assertEqual(remote_disk_settings.await_count, 2)
-            remote_discord_settings.assert_awaited_once_with(node_name="erin", user=user)
-
-        asyncio.run(exercise())
 
     def test_build_node_disk_preferences_preserves_unknown_labels_and_supports_secondary_disk(
         self,
@@ -4211,26 +3506,43 @@ class ModWebTests(unittest.TestCase):
                 ),
             ),
             preferences=config.PersistedDiskPreferences(
+                activity_mounts=["/mnt/data", "/mnt/offline", "/mnt/backups"],
                 labels={"/mnt/data": "Fast", "/mnt/offline": "Offline"},
                 secondary_mount="/mnt/backups",
             ),
         )
 
-        preferences = ModWebService._build_node_disk_preferences(
+        preferences = build_node_disk_preferences(
             initial_settings=initial_settings,
             selected_activity_mounts=("/mnt/backups",),
-            primary_choice="/mnt/backups",
-            secondary_choice=_ModWebNodeDiskChoice.NO_SECONDARY.value,
+            primary_mount="/mnt/backups",
+            secondary_mount=None,
             label_values={"/mnt/data": "", "/mnt/backups": "Archive"},
         )
 
-        self.assertEqual(preferences.activity_mounts, ["/mnt/backups"])
+        self.assertEqual(preferences.activity_mounts, ["/mnt/offline", "/mnt/backups"])
         self.assertEqual(preferences.primary_mount, "/mnt/backups")
         self.assertIsNone(preferences.secondary_mount)
         self.assertEqual(
             preferences.labels,
             {"/mnt/offline": "Offline", "/mnt/backups": "Archive"},
         )
+
+        automatic = replace(initial_settings, preferences=config.PersistedDiskPreferences())
+        for selected, expected in (
+            (("/mnt/data", "/mnt/backups"), None),
+            (("/mnt/backups",), ["/mnt/backups"]),
+            ((), []),
+        ):
+            with self.subTest(selected=selected):
+                preferences = build_node_disk_preferences(
+                    initial_settings=automatic,
+                    selected_activity_mounts=selected,
+                    primary_mount=None,
+                    secondary_mount=None,
+                    label_values={"/mnt/data": "", "/mnt/backups": ""},
+                )
+                self.assertEqual(preferences.activity_mounts, expected)
 
     def test_build_app_installer_settings_uses_global_enable_toggle(self) -> None:
         all_apps = NodeAppInstallerSettingsState(
@@ -4248,7 +3560,7 @@ class ModWebTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            ModWebService._build_app_installer_settings(
+            build_app_installer_settings(
                 initial_settings=all_apps,
                 app_installs_enabled=True,
                 selected_scopes=("satisfactory", "sevendays"),
@@ -4256,7 +3568,7 @@ class ModWebTests(unittest.TestCase):
             config.AppInstallerSettings(),
         )
         self.assertEqual(
-            ModWebService._build_app_installer_settings(
+            build_app_installer_settings(
                 initial_settings=selected_apps,
                 app_installs_enabled=False,
                 selected_scopes=("satisfactory",),
@@ -4264,7 +3576,7 @@ class ModWebTests(unittest.TestCase):
             config.AppInstallerSettings(allowed_scopes=()),
         )
         self.assertEqual(
-            ModWebService._build_app_installer_settings(
+            build_app_installer_settings(
                 initial_settings=selected_apps,
                 app_installs_enabled=True,
                 selected_scopes=("sevendays",),
@@ -4272,17 +3584,11 @@ class ModWebTests(unittest.TestCase):
             config.AppInstallerSettings(allowed_scopes=("sevendays",)),
         )
         with self.assertRaisesRegex(ValueError, "at least one allowed app"):
-            ModWebService._build_app_installer_settings(
+            build_app_installer_settings(
                 initial_settings=selected_apps,
                 app_installs_enabled=True,
                 selected_scopes=(),
             )
-
-    def test_app_installer_policy_select_keeps_selected_options_neutral(self) -> None:
-        self.assertIn(
-            "options-selected-class=mod-app-installer-policy-option",
-            _APP_INSTALLER_POLICY_SELECT_PROPS,
-        )
 
     def test_portal_app_install_conflict_message_is_generic(self) -> None:
         self.assertEqual(
@@ -4607,104 +3913,6 @@ class ModWebTests(unittest.TestCase):
         self.assertNotIn(token, detail)
         self.assertIn("[REDACTED]", detail)
 
-    def test_render_node_system_page_defers_recovery_to_error_document(
-        self,
-    ) -> None:
-        async def exercise() -> None:
-            service = ModWebService()
-            node = ModWebNodeLink(
-                node_name="erin",
-                label="Erin",
-                url="/mod-web/nodes/erin",
-                api_base_url="https://erin.example/api/node",
-                api_url="/api/node-proxy/erin/apps",
-                is_current=False,
-            )
-            user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-            connection_error = RuntimeError("Remote node request failed")
-            connection_error.__cause__ = aiohttp.ClientConnectionError("node restarting")
-            timer = object()
-            navigate_to = Mock()
-            timer_factory = Mock(return_value=timer)
-            ui = cast(
-                ModWebUi,
-                cast(
-                    object,
-                    SimpleNamespace(timer=timer_factory, navigate=SimpleNamespace(to=navigate_to)),
-                ),
-            )
-            request = cast(
-                Any,
-                SimpleNamespace(
-                    url=SimpleNamespace(
-                        path="/mod-web/nodes/erin/system",
-                        query="tab=operations&operation_id=operation+1&view=compact",
-                    ),
-                    query_params=_FakeQueryParams(
-                        {
-                            "tab": ("operations",),
-                            "operation_id": ("operation 1",),
-                        }
-                    )
-                ),
-            )
-            render_unavailable = Mock()
-            register_timer_cleanup = Mock()
-            with (
-                patch.object(service, "_authorised_page_user", new=AsyncMock(return_value=user)),
-                patch.object(service, "_remote_node_link", return_value=node),
-                patch.object(
-                    service,
-                    "_remote_node_system_summary_async",
-                    new=AsyncMock(side_effect=connection_error),
-                ),
-                patch.object(
-                    service,
-                    "_remote_node_system_history_async",
-                    new=AsyncMock(side_effect=connection_error),
-                ),
-                patch.object(
-                    service,
-                    "_remote_apps_async",
-                    new=AsyncMock(side_effect=connection_error),
-                ),
-                patch.object(
-                    service,
-                    "_remote_restart_schedules_async",
-                    new=AsyncMock(side_effect=connection_error),
-                ),
-                patch.object(
-                    service,
-                    "_remote_restart_state_async",
-                    new=AsyncMock(side_effect=connection_error),
-                ),
-                patch.object(service, "_user_has_level", return_value=False),
-                patch.object(
-                    service,
-                    "_render_remote_node_unavailable_page",
-                    new=render_unavailable,
-                ),
-                patch.object(
-                    service,
-                    "_probe_node_status_async",
-                    new=AsyncMock(return_value=ModWebNodeStatus(node=node, alive=True, detail="HTTP 204")),
-                ) as probe,
-                patch.object(service, "_register_timer_cleanup", new=register_timer_cleanup),
-            ):
-                await service._render_node_system_page(ui=ui, node_name="erin", request=request)
-
-            render_unavailable.assert_called_once_with(
-                ui=ui,
-                node_name="erin",
-                exception=connection_error,
-                retry_url="/mod-web/nodes/erin/system?tab=operations&operation_id=operation+1&view=compact",
-            )
-            self.assertEqual(probe.await_args_list, [call(node)])
-            timer_factory.assert_not_called()
-            navigate_to.assert_not_called()
-            register_timer_cleanup.assert_not_called()
-
-        asyncio.run(exercise())
 
     def test_remote_node_connection_errors_are_transient(self) -> None:
         wrapped = RuntimeError("Remote node request failed")
@@ -11620,29 +10828,6 @@ class ModWebTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_node_system_subscription_uses_a_dedicated_server_side_stream(self) -> None:
-        service = ModWebService()
-        node = ModWebNodeLink(
-            node_name="erin",
-            label="Erin",
-            url="/mod-web/nodes/erin",
-            api_base_url="https://erin.example/api/node",
-            api_url="/api/node-proxy/erin/apps",
-            is_current=False,
-        )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        callback: Callable[[NodeStateStreamEvent], None] = Mock()
-        unsubscribe: Callable[[], None] = Mock()
-        broker = Mock()
-        broker.subscribe.return_value = unsubscribe
-        service._remote_node_state_broker = broker  # type: ignore[method-assign]
-
-        result = service._create_remote_node_state_subscription(node=node, user=user, on_update=callback)
-
-        self.assertIs(result, unsubscribe)
-        self.assertEqual(broker.subscribe.call_args.kwargs["key"], RemoteNodeStreamKey(node=node))
-        self.assertIs(broker.subscribe.call_args.kwargs["callback"], callback)
-        self.assertTrue(callable(broker.subscribe.call_args.kwargs["listener_factory"]))
 
     def test_remote_node_state_stream_listener_falls_back_to_polling_after_unsupported_websocket(
         self,

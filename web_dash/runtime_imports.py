@@ -158,11 +158,7 @@ from chat_hub import (
     ChatReferenceKind,
 )
 from config import AuthorityEndpoint, BotMetadataModWeb, BotMetadataSnapshot
-from maintenance import (
-    MAX_RESTART_INTERVAL_MINUTES,
-    MIN_RESTART_INTERVAL_MINUTES,
-    MaintenanceService,
-)
+from maintenance import MaintenanceService
 from mod_web_auth import (
     ModWebAuthError,
     ModWebAuthService,
@@ -353,9 +349,7 @@ __all__: tuple[str, ...] = (
     "ModWebAuthService",
     "ModWebSessionPersistence",
     "ModWebUser",
-    "MAX_RESTART_INTERVAL_MINUTES",
     "MaintenanceService",
-    "MIN_RESTART_INTERVAL_MINUTES",
     "MutableMapping",
     "NodeAccessGrant",
     "NodeApiScope",

@@ -126,6 +126,8 @@ _ATTACHMENT_UNSAFE_NAME_CHARS_RE: Pattern[str] = re.compile(r"[\r\n\t,\[\]]+")
 _ATTACHMENT_MULTI_SPACE_RE: Pattern[str] = re.compile(r"\s+")
 _TENOR_GRABBER_MODULE: ModuleType = tenorgrabber
 _MAX_LINK_ENRICHMENTS_PER_MESSAGE = 8
+_MAX_AUTOCOMPLETE_CHOICES = 25
+_MAX_CHOICE_CHARS = 100
 _LINK_ENRICHMENT_CONNECTION_LIMIT = 4
 
 
@@ -454,23 +456,21 @@ class Distils:
         return var1, var2
 
     @staticmethod
-    async def ac_focused_static(ctx: lightbulb.AutocompleteContext[str], to_send: Collection[str]) -> None:
-        if not isinstance(ctx.focused.value, str):
-            raise ValueError(f"String go with strings, not {type(ctx.focused.value)}")
-        foc_val = ctx.focused.value.lower()
-        await ctx.respond([hikari.impl.AutocompleteChoiceBuilder(e, e) for e in to_send if foc_val in e.lower()][:25])
-
-    @staticmethod
-    async def ac_focused_mutate(
+    async def ac_focused(
         ctx: lightbulb.AutocompleteContext[str],
-        to_send: dict[str, object],
-        caller: Callable[[str, object], tuple[str, str | int | float]],
-    ):
-        if not isinstance(ctx.focused.value, str):
-            raise ValueError(f"String go with strings, not {type(ctx.focused.value)}")
-        foc_val = ctx.focused.value.lower()
-        acb = hikari.impl.AutocompleteChoiceBuilder
-        await ctx.respond([acb(*caller(k, v)) for k, v in to_send.items() if foc_val in k.lower()][:25])
+        choices: Iterable[tuple[str, str]],
+    ) -> None:
+        """Filter before limiting matches, preserving the complete selection value."""
+        focused = ctx.focused.value
+        if not isinstance(focused, str):
+            raise ValueError("Expected a string autocomplete query.")
+        query = focused.casefold()
+        matches = (
+            (label[:_MAX_CHOICE_CHARS], value)
+            for label, value in choices
+            if len(value) <= _MAX_CHOICE_CHARS and query in label.casefold()
+        )
+        await ctx.respond(list(islice(matches, _MAX_AUTOCOMPLETE_CHOICES)))
 
 
 class FileDeliveryMode(Enum):

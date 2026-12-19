@@ -149,6 +149,7 @@ def test_http_entry_falls_back_only_for_older_nodes(
         entry = asyncio.run(access.entry())
     assert entry.name == "minecraft_alpha"
     assert reader.await_count == 2
+    assert reader.await_args is not None
     assert reader.await_args.kwargs == {
         "node": node,
         "app_name": None,
@@ -196,6 +197,7 @@ def test_http_entry_quotes_names_and_keeps_transport_metadata(
         )
     assert entry.rcon_requires_online_players is False
     assert entry.client_pack_file_previews[0].content_text == "x=1"
+    assert reader.await_args is not None
     assert reader.await_args.kwargs["path"] == "/apps/app%20%2F%2B%3F"
     assert reader.await_args.kwargs["scopes"] == (NodeApiScope.APPS_READ,)
 
@@ -314,7 +316,7 @@ def test_shutdown_closes_pools_when_another_resource_fails(
             target, name = (
                 (service, "_stop_portal_app_install_recovery")
                 if failure == "recovery"
-                else (service._remote_node_state_broker, "close")
+                else (service._remote_operation_stream_broker, "close")
             )
             with patch.object(
                 target, name, AsyncMock(side_effect=RuntimeError("shutdown failed"))

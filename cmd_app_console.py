@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import enum
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 import hikari
 import lightbulb
@@ -21,53 +23,172 @@ from hikari_ui import (
 )
 
 import _errors
+from _discord import Distils
 from _editor_session import startup_editor_prefix
-from _manager import App_Manager
+from _manager import App_Manager, app_choices
 from _security import Access_Control
 from apps._app import App
-from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, execute_console_action
-from cmd_app_manage import (
-    APP_CONSOLE_ACTION_LEVELS,
-    AppConsoleActionKind,
-    AppConsoleState,
-    AppManageService,
-    ConsoleActionExecutionView,
-    ConsoleActionView,
+from apps._console import (
+    ConsoleAction,
+    ConsoleActionParameter,
+    ConsoleActionResult,
+    execute_console_action,
+)
+from cmd_app_common import (
+    EMBED_SPACER,
+    EMBED_SUBTEXT,
+    PAGE_SIZE,
+    STATE_VALUE_SEPARATOR,
     EditorStatus,
-    _APP_CONSOLE_MODAL_PREFIX,
-    _APP_CONSOLE_PREFIX,
-    _APP_CONSOLE_VALUE_FIELD_ID,
-    _EMBED_SPACER,
-    _EMBED_SUBTEXT,
-    _PAGE_SIZE,
+    PagedItems,
+    allows_modal_entry,
+    coerce_status,
+    encode_state_value,
+    error_status,
+    paginate,
+    parse_optional_index,
+    recent_items,
+    recent_value_at,
+)
+from cmd_app_manage import AppManageService, _send_public_action_notice
+from cmd_app_manage_render import (
     _app_status_lines,
     _app_summary_line,
-    _coerce_status,
     _component_text,
-    _console_action_allows_modal_entry,
-    _console_action_choice_items,
-    _console_action_option_description,
-    _console_action_recent_items,
-    _console_action_recent_value_at,
-    _console_action_result_status_text,
-    _console_action_status_lines_for_view,
-    _console_action_supports_choice_select,
-    _console_action_supports_recent_select,
-    _console_state_from_value,
-    _console_state_value,
     _display_value,
     _editor_title,
-    _error_status,
-    _page_for_item_index,
-    _paginate,
-    _public_console_action_text,
-    _send_public_action_notice,
-    _status_text,
+    choice_options,
+    recent_options,
 )
+
+_APP_CONSOLE_PREFIX = "app-console:"
+_APP_CONSOLE_MODAL_PREFIX = "app-console-value:"
+_APP_CONSOLE_VALUE_FIELD_ID = "value"
+
+
+class AppConsoleActionKind(enum.StrEnum):
+    CLOSE = "cl"
+    EXECUTE_ACTION = "ea"
+    OPEN_ACTION_MODAL = "om"
+    PAGE = "pg"
+    REFRESH = "rf"
+    REUSE_ACTION = "ra"
+    SELECT_ACTION = "sa"
+
+
+APP_CONSOLE_ACTION_LEVELS: dict[AppConsoleActionKind, Access_Control.LvL] = {
+    AppConsoleActionKind.CLOSE: Access_Control.LvL.user,
+    AppConsoleActionKind.EXECUTE_ACTION: Access_Control.LvL.user,
+    AppConsoleActionKind.OPEN_ACTION_MODAL: Access_Control.LvL.user,
+    AppConsoleActionKind.PAGE: Access_Control.LvL.user,
+    AppConsoleActionKind.REFRESH: Access_Control.LvL.user,
+    AppConsoleActionKind.REUSE_ACTION: Access_Control.LvL.user,
+    AppConsoleActionKind.SELECT_ACTION: Access_Control.LvL.user,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class AppConsoleState:
+    page: int
+    app_name: str
+    selected_action_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConsoleActionView:
+    actions: PagedItems[ConsoleAction]
+    selected_action: ConsoleAction | None
+    selected_action_slot: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ConsoleActionExecutionView:
+    status: EditorStatus
+    success: bool
+
+
+def _console_state_value(state: AppConsoleState) -> str:
+    return encode_state_value(state.app_name, state.selected_action_index)
+
+
+def _console_state_from_value(raw: str | None, page: int) -> AppConsoleState | None:
+    if raw is None:
+        return None
+    parts: list[str] = raw.split(STATE_VALUE_SEPARATOR)
+    if len(parts) != 2:
+        return None
+    raw_app_name, raw_selected_action_index = parts
+    if not raw_app_name:
+        return None
+    try:
+        selected_action_index = parse_optional_index(raw_selected_action_index)
+    except ValueError:
+        return None
+    return AppConsoleState(
+        page=page,
+        app_name=raw_app_name,
+        selected_action_index=selected_action_index,
+    )
+
+
+def _console_action_result_status_text(result: ConsoleActionResult) -> str:
+    status_text: str = result.summary
+    response_text: str | None = result.text.strip() if result.text else None
+    if response_text:
+        status_text = f"{status_text}\nResult: {response_text}"
+    if result.success:
+        return status_text
+    if status_text.casefold().startswith("error:"):
+        return status_text
+    return f"Error: {status_text}"
+
+
+def _public_console_action_text(
+    *,
+    actor_user_id: int,
+    app: App,
+    action: ConsoleAction,
+    raw_value: str | None,
+) -> str:
+    if action.parameter is None or raw_value is None or not raw_value.strip():
+        return f"<@{actor_user_id}> ran {app.friendly} `{action.label}`."
+    value = action.parameter.normalise_input(raw_value.strip())
+    return f"<@{actor_user_id}> ran {app.friendly} `{action.label}` with `{value}`."
+
+
+def _console_action_option_description(action: ConsoleAction) -> str:
+    descriptors = [action.power_level.name.title()]
+    if action.parameter is None:
+        descriptors.append("no input")
+    else:
+        descriptors.append(action.parameter.value_type.__name__)
+        choice_count = len(action.parameter.choice_items())
+        if choice_count:
+            descriptors.append(f"{choice_count} choices")
+    return ", ".join(descriptors)
+
+
+def _console_action_status_lines_for_view(action: ConsoleAction) -> tuple[str, ...]:
+    lines = [
+        f"key: {action.key}",
+        f"permission: {action.power_level.name.title()}",
+        f"details: {action.description}",
+    ]
+    if action.parameter is None:
+        return tuple(lines)
+    if not 0 < len(action.parameter.choice_items()) <= PAGE_SIZE:
+        lines.append(f"input: {action.parameter.label} ({action.parameter.value_type.__name__})")
+    recent_count = len(recent_items(action.parameter))
+    if recent_count:
+        lines.append(f"recent: {recent_count}")
+    if action.parameter.desc:
+        lines.append(f"argument: {action.parameter.desc}")
+    return tuple(lines)
 
 
 async def ac_console_apps(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:
-    await ctx.respond([app.friendly for app in manager.apps.values() if app.supports_console_actions])
+    apps = (app for app in manager.apps.values() if app.supports_console_actions)
+    await Distils.ac_focused(ctx, app_choices(apps))
 
 
 class AppConsoleService:
@@ -92,11 +213,10 @@ class AppConsoleService:
         if not app.supports_console_actions:
             raise _errors.UnsupportedConsole(f"{app.friendly} does not support console actions")
         state = AppConsoleState(page=0, app_name=app.name)
-        resolved_status = _coerce_status(status)
+        resolved_status = coerce_status(status)
         if resolved_status is None:
             resolved_status = EditorStatus(text=f"Opened console actions for {app.friendly}.")
-        status_text = _status_text(resolved_status)
-        assert status_text is not None
+        status_text = resolved_status.text
         embed, components = self._render_editor(
             actor_user_id=int(ctx.user.id),
             locale=self._editor.resolve_locale(ctx.interaction),
@@ -238,7 +358,7 @@ class AppConsoleService:
             )
             if selected_index is None:
                 return EditorResponse.ephemeral("Choose an action from the current page.")
-            absolute_index = view.actions.page_state.page * _PAGE_SIZE + selected_index
+            absolute_index = view.actions.page_state.page * PAGE_SIZE + selected_index
             next_state = AppConsoleState(
                 page=view.actions.page_state.page,
                 app_name=app.name,
@@ -259,7 +379,7 @@ class AppConsoleService:
             return EditorResponse.ephemeral("Choose an action first.")
 
         if action.kind is AppConsoleActionKind.OPEN_ACTION_MODAL:
-            if not _console_action_allows_modal_entry(selected_action):
+            if not allows_modal_entry(selected_action.parameter):
                 return EditorResponse.ephemeral("This action must be run using its available choices.")
             parameter = selected_action.parameter
             if parameter is None:
@@ -306,7 +426,7 @@ class AppConsoleService:
         if action.kind is AppConsoleActionKind.REUSE_ACTION:
             if not req.values:
                 return EditorResponse.ephemeral("Choose a recent value first.")
-            raw_value = _console_action_recent_value_at(selected_action, req.values[0])
+            raw_value = recent_value_at(selected_action.parameter, req.values[0])
             if raw_value is None:
                 return EditorResponse.ephemeral("Choose a recent value from the current list.")
             execution = await self._execute_action_for_view(
@@ -400,7 +520,7 @@ class AppConsoleService:
             result = await self._execute_action(app=app, action=action, raw_value=raw_value)
         except Exception as xcp:
             return ConsoleActionExecutionView(
-                status=_error_status(f"Error: console action failed for `{action.label}`: {xcp}"),
+                status=error_status(f"Error: console action failed for `{action.label}`: {xcp}"),
                 success=False,
             )
         return ConsoleActionExecutionView(
@@ -461,25 +581,12 @@ class AppConsoleService:
             return None
         return actions[state.selected_action_index]
 
-    def _state_for_action(self, *, app: App, action: ConsoleAction) -> AppConsoleState:
-        selected_action_index = next(
-            (index for index, candidate in enumerate(app.console_actions) if candidate.key == action.key),
-            None,
-        )
-        if selected_action_index is None:
-            raise ValueError(f"Unknown console action key for {app.name}: {action.key}")
-        return AppConsoleState(
-            page=_page_for_item_index(selected_action_index),
-            app_name=app.name,
-            selected_action_index=selected_action_index,
-        )
-
     def _build_console_view(self, *, app: App, state: AppConsoleState) -> ConsoleActionView:
-        actions = _paginate(app.console_actions, state.page)
+        actions = paginate(app.console_actions, state.page)
         selected_action_slot = None
         selected_action = None
         if state.selected_action_index is not None:
-            page_start = actions.page_state.page * _PAGE_SIZE
+            page_start = actions.page_state.page * PAGE_SIZE
             page_end = page_start + len(actions.visible)
             if page_start <= state.selected_action_index < page_end:
                 selected_action_slot = state.selected_action_index - page_start
@@ -503,9 +610,8 @@ class AppConsoleService:
         state: AppConsoleState,
         status: EditorStatus | str,
     ) -> EditorResponse:
-        resolved_status = _coerce_status(status)
-        status_text = _status_text(resolved_status)
-        assert status_text is not None
+        resolved_status = coerce_status(status)
+        status_text = resolved_status.text
         embed, components = self._render_editor(
             actor_user_id=actor_user_id,
             locale=locale,
@@ -533,7 +639,7 @@ class AppConsoleService:
         layout = EditorLayout(editor_ctx)
         view = self._build_console_view(app=app, state=state)
         selected_action = view.selected_action
-        resolved_status = _coerce_status(status)
+        resolved_status = coerce_status(status)
         embed = hikari.Embed(
             title=_editor_title(f"{app.friendly} Console", status=resolved_status),
             color=app.manage_embed_color,
@@ -541,7 +647,7 @@ class AppConsoleService:
         embed.description = "\n".join(
             [
                 _app_summary_line(app),
-                f"{_EMBED_SUBTEXT}Curated console actions for this app.",
+                f"{EMBED_SUBTEXT}Curated console actions for this app.",
             ]
         )
         embed.add_field(name="App", value=_display_value(_app_status_lines(app)), inline=True)
@@ -553,7 +659,7 @@ class AppConsoleService:
                 inline=False,
             )
         else:
-            embed.add_field(name=_EMBED_SPACER, value=_EMBED_SPACER, inline=False)
+            embed.add_field(name=EMBED_SPACER, value=EMBED_SPACER, inline=False)
 
         if view.actions.visible:
             layout.add_text_select(
@@ -572,67 +678,34 @@ class AppConsoleService:
                 placeholder="Choose a console action",
             )
 
-        if selected_action is not None and _console_action_supports_choice_select(selected_action):
-            assert selected_action.parameter is not None
-            layout.add_text_select(
-                self._build_state_action(
-                    AppConsoleActionKind.EXECUTE_ACTION, self._state_for_action(app=app, action=selected_action)
-                ),
-                options=[
-                    EditorSelectOption(
-                        label=_component_text(label),
-                        value=label,
-                        description=_component_text(raw_value),
-                    )
-                    for label, raw_value in _console_action_choice_items(selected_action.parameter)
-                ],
-                placeholder=f"Run {selected_action.label} with a preset value",
-            )
-
-        if selected_action is not None and _console_action_supports_recent_select(selected_action):
-            layout.add_text_select(
-                self._build_state_action(
-                    AppConsoleActionKind.REUSE_ACTION, self._state_for_action(app=app, action=selected_action)
-                ),
-                options=[
-                    EditorSelectOption(
-                        label=_component_text(value),
-                        value=str(index),
-                        description="Recent value",
-                    )
-                    for index, value in enumerate(_console_action_recent_items(selected_action.parameter))
-                ],
-                placeholder=f"Reuse a recent value for {selected_action.label}",
-            )
-
-        can_run_selected = selected_action is not None and acl.can(actor_user_id, selected_action.power_level)
-        buttons: list[EditorButton] = []
         if selected_action is not None:
-            if selected_action.parameter is None:
-                buttons.append(
+            selected_state = AppConsoleState(
+                page=view.actions.page_state.page, app_name=app.name, selected_action_index=state.selected_action_index
+            )
+            parameter = selected_action.parameter
+            if parameter is not None:
+                if options := choice_options(parameter):
+                    layout.add_text_select(
+                        self._build_state_action(AppConsoleActionKind.EXECUTE_ACTION, selected_state),
+                        options=options,
+                        placeholder=f"Run {selected_action.label} with a preset value",
+                    )
+                if recent := recent_options(parameter):
+                    layout.add_text_select(
+                        self._build_state_action(AppConsoleActionKind.REUSE_ACTION, selected_state),
+                        options=recent,
+                        placeholder=f"Reuse a recent value for {selected_action.label}",
+                    )
+            if parameter is None or allows_modal_entry(parameter):
+                kind = AppConsoleActionKind.EXECUTE_ACTION if parameter is None else AppConsoleActionKind.OPEN_ACTION_MODAL
+                layout.add_buttons(
                     EditorButton(
-                        self._build_state_action(
-                            AppConsoleActionKind.EXECUTE_ACTION, self._state_for_action(app=app, action=selected_action)
-                        ),
-                        "Run Action",
+                        self._build_state_action(kind, selected_state),
+                        "Run Action" if parameter is None else "Enter Value",
                         style=hikari.ButtonStyle.PRIMARY,
-                        is_disabled=not can_run_selected,
+                        is_disabled=not acl.can(actor_user_id, selected_action.power_level),
                     )
                 )
-            elif _console_action_allows_modal_entry(selected_action):
-                buttons.append(
-                    EditorButton(
-                        self._build_state_action(
-                            AppConsoleActionKind.OPEN_ACTION_MODAL,
-                            self._state_for_action(app=app, action=selected_action),
-                        ),
-                        "Enter Value",
-                        style=hikari.ButtonStyle.PRIMARY,
-                        is_disabled=not can_run_selected,
-                    )
-                )
-        if buttons:
-            layout.add_buttons(*buttons)
 
         prev_action = None
         next_action = None

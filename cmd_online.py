@@ -27,6 +27,7 @@ from hikari_ui import (
 import config
 from _editor_session import startup_editor_prefix
 from _file import File_Utils
+from _json_data import decode_json
 from _security import Access_Control
 from identity import Name_Cache
 from online import (
@@ -198,20 +199,9 @@ def _page_for_value(values: Sequence[ValueT], needle: ValueT) -> int:
     return index // _PAGE_SIZE
 
 
-def _extract_user_id(value: object | None) -> hikari.Snowflake | None:
-    if value is None:
-        return None
-    if isinstance(value, hikari.Snowflake):
-        return value
-    if isinstance(value, int):
-        return hikari.Snowflake(value)
-    if hasattr(value, "id"):
-        ident = getattr(value, "id")
-        if isinstance(ident, (int, hikari.Snowflake)):
-            return hikari.Snowflake(ident)
-    if isinstance(value, str) and value.isdigit():
-        return hikari.Snowflake(value)
-    return None
+def _extract_user_id(value: object) -> hikari.Snowflake | None:
+    ident = getattr(value, "id", None)
+    return Online_Tracker.parse_user_id(ident if isinstance(ident, (int, str)) else value)
 
 
 def _user_label(names_cache: Name_Cache, user_id: hikari.Snowflake) -> str:
@@ -492,7 +482,6 @@ class OnlineEditorService:
             assert state is not None
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -504,7 +493,6 @@ class OnlineEditorService:
             assert state is not None
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -515,7 +503,6 @@ class OnlineEditorService:
         if action.kind is OnlineActionKind.SHOW_OVERVIEW:
             return self._show_section(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -526,7 +513,6 @@ class OnlineEditorService:
         if action.kind is OnlineActionKind.SHOW_WATCHES:
             return self._show_section(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -537,7 +523,6 @@ class OnlineEditorService:
         if action.kind is OnlineActionKind.SHOW_DRINK:
             return self._show_section(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -548,7 +533,6 @@ class OnlineEditorService:
         if action.kind is OnlineActionKind.SHOW_NICKNAMES:
             return self._show_section(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -559,7 +543,6 @@ class OnlineEditorService:
         if action.kind is OnlineActionKind.SHOW_ACCOUNT:
             return self._show_section(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -579,7 +562,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -597,7 +579,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -624,7 +605,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -646,7 +626,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -663,7 +642,6 @@ class OnlineEditorService:
             tracker.ensure_rule(watcher_id, state.selected_target_id)
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -680,7 +658,6 @@ class OnlineEditorService:
             list_state = OnlineEditorState(section=OnlineEditorSection.WATCHES, page=state.page)
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -704,7 +681,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -727,7 +703,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -750,7 +725,6 @@ class OnlineEditorService:
             tracker.set_rule_games_mode(watcher_id, state.selected_target_id, next_mode)
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -797,7 +771,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -822,7 +795,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -838,7 +810,6 @@ class OnlineEditorService:
             status = f"Drink mode set to `{extra}`." if changed else f"Drink mode is already `{extra}`."
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -869,7 +840,6 @@ class OnlineEditorService:
             status = f"Added drink reminder game `{display}`." if changed else f"`{display}` is already configured."
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -887,7 +857,6 @@ class OnlineEditorService:
             status = f"Removed drink reminder game `{display}`." if removed else f"`{display}` was not configured."
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -925,7 +894,6 @@ class OnlineEditorService:
                 pending.platform = None
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -947,7 +915,6 @@ class OnlineEditorService:
             pending.platform = platform
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -975,7 +942,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -989,7 +955,6 @@ class OnlineEditorService:
             root_state = OnlineEditorState(section=OnlineEditorSection.NICKNAMES, page=0)
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -1012,7 +977,6 @@ class OnlineEditorService:
             )
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -1040,7 +1004,6 @@ class OnlineEditorService:
             status = "Cleared Steam ID." if changed else "No Steam ID was set."
             return self._build_editor_response(
                 watcher_id=watcher_id,
-                actor_user_id=actor_user_id,
                 locale=req.locale,
                 tracker=tracker,
                 names_cache=names_cache,
@@ -1081,7 +1044,6 @@ class OnlineEditorService:
         )
         return self._build_editor_response(
             watcher_id=req.scope_id,
-            actor_user_id=req.user_id,
             locale=self._editor.resolve_locale(req.interaction),
             tracker=tracker,
             names_cache=names_cache,
@@ -1112,7 +1074,6 @@ class OnlineEditorService:
         status = f"Added drink reminder game `{display}`." if changed else f"`{display}` is already configured."
         return self._build_editor_response(
             watcher_id=req.scope_id,
-            actor_user_id=req.user_id,
             locale=self._editor.resolve_locale(req.interaction),
             tracker=tracker,
             names_cache=names_cache,
@@ -1145,7 +1106,6 @@ class OnlineEditorService:
         )
         return self._build_editor_response(
             watcher_id=req.scope_id,
-            actor_user_id=req.user_id,
             locale=self._editor.resolve_locale(req.interaction),
             tracker=tracker,
             names_cache=names_cache,
@@ -1179,7 +1139,6 @@ class OnlineEditorService:
         )
         return self._build_editor_response(
             watcher_id=req.scope_id,
-            actor_user_id=req.user_id,
             locale=self._editor.resolve_locale(req.interaction),
             tracker=tracker,
             names_cache=names_cache,
@@ -1191,7 +1150,6 @@ class OnlineEditorService:
         self,
         *,
         watcher_id: hikari.Snowflake,
-        actor_user_id: hikari.Snowflake,
         locale: hikari.Locale,
         tracker: Online_Tracker,
         names_cache: Name_Cache,
@@ -1200,7 +1158,6 @@ class OnlineEditorService:
     ) -> EditorResponse:
         return self._build_editor_response(
             watcher_id=watcher_id,
-            actor_user_id=actor_user_id,
             locale=locale,
             tracker=tracker,
             names_cache=names_cache,
@@ -1212,7 +1169,6 @@ class OnlineEditorService:
         self,
         *,
         watcher_id: hikari.Snowflake,
-        actor_user_id: hikari.Snowflake,
         locale: hikari.Locale,
         tracker: Online_Tracker,
         names_cache: Name_Cache,
@@ -1557,7 +1513,7 @@ class OnlineEditorService:
     ) -> None:
         rule = tracker.get_drink_rule(watcher_id)
         mode = rule.mode if rule is not None else "include"
-        configured_games = rule.games if rule is not None else set()
+        configured_games = rule.games if rule is not None else ()
         games = tuple(
             LabelValueEntry(
                 label=tracker.display_game(watcher_id, game),
@@ -2080,7 +2036,7 @@ class CMD_Online(
             await ctx.defer(ephemeral=not self.public and ctx.guild_id is not None)
             path = await File_Utils.download_temp(self.file)
             try:
-                payload = json.loads(path.read_text(config.STR_ENCODE))
+                payload = decode_json(path.read_text(config.STR_ENCODE))
             except json.JSONDecodeError as xcp:
                 raise ValueError(f"Invalid JSON file: {xcp}") from xcp
             if not isinstance(payload, dict):

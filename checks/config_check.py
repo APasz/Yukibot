@@ -177,6 +177,23 @@ class AppModCapabilitiesTests(unittest.TestCase):
             ("server_scripts/events.js", "startup_scripts/registry.js"),
         )
 
+    def test_legacy_relay_flags_migrate_without_mutating_input(self) -> None:
+        payload = {
+            "name": "minecraft_test",
+            "instance_key": "test",
+            "friendly_name": "Test",
+            "directory": Path("/tmp/minecraft-test"),
+            "apps_dir": Path("/tmp"),
+            "mods_dir": None,
+            "scope": "minecraft",
+            "relay_notice_player_joined": True,
+            "relay_notice_player_left": False,
+        }
+        self.assertFalse(App_Config.model_validate(payload).relay_notice_player_session)
+        self.assertNotIn("relay_notice_player_session", payload)
+        payload["relay_notice_player_session"] = True
+        self.assertTrue(App_Config.model_validate(payload).relay_notice_player_session)
+
     def test_app_config_rejects_removed_custom_start_command(self) -> None:
         with self.assertRaisesRegex(ValueError, "cmd_start"):
             App_Config.model_validate(

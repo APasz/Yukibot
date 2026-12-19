@@ -12,6 +12,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
+import lightbulb
 from hikari_ui import EditorCustomIdCodec, EditorRequest, InteractionDeferral
 from hikari_ui.action import PagedActionCodec
 
@@ -27,6 +28,8 @@ from _manager import (
     AppStartBlockerKind,
     Provider_Player,
     Provider_Process,
+    ac_app_logs,
+    ac_enabled_apps,
     format_enabled_app_dump,
     next_available_instance_key,
 )
@@ -99,6 +102,8 @@ from cmd_app import (
     _state_from_value,
     _state_value,
 )
+from cmd_app_common import PAGE_SIZE, ModUploadRequestMeta, cached_guild_channel, paginate, recent_value_at
+from cmd_app_manage_render import recent_options
 from cmd_dashboard import DashboardEditorService
 from relay_notices import (
     AppLifecycleNotice,
@@ -281,22 +286,49 @@ def _channel_select_placeholders(components: list[hikari.api.MessageActionRowBui
     return tuple(placeholders)
 
 
-def _build_channel_resolution_bot(channel_guild_ids: dict[int, int]) -> Mock:
-    bot = Mock()
-    bot.cache.get_thread = Mock(return_value=None)
-    bot.rest.fetch_channel = AsyncMock(side_effect=AssertionError("channel fetch should not be required in this test"))
-
-    def _get_guild_channel(channel_id: hikari.Snowflakeish) -> object | None:
+def _build_channel_resolution_bot(channel_guild_ids: dict[int, int], *, get_thread: Mock | None = None) -> Mock:
+    def _get_guild_channel(channel_id: hikari.Snowflakeish) -> hikari.GuildTextChannel | None:
         guild_id = channel_guild_ids.get(int(hikari.Snowflake(channel_id)))
         if guild_id is None:
             return None
-        return SimpleNamespace(guild_id=hikari.Snowflake(guild_id))
+        return Mock(spec=hikari.GuildTextChannel, guild_id=hikari.Snowflake(guild_id))
 
-    bot.cache.get_guild_channel = Mock(side_effect=_get_guild_channel)
-    return bot
+    cache = Mock(
+        spec=hikari.api.Cache,
+        get_guild_channel=_get_guild_channel,
+        get_thread=get_thread or Mock(return_value=None),
+    )
+    fetch = AsyncMock(side_effect=AssertionError("channel fetch should not be required in this test"))
+    return Mock(spec=hikari.GatewayBot, cache=cache, rest=Mock(fetch_channel=fetch))
 
 
 class AppManageTests(unittest.TestCase):
+    def test_editor_pagination_clamps_to_available_pages(self) -> None:
+        items = range(PAGE_SIZE + 1)
+        self.assertEqual(paginate(items, -1).visible, tuple(range(PAGE_SIZE)))
+        last = paginate(items, 10)
+        self.assertEqual(last.visible, (PAGE_SIZE,))
+        self.assertEqual(last.page_state.page, 1)
+        empty = paginate(range(0), 5)
+        self.assertEqual(empty.visible, ())
+        self.assertEqual((empty.page_state.page, empty.page_state.total_pages), (0, 1))
+
+    def test_mod_upload_metadata_round_trips_and_handles_unknown_locales(self) -> None:
+        meta = ModUploadRequestMeta("dummy", 1, 2, hikari.Snowflake(123), "token", hikari.Locale.JA)
+        raw = meta.to_mapping()
+        self.assertEqual(ModUploadRequestMeta.from_mapping(raw), meta)
+        fallback = ModUploadRequestMeta.from_mapping(raw | {"locale": "unknown"})
+        assert fallback is not None
+        self.assertEqual(fallback.locale, hikari.Locale.EN_GB)
+        self.assertEqual(fallback.to_mapping()["locale"], hikari.Locale.EN_GB.value)
+
+    def test_mod_upload_metadata_rejects_invalid_positions_and_ids(self) -> None:
+        raw = ModUploadRequestMeta("dummy", 0, None, hikari.Snowflake(123), "token", hikari.Locale.EN_GB).to_mapping()
+        for field in ("page", "selected_mod_slot", "application_id"):
+            for value in (-1, False, "1"):
+                with self.subTest(field=field, value=value):
+                    self.assertIsNone(ModUploadRequestMeta.from_mapping(raw | {field: value}))
+
     def test_app_manage_home_state_round_trips(self) -> None:
         state = AppManageState(mode=AppManageMode.HOME, app_name="minecraft_creative", page=3)
 
@@ -304,6 +336,24 @@ class AppManageTests(unittest.TestCase):
 
         self.assertNotIn("|", encoded)
         self.assertEqual(_state_from_value(encoded, page=state.page), state)
+
+    def test_editor_state_preserves_legacy_buttons_and_rejects_invalid_indices(self) -> None:
+        mode = AppManageMode.MODS
+        app = "dummy"
+        for suffix, slot in (("", None), ("~0", 0), ("~1~~legacy", 1)):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    _state_from_value(f"{mode.value}~{app}{suffix}", page=2),
+                    AppManageState(mode=mode, app_name=app, page=2, selected_page_slot=slot),
+                )
+        for invalid in ("-1", "bad"):
+            self.assertIsNone(_state_from_value(f"{mode.value}~{app}~{invalid}~", page=0))
+            self.assertIsNone(_state_from_value(f"{mode.value}~{app}~~{invalid}", page=0))
+            self.assertIsNone(_console_state_from_value(f"{app}~{invalid}", page=0))
+        with self.assertRaises(ValueError):
+            _state_value(AppManageState(mode=mode, page=0, app_name="a~b"))
+        with self.assertRaises(ValueError):
+            _console_state_value(AppConsoleState(page=0, app_name="a~b"))
 
     def test_app_extra_capabilities_reflect_directory_and_updater_availability(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -571,6 +621,28 @@ class AppManageTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("choices:") for line in lines))
         self.assertFalse(any(line.startswith("input:") for line in lines))
 
+    def test_console_controls_match_selected_action(self) -> None:
+        app = _build_minecraft_app()
+        service = AppConsoleService()
+        manager = Mock(spec=App_Manager, get=Mock(return_value=app))
+        acl = Mock(spec=Access_Control, can=Mock(return_value=True))
+        for key in ("save_all", "time_set", "raw_command"):
+            with self.subTest(key=key):
+                index = next(i for i, action in enumerate(app.console_actions) if action.key == key)
+                _, rows = service._render_editor(
+                    actor_user_id=1,
+                    locale=hikari.Locale.EN_GB,
+                    acl=acl,
+                    manager=manager,
+                    state=AppConsoleState(index // PAGE_SIZE, app.name, index),
+                    status=None,
+                )
+                buttons = _button_states(rows)
+                self.assertEqual("Run Action" in buttons, key == "save_all")
+                self.assertEqual("Enter Value" in buttons, key == "raw_command")
+                menus = _channel_select_placeholders(rows)
+                self.assertEqual("Run Time Set with a preset value" in menus, key == "time_set")
+
     def test_console_action_result_status_text_includes_response_text(self) -> None:
         status_text = _console_action_result_status_text(
             ConsoleActionResult(
@@ -626,6 +698,11 @@ class AppManageTests(unittest.TestCase):
         parameter.remember_input("Alice")
 
         self.assertEqual(parameter.recent_inputs, ("Alice", "Bob"))
+        options = recent_options(parameter)
+        self.assertEqual([option.value for option in options], ["0", "1"])
+        self.assertEqual([recent_value_at(parameter, option.value) for option in options], ["Alice", "Bob"])
+        for invalid in ("-1", "2", "invalid"):
+            self.assertIsNone(recent_value_at(parameter, invalid))
 
     def test_console_parameter_recent_inputs_keep_last_twenty_five_values(self) -> None:
         parameter = ConsoleActionParameter[int](
@@ -743,7 +820,7 @@ class AppManageTests(unittest.TestCase):
     def test_toggle_relay_advancements_action_updates_manager(self) -> None:
         service = AppManageService()
         app = _build_minecraft_app(relay_advancements=True)
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.set_app_relay_advancements_enabled = Mock()
         manager.default_chat_channel = None
@@ -781,7 +858,7 @@ class AppManageTests(unittest.TestCase):
         app.chat_channel_overrides = app.chat_channels
         app.chat_channel_override = app.chat_channels[0]
         app.chat_channel_source = RelayChannelSource.INSTANCE
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.set_app_chat_channels = Mock()
         manager.default_chat_channel = None
@@ -876,7 +953,7 @@ class AppManageTests(unittest.TestCase):
         service.set_voice_target_service(cast(Any, voice_target_service))
         app = _build_dummy_app(has_receiver=True)
         app.chat_channels = (hikari.Snowflake(101),)
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.set_app_chat_channels = Mock()
         manager.default_chat_channel = None
@@ -923,7 +1000,7 @@ class AppManageTests(unittest.TestCase):
         service.set_voice_target_service(cast(Any, voice_target_service))
         app = _build_dummy_app(has_receiver=True)
         app.chat_channels = (hikari.Snowflake(303), hikari.Snowflake(202))
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.default_chat_channel = None
         acl = Mock()
@@ -971,7 +1048,7 @@ class AppManageTests(unittest.TestCase):
         app.chat_channel_overrides = app.chat_channels
         app.chat_channel_override = app.chat_channels[0]
         app.chat_channel_source = RelayChannelSource.INSTANCE
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.set_app_chat_channels = Mock()
         manager.default_chat_channel = None
@@ -1447,12 +1524,11 @@ class AppManageTests(unittest.TestCase):
         app.chat_channel = app.chat_channels[0]
         app.chat_channel_overrides = app.chat_channels
         app.chat_channel_override = app.chat_channel
-        manager = Mock()
-        manager.bot = _build_channel_resolution_bot({123: 10, 456: 20, 789: 10, 987: 30})
-        manager.default_chat_channels = (hikari.Snowflake(789), hikari.Snowflake(987))
-        manager.default_chat_channel = hikari.Snowflake(789)
-        voice_target_service = Mock()
-        voice_target_service.voice_targets.return_value = {
+        manager = Mock(
+            bot=_build_channel_resolution_bot({123: 10, 456: 20, 789: 10, 987: 30}),
+            default_chat_channels=(hikari.Snowflake(789), hikari.Snowflake(987)),
+        )
+        targets = {
             hikari.Snowflake(10): config.VoiceTargetConfig(
                 guild_id=hikari.Snowflake(10),
                 voice_channel=hikari.Snowflake(901),
@@ -1467,13 +1543,15 @@ class AppManageTests(unittest.TestCase):
             ),
         }
 
+        voice_targets = Mock(return_value=targets)
         lines = _app_relay_lines(
             app,
             manager,
             current_guild_id=hikari.Snowflake(10),
-            voice_target_service=cast(Any, voice_target_service),
+            voice_target_service=Mock(voice_targets=voice_targets),
         )
 
+        voice_targets.assert_called_once_with()
         self.assertEqual(
             lines,
             (
@@ -1512,6 +1590,29 @@ class AppManageTests(unittest.TestCase):
         )
 
         self.assertEqual(lines, ("Text: <#123> | <#456>", "Voice: <#900> | <#901>"))
+
+    def test_default_relay_uses_legacy_channel_and_thread_cache(self) -> None:
+        get_thread = Mock(return_value=Mock(spec=hikari.GuildThreadChannel, guild_id=hikari.Snowflake(10)))
+        bot = _build_channel_resolution_bot({}, get_thread=get_thread)
+        manager = Mock(bot=bot, default_chat_channels=(), default_chat_channel=hikari.Snowflake(123))
+        self.assertEqual(
+            _default_relay_lines(manager, current_guild_id=10),
+            ("Text: <#123> | unset", "Voice: unset | unset"),
+        )
+        get_thread.assert_called_once_with(123)
+
+    def test_relay_summary_deduplicates_channels_and_preserves_unresolved_entries(self) -> None:
+        channels = tuple(map(hikari.Snowflake, (123, 456, 123, 789)))
+        bot = _build_channel_resolution_bot({789: 10})
+        manager = Mock(bot=bot, default_chat_channels=channels)
+        channel = Mock(spec=hikari.GuildTextChannel, guild_id=hikari.Snowflake(10))
+        with (
+            patch.dict(DC_Relay._channel_objects, {channels[0]: channel}, clear=True),
+            patch("cmd_app_manage_render.cached_guild_channel", wraps=cached_guild_channel) as lookup,
+        ):
+            lines = _default_relay_lines(manager, current_guild_id=10)
+        self.assertEqual(lines, ("Text: <#123> | <#456>, <#789>", "Voice: unset | unset"))
+        self.assertEqual(lookup.call_count, 3)
 
     def test_started_message_includes_join_address(self) -> None:
         app = _build_dummy_app(join_port=25565)
@@ -1919,7 +2020,7 @@ class AppManageTests(unittest.TestCase):
     def test_relay_view_exposes_advancement_toggle_for_minecraft(self) -> None:
         service = AppManageService()
         app = _build_minecraft_app(relay_advancements=True)
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.default_chat_channel = None
         acl = Mock()
@@ -1965,7 +2066,7 @@ class AppManageTests(unittest.TestCase):
         service = AppManageService()
         app = _build_minecraft_app(relay_advancements=True)
         app.relay_advancement_terms = RelayAdvancementTerms("Research", "Research")
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.default_chat_channel = None
         acl = Mock()
@@ -1989,7 +2090,7 @@ class AppManageTests(unittest.TestCase):
         service = AppManageService()
         service.set_voice_target_service(cast(Any, Mock()))
         app = _build_dummy_app(has_receiver=True)
-        manager = Mock()
+        manager = Mock(default_chat_channels=())
         manager.get.return_value = app
         manager.default_chat_channel = None
         acl = Mock()
@@ -2193,7 +2294,9 @@ class AppManageTests(unittest.TestCase):
         acl = Mock()
 
         service._edit_editor_message = AsyncMock()
-        with patch("cmd_app.current_node_app_url", return_value="https://mods.example/mod-web/nodes/yuki/mods/dummy") as page_url:
+        with patch(
+            "cmd_app_manage_actions.current_node_app_url", return_value="https://mods.example/mod-web/nodes/yuki/mods/dummy"
+        ) as page_url:
             asyncio.run(
                 service._handle_mod_web_action(
                     req=cast(Any, req),
@@ -2305,6 +2408,29 @@ class AppManageTests(unittest.TestCase):
 
 
 class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_app_autocomplete_filters_before_limiting_and_keeps_system_logs(self) -> None:
+        manager = Mock(spec=App_Manager)
+        manager.apps = {
+            f"app-{i}": SimpleNamespace(
+                name=f"app-{i}",
+                friendly=f"Server {i}",
+                cfg=SimpleNamespace(enabled=i != 28),
+                dir_log=Mock(exists=lambda: True),
+            )
+            for i in range(30)
+        }
+        respond = AsyncMock()
+        focused = SimpleNamespace(value="SERVER 2")
+        ctx = Mock(spec=lightbulb.AutocompleteContext, focused=focused, respond=respond)
+        await ac_enabled_apps(ctx, manager)
+        respond.assert_awaited_once_with([
+            (f"Server {i}", f"app-{i}") for i in (2, *range(20, 28), 29)
+        ])
+
+        focused.value = ""
+        await ac_app_logs(ctx, manager)
+        respond.assert_awaited_with([("System", "System"), *((f"Server {i}", f"app-{i}") for i in range(24))])
+
     async def test_load_apps_indexes_current_app_by_full_app_name(self) -> None:
         manager = object.__new__(App_Manager)
         manager.current = None
@@ -2919,7 +3045,10 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch.object(config, "NODE_NAME", "yuki"):
             blocker = manager.start_blocker(target_app)
+            summary = manager.admission_summary()
 
+        self.assertEqual(summary.usage, pending_app.cfg.resource_points.startup)
+        self.assertEqual(summary.blocked_ids, (target_app.name,))
         self.assertIsNotNone(blocker)
         assert blocker is not None
         self.assertEqual(blocker.kind, AppStartBlockerKind.CPU_POINTS)

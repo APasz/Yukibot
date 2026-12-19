@@ -6,18 +6,24 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from hashlib import sha256
+from itertools import chain, groupby
 from pathlib import Path
 from typing import Final
 
 import psutil
+from pydantic import TypeAdapter
 
 import config
-from _manager import App_Manager, app_scope_from_name
+from _file import atomic_write_bytes, read_log_tail
+from _manager import App_Manager
 from _sys import Stats_System, StatsDiskSnapshot, StatsSystemSnapshot
 from apps._app import App
+from cache_safety import prepare_private_cache_directory
 from deployment_metadata import DeploymentMetadata
+
 from .process import NodeAppProcessSummary
 from .system import (
     NodeSystemDiskSummary,
@@ -27,6 +33,7 @@ from .system import (
     NodeSystemLogTail,
     NodeSystemSample,
     NodeSystemSummary,
+    NodeThresholds,
 )
 
 _APP_PROCESS_MAX_INTERVAL_SECONDS: Final[float] = 30.0
@@ -52,6 +59,54 @@ class _TimedAppProcessSummary:
     counters: dict[tuple[int, float], _ProcessCounters]
 
 
+_HISTORY = TypeAdapter(NodeSystemHistory)
+_FLUSH_SECONDS = 60
+# Only roll up complete, aligned buckets. Repeated compaction leaves old buckets intact.
+_HISTORY_TIERS = ((6 * 3600, 300), (3600, 60))
+
+
+def compact_history(
+    samples: tuple[NodeSystemSample, ...], *, now: int, retention: int
+) -> tuple[NodeSystemSample, ...]:
+    cutoffs = tuple(
+        ((now - age) // interval * interval, interval)
+        for age, interval in _HISTORY_TIERS
+    )
+
+    def bucket(sample: NodeSystemSample) -> tuple[int, int]:
+        timestamp = sample.captured_at_epoch_seconds
+        for cutoff, interval in cutoffs:
+            if timestamp < cutoff:
+                return interval, timestamp // interval
+        return sample.interval_seconds, timestamp
+
+    def average(values: Iterable[int | None]) -> int | None:
+        valid = [value for value in values if value is not None]
+        return round(sum(valid) / len(valid)) if valid else None
+
+    retained = (
+        sample
+        for sample in samples
+        if now - retention <= sample.captured_at_epoch_seconds <= now
+    )
+    result: list[NodeSystemSample] = []
+    for (interval, _), group in groupby(retained, bucket):
+        items = tuple(group)
+        if len(items) == 1 and items[0].interval_seconds == interval:
+            result.append(items[0])
+        else:
+            result.append(
+                NodeSystemSample(
+                    captured_at_epoch_seconds=items[-1].captured_at_epoch_seconds,
+                    interval_seconds=interval,
+                    cpu_percent=average(item.cpu_percent for item in items),
+                    ram_percent=average(item.ram_percent for item in items),
+                    storage_percent=average(item.storage_percent for item in items),
+                )
+            )
+    return tuple(result)
+
+
 class NodeSystemMonitoringService:
     """Owns cached system observations and the system-log catalogue."""
 
@@ -63,15 +118,17 @@ class NodeSystemMonitoringService:
         logger: logging.Logger,
         summary_cache_ttl_seconds: float,
         history_retention_seconds: int,
-        history_interval_seconds: float,
+        history_interval_seconds: int,
         max_log_lines: int,
     ) -> None:
         if summary_cache_ttl_seconds <= 0:
             raise ValueError("System summary cache TTL must be positive.")
         if history_retention_seconds <= 0:
             raise ValueError("System history retention must be positive.")
-        if history_interval_seconds <= 0:
-            raise ValueError("System history interval must be positive.")
+        if type(history_interval_seconds) is not int or history_interval_seconds <= 0:
+            raise ValueError(
+                "System history interval must be a positive whole number of seconds."
+            )
         if max_log_lines <= 0:
             raise ValueError("System log line limit must be positive.")
         self._node_name = node_name
@@ -85,9 +142,13 @@ class NodeSystemMonitoringService:
         self._summary_cache: _TimedSystemSummary | None = None
         self._summary_cache_lock = threading.RLock()
         self._history: deque[NodeSystemSample] = deque(
-            maxlen=max(1, int(history_retention_seconds // history_interval_seconds))
+            maxlen=history_retention_seconds // history_interval_seconds + 1
         )
-        self._history_lock = threading.RLock()
+        self._history_lock = threading.Lock()
+        self._storage_lock = threading.Lock()
+        self._storage: Path | None = None
+        self._thresholds: NodeThresholds | None = None
+        self._last_flush = 0.0
         self._process_lock = threading.RLock()
         self._process_cache: dict[str, _TimedAppProcessSummary] = {}
 
@@ -242,12 +303,104 @@ class NodeSystemMonitoringService:
             )
             return summary
 
+    def open_storage(self, root: Path) -> None:
+        """Initialise node-local storage once the node identity is configured."""
+        identity = sha256(self._node_name().casefold().encode()).hexdigest()
+        directory = root / identity
+        with self._storage_lock:
+            prepare_private_cache_directory(root)
+            prepare_private_cache_directory(directory)
+            self._storage = directory
+            settings = directory / "thresholds.json"
+            try:
+                thresholds = (
+                    NodeThresholds.model_validate_json(settings.read_bytes())
+                    if settings.exists()
+                    else NodeThresholds.defaults()
+                )
+            except OSError, ValueError:
+                self._log.exception(
+                    "Unreadable monitoring thresholds for %s", self._node_name()
+                )
+                thresholds = None
+            with self._summary_cache_lock:
+                self._thresholds = thresholds
+                self._summary_cache = None
+            path = directory / "history.json"
+            if not path.exists():
+                return
+            try:
+                history = _HISTORY.validate_json(path.read_bytes(), strict=True)
+                restored = compact_history(
+                    history.samples,
+                    now=int(time.time()),
+                    retention=self._history_retention_seconds,
+                )
+            except OSError, ValueError:
+                self._log.exception("Unreadable history for %s", self._node_name())
+                return
+            with self._history_lock:
+                if self._history:
+                    first = self._history[0].captured_at_epoch_seconds
+                    restored = tuple(
+                        item
+                        for item in restored
+                        if item.captured_at_epoch_seconds < first
+                    )
+                self._history = deque(
+                    chain(restored, self._history), maxlen=self._history.maxlen
+                )
+
+    def save_thresholds(self, thresholds: NodeThresholds) -> NodeThresholds:
+        with self._storage_lock:
+            if self._storage is None:
+                raise self._http_exception(503, "Monitoring storage is unavailable.")
+            atomic_write_bytes(
+                self._storage / "thresholds.json",
+                thresholds.model_dump_json().encode(),
+                private=True,
+            )
+            with self._summary_cache_lock:
+                self._thresholds = thresholds
+                self._summary_cache = None
+        return thresholds
+
+    def sample_history(self) -> None:
+        self.build_summary(force_refresh=True)
+        self.flush_history()
+
+    def flush_history(self, *, force: bool = False) -> None:
+        """Serialise flushes so a slow worker cannot overwrite the shutdown snapshot."""
+        with self._storage_lock:
+            if not force and time.monotonic() - self._last_flush < _FLUSH_SECONDS:
+                return
+            with self._history_lock:
+                samples = compact_history(
+                    tuple(self._history),
+                    now=int(time.time()),
+                    retention=self._history_retention_seconds,
+                )
+                self._history.clear()
+                self._history.extend(samples)
+            if self._storage is not None:
+                atomic_write_bytes(
+                    self._storage / "history.json",
+                    _HISTORY.dump_json(self._history_snapshot(samples)),
+                    private=True,
+                )
+            self._last_flush = time.monotonic()
+
     def build_history(self) -> NodeSystemHistory:
         with self._history_lock:
             samples = tuple(self._history)
+        return self._history_snapshot(samples)
+
+    def _history_snapshot(
+        self, samples: tuple[NodeSystemSample, ...]
+    ) -> NodeSystemHistory:
         return NodeSystemHistory(
             retention_seconds=self._history_retention_seconds,
-            sample_interval_seconds=int(self._history_interval_seconds),
+            sample_interval_seconds=self._history_interval_seconds,
             samples=samples,
         )
 
@@ -273,18 +426,20 @@ class NodeSystemMonitoringService:
             raise self._http_exception(404, "Unknown system log.")
         entry, path = resolved
         try:
-            lines, truncated = self._read_log_tail(path=path, max_lines=max_lines)
+            tail = read_log_tail(path, max_lines=max_lines)
         except OSError as xcp:
             raise self._http_exception(500, f"System log read failed: {xcp}") from xcp
         return NodeSystemLogTail(
             node=self._node_name(),
             entry=entry,
-            lines=lines,
-            truncated=truncated,
+            lines=tail.lines,
+            truncated=tail.truncated,
         )
 
     def _record_sample(self, summary: NodeSystemSummary) -> None:
-        sample = NodeSystemSample.from_summary(summary)
+        sample = NodeSystemSample.from_summary(
+            summary, interval_seconds=self._history_interval_seconds
+        )
         with self._history_lock:
             if self._history:
                 previous = self._history[-1]
@@ -297,38 +452,6 @@ class NodeSystemMonitoringService:
                 elif elapsed < self._history_interval_seconds:
                     return
             self._history.append(sample)
-
-    @staticmethod
-    def _read_log_tail(*, path: Path, max_lines: int) -> tuple[tuple[str, ...], bool]:
-        if max_lines < 1:
-            raise ValueError("Log tail line limit must be at least 1.")
-        with path.open("rb") as handle:
-            handle.seek(0, 2)
-            file_size = handle.tell()
-            if file_size <= 0:
-                return (), False
-
-            chunk_size = 8192
-            position = file_size
-            buffer = bytearray()
-            newline_count = 0
-            while position > 0 and newline_count <= max_lines:
-                read_size = min(chunk_size, position)
-                position -= read_size
-                handle.seek(position)
-                chunk = handle.read(read_size)
-                if not chunk:
-                    break
-                buffer[:0] = chunk
-                newline_count = buffer.count(b"\n")
-
-        lines = tuple(
-            deque(
-                buffer.decode(config.STR_ENCODE, errors="replace").splitlines(),
-                maxlen=max_lines,
-            )
-        )
-        return lines, position > 0 or newline_count > max_lines
 
     def _log_entries_with_paths(self) -> tuple[tuple[NodeSystemLogEntry, Path], ...]:
         log_root = config.DIR_LOG.resolve(strict=False)
@@ -467,50 +590,25 @@ class NodeSystemMonitoringService:
         manager = self._manager
         if manager is not None:
             try:
-                capacity = manager.node_capacity()
-                usage = manager.active_resource_point_usage()
+                admission = manager.admission_summary()
             except Exception as xcp:
                 self._log.warning(
-                    "Node API resource point summary failed: node=%s error=%s",
+                    "Node API admission summary failed: node=%s error=%s",
                     self._node_name(),
                     xcp,
                 )
+                running = manager.running_apps()
             else:
-                cpu_points_capacity = capacity.cpu_points_available
-                ram_points_capacity = capacity.ram_points_available
-                cpu_points_available = max(0, cpu_points_capacity - usage.cpu_points)
-                ram_points_available = max(0, ram_points_capacity - usage.ram_points)
-            running_apps = tuple(
-                (
-                    app.name,
-                    app.friendly,
-                    app.scope
-                    if isinstance(getattr(app, "scope", None), str)
-                    else app_scope_from_name(app.name) or "",
-                )
-                for app in sorted(
-                    manager.apps.values(), key=lambda item: item.friendly.casefold()
-                )
-                if app.check_running()
-            )
-            running_names = tuple(
-                app_friendly for _app_name, app_friendly, _app_scope in running_apps
-            )
-            running_app_ids = tuple(
-                app_name for app_name, _app_friendly, _app_scope in running_apps
-            )
-            running_app_scopes = tuple(
-                app_scope for _app_name, _app_friendly, app_scope in running_apps
-            )
-            start_blocked_app_ids = tuple(
-                app.name
-                for app in sorted(
-                    manager.apps.values(), key=lambda item: item.friendly.casefold()
-                )
-                if not app.check_running()
-                and manager.start_blocker(app, include_current_activity=False)
-                is not None
-            )
+                running = admission.running
+                start_blocked_app_ids = admission.blocked_ids
+                cpu_points_capacity = admission.capacity.cpu_points_available
+                ram_points_capacity = admission.capacity.ram_points_available
+                # Preserve deficits so monitoring can distinguish overcommit from full utilisation.
+                cpu_points_available = cpu_points_capacity - admission.usage.cpu_points
+                ram_points_available = ram_points_capacity - admission.usage.ram_points
+            running_names = tuple(app.friendly for app in running)
+            running_app_ids = tuple(app.name for app in running)
+            running_app_scopes = tuple(app.scope for app in running)
 
         return NodeSystemSummary(
             cpu_percent=cpu_percent,
@@ -536,4 +634,5 @@ class NodeSystemMonitoringService:
             deployment_version=deployment_version,
             deployment_revision=deployment_revision,
             deployed_at_epoch_seconds=deployed_at_epoch_seconds,
+            thresholds=self._thresholds,
         )

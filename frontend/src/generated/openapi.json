@@ -1700,6 +1700,637 @@
           }
         }
       }
+    },
+    "/api/monitor/{node_name}/config": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Configuration",
+        "operationId": "monitor_config",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorConfig"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/history": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "History",
+        "operationId": "monitor_history",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSystemHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/capabilities": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Capabilities",
+        "operationId": "monitor_capabilities",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSystemCapabilities"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/restarts": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Restarts",
+        "operationId": "monitor_restarts",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRestarts"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/actions": {
+      "post": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Action",
+        "operationId": "monitor_action",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitorAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSystemActionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/schedules": {
+      "post": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Schedule",
+        "operationId": "monitor_schedule",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeRestartScheduleState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/settings/{section}": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Settings",
+        "operationId": "monitor_settings",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "section",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "capacity",
+                "thresholds",
+                "fonts",
+                "installs",
+                "disks",
+                "discord"
+              ],
+              "type": "string",
+              "title": "Section"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorEditor"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/settings": {
+      "put": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Save",
+        "operationId": "monitor_save",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CapacityEdit"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ThresholdEdit"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FontEdit"
+                  },
+                  {
+                    "$ref": "#/components/schemas/InstallEdit"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DiskEdit"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DiscordEdit"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "section",
+                  "mapping": {
+                    "capacity": "#/components/schemas/CapacityEdit",
+                    "thresholds": "#/components/schemas/ThresholdEdit",
+                    "fonts": "#/components/schemas/FontEdit",
+                    "installs": "#/components/schemas/InstallEdit",
+                    "disks": "#/components/schemas/DiskEdit",
+                    "discord": "#/components/schemas/DiscordEdit"
+                  }
+                },
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorEditor"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/logs": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Logs",
+        "operationId": "monitor_logs",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MonitorLog"
+                  },
+                  "title": "Response Monitor Logs"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/log": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Log",
+        "operationId": "monitor_log",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSystemLogTail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/operations/{operation_id}": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Detail",
+        "operationId": "monitor_detail",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Operation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/{node_name}/operations/{operation_id}/cancel": {
+      "post": {
+        "tags": [
+          "monitor"
+        ],
+        "summary": "Cancel",
+        "operationId": "monitor_cancel",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Operation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/monitor/operations": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_monitor_operations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorOperations"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2227,6 +2858,41 @@
         ],
         "title": "BrowserUtilityLink"
       },
+      "CapacityEdit": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "const": "capacity",
+            "title": "Section"
+          },
+          "cpu_points_total": {
+            "type": "integer",
+            "title": "Cpu Points Total"
+          },
+          "cpu_points_reserved": {
+            "type": "integer",
+            "title": "Cpu Points Reserved"
+          },
+          "ram_points_total": {
+            "type": "integer",
+            "title": "Ram Points Total"
+          },
+          "ram_points_reserved": {
+            "type": "integer",
+            "title": "Ram Points Reserved"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section",
+          "cpu_points_total",
+          "cpu_points_reserved",
+          "ram_points_total",
+          "ram_points_reserved"
+        ],
+        "title": "CapacityEdit"
+      },
       "Country": {
         "type": "string",
         "enum": [
@@ -2354,6 +3020,159 @@
           "id"
         ],
         "title": "DialogNotificationScope"
+      },
+      "DiscordActivityField": {
+        "type": "string",
+        "enum": [
+          "ram",
+          "cpu",
+          "players",
+          "app",
+          "disk_alert"
+        ],
+        "title": "DiscordActivityField"
+      },
+      "DiscordEdit": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "const": "discord",
+            "title": "Section"
+          },
+          "fallback_text": {
+            "type": "string",
+            "title": "Fallback Text"
+          },
+          "prefix": {
+            "type": "string",
+            "title": "Prefix"
+          },
+          "separator": {
+            "type": "string",
+            "title": "Separator"
+          },
+          "suffix": {
+            "type": "string",
+            "title": "Suffix"
+          },
+          "refresh_interval_seconds": {
+            "type": "integer",
+            "title": "Refresh Interval Seconds"
+          },
+          "units_per_app": {
+            "type": "integer",
+            "title": "Units Per App"
+          },
+          "alt_text_percentage": {
+            "type": "integer",
+            "title": "Alt Text Percentage"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/DiscordActivityField"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section",
+          "fallback_text",
+          "prefix",
+          "separator",
+          "suffix",
+          "refresh_interval_seconds",
+          "units_per_app",
+          "alt_text_percentage",
+          "fields"
+        ],
+        "title": "DiscordEdit"
+      },
+      "DiscordServiceState": {
+        "type": "string",
+        "enum": [
+          "starting",
+          "commands_ready",
+          "ready",
+          "degraded",
+          "gateway_degraded",
+          "failed"
+        ],
+        "title": "DiscordServiceState",
+        "description": "Discord command and gateway readiness reported by a bot node."
+      },
+      "DiskChoice": {
+        "properties": {
+          "mount": {
+            "type": "string",
+            "title": "Mount"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "activity": {
+            "type": "boolean",
+            "title": "Activity"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mount",
+          "label",
+          "activity"
+        ],
+        "title": "DiskChoice"
+      },
+      "DiskEdit": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "const": "disks",
+            "title": "Section"
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary"
+          },
+          "secondary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secondary"
+          },
+          "disks": {
+            "items": {
+              "$ref": "#/components/schemas/DiskChoice"
+            },
+            "type": "array",
+            "title": "Disks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section",
+          "primary",
+          "secondary",
+          "disks"
+        ],
+        "title": "DiskEdit"
       },
       "ErrorPagePreview": {
         "properties": {
@@ -2550,6 +3369,26 @@
           "status"
         ],
         "title": "FailedProbe"
+      },
+      "FontEdit": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "const": "fonts",
+            "title": "Section"
+          },
+          "urls": {
+            "type": "string",
+            "title": "Urls"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section",
+          "urls"
+        ],
+        "title": "FontEdit"
       },
       "FrontendFailurePhase": {
         "type": "string",
@@ -3276,6 +4115,34 @@
           "recovering"
         ],
         "title": "InstallAvailability"
+      },
+      "InstallEdit": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "const": "installs",
+            "title": "Section"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section",
+          "enabled",
+          "scopes"
+        ],
+        "title": "InstallEdit"
       },
       "InstallJob": {
         "properties": {
@@ -4762,6 +5629,674 @@
         "title": "ModWebUserSettings",
         "description": "Versioned preferences owned by one Discord user across mod-web nodes."
       },
+      "MonitorAction": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/NodeSystemAction"
+          },
+          "auto_restart_running_apps": {
+            "type": "boolean",
+            "title": "Auto Restart Running Apps"
+          },
+          "silent": {
+            "type": "boolean",
+            "title": "Silent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "auto_restart_running_apps",
+          "silent"
+        ],
+        "title": "MonitorAction"
+      },
+      "MonitorConfig": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "use_24_hour_time": {
+            "type": "boolean",
+            "title": "Use 24 Hour Time"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "portal": {
+            "type": "boolean",
+            "title": "Portal"
+          },
+          "operator": {
+            "type": "boolean",
+            "title": "Operator"
+          },
+          "root": {
+            "type": "boolean",
+            "title": "Root"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/MonitorSnapshot"
+          },
+          "heartbeat_seconds": {
+            "type": "number",
+            "title": "Heartbeat Seconds"
+          },
+          "probe_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Url"
+          },
+          "probe_interval_ms": {
+            "type": "integer",
+            "title": "Probe Interval Ms"
+          },
+          "probe_timeout_ms": {
+            "type": "integer",
+            "title": "Probe Timeout Ms"
+          },
+          "default_thresholds": {
+            "$ref": "#/components/schemas/NodeThresholds"
+          },
+          "activity_text_limit": {
+            "type": "integer",
+            "title": "Activity Text Limit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "use_24_hour_time",
+          "name",
+          "label",
+          "avatar",
+          "color",
+          "portal",
+          "operator",
+          "root",
+          "snapshot",
+          "heartbeat_seconds",
+          "probe_url",
+          "probe_interval_ms",
+          "probe_timeout_ms",
+          "default_thresholds",
+          "activity_text_limit"
+        ],
+        "title": "MonitorConfig"
+      },
+      "MonitorEdit": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CapacityEdit"
+          },
+          {
+            "$ref": "#/components/schemas/ThresholdEdit"
+          },
+          {
+            "$ref": "#/components/schemas/FontEdit"
+          },
+          {
+            "$ref": "#/components/schemas/InstallEdit"
+          },
+          {
+            "$ref": "#/components/schemas/DiskEdit"
+          },
+          {
+            "$ref": "#/components/schemas/DiscordEdit"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "section",
+          "mapping": {
+            "capacity": "#/components/schemas/CapacityEdit",
+            "discord": "#/components/schemas/DiscordEdit",
+            "disks": "#/components/schemas/DiskEdit",
+            "fonts": "#/components/schemas/FontEdit",
+            "installs": "#/components/schemas/InstallEdit",
+            "thresholds": "#/components/schemas/ThresholdEdit"
+          }
+        }
+      },
+      "MonitorEditor": {
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/MonitorEdit"
+          },
+          "choices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Choices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft"
+        ],
+        "title": "MonitorEditor"
+      },
+      "MonitorHardware": {
+        "properties": {
+          "cores": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Cores"
+          },
+          "disks": {
+            "items": {
+              "$ref": "#/components/schemas/NodeSystemDiskSummary"
+            },
+            "type": "array",
+            "title": "Disks"
+          },
+          "ram_used_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Used Bytes"
+          },
+          "ram_total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Total Bytes"
+          },
+          "storage_free_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Free Bytes"
+          },
+          "storage_total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Total Bytes"
+          },
+          "system_uptime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Uptime"
+          },
+          "bot_uptime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Uptime"
+          },
+          "cpu_points": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ram_points": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocked"
+          },
+          "scopes": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Scopes"
+          },
+          "portal_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portal Latency Ms"
+          },
+          "discord_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discord Latency Ms"
+          },
+          "discord_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DiscordServiceState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "high_latency": {
+            "type": "boolean",
+            "title": "High Latency"
+          },
+          "thresholds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeThresholds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cores",
+          "disks",
+          "ram_used_bytes",
+          "ram_total_bytes",
+          "storage_free_bytes",
+          "storage_total_bytes",
+          "system_uptime",
+          "bot_uptime",
+          "cpu_points",
+          "ram_points",
+          "blocked",
+          "scopes",
+          "portal_latency_ms",
+          "discord_latency_ms",
+          "discord_state",
+          "high_latency",
+          "thresholds"
+        ],
+        "title": "MonitorHardware"
+      },
+      "MonitorLog": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "session": {
+            "type": "integer",
+            "title": "Session"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "modified": {
+            "type": "integer",
+            "title": "Modified"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "category",
+          "session",
+          "size",
+          "modified"
+        ],
+        "title": "MonitorLog"
+      },
+      "MonitorOperation": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "operation_id": {
+            "type": "string",
+            "title": "Operation Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "app": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "state": {
+            "$ref": "#/components/schemas/NodeOperationState"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent"
+          },
+          "created": {
+            "type": "integer",
+            "title": "Created"
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started"
+          },
+          "finished": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "cancellable": {
+            "type": "boolean",
+            "title": "Cancellable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node",
+          "operation_id",
+          "kind",
+          "app",
+          "subject",
+          "state",
+          "active",
+          "summary",
+          "phase",
+          "percent",
+          "created",
+          "started",
+          "finished",
+          "revision",
+          "cancellable"
+        ],
+        "title": "MonitorOperation"
+      },
+      "MonitorOperations": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/OperationSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/MonitorOperation"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sources",
+          "rows"
+        ],
+        "title": "MonitorOperations"
+      },
+      "MonitorRestarts": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/NodeRestartState"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/NodeRestartScheduleEntry"
+            },
+            "type": "array",
+            "title": "Schedules"
+          },
+          "timezones": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Timezones"
+          },
+          "min_minutes": {
+            "type": "integer",
+            "title": "Min Minutes"
+          },
+          "max_minutes": {
+            "type": "integer",
+            "title": "Max Minutes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "schedules",
+          "timezones",
+          "min_minutes",
+          "max_minutes"
+        ],
+        "title": "MonitorRestarts"
+      },
+      "MonitorSnapshot": {
+        "properties": {
+          "availability": {
+            "$ref": "#/components/schemas/HomeAvailability"
+          },
+          "sample": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeSystemSample"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hardware": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MonitorHardware"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "commit_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Url"
+          },
+          "deployed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "availability",
+          "sample",
+          "hardware",
+          "version",
+          "revision",
+          "commit_url",
+          "deployed_at"
+        ],
+        "title": "MonitorSnapshot"
+      },
       "NetworkAppContext": {
         "properties": {
           "app": {
@@ -6224,6 +7759,428 @@
         "title": "NodeFactorioCredentialSource",
         "description": "Safe authentication metadata for one installed Factorio instance."
       },
+      "NodeOperationState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "cancel_requested",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "interrupted"
+        ],
+        "title": "NodeOperationState",
+        "description": "The lifecycle states shared by durable node operations."
+      },
+      "NodeRestartRecord": {
+        "properties": {
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RestartKind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "timestamp",
+          "kind"
+        ],
+        "title": "NodeRestartRecord"
+      },
+      "NodeRestartScheduleEntry": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/RestartTarget"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "interval_minutes": {
+            "type": "integer",
+            "title": "Interval Minutes"
+          },
+          "anchor_timestamp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor Timestamp"
+          },
+          "last_triggered_timestamp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Triggered Timestamp"
+          },
+          "next_restart_timestamp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Restart Timestamp"
+          },
+          "skipped_through_timestamp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped Through Timestamp"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "enabled",
+          "interval_minutes",
+          "anchor_timestamp",
+          "last_triggered_timestamp",
+          "next_restart_timestamp",
+          "skipped_through_timestamp"
+        ],
+        "title": "NodeRestartScheduleEntry"
+      },
+      "NodeRestartScheduleState": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/NodeRestartScheduleEntry"
+            },
+            "type": "array",
+            "title": "Schedules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "node",
+          "schedules"
+        ],
+        "title": "NodeRestartScheduleState"
+      },
+      "NodeRestartState": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "process": {
+            "$ref": "#/components/schemas/NodeRestartRecord"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeRestartRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node",
+          "process"
+        ],
+        "title": "NodeRestartState"
+      },
+      "NodeSystemAction": {
+        "type": "string",
+        "enum": [
+          "restart_process",
+          "reboot_host"
+        ],
+        "title": "NodeSystemAction"
+      },
+      "NodeSystemActionResult": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "action": {
+            "$ref": "#/components/schemas/NodeSystemAction"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "node",
+          "action",
+          "message"
+        ],
+        "title": "NodeSystemActionResult"
+      },
+      "NodeSystemCapabilities": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/NodeSystemAction"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "supports_app_auto_restart": {
+            "type": "boolean",
+            "title": "Supports App Auto Restart",
+            "default": false
+          },
+          "supports_silent_restart": {
+            "type": "boolean",
+            "title": "Supports Silent Restart",
+            "default": false
+          },
+          "supports_node_capacity": {
+            "type": "boolean",
+            "title": "Supports Node Capacity",
+            "default": false
+          },
+          "supports_node_font_sources": {
+            "type": "boolean",
+            "title": "Supports Node Font Sources",
+            "default": false
+          },
+          "supports_node_disk_settings": {
+            "type": "boolean",
+            "title": "Supports Node Disk Settings",
+            "default": true
+          },
+          "supports_discord_settings": {
+            "type": "boolean",
+            "title": "Supports Discord Settings",
+            "default": false
+          },
+          "supports_app_installer_settings": {
+            "type": "boolean",
+            "title": "Supports App Installer Settings",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "actions"
+        ],
+        "title": "NodeSystemCapabilities"
+      },
+      "NodeSystemDiskSummary": {
+        "properties": {
+          "mountpoint": {
+            "type": "string",
+            "title": "Mountpoint"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "percent": {
+            "type": "integer",
+            "title": "Percent"
+          },
+          "free_bytes": {
+            "type": "integer",
+            "title": "Free Bytes"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "title": "Total Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mountpoint",
+          "label",
+          "percent",
+          "free_bytes",
+          "total_bytes"
+        ],
+        "title": "NodeSystemDiskSummary"
+      },
+      "NodeSystemHistory": {
+        "properties": {
+          "retention_seconds": {
+            "type": "integer",
+            "title": "Retention Seconds"
+          },
+          "sample_interval_seconds": {
+            "type": "integer",
+            "title": "Sample Interval Seconds"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/NodeSystemSample"
+            },
+            "type": "array",
+            "title": "Samples"
+          }
+        },
+        "type": "object",
+        "required": [
+          "retention_seconds",
+          "sample_interval_seconds",
+          "samples"
+        ],
+        "title": "NodeSystemHistory"
+      },
+      "NodeSystemLogEntry": {
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "title": "Relative Path"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "modified_at_epoch_seconds": {
+            "type": "integer",
+            "title": "Modified At Epoch Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "relative_path",
+          "size_bytes",
+          "modified_at_epoch_seconds"
+        ],
+        "title": "NodeSystemLogEntry"
+      },
+      "NodeSystemLogTail": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/NodeSystemLogEntry"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "node",
+          "entry",
+          "lines",
+          "truncated"
+        ],
+        "title": "NodeSystemLogTail"
+      },
+      "NodeSystemSample": {
+        "properties": {
+          "captured_at_epoch_seconds": {
+            "type": "integer",
+            "title": "Captured At Epoch Seconds"
+          },
+          "cpu_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Percent"
+          },
+          "ram_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Percent"
+          },
+          "storage_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Percent"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "title": "Interval Seconds",
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "captured_at_epoch_seconds",
+          "cpu_percent",
+          "ram_percent",
+          "storage_percent"
+        ],
+        "title": "NodeSystemSample"
+      },
+      "NodeThresholds": {
+        "properties": {
+          "cpu": {
+            "$ref": "#/components/schemas/UsageThreshold"
+          },
+          "ram": {
+            "$ref": "#/components/schemas/UsageThreshold"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/UsageThreshold"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cpu",
+          "ram",
+          "storage"
+        ],
+        "title": "NodeThresholds"
+      },
       "NotificationAction": {
         "oneOf": [
           {
@@ -6998,6 +8955,63 @@
         ],
         "title": "NotificationUpsertEvent"
       },
+      "OperationDetail": {
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/MonitorOperation"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "requested_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation",
+          "detail",
+          "lines",
+          "requested_by",
+          "result"
+        ],
+        "title": "OperationDetail"
+      },
       "OperationNotification": {
         "properties": {
           "title": {
@@ -7123,6 +9137,34 @@
           "cancelled"
         ]
       },
+      "OperationSource": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "availability": {
+            "$ref": "#/components/schemas/HomeAvailability"
+          },
+          "received": {
+            "type": "boolean",
+            "title": "Received"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "availability",
+          "received"
+        ],
+        "title": "OperationSource"
+      },
       "PageNotificationScope": {
         "properties": {
           "kind": {
@@ -7186,6 +9228,98 @@
           "snapshot"
         ],
         "title": "RecordedContext"
+      },
+      "RestartKind": {
+        "type": "string",
+        "enum": [
+          "external",
+          "scheduled_bot",
+          "scheduled_sys",
+          "manual_bot",
+          "manual_sys",
+          "update_bot",
+          "scheduled_voice",
+          "manual_voice"
+        ],
+        "title": "RestartKind"
+      },
+      "RestartPlan": {
+        "properties": {
+          "interval_minutes": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 60.0,
+            "title": "Interval Minutes"
+          },
+          "weekday": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 0.0,
+            "title": "Weekday"
+          },
+          "time": {
+            "type": "string",
+            "pattern": "^\\d\\d:\\d\\d$",
+            "title": "Time"
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Timezone"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "interval_minutes",
+          "weekday",
+          "time",
+          "timezone"
+        ],
+        "title": "RestartPlan"
+      },
+      "RestartTarget": {
+        "type": "string",
+        "enum": [
+          "bot",
+          "voice",
+          "system"
+        ],
+        "title": "RestartTarget"
+      },
+      "ScheduleChange": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/RestartTarget"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "save",
+              "skip",
+              "disable"
+            ],
+            "title": "Action"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestartPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "action"
+        ],
+        "title": "ScheduleChange"
       },
       "SignInAdministrator": {
         "properties": {
@@ -7631,6 +9765,25 @@
         ],
         "title": "SuccessfulProbe"
       },
+      "ThresholdEdit": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "const": "thresholds",
+            "title": "Section"
+          },
+          "values": {
+            "$ref": "#/components/schemas/NodeThresholds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section",
+          "values"
+        ],
+        "title": "ThresholdEdit"
+      },
       "UploadArchiveSource": {
         "properties": {
           "archive_sha256": {
@@ -7649,6 +9802,29 @@
           "original_filename"
         ],
         "title": "UploadArchiveSource"
+      },
+      "UsageThreshold": {
+        "properties": {
+          "warning": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Warning"
+          },
+          "critical": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Critical"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "warning",
+          "critical"
+        ],
+        "title": "UsageThreshold"
       },
       "UserSettingsActionOption": {
         "properties": {

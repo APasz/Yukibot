@@ -10469,7 +10469,7 @@ class NodeApiTests(unittest.TestCase):
             log_directory = root / "logs"
             log_directory.mkdir()
             system_log = log_directory / "System.log"
-            system_log.write_text("first\nsecond\nthird\n", encoding="utf-8")
+            system_log.write_text("first\nsecond\nthird", encoding="utf-8")
             app_log = log_directory / "minecraft_alpha" / "stdout.log"
             app_log.parent.mkdir()
             app_log.write_text("starting\nready\n", encoding="utf-8")
@@ -10766,40 +10766,21 @@ class NodeApiTests(unittest.TestCase):
             disks=(),
         )
         service = NodeApiService()
-        service.set_manager(
-            cast(
-                Any,
-                SimpleNamespace(
-                    apps={
-                        "minecraft_alpha": SimpleNamespace(
-                            name="minecraft_alpha",
-                            friendly="Minecraft Alpha",
-                            check_running=lambda: True,
-                        ),
-                        "factorio_lab": SimpleNamespace(
-                            name="factorio_lab",
-                            friendly="Factorio Lab",
-                            check_running=lambda: True,
-                        ),
-                        "beammp_test": SimpleNamespace(
-                            name="beammp_test",
-                            friendly="BeamMP Test",
-                            check_running=lambda: False,
-                        ),
-                    },
-                    start_blocker=lambda app, include_current_activity=False: (
-                        AppStartBlocker(
-                            kind=AppStartBlockerKind.CPU_POINTS,
-                            message=f"Cannot start {app.friendly}; insufficient CPU points.",
-                        )
-                        if app.name == "beammp_test"
-                        else None
-                    ),
-                ),
-            )
-        )
+        manager = object.__new__(App_Manager)
+        minecraft = _build_app(Mock(), running=True)
+        factorio = _build_app(Mock(), running=True)
+        factorio.name, factorio.friendly, factorio.scope = "factorio_lab", "Factorio Lab", "factorio"
+        beammp = _build_app(Mock())
+        beammp.name, beammp.friendly, beammp.scope = "beammp_test", "BeamMP Test", "beammp"
+        beammp.cfg.resource_points.startup = config.ResourcePointSet(cpu_points=50)
+        spare = _build_app(Mock())
+        spare.name, spare.friendly, spare.scope = "test_spare", "Test Spare", "spare"
+        manager.apps = {app.name: app for app in (minecraft, factorio, beammp, spare)}
+        capacity = Mock(return_value=config.NodeCapacityProfile(cpu_points_total=25, ram_points_total=50))
+        service.set_manager(manager)
 
         with (
+            patch.object(manager, "node_capacity", capacity),
             patch("node_api.system_service.Stats_System", return_value=fake_stats),
             patch("node_api.system_service.time.time", return_value=12_000),
             patch("node_api.system_service.psutil.Process") as process_cls,
@@ -10808,6 +10789,9 @@ class NodeApiTests(unittest.TestCase):
             process_cls.return_value.create_time.return_value = 11_700
             summary = service.system_monitoring.build_summary()
 
+        capacity.assert_called_once_with()
+        for app in manager.apps.values():
+            self.assertEqual(cast(Mock, app.check_running).call_count, 1)
         self.assertEqual(summary.running_names, ("Factorio Lab", "Minecraft Alpha"))
         self.assertEqual(summary.running_app_ids, ("factorio_lab", "minecraft_alpha"))
         self.assertEqual(summary.running_app_scopes, ("factorio", "minecraft"))

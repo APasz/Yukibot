@@ -26,6 +26,7 @@ from web_api.network_bandwidth import (
 from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
+from web_api.monitor_routes import create_monitor_router
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
 from web_api.mirrors_routes import create_mirrors_router
 from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
@@ -50,6 +51,7 @@ from .constants import (
     log,
     traffic_log,
 )
+from .monitoring import ModWebMonitoringMixin
 from .home_frontend import ModWebHomeFrontendMixin
 from .mirrors import ModWebMirrorsMixin
 from .network_service import ModWebNetworkMixin
@@ -145,6 +147,7 @@ class ModWebRoutesMixin(
     ModWebAppInstallerMixin,
     ModWebMirrorsMixin,
     ModWebHomeFrontendMixin,
+    ModWebMonitoringMixin,
 ):
     @staticmethod
     def _app_page_route(
@@ -232,6 +235,7 @@ class ModWebRoutesMixin(
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_home_router(self))
+        nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
         nicegui_app.include_router(create_status_router(self.status_recovery))
         nicegui_app.include_router(create_aliases_router(self))
@@ -1161,11 +1165,6 @@ class ModWebRoutesMixin(
         async def _mods_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web mods page: app=%s", app_name)
             await self._render_mods_page(ui=ui, app_name=app_name, request=request)
-
-        @protected_page("/mod-web/nodes/{node_name}/system")
-        async def _node_system_page(node_name: str, request: Request) -> None:
-            traffic_log.info("Rendering mod web node system page: node=%s", node_name)
-            await self._render_node_system_page(ui=ui, node_name=node_name, request=request)
 
         @protected_page(app_page=True, path="/mod-web/nodes/{node_name}/mods/{app_name}")
         async def _node_mods_page(node_name: str, app_name: str, request: Request) -> None:

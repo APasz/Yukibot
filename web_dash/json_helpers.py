@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from .runtime_imports import Iterable, Mapping, cast, json
+from pydantic import JsonValue
+
+from _json_data import decode_json
+
+from .runtime_imports import Iterable, Mapping, cast
 
 type JsonObject = dict[str, object]
-type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
 
 
 def _json_object(value: object, *, context: str) -> JsonObject:
@@ -22,7 +25,7 @@ def _json_object_from_text(value: object, *, context: str) -> JsonObject:
     if not isinstance(value, str | bytes | bytearray):
         raise RuntimeError(f"{context} must be a text JSON payload.")
     try:
-        payload: object = cast(object, json.loads(value))
+        payload = decode_json(value)
     except ValueError as xcp:
         raise RuntimeError(f"{context} returned invalid JSON.") from xcp
     return _json_object(payload, context=context)

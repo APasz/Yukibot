@@ -1,0 +1,446 @@
+{
+  "$defs": {
+    "DiscordServiceState": {
+      "description": "Discord command and gateway readiness reported by a bot node.",
+      "enum": [
+        "starting",
+        "commands_ready",
+        "ready",
+        "degraded",
+        "gateway_degraded",
+        "failed"
+      ],
+      "title": "DiscordServiceState",
+      "type": "string"
+    },
+    "HomeAvailability": {
+      "enum": [
+        "connecting",
+        "online",
+        "offline"
+      ],
+      "title": "HomeAvailability",
+      "type": "string"
+    },
+    "HomePoints": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "title": "Available",
+          "type": "integer"
+        },
+        "capacity": {
+          "exclusiveMinimum": 0,
+          "title": "Capacity",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "available",
+        "capacity"
+      ],
+      "title": "HomePoints",
+      "type": "object"
+    },
+    "MonitorHardware": {
+      "additionalProperties": false,
+      "properties": {
+        "cores": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Cores",
+          "type": "array"
+        },
+        "disks": {
+          "items": {
+            "$ref": "#/$defs/NodeSystemDiskSummary"
+          },
+          "title": "Disks",
+          "type": "array"
+        },
+        "ram_used_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ram Used Bytes"
+        },
+        "ram_total_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ram Total Bytes"
+        },
+        "storage_free_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Storage Free Bytes"
+        },
+        "storage_total_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Storage Total Bytes"
+        },
+        "system_uptime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "System Uptime"
+        },
+        "bot_uptime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Bot Uptime"
+        },
+        "cpu_points": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HomePoints"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ram_points": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HomePoints"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "blocked": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Blocked",
+          "type": "array"
+        },
+        "scopes": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "title": "Scopes",
+          "type": "object"
+        },
+        "portal_latency_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Portal Latency Ms"
+        },
+        "discord_latency_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Discord Latency Ms"
+        },
+        "discord_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiscordServiceState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "high_latency": {
+          "title": "High Latency",
+          "type": "boolean"
+        },
+        "thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeThresholds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cores",
+        "disks",
+        "ram_used_bytes",
+        "ram_total_bytes",
+        "storage_free_bytes",
+        "storage_total_bytes",
+        "system_uptime",
+        "bot_uptime",
+        "cpu_points",
+        "ram_points",
+        "blocked",
+        "scopes",
+        "portal_latency_ms",
+        "discord_latency_ms",
+        "discord_state",
+        "high_latency",
+        "thresholds"
+      ],
+      "title": "MonitorHardware",
+      "type": "object"
+    },
+    "NodeSystemDiskSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "mountpoint": {
+          "title": "Mountpoint",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "percent": {
+          "title": "Percent",
+          "type": "integer"
+        },
+        "free_bytes": {
+          "title": "Free Bytes",
+          "type": "integer"
+        },
+        "total_bytes": {
+          "title": "Total Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mountpoint",
+        "label",
+        "percent",
+        "free_bytes",
+        "total_bytes"
+      ],
+      "title": "NodeSystemDiskSummary",
+      "type": "object"
+    },
+    "NodeSystemSample": {
+      "additionalProperties": false,
+      "properties": {
+        "captured_at_epoch_seconds": {
+          "title": "Captured At Epoch Seconds",
+          "type": "integer"
+        },
+        "cpu_percent": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cpu Percent"
+        },
+        "ram_percent": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ram Percent"
+        },
+        "storage_percent": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Storage Percent"
+        },
+        "interval_seconds": {
+          "default": 10,
+          "title": "Interval Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "captured_at_epoch_seconds",
+        "cpu_percent",
+        "ram_percent",
+        "storage_percent"
+      ],
+      "title": "NodeSystemSample",
+      "type": "object"
+    },
+    "NodeThresholds": {
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "$ref": "#/$defs/UsageThreshold"
+        },
+        "ram": {
+          "$ref": "#/$defs/UsageThreshold"
+        },
+        "storage": {
+          "$ref": "#/$defs/UsageThreshold"
+        }
+      },
+      "required": [
+        "cpu",
+        "ram",
+        "storage"
+      ],
+      "title": "NodeThresholds",
+      "type": "object"
+    },
+    "UsageThreshold": {
+      "additionalProperties": false,
+      "properties": {
+        "warning": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Warning",
+          "type": "integer"
+        },
+        "critical": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Critical",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "warning",
+        "critical"
+      ],
+      "title": "UsageThreshold",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "availability": {
+      "$ref": "#/$defs/HomeAvailability"
+    },
+    "sample": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NodeSystemSample"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hardware": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MonitorHardware"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Version"
+    },
+    "revision": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Revision"
+    },
+    "commit_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Commit Url"
+    },
+    "deployed_at": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Deployed At"
+    }
+  },
+  "required": [
+    "availability",
+    "sample",
+    "hardware",
+    "version",
+    "revision",
+    "commit_url",
+    "deployed_at"
+  ],
+  "title": "MonitorSnapshot",
+  "type": "object"
+}

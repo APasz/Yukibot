@@ -38,7 +38,6 @@ from .service_base import ModWebServiceSupport
 from .stream_broker import (
     ConsoleStreamKey,
     RemoteAppStreamKey,
-    RemoteNodeStreamKey,
     RemoteOperationStreamKey,
 )
 from .remote_node_monitor import (
@@ -99,24 +98,6 @@ class ModWebStreamsMixin(ModWebServiceSupport):
             listener_factory=lambda publish: self._remote_app_state_stream_listener(
                 node=node,
                 app_name=app_name,
-                user=user,
-                on_update=publish,
-            ),
-        )
-
-    def _create_remote_node_state_subscription(
-        self,
-        *,
-        node: ModWebNodeLink,
-        user: ModWebUser,
-        on_update: Callable[[NodeStateStreamEvent], None],
-    ) -> Callable[[], None]:
-        key = RemoteNodeStreamKey(node=node)
-        return self._remote_node_state_broker.subscribe(
-            key=key,
-            callback=on_update,
-            listener_factory=lambda publish: self._remote_node_state_stream_listener(
-                node=node,
                 user=user,
                 on_update=publish,
             ),

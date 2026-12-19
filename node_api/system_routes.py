@@ -6,12 +6,15 @@ import logging
 
 from fastapi import FastAPI, Request
 
-from .node_service import NodeManagementService
-from .system import NodeSystemAction
-from .system_service import NodeSystemMonitoringService
-from .route_contracts import HttpExceptionFactory, NodeAuthenticatedRouteService
+from _async_utils import run_blocking
 from node_auth import NodeApiScope
 from restart_targets import RestartTarget
+
+from .node_service import NodeManagementService
+from .route_contracts import HttpExceptionFactory, NodeAuthenticatedRouteService
+from .system import NodeSystemAction, NodeSystemHistory, NodeThresholds
+from .system_service import NodeSystemMonitoringService
+
 
 def register_system_routes(
     nicegui_app: FastAPI,
@@ -30,19 +33,27 @@ def register_system_routes(
     async def _system_summary(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API system summary request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APPS_READ,))
-        return monitoring.build_summary().to_mapping()
+        return (await run_blocking(monitoring.build_summary)).to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/system/history")
-    async def _system_history(request: Request, access_token: str | None = None) -> dict[str, object]:
+    async def _system_history(request: Request, access_token: str | None = None) -> NodeSystemHistory:
         traffic_log.info("Node API system history request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APPS_READ,))
-        return monitoring.build_history().to_mapping()
+        return monitoring.build_history()
+
+    @nicegui_app.post(f"{api_prefix}/system/thresholds")
+    async def _thresholds(payload: NodeThresholds, request: Request, access_token: str | None = None) -> NodeThresholds:
+        context = auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_MANAGE,))
+        return await management.mutate_thresholds(
+            monitoring=monitoring, thresholds=payload,
+            actor_user_id=auth.require_actor(context).require_actor_user_id(),
+        )
 
     @nicegui_app.get(f"{api_prefix}/system/logs")
     async def _system_logs(request: Request, access_token: str | None = None) -> dict[str, object]:
         traffic_log.info("Node API system log catalog request: node=%s", auth.node_name)
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_OPERATE,))
-        return monitoring.build_log_catalog().to_mapping()
+        return (await run_blocking(monitoring.build_log_catalog)).to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/system/logs/{{log_path:path}}")
     async def _system_log_tail(
@@ -55,7 +66,8 @@ def register_system_routes(
         if max_lines < 1 or max_lines > max_log_lines:
             raise http_exception(400, f"System log line limit must be between 1 and {max_log_lines}.")
         auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.NODE_OPERATE,))
-        return monitoring.build_log_tail(log_path=log_path, max_lines=max_lines).to_mapping()
+        tail = await run_blocking(monitoring.build_log_tail, log_path=log_path, max_lines=max_lines)
+        return tail.to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/system/capabilities")
     async def _system_capabilities(request: Request, access_token: str | None = None) -> dict[str, object]:

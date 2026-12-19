@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import psutil
 from pydantic import ValidationError
+from satisfactory_api_client.data.response import Response as SatisfactoryAPIResponse
 
 from apps._app import App
 from apps._config import AppVersion
@@ -28,6 +29,7 @@ from apps.satisfactory import (
     SatisfactoryPlayers,
     SatisfactoryPlayerSessionMatcher,
     SatisfactoryBridge,
+    SatisfactoryBridgeConfig,
     SatisfactorySaveHeader,
     SatisfactoryServerOptionsSnapshot,
     SatisfactoryServerState,
@@ -188,6 +190,38 @@ class _DummyApp(App):
 
     async def stop(self) -> bool:
         return True
+
+
+class SatisfactoryBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_server_options_only_acquire_a_client_when_needed(self) -> None:
+        bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777))
+        response = SatisfactoryAPIResponse(success=True, data={})
+        set_session = AsyncMock(return_value=response)
+        apply_options = AsyncMock(return_value=response)
+        client = SimpleNamespace(set_auto_load_session_name=set_session, apply_server_options=apply_options)
+        acquire = AsyncMock(return_value=client)
+        with patch.object(bridge, "_client", acquire):
+            await bridge.apply_server_options(SatisfactoryServerOptionsSnapshot())
+            acquire.assert_not_awaited()
+            settings = SatisfactoryServerOptionsSnapshot(auto_pause=False)
+            await bridge.apply_server_options(settings, auto_load_session_name="session")
+            acquire.assert_awaited_once_with()
+            set_session.assert_awaited_once_with("session")
+            apply_options.assert_awaited_once()
+
+    async def test_bridge_passes_arguments_and_checks_download_payload(self) -> None:
+        bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777))
+        download = AsyncMock(
+            side_effect=(
+                SatisfactoryAPIResponse(success=True, data=b"save"),
+                SatisfactoryAPIResponse(success=True, data={}),
+            )
+        )
+        with patch.object(bridge, "_client", return_value=SimpleNamespace(download_save_game=download)):
+            self.assertEqual(await bridge.download_save_game("session"), b"save")
+            download.assert_awaited_once_with("session")
+            with self.assertRaisesRegex(TypeError, "expected bytes"):
+                await bridge.download_save_game("session")
 
 
 class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):

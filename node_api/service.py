@@ -607,6 +607,10 @@ class NodeApiService:
         self._app_state_subscriptions.close()
         if history_task is not None:
             history_task.cancel()
+            try:
+                self.system_monitoring.flush_history(force=True)
+            except OSError:
+                log.exception("Unable to flush node history on shutdown")
 
     def start_background_tasks(self) -> None:
         self._shutting_down = False
@@ -618,15 +622,22 @@ class NodeApiService:
 
     async def _sample_system_history(self) -> None:
         try:
+            try:
+                await run_blocking(self.system_monitoring.open_storage, Path(".yukibot/monitoring"))
+            except (ValueError, OSError):
+                log.exception("Node monitoring persistence unavailable: node=%s", self.node_name)
             while not self._shutting_down:
                 try:
-                    self.system_monitoring.build_summary(force_refresh=True)
+                    await run_blocking(self.system_monitoring.sample_history)
+                except Exception:
+                    log.exception("Node history sampling failed: node=%s", self.node_name)
+                try:
                     await self.app_installer.cleanup_download_cache()
                     await self._downloads.cleanup()
                     await self._mod_service.cleanup_mod_uploads(self._manager.apps.values() if self._manager is not None else ())
                 except Exception:
                     log.exception(
-                        "Node API system history sample failed: node=%s", self.node_name
+                        "Node API periodic cleanup failed: node=%s", self.node_name
                     )
                 await asyncio.sleep(system.SYSTEM_HISTORY_INTERVAL_SECONDS)
         except asyncio.CancelledError:

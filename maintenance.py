@@ -15,13 +15,17 @@ from relay_notices import (
     RelayNoticeSource,
     render_system_notice_text,
 )
-from restart_targets import RestartTarget, coalesce_restart_targets
+from restart_targets import (
+    MAX_RESTART_INTERVAL_MINUTES,
+    MIN_RESTART_INTERVAL_MINUTES,
+    RestartTarget,
+    coalesce_restart_targets,
+    validate_restart_interval,
+)
 
 log = logging.getLogger(__name__)
 _SCHEDULE_DISABLED_VALUES = frozenset({"", "off", "disabled", "none"})
 _SYSTEM_WARNING_TARGETS = frozenset({RestartTarget.BOT, RestartTarget.SYSTEM})
-MIN_RESTART_INTERVAL_MINUTES = 60
-MAX_RESTART_INTERVAL_MINUTES = 7 * 24 * 60
 MIN_RESTART_SAVE_LEAD_MINUTES = 60
 
 
@@ -251,10 +255,10 @@ class MaintenanceService:
         try:
             interval_minutes = int(text)
         except ValueError as xcp:
-            raise ValueError("Use whole minutes from 60 to 10080, or 'off'.") from xcp
-        if not MIN_RESTART_INTERVAL_MINUTES <= interval_minutes <= MAX_RESTART_INTERVAL_MINUTES:
-            raise ValueError("maintenance restart interval must be between 60 and 10080 minutes.")
-        return interval_minutes
+            raise ValueError(
+                f"Use whole minutes from {MIN_RESTART_INTERVAL_MINUTES} to {MAX_RESTART_INTERVAL_MINUTES}, or 'off'."
+            ) from xcp
+        return validate_restart_interval(interval_minutes)
 
     @staticmethod
     def format_schedule_text(schedule: config.PersistedRestartSchedule) -> str:

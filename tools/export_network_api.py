@@ -29,6 +29,8 @@ from web_api.status_pages import frontend_fallback_html  # noqa: E402
 from web_api.status_routes import create_status_router  # noqa: E402
 from web_api.user_settings_routes import create_user_settings_router  # noqa: E402
 from web_api.home_routes import create_home_router  # noqa: E402
+from web_api.monitor_routes import create_monitor_router  # noqa: E402
+from web_api.monitor_models import MonitorOperations, MonitorSnapshot  # noqa: E402
 from web_api.home_models import HomeSnapshot  # noqa: E402
 from web_api.notification_models import (  # noqa: E402
     NotificationCatalog,
@@ -75,10 +77,14 @@ def main() -> None:
     ):
         application.add_api_route(f"/contracts/notifications/{name}", contract_only, response_model=model)
     application.add_api_route("/contracts/status/document", contract_only, response_model=StatusPageDocument)
+    application.include_router(create_monitor_router())
+    application.add_api_route("/contracts/monitor/operations", contract_only, response_model=MonitorOperations)
     destination = ROOT / "frontend" / "src" / "generated"
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "frontend-fallback.html").write_text(frontend_fallback_html(), encoding="utf-8", newline="\n")
     for name, schema in (
+        ("monitor-snapshot.schema.json", MonitorSnapshot.model_json_schema()),
+        ("monitor-operations.schema.json", MonitorOperations.model_json_schema()),
         ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),

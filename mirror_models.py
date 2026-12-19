@@ -10,6 +10,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
+from _json_data import is_dict
+
 _PROJECT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
 _GIT_REFERENCE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 _GIT_COMMIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{40}$")
@@ -460,7 +462,7 @@ def parse_public_git_repository_link(value: str) -> GitRepositoryLink:
 
 
 def project_from_mapping(value: object, *, label: str) -> MirrorProject:
-    if not isinstance(value, dict):
+    if not is_dict(value):
         raise MirrorError(f"{label} must be an object.")
     try:
         sync_state = MirrorSyncState(require_string(value.get("sync_state"), label=f"{label}.sync_state"))
@@ -485,7 +487,7 @@ def project_from_mapping(value: object, *, label: str) -> MirrorProject:
 
 
 def source_from_mapping(value: object, *, label: str) -> MirrorSource:
-    if not isinstance(value, dict):
+    if not is_dict(value):
         raise MirrorError(f"{label} must be an object.")
     try:
         kind = MirrorSourceKind(require_string(value.get("kind"), label=f"{label}.kind"))

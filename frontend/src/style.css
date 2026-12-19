@@ -172,12 +172,12 @@ h2 {
   letter-spacing: -0.015em;
 }
 .app-shell {
+  --header-min-height: 56px;
+  --header-control-height: max(var(--header-min-height), 2.5rem);
   width: min(calc(100% - 2 * var(--layout-gutter)), var(--layout-max));
   margin-inline: auto;
 }
 .site-header {
-  --header-min-height: 56px;
-  --header-control-height: max(var(--header-min-height), 2.5rem);
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -1146,8 +1146,10 @@ button.text-button {
     --panel-padding: 16px;
     --control-height: 44px;
   }
-  .site-header {
+  .app-shell {
     --header-min-height: 48px;
+  }
+  .site-header {
     column-gap: 12px;
   }
   .control-grid {

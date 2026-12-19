@@ -13,7 +13,7 @@ from _security import Power_Level
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppTransitionState
 from node_api.route_contracts import high_node_latency
-from node_api.service import PortalNodeLatencyProbe
+from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from web_api.home_models import (
     HOME_HEARTBEAT_SECONDS,
     HomeApp,
@@ -82,14 +82,60 @@ def _same_latencies(
     previous: Mapping[str, PortalNodeLatencyProbe],
     current: Mapping[str, PortalNodeLatencyProbe],
 ) -> bool:
-    """Ignore capture times and Discord service metadata the dashboard does not render."""
+    """Only publish changes to displayed fields."""
     return previous.keys() == current.keys() and all(
         reading.latency_ms == previous[name].latency_ms
         and reading.discord_latency_ms == previous[name].discord_latency_ms
+        and reading.discord_service_state == previous[name].discord_service_state
         and reading.high_latency_since_epoch_ms
         == previous[name].high_latency_since_epoch_ms
         for name, reading in current.items()
     )
+
+
+class DashboardProbes:
+    """Watch the shared Portal probe batch without delaying the first render or telemetry."""
+
+    def __init__(self, api: NodeApiService, changed: asyncio.Event) -> None:
+        self._api = api
+        self._changed = changed
+        self._task: asyncio.Task[None] | None = None
+        self._online: dict[str, int | None] = {}
+        self.readings: dict[str, PortalNodeLatencyProbe] = {}
+
+    async def _poll(self) -> None:
+        while True:
+            try:
+                batch = await self._api.portal_node_latency_probes_async()
+            except OSError, RuntimeError, ValueError:
+                log.exception("Dashboard latency readings unavailable")
+                batch = {}
+            readings = _current_latencies(batch, self._online)
+            if not _same_latencies(self.readings, readings):
+                self._changed.set()
+            self.readings = readings
+            await asyncio.sleep(_HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS)
+
+    async def watch(self, online: dict[str, int | None]) -> None:
+        if self._task is not None and self._task.done():
+            self._task.result()
+        if self._online == online:
+            return
+        # A disconnect and recovery can be coalesced into one update.
+        retained = _current_latencies(self.readings, online)
+        await self.close()
+        self._online = online
+        self.readings = retained
+        if online:
+            self._task = asyncio.create_task(self._poll())
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
+        self._online = {}
+        self.readings = {}
 
 
 def _same_view(previous: HomeSnapshot, current: HomeSnapshot) -> bool:
@@ -177,7 +223,9 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             if fault is None
             else "\n".join(part for part in (fault.summary, fault.remediation) if part),
             scope=entry.scope,
-            scope_label=_app_display_name(entry.scope, entry.install_profile) if entry.scope else None,
+            scope_label=_app_display_name(entry.scope, entry.install_profile)
+            if entry.scope
+            else None,
             install_profile=entry.install_profile,
             player_count=entry.player_count,
             player_capacity=entry.player_capacity,
@@ -338,36 +386,13 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         headers: tuple[_NodeHeader, ...] = ()
         portal: HomeNode | None = None
         cards: dict[str, _AppViews] = {}
-        latencies: dict[str, PortalNodeLatencyProbe] = {}
-        online: dict[str, int | None] = {}
-        probe: asyncio.Task[None] | None = None
+        probes = DashboardProbes(self._node_api, changed)
         next_refresh = 0.0
         previous: HomeSnapshot | None = None
         subscriptions = ExitStack()
 
         def updated(_: RemoteNodeMonitorSnapshot) -> None:
             loop.call_soon_threadsafe(changed.set)
-
-        async def poll_latencies() -> None:
-            nonlocal latencies
-            while True:
-                try:
-                    probes = await self._node_api.portal_node_latency_probes_async()
-                except OSError, RuntimeError, ValueError:
-                    log.exception("Dashboard latency readings unavailable")
-                    probes = {}
-                readings = _current_latencies(probes, online)
-                if not _same_latencies(latencies, readings):
-                    latencies = readings
-                    changed.set()
-                await asyncio.sleep(_HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS)
-
-        async def stop_probe() -> None:
-            nonlocal probe
-            if probe is not None:
-                probe.cancel()
-                await asyncio.gather(probe, return_exceptions=True)
-                probe = None
 
         try:
             while True:
@@ -395,9 +420,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     if links != nodes:
                         subscriptions.close()
                         cards.clear()
-                        await stop_probe()
-                        latencies = {}
-                        online = {}
+                        await probes.close()
                         nodes = links
                         for node in nodes:
                             subscriptions.callback(
@@ -416,23 +439,14 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     for header, state in states
                     if state.availability is HomeAvailability.ONLINE
                 }
-                if probe is not None and probe.done():
-                    probe.result()
-                if active != online:
-                    await stop_probe()
-                    # A disconnect and recovery can be coalesced into one update.
-                    latencies = _current_latencies(latencies, active)
-                    online = active
-                    if online:
-                        probe = asyncio.create_task(poll_latencies())
-
+                await probes.watch(active)
                 snapshot = await run_blocking(
                     self._home_snapshot,
                     user,
                     api=api,
                     states=states,
                     portal=portal,
-                    latencies=latencies,
+                    latencies=probes.readings,
                     cards=cards,
                 )
                 if previous is None or not _same_view(previous, snapshot):
@@ -445,4 +459,4 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     yield "event: heartbeat\ndata: {}\n\n"
         finally:
             subscriptions.close()
-            await stop_probe()
+            await probes.close()

@@ -1,10 +1,11 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
 
-  let { text }: { text: string } = $props();
+  let { text, children }: { text: string; children?: Snippet } = $props();
 </script>
 
-<span class="selection-text" data-text={text}><span>{text}</span></span>
+<span class="selection-text" data-text={text}><span>{text}{@render children?.()}</span></span>
 <span class="selection-check" aria-hidden="true"><Icon name="check" /></span>
 
 <style>

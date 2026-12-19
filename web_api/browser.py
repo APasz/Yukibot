@@ -78,6 +78,7 @@ class BrowserBodyLimitMiddleware:
             (scope["method"] == "POST" and scope["path"] == "/api/network/reports")
             or (scope["method"] == "PUT" and scope["path"].startswith("/api/aliases/users/"))
             or (scope["method"] == "PUT" and scope["path"] == "/api/user-settings")
+            or (scope["method"] in {"PUT", "POST"} and scope["path"].startswith("/api/monitor/"))
             or (scope["method"] == "POST" and scope["path"].startswith("/api/app-installer/"))
             or (scope["method"] in {"POST", "PUT"} and scope["path"].startswith("/api/mirrors/") and scope["path"] != "/api/mirrors/upload")
         ):

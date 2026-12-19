@@ -80,7 +80,6 @@ from .runtime_imports import (
     NodeSettingList,
     NodeSettingMutationResult,
     NodeSettingsActionResult,
-    NodeStateStreamEvent,
     NodeSystemAction,
     NodeSystemActionResult,
     NodeSystemCapabilities,
@@ -105,7 +104,6 @@ from .stream_broker import (
     ConsoleStreamKey,
     RemoteAppStreamKey,
     RemoteChatStreamKey,
-    RemoteNodeStreamKey,
     RemoteOperationStreamKey,
     SharedAsyncStreamBroker,
 )
@@ -170,9 +168,6 @@ class ModWebServiceSupport:
     ] = cast(
         dict[_ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry], cast(object, None)
     )
-    _remote_node_state_broker: SharedAsyncStreamBroker[
-        RemoteNodeStreamKey, NodeStateStreamEvent
-    ] = cast(SharedAsyncStreamBroker[RemoteNodeStreamKey, NodeStateStreamEvent], cast(object, None))
     _remote_app_state_broker: SharedAsyncStreamBroker[
         RemoteAppStreamKey, NodeAppStateStreamEvent
     ] = cast(SharedAsyncStreamBroker[RemoteAppStreamKey, NodeAppStateStreamEvent], cast(object, None))
@@ -509,14 +504,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_build_system_title_stats"]) -> Callable[..., tuple[ModWebTitleStat, ...]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_build_node_system_stats"]) -> Callable[..., tuple[ModWebTitleStat, ...]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_build_node_system_overview_stats"]
-    ) -> Callable[..., tuple[ModWebTitleStat, ...]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_chat_player_count_badge"]) -> Callable[..., _ModWebBadgeSpec | None]: ...
 
     @overload
@@ -540,15 +527,9 @@ class ModWebServiceSupport:
     ) -> Callable[..., Callable[[], None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_create_remote_node_state_subscription"]) -> Callable[..., Callable[[], None]]: ...
-
-    @overload
     def __getattr__(
         self, name: Literal["_create_remote_operation_subscription"]
     ) -> Callable[..., Callable[[], None]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_operations_ui"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(
@@ -1293,12 +1274,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_render_node_mods_page"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_node_system_dashboard"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_node_system_page"]) -> Callable[..., Awaitable[None]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_node_unavailable_card"]) -> Callable[..., None]: ...

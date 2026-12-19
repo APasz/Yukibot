@@ -5,7 +5,7 @@
   import Icon from './lib/Icon.svelte';
   import SelectionLabel from './lib/SelectionLabel.svelte';
   import TimezoneInput from './lib/TimezoneInput.svelte';
-  import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
+  import { api, ApiError, errorMessage, validatedData, sessionExpired } from './lib/api';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import {
     effectiveColor,
@@ -43,24 +43,10 @@
   );
 
   function settingsData<T>(result: { data?: T; error?: unknown; response: Response }): T {
-    const messages: Partial<Record<number, string>> = {
+    return validatedData(result, {
       413: 'Settings are too large to save.',
       422: 'Check your settings and retry.',
-    };
-    const error = result.error;
-    if (error && typeof error === 'object' && 'detail' in error) {
-      if (typeof error.detail === 'string') messages[result.response.status] = error.detail;
-      else if (Array.isArray(error.detail)) {
-        const details: unknown[] = error.detail;
-        const errors = details.flatMap((issue) =>
-          issue && typeof issue === 'object' && 'msg' in issue && typeof issue.msg === 'string'
-            ? [issue.msg.replace(/^Value error, /, '')]
-            : [],
-        );
-        if (errors.length) messages[result.response.status] = errors.join(' ');
-      }
-    }
-    return requireData(result, messages);
+    });
   }
 
   async function load(): Promise<void> {

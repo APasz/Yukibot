@@ -21,6 +21,7 @@ from hikari.snowflakes import Snowflake
 import _errors
 import config
 from _async_utils import run_blocking
+from _file import LogTail as AppStdoutTail, read_log_tail
 from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
 from apps._config import (
@@ -256,12 +257,6 @@ class AppRuntimeFault:
             "code": None if self.code is None else self.code.value,
             "remediation": self.remediation,
         }
-
-
-@dataclass(frozen=True, slots=True)
-class AppStdoutTail:
-    lines: tuple[str, ...]
-    truncated: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1458,37 +1453,10 @@ class App(Generic[ConfigT], ABC):
 
     @staticmethod
     def _read_log_tail(path: Path, *, max_lines: int) -> AppStdoutTail:
-        if max_lines < 1:
-            raise ValueError("Log tail line limit must be at least 1.")
         try:
-            handle = path.open("rb")
+            return read_log_tail(path, max_lines=max_lines)
         except FileNotFoundError:
             return AppStdoutTail(lines=(), truncated=False)
-        with handle:
-            handle.seek(0, os.SEEK_END)
-            file_size: int = handle.tell()
-            if file_size <= 0:
-                return AppStdoutTail(lines=(), truncated=False)
-
-            chunk_size = 8192
-            position = file_size
-            chunks: list[bytes] = []
-            newline_count = 0
-            while position > 0 and newline_count <= max_lines:
-                read_size = min(chunk_size, position)
-                position -= read_size
-                handle.seek(position)
-                chunk = handle.read(read_size)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                newline_count += chunk.count(b"\n")
-
-        decoded_lines = b"".join(reversed(chunks)).decode(config.STR_ENCODE, errors="replace").splitlines()
-        return AppStdoutTail(
-            lines=tuple(decoded_lines[-max_lines:]),
-            truncated=position > 0 or len(decoded_lines) > max_lines,
-        )
 
     @property
     def listening_port_claims(self) -> tuple[AppPortClaim, ...]:

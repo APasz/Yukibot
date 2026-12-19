@@ -3,9 +3,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
-from _security import Access_Control, Power_Level
+if TYPE_CHECKING:
+    from _security import Power_Level
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | Sequence["JsonValue"] | Mapping[str, "JsonValue"]
@@ -53,6 +54,8 @@ def string_tuple(payload: Mapping[str, object], key: str) -> tuple[str, ...]:
 
 
 def power_level(payload: Mapping[str, object], key: str, *, default: Power_Level) -> Power_Level:
+    from _security import Access_Control
+
     value: object = payload.get(key, default.name)
     if isinstance(value, bool):
         raise ValueError(f"{key} is invalid.")

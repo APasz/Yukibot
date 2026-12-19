@@ -10,6 +10,7 @@ from collections.abc import Callable
 import psutil
 
 import config
+from _async_utils import run_blocking
 from _audit import audit_log
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
@@ -39,7 +40,9 @@ from .system import (
     NodeSystemActionHandler,
     NodeSystemActionResult,
     NodeSystemCapabilities,
+    NodeThresholds,
 )
+from .system_service import NodeSystemMonitoringService
 from restart_state import read_process_restart_record, read_voice_restart_record
 from restart_targets import RestartTarget
 
@@ -160,7 +163,7 @@ class NodeManagementService:
         silent: bool,
         actor_user_id: int,
     ) -> NodeSystemActionResult:
-        await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
+        await self._require_level(actor_user_id, Power_Level.sudo)
         if not self.system_capabilities().supports(action):
             raise self._http_exception(
                 400,
@@ -281,7 +284,7 @@ class NodeManagementService:
         anchor_timestamp: int | None,
         actor_user_id: int,
     ) -> NodeRestartScheduleState:
-        await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
+        await self._require_level(actor_user_id, Power_Level.sudo)
         maintenance = self._require_maintenance_service()
         self._require_restart_target(target)
         if interval_minutes is not None and anchor_timestamp is None:
@@ -314,7 +317,7 @@ class NodeManagementService:
         target: RestartTarget,
         actor_user_id: int,
     ) -> NodeRestartScheduleState:
-        await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
+        await self._require_level(actor_user_id, Power_Level.sudo)
         maintenance = self._require_maintenance_service()
         self._require_restart_target(target)
         try:
@@ -330,13 +333,26 @@ class NodeManagementService:
         )
         return self._restart_schedule_state(maintenance)
 
+    async def mutate_thresholds(
+        self,
+        *,
+        monitoring: NodeSystemMonitoringService,
+        thresholds: NodeThresholds,
+        actor_user_id: int,
+    ) -> NodeThresholds:
+        await self._require_level(actor_user_id, Power_Level.root)
+        result = await run_blocking(monitoring.save_thresholds, thresholds)
+        self._invalidate_state_caches()
+        audit_log("node.thresholds.updated", actor_user_id=actor_user_id, node=self._node_name())
+        return result
+
     async def mutate_capacity(
         self,
         *,
         capacity: config.NodeCapacityProfile,
         actor_user_id: int,
     ) -> NodeCapacityMutationResult:
-        await self._require_acl().perm_check(actor_user_id, Power_Level.root)
+        await self._require_level(actor_user_id, Power_Level.root)
         updated_capacity = self._require_manager().set_node_capacity(capacity)
         self._invalidate_state_caches()
         return NodeCapacityMutationResult(
@@ -351,7 +367,7 @@ class NodeManagementService:
         settings: config.AppInstallerSettings,
         actor_user_id: int,
     ) -> NodeAppInstallerSettingsMutationResult:
-        await self._require_acl().perm_check(actor_user_id, Power_Level.root)
+        await self._require_level(actor_user_id, Power_Level.root)
         if not self.system_capabilities().supports_app_installer_settings:
             raise self._http_exception(
                 400,
@@ -376,7 +392,7 @@ class NodeManagementService:
         preferences: config.PersistedDiskPreferences,
         actor_user_id: int,
     ) -> NodeDiskSettingsMutationResult:
-        await self._require_acl().perm_check(actor_user_id, Power_Level.root)
+        await self._require_level(actor_user_id, Power_Level.root)
         updated_preferences = Stats_System().set_disk_preferences(preferences)
         self._invalidate_state_caches()
         audit_log(
@@ -400,7 +416,7 @@ class NodeManagementService:
         settings: config.NodeFontSourceSettings,
         actor_user_id: int,
     ) -> NodeFontSourceSettingsMutationResult:
-        await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
+        await self._require_level(actor_user_id, Power_Level.sudo)
         updated_settings = self._require_manager().set_node_font_sources(settings)
         font_assets.schedule_startup_refresh(
             google_font_urls=updated_settings.google_font_urls,
@@ -425,7 +441,7 @@ class NodeManagementService:
             != settings.activity.refresh_interval_seconds
             else Power_Level.sudo
         )
-        await self._require_acl().perm_check(actor_user_id, required_level)
+        await self._require_level(actor_user_id, required_level)
         updated_settings = manager.set_discord_settings(settings)
         if manager.activity_manager is not None:
             await manager.activity_manager.refresh()
@@ -441,11 +457,14 @@ class NodeManagementService:
             raise self._http_exception(503, "App manager is not available yet.")
         return manager
 
-    def _require_acl(self) -> Access_Control:
+    async def _require_level(self, actor_user_id: int, required: Power_Level) -> None:
         acl = self._acl
         if acl is None:
             raise self._http_exception(503, "Access control is not available yet.")
-        return acl
+        try:
+            await acl.perm_check(actor_user_id, required)
+        except PermissionError as error:
+            raise self._http_exception(403, str(error)) from error
 
     def _require_maintenance_service(self) -> MaintenanceService:
         maintenance = self._maintenance_service

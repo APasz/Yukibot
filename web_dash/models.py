@@ -175,6 +175,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
     _PORTAL_OWNED_PATH_PREFIXES: tuple[str, ...] = (
         LEGACY_UTILITIES_PATH,
         "/api/home/",
+        "/api/monitor/",
         "/auth/",
         "/mod-web/assets/",
         "/mod-web/dev/",
@@ -2186,7 +2187,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         )
         return NodeConsoleActionExecutionResult.from_mapping(payload)
 
-
     @staticmethod
     async def _persist_uploaded_file(upload_file: "FileUpload") -> Path:
         suffix: str = Path(upload_file.name).suffix
@@ -2194,7 +2194,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             temp_path: Path = Path(handle.name)
         await upload_file.save(temp_path)
         return temp_path
-
 
     def _require_http_user(self, *, request: Request, required_level: Power_Level) -> ModWebUser:
         if not self._auth.enabled:
@@ -2379,7 +2378,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         if endpoint is not None:
             return urlunsplit((endpoint.scheme, f"{endpoint.host}:{endpoint.port}", "", "", ""))
         return None
-
 
     @staticmethod
     def _snapshot_cache_fresh(cache: _KnownBotSnapshotCache, *, local_path: Path, authority_path: Path) -> bool:
@@ -2615,69 +2613,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             ModWebTitleStat(label="CPU", value=cpu_value, tone=cpu_tone),
             ModWebTitleStat(label="RAM", value=ram_value, tone=ram_tone),
             ModWebTitleStat(label="Storage", value=storage_value, tone=storage_tone),
-        )
-
-    @classmethod
-    def _build_node_system_overview_stats(cls, system_summary: NodeSystemSummary) -> tuple[ModWebTitleStat, ...]:
-        cpu_value, cpu_tone = cls._system_cpu_entry(system_summary)
-        ram_value, ram_tone = cls._system_ram_percent_entry(system_summary)
-        storage_value, storage_tone = cls._system_storage_percent_entry(system_summary)
-        return (
-            ModWebTitleStat(label="CPU", value=cpu_value, tone=cpu_tone),
-            ModWebTitleStat(label="RAM", value=ram_value, tone=ram_tone),
-            ModWebTitleStat(label="Storage", value=storage_value, tone=storage_tone),
-        )
-
-    @classmethod
-    def _build_node_system_stats(cls, system_summary: NodeSystemSummary) -> tuple[ModWebTitleStat, ...]:
-        cpu_value, cpu_tone = cls._system_cpu_entry(system_summary)
-        ram_value, ram_tone = cls._system_ram_entry(system_summary)
-        storage_value, storage_tone = cls._system_storage_entry(system_summary)
-        cpu_lines: tuple[ModWebTitleStatLine, ...] = (
-            (
-                ModWebTitleStatLine(label="Total", value=cpu_value, tone=cpu_tone),
-                *(
-                    ModWebTitleStatLine(
-                        label=f"Core {index}",
-                        value=f"{percent}%",
-                        tone=cls._percent_tone(percent),
-                    )
-                    for index, percent in enumerate(system_summary.cpu_per_core_percent, start=1)
-                ),
-            )
-            if system_summary.cpu_per_core_percent
-            else ()
-        )
-        disk_lines: tuple[ModWebTitleStatLine, ...] = tuple(
-            ModWebTitleStatLine(
-                label=disk.label,
-                value=cls._storage_value(
-                    percent=disk.percent,
-                    free_bytes=disk.free_bytes,
-                    total_bytes=disk.total_bytes,
-                ),
-                tone=cls._percent_tone(disk.percent),
-            )
-            for disk in system_summary.disks
-        )
-        storage_section_value = (
-            f"{len(disk_lines)} configured {'disk' if len(disk_lines) == 1 else 'disks'}"
-            if disk_lines
-            else storage_value
-        )
-        return (
-            ModWebTitleStat(label="CPU", value=cpu_value, tone="black", lines=cpu_lines),
-            ModWebTitleStat(
-                label="RAM & Storage",
-                value="Unavailable",
-                tone="black",
-                lines=(
-                    ModWebTitleStatLine(label="RAM", value=ram_value, is_section=True, tone=ram_tone),
-                    ModWebTitleStatLine(label="Storage", value=storage_section_value, is_section=True),
-                    *disk_lines,
-                ),
-                show_label=False,
-            ),
         )
 
     async def _home_node_summaries(

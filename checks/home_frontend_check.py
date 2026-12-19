@@ -29,6 +29,7 @@ from node_api.service import PortalNodeLatencyProbe
 from node_api.system import NodeSystemSummary
 from web_api.browser import BrowserIdentity
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
+from web_api.monitor_routes import create_monitor_router
 from web_dash.home_frontend import _same_view
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
@@ -105,6 +106,7 @@ def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
 
     application = FastAPI()
     application.include_router(create_home_router(service, frontend_root=assets))
+    application.include_router(create_monitor_router(service, frontend_root=assets))
     with (
         patch.object(service, "_require_http_user", side_effect=viewer),
         patch.object(service, "_node_links", return_value=(NODE,)),
@@ -137,7 +139,7 @@ def test_new_home_routes_keep_portal_ownership(
     _, service = home
     for profile in (config.BotProfileName.YUKI, config.BotProfileName.PORTAL):
         with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[profile]):
-            for path in (LEGACY_UTILITIES_PATH, "/api/home/config", "/api/home/events"):
+            for path in (LEGACY_UTILITIES_PATH, "/api/home/config", "/api/home/events", "/api/monitor/erin/events"):
                 expected = None if profile is config.BotProfileName.PORTAL else path
                 assert (
                     service._remote_portal_path(path, target_node_name="yuki")

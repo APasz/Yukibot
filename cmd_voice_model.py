@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, ClassVar, Literal, cast
+from typing import ClassVar, Literal, cast
 from urllib.parse import quote, unquote, urlparse
 
 import hikari
 import requests
+from pydantic import JsonValue
 
 import config
+from _json_data import decode_json
 from cmd_voice_common import (
     HUGGINGFACE_HOSTS,
+    MAX_TTS_VOICES,
     HFRepoRef,
     PiperPythonVoiceRuntime,
     PronunciationFormat,
@@ -24,6 +26,37 @@ from cmd_voice_common import (
 )
 
 tts_log = logging.getLogger(config.LOGGER_TTS)
+
+
+def _speaker_id(value: JsonValue) -> int | None:
+    if isinstance(value, str):
+        value = value.strip()
+        if not value.isdecimal():
+            return None
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, float) and value.is_integer() and value >= 0:
+        return int(value)
+    return None
+
+
+def _piper_speakers(raw: dict[str, JsonValue]) -> Iterator[tuple[str, int]]:
+    speaker_map = raw.get("speaker_id_map")
+    if isinstance(speaker_map, dict):
+        for name, value in speaker_map.items():
+            if (speaker_id := _speaker_id(value)) is not None:
+                yield name.strip(), speaker_id
+
+
+def _hf_response_object(response: requests.Response) -> dict[str, JsonValue]:
+    payload = cast(JsonValue, response.json())
+    if not isinstance(payload, dict):
+        raise ValueError("Expected a JSON object from Hugging Face.")
+    return payload
 
 
 class VoiceTTSModelMixin:
@@ -38,7 +71,7 @@ class VoiceTTSModelMixin:
         self._engine_kind, self._engine = self._resolve_local_tts_engine()
         self._piper_python_loader = self._resolve_piper_python_loader()
         self._piper_python_voice_cache: dict[str, PiperPythonVoiceRuntime] = {}
-        self._piper_config_cache: dict[str, tuple[int, dict[str, object] | None]] = {}
+        self._piper_config_cache: dict[str, tuple[int, dict[str, JsonValue] | None]] = {}
         self._piper_data_dir = config.TTS_PIPER_DATA_DIR
         self._piper_config_path = config.TTS_PIPER_CONFIG
         self.voice = config.TTS_VOICE
@@ -83,12 +116,12 @@ class VoiceTTSModelMixin:
             return None
 
         def load_voice(model_path: str, config_path: str | None) -> PiperPythonVoiceRuntime:
-            loaded = cast(Any, PiperVoice).load(
+            loaded = PiperVoice.load(
                 model_path,
                 config_path=config_path,
                 use_cuda=False,
             )
-            return PiperPythonVoiceRuntime(loaded, synthesis_config_factory=cast(Callable[..., Any], SynthesisConfig))
+            return PiperPythonVoiceRuntime(loaded, synthesis_config_factory=SynthesisConfig)
 
         return load_voice
 
@@ -257,17 +290,13 @@ class VoiceTTSModelMixin:
         if not raw:
             return []
 
-        speaker_map = raw.get("speaker_id_map")
-        if isinstance(speaker_map, dict) and speaker_map:
-            variants = {str(name).strip() for name in speaker_map if str(name).strip()}
-            for sid in speaker_map.values():
-                try:
-                    variants.add(str(int(sid)))
-                except (TypeError, ValueError):
-                    continue
-            variants = sorted(variants)
-            if variants:
-                return variants
+        variants: set[str] = set()
+        for name, speaker_id in _piper_speakers(raw):
+            if name:
+                variants.add(name)
+            variants.add(str(speaker_id))
+        if variants:
+            return sorted(variants)
 
         num_speakers = raw.get("num_speakers")
         if isinstance(num_speakers, int) and num_speakers > 1:
@@ -294,36 +323,18 @@ class VoiceTTSModelMixin:
         if not raw:
             return {}
 
-        speaker_map = raw.get("speaker_id_map")
-        if not isinstance(speaker_map, dict) or not speaker_map:
-            return {}
-
-        name_to_id: dict[str, int] = {}
+        details: dict[str, str] = {}
         id_to_name: dict[int, str] = {}
         id_to_gender: dict[int, str] = {}
 
-        for raw_name, raw_id in speaker_map.items():
-            name = str(raw_name).strip()
+        for name, speaker_id in _piper_speakers(raw):
             if not name:
                 continue
-
-            try:
-                speaker_id = int(raw_id)
-            except (TypeError, ValueError):
-                continue
-
-            name_to_id[name] = speaker_id
             id_to_name.setdefault(speaker_id, name)
-
-            gender = self._variant_gender_hint(name)
-            if gender and speaker_id not in id_to_gender:
-                id_to_gender[speaker_id] = gender
-
-        details: dict[str, str] = {}
-        for name, speaker_id in name_to_id.items():
             parts = [f"id {speaker_id}"]
             gender = self._variant_gender_hint(name)
             if gender:
+                id_to_gender.setdefault(speaker_id, gender)
                 parts.append(gender)
             details[name] = "; ".join(parts)
 
@@ -353,10 +364,11 @@ class VoiceTTSModelMixin:
         clipped = detail[: available - 3].rstrip()
         return f"{variant} ({clipped}...)"
 
-    def variant_autocomplete_choices(self, voice: str, variants: list[str], needle: str = ""):
+    def variant_autocomplete_choices(
+        self, voice: str, variants: list[str], needle: str = ""
+    ) -> list[hikari.impl.AutocompleteChoiceBuilder]:
         detail_map = self._piper_variant_details(voice) if self._engine_kind == "piper" else {}
-        acb = hikari.impl.AutocompleteChoiceBuilder
-        choices = []
+        choices: list[hikari.impl.AutocompleteChoiceBuilder] = []
 
         for variant in variants:
             detail = "disable variant" if variant == "none" else detail_map.get(variant)
@@ -364,40 +376,34 @@ class VoiceTTSModelMixin:
             if needle and needle not in search_blob:
                 continue
             label = self._variant_choice_label(variant, detail)
-            choices.append(acb(label, variant))
-
-        return choices[:25]
+            choices.append(hikari.impl.AutocompleteChoiceBuilder(label, variant))
+            if len(choices) == MAX_TTS_VOICES:
+                break
+        return choices
 
     def _piper_speaker_id(self, voice: str, variant: str | None) -> int | None:
         if not variant:
             return None
 
         value = variant.strip()
-        if value.isdigit():
-            return int(value)
+        if not value:
+            return None
+        if (speaker_id := _speaker_id(value)) is not None:
+            return speaker_id
 
         raw = self._piper_load_config(voice)
         if not raw:
             log.warning(f"TTS Piper speaker map unavailable for voice={voice!r}; using default speaker")
             return None
 
-        speaker_map = raw.get("speaker_id_map")
-        if not isinstance(speaker_map, dict):
-            log.warning(f"TTS Piper voice has no named speakers for voice={voice!r}; using default speaker")
-            return None
+        key = value.casefold()
+        for name, speaker_id in _piper_speakers(raw):
+            if name.casefold() == key:
+                return speaker_id
+        log.warning(f"TTS Piper unknown or invalid speaker={variant!r} for voice={voice!r}; using default speaker")
+        return None
 
-        match = next((sid for name, sid in speaker_map.items() if str(name).lower() == value.lower()), None)
-        if match is None:
-            log.warning(f"TTS Piper unknown speaker={variant!r} for voice={voice!r}; using default speaker")
-            return None
-
-        try:
-            return int(match)
-        except (TypeError, ValueError):
-            log.warning(f"TTS Piper invalid speaker id for speaker={variant!r} voice={voice!r}; using default speaker")
-            return None
-
-    def _piper_load_config(self, voice: str) -> dict[str, object] | None:
+    def _piper_load_config(self, voice: str) -> dict[str, JsonValue] | None:
         config_path = self._piper_config_file(voice)
         if not config_path:
             return None
@@ -414,7 +420,7 @@ class VoiceTTSModelMixin:
             return cached[1]
 
         try:
-            raw = json.loads(config_path.read_text(config.STR_ENCODE))
+            raw = decode_json(config_path.read_text(config.STR_ENCODE))
         except (OSError, ValueError) as xcp:
             log.warning(f"TTS Piper config read failed path={config_path!s}: {type(xcp).__name__}: {xcp}")
             self._piper_config_cache[cache_key] = (mtime_ns, None)
@@ -542,7 +548,7 @@ class VoiceTTSModelMixin:
                     raise RuntimeError(f"Hugging Face API error: {response.status_code}") from xcp
 
                 try:
-                    payload = response.json()
+                    payload = _hf_response_object(response)
                 except ValueError as xcp:
                     raise RuntimeError("Hugging Face API returned invalid JSON.") from xcp
         except requests.RequestException as xcp:
@@ -648,7 +654,7 @@ class VoiceTTSModelMixin:
         return matched
 
     @classmethod
-    def _hf_load_json_file(cls, repo_id: str, revision: str, path: str) -> dict[str, object] | None:
+    def _hf_load_json_file(cls, repo_id: str, revision: str, path: str) -> dict[str, JsonValue] | None:
         url = cls._hf_resolve_download_url(repo_id, revision, path)
         try:
             with requests.get(url, timeout=30) as response:
@@ -663,26 +669,22 @@ class VoiceTTSModelMixin:
                     ) from xcp
 
                 try:
-                    payload = response.json()
+                    payload = _hf_response_object(response)
                 except ValueError:
                     return None
         except requests.RequestException as xcp:
             raise RuntimeError(f"Failed to read `{path}` from Hugging Face: {xcp}") from xcp
-        if not isinstance(payload, dict):
-            return None
         return payload
 
     @staticmethod
-    def _hf_is_piper_model_config(raw: dict[str, object]) -> bool:
+    def _hf_is_piper_model_config(raw: dict[str, JsonValue]) -> bool:
         audio = raw.get("audio")
         inference = raw.get("inference")
         phoneme_type = raw.get("phoneme_type")
         phoneme_id_map = raw.get("phoneme_id_map")
-        sample_rate = audio.get("sample_rate") if isinstance(audio, dict) else None
-
         return bool(
             isinstance(audio, dict)
-            and isinstance(sample_rate, (int, float))
+            and isinstance(audio.get("sample_rate"), (int, float))
             and isinstance(inference, dict)
             and isinstance(phoneme_type, str)
             and phoneme_type.strip()

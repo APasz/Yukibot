@@ -162,41 +162,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-stat-line:has(.mod-stat-tone-purple) .mod-stat-line-label", css)
         self.assertRegex(
             css,
-            r"(?s)\.mod-system-hero-shell \.mod-stat-card \{.*?border-color: #2f2f37 !important;",
-        )
-        self.assertIn(".mod-system-schedule-field .q-field__native", css)
-        self.assertIn(".mod-system-schedule-controls", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-schedule-controls \{.*?grid-template-columns: repeat\(6, minmax\(0, 1fr\)\);",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)@media \(max-width: 36rem\) \{.*?\.mod-system-schedule-controls \{.*?grid-template-columns: 1fr;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-schedule-field \.q-field__control \{.*?height: 2\.75rem !important;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-schedule-time input \{.*?color-scheme: dark;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-edge-badge-wrap \{.*?position: absolute !important;.*?inset: -1px auto auto -1px !important;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-hero-header \{.*?display: grid;.*?grid-template-columns:",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-hero-shell \{.*?gap: 0\.5rem !important;.*?padding-top: 1\.9rem !important;",
-        )
-        self.assertIn(".mod-system-operational-signals", css)
-        self.assertRegex(
-            css,
             r"(?s)\.mod-section-tabs-shell \{.*?flex: 0 0 auto;.*?\.mod-section-strip > \.mod-section-tabs-shell \{.*?flex: 1 1 100%;",
         )
         self.assertRegex(css, r"(?s)\.mod-section-layout > \.mod-section-tabs-shell \{.*?width: 100%;")
@@ -218,37 +183,6 @@ class ModWebThemeTests(unittest.TestCase):
         )
         self.assertRegex(
             css,
-            r"(?s)\.mod-system-native-tabs \{.*?display: inline-flex;.*?flex-wrap: wrap;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-hero-shell-visitor \{.*?padding-top: 0\.75rem !important;",
-        )
-        self.assertIn(".mod-system-native-tab-active", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-log-output \{.*?max-height: min\(58dvh, 44rem\);.*?overflow: auto;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-log-selectors \{.*?flex-wrap: wrap;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-log-event \{.*?grid-template-columns: minmax\(4\.75rem, auto\) minmax\(0, 1fr\);",
-        )
-        self.assertIn(".mod-system-log-event-error", css)
-        self.assertIn(".mod-system-log-meta", css)
-        self.assertIn(".mod-system-log-context", css)
-        self.assertRegex(
-            css,
-            r"(?s):is\(\.mod-system-log-event-error, \.mod-system-log-event-warn\)::before "
-            r"\{.*?top: 0;.*?bottom: 0;.*?width: calc\(3px \+ 0\.85rem \+ 4\.75rem \+ 0\.75rem\);",
-        )
-        self.assertIn("@container mod-app-hero (max-width: 52rem)", css)
-        self.assertIn("@container mod-app-hero (max-width: 34rem)", css)
-        self.assertRegex(
-            css,
             r"(?s)\.mod-home-section-grid \{.*?repeat\(auto-fit, minmax\(min\(34rem, 100%\), 1fr\)\);",
         )
         self.assertIn("@container mod-app-card (max-width: 38rem)", css)
@@ -265,7 +199,6 @@ class ModWebThemeTests(unittest.TestCase):
             ".mod-card", maxsplit=1
         )[0]
         self.assertNotIn("translate:", live_value_pulse_css)
-        self.assertIn("@keyframes mod-system-chart-draw", css)
         self.assertIn("@keyframes mod-console-output-pulse", css)
         self.assertIn("@keyframes mod-chat-entry-arrive", css)
         self.assertIn("@keyframes mod-chat-unread-arrive", css)
@@ -278,11 +211,6 @@ class ModWebThemeTests(unittest.TestCase):
             r"transform: scaleX\(0\);.*?"
             r"transform-origin: center;.*?"
             r"transition: transform var\(--mod-motion-tab-accent\)",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-chart-line-enter \{.*?stroke-dasharray: 1;.*?"
-            r"animation: mod-system-chart-draw",
         )
         self.assertRegex(
             css,
@@ -390,11 +318,6 @@ class ModWebThemeTests(unittest.TestCase):
             css,
             r"(?s)\.mod-badge\.warn \{.*?background: var\(--mod-warning-dark\).*?"
             r"border-color: var\(--mod-warning\).*?color: var\(--mod-warning-text\)",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-system-schedule-field \.q-field__control::after \{.*?"
-            r"border-bottom: 2px solid var\(--mod-accent\)",
         )
         self.assertIn(".mod-toolbar-menu-mobile-only", css)
         self.assertRegex(
@@ -607,11 +530,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-setting-field-secondary", css)
         self.assertIn(".mod-settings-group-divider", css)
         self.assertIn(".mod-setting-menu", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-setting-menu \.q-item\.mod-app-installer-policy-option \{.*?"
-            r"color: var\(--mod-text\) !important;",
-        )
         self.assertIn(".mod-notepad-menu", css)
         self.assertIn(".mod-card-notepad .mod-config-select .q-field__control", css)
         self.assertIn(".mod-recipe-field .q-field__control", css)
@@ -905,7 +823,7 @@ class ModWebThemeTests(unittest.TestCase):
         )
         self.assertRegex(
             stylesheet,
-            r"(?s):is\(\.q-btn, \.q-tab, \.mod-system-native-tab\) \{.*?"
+            r"(?s):is\(\.q-btn, \.q-tab\) \{.*?"
             r"color: var\(--mod-control-foreground\) !important;",
         )
         self.assertIn(

@@ -11,11 +11,21 @@ import hikari
 
 import config
 
-from _file import File_Utils, atomic_write_bytes, atomic_write_files
+from _file import File_Utils, atomic_write_bytes, atomic_write_files, read_log_tail
 from checks.rar_helpers import RAR_FIXTURES, UNRAR_AVAILABLE, stored_rar
 
 
 class FileUtilsTests(unittest.TestCase):
+    def test_log_tail_preserves_unicode_separators_inside_structured_records(self) -> None:
+        with TemporaryDirectory() as temporary:
+            pointer = Path(temporary) / "events.jsonl"
+            event = '{"message":"first\u2028second\u2029third\u0085last"}'
+            pointer.write_bytes(("older\r\n" + event + "\r\nnewest").encode())
+            tail = read_log_tail(pointer, max_lines=2)
+            self.assertEqual(tail.lines, (event, "newest"))
+            self.assertTrue(tail.truncated)
+            self.assertFalse(read_log_tail(pointer, max_lines=3).truncated)
+
     def test_atomic_write_preserves_existing_permissions(self) -> None:
         with TemporaryDirectory() as temporary:
             pointer = Path(temporary) / "settings.json"

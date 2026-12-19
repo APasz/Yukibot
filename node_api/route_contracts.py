@@ -6,13 +6,15 @@ import enum
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Protocol, TypeAlias, TypeVar
 
 from fastapi import HTTPException, Request, WebSocket, WebSocketException
 
-from _security import Power_Level
 from node_auth import NodeApiScope
-from .request_auth import NodeRequestContext
+
+if TYPE_CHECKING:
+    from _security import Power_Level
+    from .request_auth import NodeRequestContext
 
 
 HttpExceptionFactory: TypeAlias = Callable[[int, str], Exception]

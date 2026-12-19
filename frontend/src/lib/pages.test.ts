@@ -4,6 +4,9 @@ import { resolvePage } from './pages';
 describe('standalone page routing', () => {
   it.each([
     ['/', '', 'home'],
+    ['/mod-web/nodes/portal/system', '?tab=logs', 'monitor'],
+    ['/mod-web/nodes/alpha%20node/system/', '?tab=operations&operation_id=123', 'monitor'],
+    ['/mod-web/frontend/', '?page=monitor&node=erin', 'monitor'],
     ['/mod-web', '?dev_api=1', 'home'],
     ['/mod-web/', '', 'home'],
     ['/mod-web/frontend/', '?page=home', 'home'],

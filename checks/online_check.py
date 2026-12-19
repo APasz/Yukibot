@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -42,6 +43,68 @@ class OnlineTrackerTests(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self) -> None:
         config.Singleton._instances.pop(Online_Tracker, None)
+
+    def test_watch_filters_and_silent_overrides_survive_export_and_reload(self) -> None:
+        watcher = hikari.Snowflake(100)
+        target = hikari.Snowflake(200)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "online_watch.json"
+            tracker = Online_Tracker(path)
+            tracker.apply_user_config(watcher, {
+                "watches": [{
+                    "user_id": "200",
+                    "types": " Online-Desktop ",
+                    "activities": ["Music", "unknown"],
+                    "games": [" Portal ", "PORTAL", ""],
+                    "silent_rules": [
+                        {"game": "Portal", "silent": True},
+                        {"game": " PORTAL ", "silent": False},
+                        {"game": "Portal", "activity": "music"},
+                        {"status_type": "unknown"},
+                        None,
+                    ],
+                }],
+                "drink": {"games": " Portal "},
+            })
+            tracker.apply_user_config(watcher, tracker.export_user_config(watcher))
+            config.Singleton._instances.pop(Online_Tracker)
+            loaded = Online_Tracker(path)
+            rule = loaded.rules[watcher][target]
+            self.assertEqual(rule.types, {"online-desktop"})
+            self.assertEqual(rule.activities, {"music"})
+            self.assertEqual(rule.games, {"portal"})
+            self.assertEqual(loaded.drink_rules[watcher].games, rule.games)
+            self.assertEqual(rule.silent_rules, [{"game": "portal", "silent": False}])
+            self.assertFalse(loaded.resolve_notification_silent(rule, game_name="Portal"))
+            self.assertTrue(loaded.resolve_notification_silent(rule, game_name="Other"))
+
+    def test_malformed_user_ids_do_not_discard_valid_tracker_settings(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "online_watch.json"
+            path.write_text(json.dumps({
+                "watchers": {"²": {}, "100": {"200": {}, "²": {}}},
+                "ignored_users": [True, 0, -1, "²", "9" * 5000, "200"],
+                "seen_games_by_user": {"²": ["Invalid"], "200": ["Portal"]},
+                "drink": {"²": {}, "100": {}},
+                "nicknames": {"²": {}},
+            }), encoding="utf-8")
+            tracker = Online_Tracker(path)
+            self.assertEqual(set(tracker.rules[hikari.Snowflake(100)]), {200})
+            self.assertEqual(tracker.ignored_user_ids, {200})
+            self.assertEqual(tracker.seen_games, {"Portal"})
+            self.assertEqual(set(tracker.drink_rules), {100})
+
+    def test_legacy_seen_games_and_ignored_users(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "online_watch.json"
+            path.write_text(
+                '{"ignored":{"users":["200"]},"seen_games_by_user":{"200":{"old":"Portal"},"300":["Factorio"]}}',
+                encoding="utf-8",
+            )
+            tracker = Online_Tracker(path)
+            self.assertTrue(tracker.is_ignored_user(hikari.Snowflake(200)))
+            self.assertEqual(tracker.seen_games, {"Portal", "Factorio"})
+            self.assertEqual(tracker.seen_games_by_user[hikari.Snowflake(200)], {"portal": "Portal"})
 
     async def test_hydrated_cached_presence_provides_baseline_for_first_post_boot_transition(self) -> None:
         with TemporaryDirectory() as tmp:

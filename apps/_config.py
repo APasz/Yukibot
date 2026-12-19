@@ -18,6 +18,7 @@ from modmux.models import Provider
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 import config
+from _json_data import is_dict
 from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, AppInstallProfile as AppInstallProfile
 from archive_safety import validated_archive_member_path
 from _resolator import Resolutator
@@ -133,6 +134,13 @@ def resolve_config_path(raw: str | Path | None, *, directory: Path | str | None)
     return Path(resolved)
 
 
+def resolve_config_field_path(raw: str | Path | None, info: ValidationInfo) -> Path | None:
+    directory = info.data.get("directory")
+    if directory is not None and not isinstance(directory, (Path, str)):
+        raise ValueError("directory must be a path")
+    return resolve_config_path(raw, directory=directory)
+
+
 def normalise_optional_channel_id(raw: object) -> str | None:
     if raw is None:
         return None
@@ -148,7 +156,7 @@ def normalise_optional_channel_ids(raw: object) -> tuple[str, ...]:
     if isinstance(raw, str | int | hikari.Snowflake):
         channel_id = normalise_optional_channel_id(raw)
         return (channel_id,) if channel_id is not None else ()
-    if not isinstance(raw, list | tuple | set | frozenset):
+    if not config.is_config_collection(raw):
         raise TypeError("chat channels must be a Discord snowflake or a sequence of Discord snowflakes")
 
     channel_ids: list[str] = []
@@ -414,7 +422,7 @@ class ClientPackMetadataConfig(BaseModel):
 def normalise_activity_provider_ids(raw: object) -> tuple[str, ...]:
     if raw is None:
         return ()
-    if not isinstance(raw, list | tuple | set | frozenset):
+    if not config.is_config_collection(raw):
         raise ValueError("activity provider ids must be a sequence of strings")
 
     provider_ids: list[str] = []
@@ -1899,7 +1907,7 @@ class ClientPackConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def preserve_legacy_optional_default(cls, raw: object) -> object:
-        if not isinstance(raw, dict):
+        if not is_dict(raw):
             return raw
         payload = dict(raw)
         policy = payload.get("policy", ClientPackPolicy.REQUIRED)
@@ -1939,12 +1947,10 @@ def normalise_version_loader(raw: object) -> str | None:
 
 
 def _app_version_main_tokens(raw_main: str) -> tuple[int | str, ...]:
-    tokens = [
-        int(token) if token.isdigit() else token.casefold() for token in _APP_VERSION_MAIN_TOKEN_RE.findall(raw_main)
-    ]
-    if tokens:
-        return tuple(tokens)
-    return (raw_main.casefold(),)
+    tokens: list[str] = _APP_VERSION_MAIN_TOKEN_RE.findall(raw_main)
+    if not tokens:
+        return (raw_main.casefold(),)
+    return tuple(int(token) if token.isdigit() else token.casefold() for token in tokens)
 
 
 def _compare_app_version_main(left_main: str, right_main: str) -> int:
@@ -2235,7 +2241,7 @@ class App_Config(BaseModel):
     def validate_client_pack_excluded_kubejs_scripts(cls, raw: object) -> tuple[str, ...]:
         if raw is None:
             return ()
-        if not isinstance(raw, list | tuple | set | frozenset):
+        if not config.is_config_collection(raw):
             raise TypeError("client_pack_excluded_kubejs_scripts must be a sequence")
         paths = tuple(normalise_client_pack_kubejs_script_path(value) for value in raw)
         if len(paths) != len(set(paths)):
@@ -2260,19 +2266,14 @@ class App_Config(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_relay_notice_player_session(cls, raw: object) -> object:
-        if not isinstance(raw, dict):
-            return raw
-        if "relay_notice_player_session" in raw:
+        if not is_dict(raw) or "relay_notice_player_session" in raw:
             return raw
         joined = raw.get("relay_notice_player_joined")
         left = raw.get("relay_notice_player_left")
-        if isinstance(joined, bool) and isinstance(left, bool):
-            raw["relay_notice_player_session"] = joined and left
-        elif isinstance(joined, bool):
-            raw["relay_notice_player_session"] = joined
-        elif isinstance(left, bool):
-            raw["relay_notice_player_session"] = left
-        return raw
+        flags = [flag for flag in (joined, left) if isinstance(flag, bool)]
+        if not flags:
+            return raw
+        return {**raw, "relay_notice_player_session": all(flags)}
 
     @property
     def enabled_txt(self) -> str:
@@ -2325,7 +2326,7 @@ class App_Config(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_endpoint_fields(cls, raw: object) -> object:
-        if not isinstance(raw, dict):
+        if not is_dict(raw):
             return raw
         payload = dict(raw)
         if "cmd_start" in payload:
@@ -2343,8 +2344,8 @@ class App_Config(BaseModel):
         "server_log_file",
         mode="before",
     )
-    def resolve_dir(cls, raw: str | Path | None, info) -> Path | None:
-        return resolve_config_path(raw, directory=info.data.get("directory", ""))
+    def resolve_dir(cls, raw: str | Path | None, info: ValidationInfo) -> Path | None:
+        return resolve_config_field_path(raw, info)
 
     @field_validator("join_host", mode="before")
     def validate_join_host(cls, raw: object) -> str:
@@ -2444,7 +2445,7 @@ class Mod_Config(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_mod_fields(cls, raw: object) -> object:
-        if not isinstance(raw, dict):
+        if not is_dict(raw):
             return raw
         payload = dict(raw)
         if "placement" not in payload:
@@ -2490,8 +2491,8 @@ class Mod_Config(BaseModel):
 
     @field_validator("directory", "client_path", mode="before")
     @classmethod
-    def resolve_mod_paths(cls, raw: str | Path | None, info) -> Path | None:
-        return resolve_config_path(raw, directory=info.data.get("directory", ""))
+    def resolve_mod_paths(cls, raw: str | Path | None, info: ValidationInfo) -> Path | None:
+        return resolve_config_field_path(raw, info)
 
 
 # AiviA APasz

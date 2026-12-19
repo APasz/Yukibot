@@ -9,7 +9,7 @@ import wave
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import hikari
 import hikariwave
@@ -175,8 +175,8 @@ class SpeechContent:
 
 @dataclass(slots=True)
 class PiperPythonVoiceRuntime:
-    raw_voice: Any
-    synthesis_config_factory: Callable[..., Any] | None = None
+    raw_voice: object
+    synthesis_config_factory: Callable[..., object] | None = None
 
     def synthesize_to_wav(self, text: str, wav_file: wave.Wave_write, speaker_id: int | None = None) -> None:
         synthesize_wav = getattr(self.raw_voice, "synthesize_wav", None)
@@ -198,7 +198,7 @@ class PiperPythonVoiceRuntime:
             except TypeError:
                 maybe_chunks = synthesize(text)
 
-            chunks = cast(Iterable[Any], maybe_chunks)
+            chunks = cast(Iterable[object], maybe_chunks)
             first_chunk = True
             for chunk in chunks:
                 sample_rate = getattr(chunk, "sample_rate", None)
@@ -218,7 +218,7 @@ class PiperPythonVoiceRuntime:
                     wav_file.setsampwidth(sample_width)
                     wav_file.setnchannels(sample_channels)
                     first_chunk = False
-                wav_file.writeframes(bytes(audio_bytes))
+                wav_file.writeframes(audio_bytes.tobytes() if isinstance(audio_bytes, memoryview) else audio_bytes)
 
             if not first_chunk:
                 return
@@ -243,7 +243,7 @@ class PiperPythonVoiceRuntime:
         sample_rate = getattr(config, "sample_rate", None)
         return int(sample_rate) if isinstance(sample_rate, (int, float)) and sample_rate > 0 else None
 
-    def _synthesis_config(self, speaker_id: int | None) -> Any | None:
+    def _synthesis_config(self, speaker_id: int | None) -> object:
         if speaker_id is None or self.synthesis_config_factory is None:
             return None
         return self.synthesis_config_factory(speaker_id=speaker_id)

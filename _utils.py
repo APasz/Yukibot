@@ -121,6 +121,7 @@ class Utilities:
         "R": "in 2 hours",
     }
     TIMESTAMP_ROUNDING_UNITS: tuple[str, ...] = ("Y", "MO", "W", "D", "H", "MI", "S")
+    FIXED_TIMEZONE_MINUTES = range(-12 * 60, 14 * 60 + 1, 15)
     _TZ_OFFSET_RE = re.compile(r"^(?:(?:UTC|GMT)\s*)?(?P<sign>[+-])(?P<h>\d{1,2})(?::?(?P<m>\d{2}))?$", re.IGNORECASE)
     _CLOCK_RE = re.compile(
         r"^(?P<h>\d{1,2}):(?P<m>\d{2})(?::(?P<s>\d{2}))?(?P<tz>Z|[+-]\d{1,2}:?\d{2})?$",
@@ -487,10 +488,17 @@ class Utilities:
         return None
 
     @staticmethod
-    def _timezone_offset_label(total_minutes: int) -> str:
+    def timezone_offset_label(total_minutes: int) -> str:
         sign = "+" if total_minutes >= 0 else "-"
         hours, minutes = divmod(abs(total_minutes), 60)
         return f"UTC{sign}{hours:02d}:{minutes:02d}"
+
+    @classmethod
+    def utc_offset_text(cls, local_time: datetime) -> str:
+        offset = local_time.utcoffset()
+        if offset is None:
+            raise ValueError("Expected a timezone-aware datetime.")
+        return cls.timezone_offset_label(int(offset.total_seconds() // 60)).removeprefix("UTC")
 
     @classmethod
     @cache
@@ -524,18 +532,17 @@ class Utilities:
                 country_codes=frozenset(),
             )
         ]
-        for total_minutes in range(-(12 * 60), (14 * 60) + 1, 15):
+        for total_minutes in cls.FIXED_TIMEZONE_MINUTES:
             if total_minutes == 0:
                 continue
-            value = cls._timezone_offset_label(total_minutes)
             entries.append(
                 _TimezoneSelectionCatalogueEntry(
-                    value=value,
+                    value=cls.timezone_offset_label(total_minutes),
                     location_text=None,
                     location_search_text="",
                     country_codes=frozenset(),
                 )
-        )
+            )
         for zone_name, (country_codes, location_description) in sorted(zone_records.items()):
             location_text = f"{zone_name}{f' · {location_description}' if location_description else ''}"
             entries.append(
@@ -580,11 +587,10 @@ class Utilities:
         except (ValueError, ZoneInfoNotFoundError):
             return None
         current_time = now.astimezone(zone)
-        offset = current_time.utcoffset() or timedelta()
         return TimezoneSelectionOption(
             value=entry.value,
             timezone_code=current_time.tzname() or entry.value,
-            offset_text=cls._timezone_offset_label(int(offset.total_seconds() // 60)).removeprefix("UTC"),
+            offset_text=cls.utc_offset_text(current_time),
             location_text=entry.location_text,
         )
 
@@ -635,7 +641,7 @@ class Utilities:
                     or normalized_query in option.timezone_code.casefold()
                 )
             else:
-                offset_value = cls._timezone_offset_label(int(offset.total_seconds() // 60))
+                offset_value = cls.timezone_offset_label(int(offset.total_seconds() // 60))
                 matches = tuple(option for _, option in option_entries if option.value == offset_value)
         include_locations = normalized_query.isalpha() and len(normalized_query) >= 3
         if include_locations:
@@ -669,7 +675,7 @@ class Utilities:
         offset = parsed_timezone.utcoffset(None)
         if offset is not None:
             total_minutes = int(offset.total_seconds() // 60)
-            return "UTC" if total_minutes == 0 else cls._timezone_offset_label(total_minutes)
+            return "UTC" if total_minutes == 0 else cls.timezone_offset_label(total_minutes)
         normalized_raw = raw.casefold()
         catalogue = cls._timezone_selection_catalog()
         exact_match = next((entry.value for entry in catalogue if entry.value.casefold() == normalized_raw), None)

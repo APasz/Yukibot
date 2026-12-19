@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Protocol
 
@@ -11,39 +12,35 @@ from _discord import Distils, FileDeliveryMode
 from _manager import App_Manager
 from _mod_ops import (
     compress_mod_archive_entries,
-    download_entries as build_mod_download_entries,
     install_attachments,
     require_app_stopped_for_mod_mutation,
+)
+from _mod_ops import (
+    download_entries as build_mod_download_entries,
 )
 from _security import Access_Control
 from _sys import Stats_System
 from _utils import Utilities
 from apps._app import App
 from apps._mod import Mod
-from cmd_app_manage import (
+from cmd_app_common import (
+    AppManagementLock,
     AppManageMode,
     AppManageState,
-    AppManagementLock,
     EditorStatus,
     ModUploadRequestMeta,
-    _coerce_status,
-    _current_node_app_url,
-    _error_status,
-    _mod_upload_meta_from_mapping,
-    _status_text,
-    log,
+    coerce_status,
+    error_status,
 )
+from web_dash.links import current_node_app_url
+
+log = logging.getLogger(__name__)
 
 
 class AppManageActionHost(Protocol):
     def manage_lock_reason(self, app: App, *, message_id: hikari.Snowflake | None = None) -> str | None: ...
 
     def _interaction_message_id(self, interaction: hikari.ComponentInteraction) -> hikari.Snowflake | None: ...
-
-    def _interaction_guild_id(
-        self,
-        interaction: hikari.ComponentInteraction | hikari.ModalInteraction,
-    ) -> hikari.Snowflake | None: ...
 
     async def _edit_editor_message(
         self,
@@ -71,12 +68,6 @@ class AppManageActionHost(Protocol):
         message_id: hikari.Snowflake,
         user_id: hikari.Snowflakeish,
         app_name: str,
-        channel_id: hikari.Snowflakeish | None = None,
-        guild_id: hikari.Snowflakeish | None = None,
-        application_id: hikari.Snowflakeish | None = None,
-        interaction_token: str | None = None,
-        response_expires_at: object | None = None,
-        now: object | None = None,
     ) -> None: ...
 
     def _extend_editor_session(self, message_id: hikari.Snowflake) -> None: ...
@@ -137,7 +128,7 @@ async def handle_app_download_action(
         download_message = await Distils.build_direct_file_message([app.directory], app.friendly)
         status = f"Prepared download for `{app.friendly}`.\n{download_message}"
     except Exception as xcp:
-        status = _error_status(f"Error: download failed for `{app.friendly}`: {xcp}")
+        status = error_status(f"Error: download failed for `{app.friendly}`: {xcp}")
 
     await host._edit_editor_message(
         interaction=req.interaction,
@@ -166,9 +157,6 @@ async def handle_mod_download_action(
             raise RuntimeError(reason)
         if app.mods is None:
             raise _errors.UnsupportedModManager(app.friendly)
-        channel_id = getattr(req.interaction, "channel_id", None)
-        if channel_id is None:
-            raise RuntimeError("Download delivery requires a channel.")
 
         mod_names = None if selected_mod is None else (selected_mod.name,)
         entries = build_mod_download_entries(
@@ -183,7 +171,7 @@ async def handle_mod_download_action(
         archive_path = await compress_mod_archive_entries(entries, base_name)
         delivery = await Distils.send_files(
             req.interaction.app.rest,
-            channel_id,
+            req.interaction.channel_id,
             [archive_path],
             display_name=base_name,
         )
@@ -201,7 +189,7 @@ async def handle_mod_download_action(
             )
     except Exception as xcp:
         label = selected_mod.friendly if selected_mod is not None else app.friendly
-        status = _error_status(f"Error: mod download failed for `{label}`: {xcp}")
+        status = error_status(f"Error: mod download failed for `{label}`: {xcp}")
 
     await host._edit_editor_message(
         interaction=req.interaction,
@@ -227,10 +215,10 @@ async def handle_mod_web_action(
     try:
         if reason := host.manage_lock_reason(app, message_id=host._interaction_message_id(req.interaction)):
             raise RuntimeError(reason)
-        page_url = _current_node_app_url(app.name)
+        page_url = current_node_app_url(app.name)
         status = f"Opened mod web page for `{app.friendly}`.\n{page_url}"
     except Exception as xcp:
-        status = _error_status(f"Error: mod web failed for `{app.friendly}`: {xcp}")
+        status = error_status(f"Error: mod web failed for `{app.friendly}`: {xcp}")
 
     await host._edit_editor_message(
         interaction=req.interaction,
@@ -261,7 +249,7 @@ async def handle_app_update_action(
         result = await app.updater.update_selected()
         status = result.message
     except Exception as xcp:
-        status = _error_status(f"Error: update failed for `{app.friendly}`: {xcp}")
+        status = error_status(f"Error: update failed for `{app.friendly}`: {xcp}")
 
     await host._edit_editor_message(
         interaction=req.interaction,
@@ -282,7 +270,7 @@ async def consume_mod_upload(
     acl: Access_Control,
     manager: App_Manager,
 ) -> None:
-    meta = _mod_upload_meta_from_mapping(upload.request.meta)
+    meta = ModUploadRequestMeta.from_mapping(upload.request.meta)
     if meta is None:
         await bot.rest.create_message(upload.message.channel_id, "Error: upload request metadata is invalid.")
         return
@@ -296,7 +284,7 @@ async def consume_mod_upload(
             manager=manager,
             meta=meta,
             channel_id=upload.message.channel_id,
-            status=_error_status(f"Error: upload failed for `{meta.app_name}`: {xcp}"),
+            status=error_status(f"Error: upload failed for `{meta.app_name}`: {xcp}"),
         )
         return
 
@@ -315,7 +303,7 @@ async def consume_mod_upload(
         status = f"Installed `{installed.friendly}` to {app.friendly}."
     except Exception as xcp:
         next_state = base_state
-        status = _error_status(f"Error: upload failed for `{app.friendly}`: {xcp}")
+        status = error_status(f"Error: upload failed for `{app.friendly}`: {xcp}")
 
     await edit_upload_response(
         host,
@@ -362,9 +350,8 @@ async def edit_upload_response(
     app: App | None = None,
     state: AppManageState | None = None,
 ) -> None:
-    resolved_status = _coerce_status(status)
-    status_text = _status_text(resolved_status)
-    assert status_text is not None
+    resolved_status = coerce_status(status)
+    status_text = resolved_status.text
     if app is not None and state is not None and editor_message_id is not None and actor_user_id is not None:
         host._touch_app_lock(message_id=editor_message_id, user_id=actor_user_id, app_name=app.name)
         host._extend_editor_session(editor_message_id)

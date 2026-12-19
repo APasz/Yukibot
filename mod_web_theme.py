@@ -1339,84 +1339,6 @@ class ModWebTheme:
                     padding: 0 !important;
                     background: transparent !important;
                 }}
-                .mod-system-native-tabs {{
-                    display: inline-flex;
-                    width: auto !important;
-                    max-width: 100%;
-                    flex-wrap: wrap;
-                    gap: 0.4rem;
-                    align-self: flex-start;
-                    border-bottom: 1px solid rgba(82, 82, 91, 0.44);
-                    padding-bottom: 0.25rem;
-                }}
-                .mod-system-native-tab {{
-                    position: relative;
-                    display: inline-flex;
-                    min-height: 2.65rem;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 0.4rem;
-                    padding: 0.4rem 0.78rem;
-                    border: 1px solid rgba(63, 63, 70, 0.88);
-                    color: var(--mod-muted) !important;
-                    background:
-                        linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0)),
-                        rgba(12, 12, 18, 0.88) !important;
-                    box-shadow:
-                        inset 0 1px 0 rgba(255, 255, 255, 0.03),
-                        0 10px 22px rgba(0, 0, 0, 0.24);
-                    cursor: pointer;
-                    font: inherit;
-                    font-size: 0.78rem;
-                    font-weight: 900;
-                    letter-spacing: 0.1em;
-                    line-height: 1.2;
-                    text-transform: uppercase;
-                    overflow: hidden;
-                }}
-                .mod-system-native-tab-icon {{
-                    font-size: 1.05rem;
-                }}
-                .mod-system-native-tab::after {{
-                    content: "";
-                    position: absolute;
-                    right: 0;
-                    bottom: 0;
-                    left: 0;
-                    height: 2px;
-                    background: linear-gradient(90deg, var(--mod-accent) 0%, var(--mod-accent-text) 50%, var(--mod-accent) 100%);
-                    transform: scaleX(0);
-                    transform-origin: center;
-                    transition: transform var(--mod-motion-tab-accent) var(--mod-motion-ease);
-                }}
-                .mod-system-native-tab:hover,
-                .mod-system-native-tab:focus-visible {{
-                    color: var(--mod-text) !important;
-                    border-color: var(--mod-accent-border-strong);
-                    outline: none;
-                }}
-                .mod-system-native-tab:focus-visible {{
-                    box-shadow:
-                        inset 0 0 0 1px var(--mod-accent-border),
-                        0 0 0 2px var(--mod-accent-border);
-                }}
-                .mod-system-native-tab-active {{
-                    color: var(--mod-text) !important;
-                    border-color: var(--mod-accent-border-strong) !important;
-                    background:
-                        linear-gradient(135deg, var(--mod-accent-faint), transparent 65%),
-                        var(--mod-accent-panel) !important;
-                    box-shadow:
-                        inset 0 0 0 1px var(--mod-accent-faint),
-                        0 12px 26px rgba(0, 0, 0, 0.28);
-                }}
-                .mod-system-native-tab-active::after {{
-                    transform: scaleX(1);
-                }}
-                .mod-system-native-tab-content,
-                .mod-system-native-panel {{
-                    min-height: 0;
-                }}
                 .mod-tab-header {{
                     display: flex;
                     flex-direction: column;
@@ -2929,9 +2851,6 @@ class ModWebTheme:
                     background: rgba(82, 82, 91, 0.28) !important;
                     color: var(--mod-text) !important;
                 }}
-                .mod-setting-menu .q-item.mod-app-installer-policy-option {{
-                    color: var(--mod-text) !important;
-                }}
                 .mod-user-plate-option-content {{
                     display: flex;
                     align-items: center;
@@ -4030,18 +3949,6 @@ class ModWebTheme:
                     height: 2rem;
                     min-width: 2rem;
                 }}
-                .mod-system-hero-avatar {{
-                    width: 4rem;
-                    height: 4rem;
-                    min-width: 4rem;
-                }}
-                .mod-system-edge-badge-wrap {{
-                    position: absolute !important;
-                    inset: -1px auto auto -1px !important;
-                    width: calc(100% + 2px) !important;
-                    max-width: none !important;
-                    margin: 0 !important;
-                }}
                 .mod-home-hero {{
                     padding: 0 !important;
                     gap: 0 !important;
@@ -4135,72 +4042,6 @@ class ModWebTheme:
                     justify-content: center;
                     gap: 0.5rem;
                     padding-top: 0.5rem;
-                }}
-                .mod-system-edge-badge-row {{
-                    width: 100%;
-                    flex-wrap: wrap;
-                    gap: 0.5rem;
-                }}
-                .mod-system-hero-shell {{
-                    gap: 0.5rem !important;
-                    padding-top: 1.9rem !important;
-                    padding-bottom: 0.75rem !important;
-                }}
-                .mod-system-hero-shell-visitor {{
-                    padding-top: 0.75rem !important;
-                }}
-                .mod-system-hero-header {{
-                    display: grid;
-                    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
-                    align-items: start;
-                    gap: 0.5rem 1.5rem;
-                    width: 100%;
-                }}
-                .mod-system-hero-shell-visitor .mod-system-hero-header {{
-                    grid-template-columns: minmax(0, 1fr);
-                }}
-                .mod-system-hero-identity {{
-                    display: flex !important;
-                    min-width: 0;
-                    flex-wrap: nowrap !important;
-                }}
-                .mod-system-scope-slot {{
-                    min-width: 0;
-                    max-width: 38rem;
-                    align-items: flex-end;
-                    justify-self: end;
-                }}
-                .mod-system-scope-badges {{
-                    display: flex;
-                    width: 100%;
-                    flex-wrap: wrap;
-                    justify-content: flex-end;
-                    gap: 0.5rem;
-                }}
-                .mod-system-operational-signals {{
-                    padding-top: 0.5rem;
-                    border-top: 1px solid rgba(82, 82, 91, 0.56);
-                }}
-                @container mod-app-hero (max-width: 52rem) {{
-                    .mod-system-hero-header {{
-                        grid-template-columns: minmax(0, 1fr);
-                    }}
-                    .mod-system-scope-slot {{
-                        max-width: 100%;
-                        align-items: flex-start;
-                        justify-self: start;
-                    }}
-                    .mod-system-scope-badges {{
-                        justify-content: flex-start;
-                    }}
-                }}
-                @container mod-app-hero (max-width: 34rem) {{
-                    .mod-system-hero-shell {{
-                        padding-top: 4.8rem !important;
-                    }}
-                    .mod-system-hero-shell-visitor {{
-                        padding-top: 0.75rem !important;
-                    }}
                 }}
                 .mod-home-node-grid {{
                     display: grid !important;
@@ -4340,9 +4181,6 @@ class ModWebTheme:
                 .mod-stat-card.red {{ border-color: var(--mod-negative-border-strong) !important; }}
                 .mod-stat-card.warn {{ border-color: var(--mod-warning-border-strong) !important; }}
                 .mod-stat-card.grey {{ border-color: #3f3f46 !important; }}
-                .mod-system-hero-shell .mod-stat-card {{
-                    border-color: #2f2f37 !important;
-                }}
                 .mod-stat-label {{
                     color: var(--mod-dim) !important;
                     font-size: 0.62rem !important;
@@ -4423,308 +4261,6 @@ class ModWebTheme:
                     font-size: 0.88rem !important;
                     font-weight: 900 !important;
                     line-height: 1.2 !important;
-                }}
-                .mod-system-chart-shell {{
-                    min-height: 12rem;
-                    overflow: hidden;
-                    border: 1px solid rgba(63, 63, 70, 0.62);
-                    background: rgba(5, 5, 8, 0.72);
-                }}
-                .mod-system-chart {{
-                    display: block;
-                    width: 100%;
-                    height: auto;
-                    min-height: 12rem;
-                }}
-                .mod-system-chart-grid line {{
-                    stroke: rgba(113, 113, 122, 0.2);
-                    stroke-width: 1;
-                }}
-                .mod-system-chart-grid text,
-                .mod-system-chart-axis-labels text,
-                .mod-system-chart-legend text {{
-                    fill: var(--mod-muted);
-                    font-size: 11px;
-                    font-weight: 750;
-                }}
-                .mod-system-chart-line {{
-                    fill: none;
-                    stroke-width: 2.5;
-                    stroke-linecap: round;
-                    stroke-linejoin: round;
-                    vector-effect: non-scaling-stroke;
-                }}
-                .mod-system-chart-line-enter {{
-                    stroke-dasharray: 1;
-                    stroke-dashoffset: 1;
-                    animation: mod-system-chart-draw 720ms var(--mod-motion-ease) forwards;
-                }}
-                @keyframes mod-system-chart-draw {{
-                    to {{ stroke-dashoffset: 0; }}
-                }}
-                .mod-system-chart-empty {{
-                    display: flex;
-                    min-height: 12rem;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 2rem;
-                    color: var(--mod-muted);
-                    font-size: 0.82rem;
-                    font-weight: 750;
-                    text-align: center;
-                }}
-                .mod-system-log-output {{
-                    min-height: 18rem;
-                    max-height: min(58dvh, 44rem);
-                    overflow: auto;
-                    overscroll-behavior: contain;
-                    border: 1px solid rgba(113, 113, 122, 0.42);
-                    background: rgba(5, 5, 8, 0.72);
-                }}
-                .mod-system-log-selectors {{
-                    align-items: stretch;
-                    flex-wrap: wrap;
-                }}
-                .mod-system-log-selector {{
-                    flex: 1 1 16rem;
-                    min-width: min(16rem, 100%);
-                }}
-                .mod-system-log-load-button {{
-                    flex: 0 0 auto;
-                    align-self: end;
-                    min-height: 2.5rem;
-                }}
-                .mod-system-log-empty {{
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 2rem;
-                    color: var(--mod-muted);
-                    font-size: 0.82rem;
-                    font-weight: 750;
-                    text-align: center;
-                }}
-                .mod-system-log-event {{
-                    position: relative;
-                    display: grid;
-                    grid-template-columns: minmax(4.75rem, auto) minmax(0, 1fr);
-                    gap: 0.75rem;
-                    align-items: start;
-                    padding: 0.72rem 0.85rem;
-                    border-left: 3px solid rgba(161, 161, 170, 0.54);
-                    border-bottom: 1px solid rgba(82, 82, 91, 0.3);
-                    isolation: isolate;
-                    transition: background-color 160ms var(--mod-motion-ease);
-                }}
-                .mod-system-log-event > * {{
-                    position: relative;
-                    z-index: 1;
-                }}
-                .mod-system-log-event:hover {{
-                    background: rgba(255, 255, 255, 0.045);
-                }}
-                .mod-system-log-event-error {{
-                    border-left-color: var(--mod-negative);
-                }}
-                .mod-system-log-event-warn {{
-                    border-left-color: var(--mod-warning);
-                }}
-                .mod-system-log-event-info {{
-                    border-left-color: var(--mod-info);
-                }}
-                :is(.mod-system-log-event-error, .mod-system-log-event-warn)::before {{
-                    content: "";
-                    position: absolute;
-                    top: 0;
-                    bottom: 0;
-                    left: 0;
-                    width: calc(3px + 0.85rem + 4.75rem + 0.75rem);
-                    pointer-events: none;
-                }}
-                .mod-system-log-event-error::before {{
-                    background: linear-gradient(90deg, color-mix(in srgb, var(--mod-negative) 16%, transparent), color-mix(in srgb, var(--mod-negative) 1.5%, transparent));
-                }}
-                .mod-system-log-event-warn::before {{
-                    background: linear-gradient(90deg, color-mix(in srgb, var(--mod-warning) 14%, transparent), color-mix(in srgb, var(--mod-warning) 1.5%, transparent));
-                }}
-                .mod-system-log-level {{
-                    min-width: 4.55rem;
-                    padding: 0.15rem 0.35rem;
-                    border: 1px solid rgba(161, 161, 170, 0.48);
-                    color: var(--mod-muted);
-                    font-family: "IBM Plex Mono", "JetBrains Mono", "Fira Code", monospace;
-                    font-size: 0.66rem;
-                    font-weight: 850;
-                    letter-spacing: 0.055em;
-                    line-height: 1.2;
-                    text-align: center;
-                }}
-                .mod-system-log-meta {{
-                    display: flex;
-                    flex-direction: column;
-                    gap: 0.35rem;
-                    align-items: stretch;
-                    min-width: 4.75rem;
-                    padding: 0.08rem 0.2rem 0.08rem 0;
-                }}
-                .mod-system-log-event-error .mod-system-log-level {{
-                    border-color: var(--mod-negative-border-strong);
-                    color: var(--mod-negative-text);
-                }}
-                .mod-system-log-event-warn .mod-system-log-level {{
-                    border-color: var(--mod-warning-border-strong);
-                    color: var(--mod-warning-text);
-                }}
-                .mod-system-log-time {{
-                    color: var(--mod-muted);
-                    font-family: "IBM Plex Mono", "JetBrains Mono", "Fira Code", monospace;
-                    font-size: 0.68rem;
-                    line-height: 1.35;
-                    text-align: center;
-                    white-space: nowrap;
-                }}
-                .mod-system-log-event-body {{
-                    min-width: 0;
-                }}
-                .mod-system-log-message {{
-                    color: var(--mod-text);
-                    font-size: 0.81rem;
-                    font-weight: 650;
-                    line-height: 1.4;
-                    overflow-wrap: anywhere;
-                    white-space: pre-wrap;
-                }}
-                .mod-system-log-context {{
-                    margin-top: 0.22rem;
-                    color: var(--mod-muted);
-                    font-family: "IBM Plex Mono", "JetBrains Mono", "Fira Code", monospace;
-                    font-size: 0.67rem;
-                    line-height: 1.3;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                }}
-                .mod-system-danger-zone {{
-                    border: 1px solid var(--mod-negative-border-strong);
-                    background: linear-gradient(135deg, rgba(30, 18, 42, 0.88), rgba(11, 10, 15, 0.94));
-                }}
-                .mod-system-schedule-section-title {{
-                    width: 100%;
-                    margin-top: 0.25rem;
-                    padding-top: 1rem;
-                    border-top: 1px solid var(--mod-border);
-                }}
-                .mod-system-schedule-disable {{
-                    color: var(--mod-negative-text) !important;
-                    background: #1b1520 !important;
-                    border-color: var(--mod-negative-border-strong) !important;
-                    box-shadow: inset 0 0 0 1px var(--mod-negative-glow) !important;
-                }}
-                .mod-system-disk-select {{
-                    flex: 1 1 18rem;
-                    min-width: min(18rem, 100%);
-                }}
-                .mod-system-disk-property-row {{
-                    display: grid;
-                    grid-template-columns: minmax(10rem, 1fr) auto minmax(12rem, 0.8fr);
-                    align-items: end;
-                    gap: 0.75rem;
-                    width: 100%;
-                    padding: 0.75rem;
-                    border: 1px solid rgba(82, 82, 91, 0.62);
-                    background: rgba(8, 8, 12, 0.72);
-                }}
-                .mod-system-disk-property-identity {{
-                    align-self: center;
-                }}
-                .mod-system-disk-mountpoint {{
-                    overflow-wrap: anywhere;
-                }}
-                .mod-system-disk-label-field {{
-                    min-width: 0;
-                }}
-                @media (max-width: 42rem) {{
-                    .mod-system-disk-property-row {{
-                        grid-template-columns: 1fr auto;
-                    }}
-                    .mod-system-disk-label-field {{
-                        grid-column: 1 / -1;
-                    }}
-                }}
-                .mod-system-schedule-row {{
-                    padding: 1rem;
-                    border: 1px solid var(--mod-border);
-                    background: rgba(8, 8, 10, 0.72);
-                }}
-                .mod-system-schedule-row + .mod-system-schedule-row {{
-                    margin-top: 0.25rem;
-                }}
-                .mod-system-schedule-controls {{
-                    display: grid !important;
-                    grid-template-columns: repeat(6, minmax(0, 1fr));
-                    align-items: end;
-                }}
-                .mod-system-schedule-timezone {{
-                    min-width: 0;
-                }}
-                .mod-system-schedule-field {{
-                    height: 2.75rem;
-                    min-height: 2.75rem;
-                }}
-                .mod-system-schedule-field .q-field__control {{
-                    height: 2.75rem !important;
-                    min-height: 2.75rem !important;
-                    border: 1px solid rgba(82, 82, 91, 0.72) !important;
-                    border-radius: 0 !important;
-                    background: rgba(12, 12, 17, 0.94) !important;
-                    color-scheme: dark;
-                }}
-                .mod-system-schedule-field .q-field__control::before {{
-                    border: 0 !important;
-                }}
-                .mod-system-schedule-field .q-field__control::after {{
-                    border-bottom: 2px solid var(--mod-accent) !important;
-                }}
-                .mod-system-schedule-field .q-field__label {{
-                    color: var(--mod-muted) !important;
-                    font-size: 0.72rem !important;
-                    font-weight: 850 !important;
-                    letter-spacing: 0.04em;
-                }}
-                .mod-system-schedule-field .q-field__native,
-                .mod-system-schedule-field .q-field__input,
-                .mod-system-schedule-field .q-field__marginal,
-                .mod-system-schedule-field .q-icon {{
-                    color: var(--mod-text) !important;
-                    opacity: 1 !important;
-                }}
-                .mod-system-schedule-field .q-field__marginal {{
-                    height: 2.75rem !important;
-                }}
-                .mod-system-schedule-field .q-field__native,
-                .mod-system-schedule-field .q-field__input {{
-                    font-size: 0.82rem !important;
-                    font-weight: 800 !important;
-                    color-scheme: dark;
-                }}
-                .mod-system-schedule-time input {{
-                    color: var(--mod-text) !important;
-                    background: transparent !important;
-                    color-scheme: dark;
-                }}
-                @media (max-width: 56rem) {{
-                    .mod-system-schedule-controls {{
-                        grid-template-columns: repeat(3, minmax(0, 1fr));
-                    }}
-                }}
-                @media (max-width: 36rem) {{
-                    .mod-system-schedule-controls {{
-                        grid-template-columns: 1fr;
-                    }}
-                }}
-                .mod-system-action-row {{
-                    padding-top: 0.9rem;
-                    border-top: 1px solid rgba(127, 29, 29, 0.52);
                 }}
                 .mod-dialog-card {{
                     width: min(30rem, calc(100vw - 2rem)) !important;
@@ -7602,14 +7138,14 @@ class ModWebTheme:
                     }}
                 }}
                 /* Quasar can give a control's icon a semantic text colour independently of its label. */
-                :is(.q-btn, .q-tab, .mod-system-native-tab) {{
+                :is(.q-btn, .q-tab) {{
                     color: var(--mod-control-foreground) !important;
                 }}
                 :is(.q-btn, .q-tab) :is(.q-btn__content, .q-tab__content),
-                :is(.q-btn, .q-tab, .mod-system-native-tab) :is(.q-icon, .material-icons) {{
+                :is(.q-btn, .q-tab) :is(.q-icon, .material-icons) {{
                     color: var(--mod-control-foreground) !important;
                 }}
-                :is(.q-btn, .q-tab, .mod-system-native-tab) svg {{
+                :is(.q-btn, .q-tab) svg {{
                     fill: currentColor !important;
                 }}
             </style>

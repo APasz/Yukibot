@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 from collections.abc import AsyncIterator, Callable, Collection, Mapping
+from dataclasses import dataclass
 from logging import Logger
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -39,6 +40,38 @@ def require_free_disk_space(directory: Path, required_bytes: int) -> None:
         raise ValueError("Required disk space cannot be negative.")
     if shutil.disk_usage(directory).free < required_bytes + _DISK_SPACE_RESERVE_BYTES:
         raise InsufficientDiskSpaceError("Insufficient free disk space for the upload and its temporary files.")
+
+
+@dataclass(frozen=True, slots=True)
+class LogTail:
+    lines: tuple[str, ...]
+    truncated: bool
+
+
+def read_log_tail(path: Path, *, max_lines: int) -> LogTail:
+    """Read backwards in chunks, decoding only after joining split UTF-8 sequences."""
+    if max_lines < 1:
+        raise ValueError("Log tail line limit must be at least 1.")
+    with path.open("rb") as handle:
+        position = handle.seek(0, os.SEEK_END)
+        chunks: list[bytes] = []
+        newline_count = 0
+        while position > 0 and newline_count <= max_lines:
+            read_size = min(8192, position)
+            position -= read_size
+            handle.seek(position)
+            chunk = handle.read(read_size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            newline_count += chunk.count(b"\n")
+
+    # Split physical lines before decoding. JSON strings may contain Unicode line separators.
+    lines = b"".join(reversed(chunks)).splitlines()
+    return LogTail(
+        lines=tuple(line.decode(config.STR_ENCODE, errors="replace") for line in lines[-max_lines:]),
+        truncated=position > 0 or len(lines) > max_lines,
+    )
 
 
 def _stage_file_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> Path:

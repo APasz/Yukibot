@@ -6,7 +6,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, overload
+from typing import overload
 
 import hikari
 from hikari.snowflakes import Snowflake
@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 import authority_service
 import config
 from _authority import AuthorityResource, NameMutationKind, write_json_object
+from _json_data import is_dict, is_list
 from config import Singleton
 
 log = logging.getLogger("system")
@@ -88,9 +89,9 @@ class Name_Cache(metaclass=Singleton):
     def _entries_from_serialized(raw: dict[str, object]) -> dict[int, UserNames]:
         entries: dict[int, UserNames] = {}
         for uid, entry in raw.items():
-            if not isinstance(entry, dict):
+            if not is_dict(entry):
                 raise TypeError(f"Name cache entry for {uid} must be an object")
-            entries[int(uid)] = UserNames(**entry)
+            entries[int(uid)] = UserNames.model_validate(entry)
         return entries
 
     def _read(self):
@@ -163,6 +164,13 @@ class Name_Cache(metaclass=Singleton):
     def _sync_known_names(self, user: UserNames) -> None:
         user.names = self._derived_known_names(user)
 
+    def _retain_known_names(self, user: UserNames, names: Iterable[object]) -> None:
+        allowed = {text for name in names if (text := str(name))}
+        if user.global_name not in allowed:
+            user.global_name = None
+        user.guild_names = {key: name for key, name in user.guild_names.items() if name in allowed}
+        self._sync_known_names(user)
+
     @classmethod
     def _persona_from_entry(cls, user_id: int, user: UserNames) -> Persona:
         scope_aliases = {
@@ -220,7 +228,7 @@ class Name_Cache(metaclass=Singleton):
         return text
 
     @classmethod
-    def _normalised_alias_mapping(cls, game_aliases: Mapping[str, object | None] | None) -> dict[str, str | None]:
+    def _normalised_alias_mapping[K](cls, game_aliases: Mapping[K, object] | None) -> dict[str, str | None]:
         if game_aliases is None:
             return {}
         aliases: dict[str, str | None] = {}
@@ -520,7 +528,7 @@ class Name_Cache(metaclass=Singleton):
         """Replace the nickname set with one index rebuild and cache write."""
         aliases = self._normalised_general_aliases(user_id, values)
         user = self.by_id.get(user_id)
-        previous = user.nicknames if user is not None else set()
+        previous = user.nicknames if user is not None else set[str]()
         if previous == aliases:
             return False
         if user is None:
@@ -555,12 +563,9 @@ class Name_Cache(metaclass=Singleton):
                 user.nicknames.add(name)
         elif kind is NameMutationKind.CLEAN_NAMES:
             names = event.get("names")
-            if not isinstance(names, list):
+            if not is_list(names):
                 raise ValueError("clean_names mutation requires names list")
-            allowed_names = {str(name) for name in names if str(name)}
-            user.global_name = user.global_name if user.global_name in allowed_names else None
-            user.guild_names = {guild_id: name for guild_id, name in user.guild_names.items() if name in allowed_names}
-            self._sync_known_names(user)
+            self._retain_known_names(user, names)
         elif kind is NameMutationKind.SET_DISPLAY_OVERRIDE:
             display_name = self._normalised_optional_text(
                 event.get("display_name"),
@@ -608,9 +613,15 @@ class Name_Cache(metaclass=Singleton):
             if raw_guild_id is not None and raw_guild_names is not None:
                 raise ValueError("set_names mutation can't include both guild_id and guild_names")
             if raw_guild_names is not None:
-                if not isinstance(raw_guild_names, dict):
+                if not is_dict(raw_guild_names):
                     raise ValueError("set_names mutation guild_names must be an object")
-                user.guild_names = {int(guild_id): str(name) for guild_id, name in raw_guild_names.items() if str(name)}
+                guild_names: dict[int, str] = {}
+                for guild_id, name in raw_guild_names.items():
+                    if not isinstance(guild_id, (str, int)):
+                        raise ValueError("set_names mutation guild_names requires integer guild IDs")
+                    if text := str(name):
+                        guild_names[int(guild_id)] = text
+                user.guild_names = guild_names
             elif raw_guild_id is not None:
                 if not isinstance(raw_guild_id, int):
                     raise ValueError("set_names mutation guild_id must be an integer")
@@ -626,17 +637,12 @@ class Name_Cache(metaclass=Singleton):
             elif "guild_name" in event:
                 raise ValueError("set_names mutation guild_name requires guild_id")
             legacy_names = event.get("names")
-            if legacy_names is not None and not isinstance(legacy_names, list):
+            if legacy_names is not None and not is_list(legacy_names):
                 raise ValueError("set_names mutation names must be a list when provided")
             if account_in_event or global_name_in_event or raw_guild_names is not None or raw_guild_id is not None:
                 self._sync_known_names(user)
             elif legacy_names is not None:
-                allowed_names = {str(name) for name in legacy_names if str(name)}
-                user.global_name = user.global_name if user.global_name in allowed_names else None
-                user.guild_names = {
-                    guild_id: name for guild_id, name in user.guild_names.items() if name in allowed_names
-                }
-                self._sync_known_names(user)
+                self._retain_known_names(user, legacy_names)
         elif kind is NameMutationKind.SET_PLATFORM_ID:
             platform: str = self._norm_platform_key(event.get("platform"))
             platform_id: object | None = event.get("platform_id")
@@ -658,7 +664,7 @@ class Name_Cache(metaclass=Singleton):
                 user.global_name = display_name
 
             raw_nicknames: object = event.get("nicknames", ())
-            if not isinstance(raw_nicknames, list):
+            if not is_list(raw_nicknames):
                 raise ValueError("upsert_manual_user mutation nicknames must be a list")
             for raw_nickname in raw_nicknames:
                 nickname = self._normalised_optional_text(raw_nickname, label="nickname")
@@ -667,7 +673,7 @@ class Name_Cache(metaclass=Singleton):
                     user.nicknames.add(nickname)
 
             raw_game_aliases: object = event.get("game_aliases", {})
-            if not isinstance(raw_game_aliases, dict):
+            if not is_dict(raw_game_aliases):
                 raise ValueError("upsert_manual_user mutation game_aliases must be an object")
             for scope, alias in self._normalised_alias_mapping(raw_game_aliases).items():
                 if alias is None:
@@ -1551,7 +1557,7 @@ class Name_Cache(metaclass=Singleton):
         """
         mentions: set[int] = set[int]()
 
-        def repl(match) -> str | Any:
+        def repl(match: re.Match[str]) -> str:
             name = match.group(1)
             uid: int | None = self.resolve_to_id(
                 name,

@@ -1,0 +1,196 @@
+{
+  "$defs": {
+    "HomeAvailability": {
+      "enum": [
+        "connecting",
+        "online",
+        "offline"
+      ],
+      "title": "HomeAvailability",
+      "type": "string"
+    },
+    "MonitorOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "operation_id": {
+          "title": "Operation Id",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "app": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "App"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeOperationState"
+        },
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "phase": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Phase"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Percent"
+        },
+        "created": {
+          "title": "Created",
+          "type": "integer"
+        },
+        "started": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Started"
+        },
+        "finished": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Finished"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "cancellable": {
+          "title": "Cancellable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node",
+        "operation_id",
+        "kind",
+        "app",
+        "subject",
+        "state",
+        "active",
+        "summary",
+        "phase",
+        "percent",
+        "created",
+        "started",
+        "finished",
+        "revision",
+        "cancellable"
+      ],
+      "title": "MonitorOperation",
+      "type": "object"
+    },
+    "NodeOperationState": {
+      "description": "The lifecycle states shared by durable node operations.",
+      "enum": [
+        "queued",
+        "running",
+        "cancel_requested",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "title": "NodeOperationState",
+      "type": "string"
+    },
+    "OperationSource": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "availability": {
+          "$ref": "#/$defs/HomeAvailability"
+        },
+        "received": {
+          "title": "Received",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "availability",
+        "received"
+      ],
+      "title": "OperationSource",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/OperationSource"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/$defs/MonitorOperation"
+      },
+      "title": "Rows",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sources",
+    "rows"
+  ],
+  "title": "MonitorOperations",
+  "type": "object"
+}

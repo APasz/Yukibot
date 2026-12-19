@@ -115,6 +115,8 @@ for (const [file, schema, validator, type, nested = {}] of [
     'HomeSnapshot',
     { validateHomeUsage: 'HomeUsage' },
   ],
+  ['monitor', 'monitor-snapshot', 'validateMonitorSnapshot', 'MonitorSnapshot'],
+  ['operations', 'monitor-operations', 'validateMonitorOperations', 'MonitorOperations'],
 ]) {
   const id = `yukibot:${file}`;
   ajv.addSchema(

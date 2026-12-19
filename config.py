@@ -1,5 +1,4 @@
 import enum
-import json
 import logging
 import os
 import re
@@ -13,29 +12,31 @@ from logging import Logger
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Annotated, Callable, Literal, Protocol, cast
+from typing import Annotated, Callable, Literal, Protocol, TypeGuard, cast
 from urllib.parse import SplitResult, parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import hikari
 import psutil
 import requests
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_serializer, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 from pydantic_settings.sources import DotEnvSettingsSource
 
 from _authority import write_json_object
+from _json_data import decode_json, is_dict, is_mapping
 
 from archive_safety import ZipArchiveLimits
 from bot_profiles import BotProfileName as BotProfileName
 from country import Country as Country
 from deployment_metadata import DeploymentMetadata, load_deployment_metadata, parse_optional_deployment_revision
+from discord_activity import DiscordActivityField as DiscordActivityField
 from env_files import environment_file_path as _environment_file_path
 from logging_support import (
     HumanLogFormatter as HumanLogFormatter,
     MachineJsonFormatter as MachineJsonFormatter,
     SessionRotatingFileHandler as SessionRotatingFileHandler,
 )
-from restart_targets import RestartTarget
+from restart_targets import RestartTarget, validate_restart_interval
 
 NAME: str = "Yukibot"
 UPLOAD_CLEAR_HOURS: int = 36
@@ -679,7 +680,7 @@ class PersistedVoiceTarget(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_tts_channel(cls, value: object) -> object:
-        if not isinstance(value, Mapping):
+        if not is_mapping(value):
             return value
 
         payload = dict(value)
@@ -761,9 +762,9 @@ class PersistedRestartSchedule(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_daily_schedule(cls, value: object) -> object:
-        if not isinstance(value, dict):
+        if not is_dict(value):
             return value
-        payload: dict[str, object] = dict(value)
+        payload = dict(value)
         is_legacy_daily = "interval_minutes" not in payload
         hour = payload.pop("hour", 0)
         minute = payload.pop("minute", 0)
@@ -799,9 +800,7 @@ class PersistedRestartSchedule(BaseModel):
     @field_validator("interval_minutes")
     @classmethod
     def _validate_interval_minutes(cls, value: int) -> int:
-        if value < 60 or value > 7 * 24 * 60:
-            raise ValueError("maintenance restart interval must be between 60 and 10080 minutes.")
-        return value
+        return validate_restart_interval(value)
 
     @field_validator("anchor_timestamp", "last_triggered_timestamp", "skipped_through_timestamp")
     @classmethod
@@ -838,13 +837,17 @@ class PersistedMaintenanceSettings(BaseModel):
         return self.restart_schedules.get(target, PersistedRestartSchedule())
 
 
+def is_config_collection(value: object) -> TypeGuard[Iterable[object]]:
+    return isinstance(value, (list, tuple, set, frozenset))
+
+
 class PersistedRestartState(BaseModel):
     auto_start_apps: tuple[str, ...] = Field(default_factory=tuple)
 
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_auto_start_app(cls, value: object) -> object:
-        if not isinstance(value, dict):
+        if not is_dict(value):
             return value
         payload = dict(value)
         if "auto_start_apps" in payload:
@@ -862,7 +865,7 @@ class PersistedRestartState(BaseModel):
         if isinstance(value, str):
             text = value.strip()
             return (text,) if text else ()
-        if not isinstance(value, tuple | list | set | frozenset):
+        if not is_config_collection(value):
             raise TypeError("auto_start_apps must be a sequence of app names")
         app_names: list[str] = []
         seen_names: set[str] = set()
@@ -1151,34 +1154,6 @@ class AppInstallerSettings(BaseModel):
         return scope.strip().casefold() in self.allowed_scopes
 
 
-class DiscordActivityField(enum.StrEnum):
-    RAM = "ram"
-    CPU = "cpu"
-    PLAYERS = "players"
-    APP = "app"
-    DISK_ALERT = "disk_alert"
-
-    @property
-    def label(self) -> str:
-        labels: dict["DiscordActivityField", str] = {
-            DiscordActivityField.RAM: "RAM",
-            DiscordActivityField.CPU: "CPU",
-            DiscordActivityField.PLAYERS: "Players",
-            DiscordActivityField.APP: "App",
-            DiscordActivityField.DISK_ALERT: "Disk Alert",
-        }
-        return labels[self]
-
-
-_DEFAULT_DISCORD_ACTIVITY_FIELDS: tuple[DiscordActivityField, ...] = (
-    DiscordActivityField.RAM,
-    DiscordActivityField.CPU,
-    DiscordActivityField.PLAYERS,
-    DiscordActivityField.APP,
-    DiscordActivityField.DISK_ALERT,
-)
-
-
 def parse_discord_activity_fields(
     raw_value: str | Iterable[str | DiscordActivityField],
     *,
@@ -1204,7 +1179,7 @@ def parse_discord_activity_fields(
             except ValueError as xcp:
                 raise ValueError(
                     f"{source} contains an unknown activity field {item_text!r}. "
-                    "Valid fields: ram, cpu, players, app, disk_alert."
+                    f"Valid fields: {format_discord_activity_fields(DiscordActivityField)}."
                 ) from xcp
         if field in seen_fields:
             raise ValueError(f"{source} must not contain duplicate activity fields.")
@@ -1225,7 +1200,7 @@ class DiscordActivitySettings(BaseModel):
     refresh_interval_seconds: int = 3
     units_per_app: int = 2
     alt_text_percentage: int = 50
-    fields: tuple[DiscordActivityField, ...] = _DEFAULT_DISCORD_ACTIVITY_FIELDS
+    fields: tuple[DiscordActivityField, ...] = tuple(DiscordActivityField)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1258,7 +1233,7 @@ class DiscordActivitySettings(BaseModel):
     @field_validator("refresh_interval_seconds")
     @classmethod
     def _validate_refresh_interval_seconds(cls, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, bool):
             raise TypeError("discord activity refresh_interval_seconds must be an integer.")
         if value < 1 or value > 60:
             raise ValueError("discord activity refresh_interval_seconds must be between 1 and 60.")
@@ -1267,7 +1242,7 @@ class DiscordActivitySettings(BaseModel):
     @field_validator("units_per_app")
     @classmethod
     def _validate_units_per_app(cls, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, bool):
             raise TypeError("discord activity units_per_app must be an integer.")
         if value < 1 or value > 20:
             raise ValueError("discord activity units_per_app must be between 1 and 20.")
@@ -1276,7 +1251,7 @@ class DiscordActivitySettings(BaseModel):
     @field_validator("alt_text_percentage")
     @classmethod
     def _validate_alt_text_percentage(cls, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, bool):
             raise TypeError("discord activity alt_text_percentage must be an integer.")
         if value < 0 or value > 100:
             raise ValueError("discord activity alt_text_percentage must be between 0 and 100.")
@@ -1338,7 +1313,7 @@ def normalise_oauth_links(
 
 def supported_oauth_install_types(application: object) -> frozenset[OAuthInstallType]:
     raw_config = getattr(application, "integration_types_config", None)
-    if isinstance(raw_config, Mapping):
+    if is_mapping(raw_config):
         supported: set[OAuthInstallType] = set()
         for raw_key in raw_config:
             key_text = str(raw_key)
@@ -1427,11 +1402,11 @@ def load_bot_configuration(path: Path) -> BotConfiguration:
     if not path.exists():
         return BotConfiguration()
 
-    raw = json.loads(path.read_text(STR_ENCODE))
+    raw = decode_json(path.read_text(STR_ENCODE))
     migrated_raw, migrated_legacy_portal_restart = _migrate_legacy_portal_restart_schedule(raw)
     loaded = BotConfiguration.model_validate(migrated_raw)
     if migrated_legacy_portal_restart or (
-        isinstance(raw, Mapping)
+        isinstance(raw, dict)
         and (
             "app_installer" not in raw
             or "node_capacity" not in raw
@@ -1443,16 +1418,16 @@ def load_bot_configuration(path: Path) -> BotConfiguration:
     return loaded
 
 
-def _migrate_legacy_portal_restart_schedule(raw: object) -> tuple[object, bool]:
+def _migrate_legacy_portal_restart_schedule(raw: JsonValue) -> tuple[JsonValue, bool]:
     """Retire the portal restart target, retaining it as bot only when bot is absent."""
-    if not isinstance(raw, Mapping):
+    if not isinstance(raw, dict):
         return raw, False
 
     maintenance = raw.get("maintenance")
-    if not isinstance(maintenance, Mapping):
+    if not isinstance(maintenance, dict):
         return raw, False
     restart_schedules = maintenance.get("restart_schedules")
-    if not isinstance(restart_schedules, Mapping) or "portal" not in restart_schedules:
+    if not isinstance(restart_schedules, dict) or "portal" not in restart_schedules:
         return raw, False
 
     migrated_schedules = dict(restart_schedules)
@@ -1547,7 +1522,7 @@ def parse_voice_targets_payload(
     *,
     source: str,
 ) -> dict[hikari.Snowflake, VoiceTargetConfig]:
-    if not isinstance(payload, dict):
+    if not is_dict(payload):
         raise ValueError(f"{source} must be a JSON object keyed by guild id.")
 
     targets: dict[hikari.Snowflake, VoiceTargetConfig] = {}
@@ -1557,7 +1532,7 @@ def parse_voice_targets_payload(
         except ValueError as xcp:
             raise ValueError(f"{source} has invalid guild id: {guild_key!r}") from xcp
 
-        if not isinstance(value, dict):
+        if not is_dict(value):
             raise ValueError(f"{source}[{guild_key!r}] must be an object.")
 
         voice_channel = value.get("voice_channel")
@@ -1755,13 +1730,6 @@ class BotProfileConfig:
         return service in self.services
 
 
-def _parse_optional_snowflake(var: str) -> hikari.Snowflakeish | None:
-    value = env_opt(var)
-    if not value:
-        return None
-    return hikari.Snowflake(value)
-
-
 def _parse_voice_targets(
     raw: str | None,
     *,
@@ -1771,7 +1739,7 @@ def _parse_voice_targets(
 ) -> dict[hikari.Snowflake, VoiceTargetConfig]:
     if raw:
         try:
-            payload = json.loads(raw)
+            payload = decode_json(raw)
         except ValueError as xcp:
             raise ValueError("VOICE_TARGETS must be valid JSON.") from xcp
         return parse_voice_targets_payload(payload, source="VOICE_TARGETS")
@@ -2551,7 +2519,7 @@ EXR_TOK = _env_settings.exg_token
 class Singleton(type):
     """Singleton for singles, singlings, singlers, singletones, singlators, singlatees, and singlated..."""
 
-    _instances = {}
+    _instances: dict[Singleton, object] = {}
 
     def __call__(cls, *args, **kwargs):
         if cls not in cls._instances:

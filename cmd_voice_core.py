@@ -25,10 +25,11 @@ from modmux.providers.modio import ModioCreds
 from modmux.providers.modrinth import ModrinthCreds
 from modmux.providers.nexusmods import NexusCreds
 from modmux.providers.wube import WubeCreds
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 
 import config
 from _async_utils import run_blocking, wait_with_deferred_cancellation
+from _json_data import decode_json
 from cmd_voice_common import (
     MAX_TTS_VOICES,
     VARIANT_FILE_RE,
@@ -487,7 +488,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             return {}
 
         try:
-            raw = json.loads(self._voice_target_labels_path.read_text(config.STR_ENCODE))
+            raw = decode_json(self._voice_target_labels_path.read_text(config.STR_ENCODE))
         except (OSError, ValueError) as xcp:
             log.warning(
                 f"TTS voice-target label cache read failed path={self._voice_target_labels_path!s}: "
@@ -503,7 +504,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             if not isinstance(label, str) or not label.strip():
                 continue
             try:
-                guild_id = hikari.Snowflake(str(guild_key).strip())
+                guild_id = hikari.Snowflake(guild_key.strip())
             except ValueError:
                 continue
             if guild_id not in self._voice_targets:
@@ -617,15 +618,12 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
 
     async def refresh_voice_target_choices(self) -> bool:
         command_cls = getattr(sys.modules.get("cmd_voice"), "CMD_VoiceSay", None)
-        if command_cls is None:
+        if not isinstance(command_cls, type) or not issubclass(command_cls, lightbulb.SlashCommand):
             raise RuntimeError("CMD_VoiceSay is not loaded")
 
         option_data = command_cls._command_data.options["target"]
         choices = await self.voice_target_choice_list()
-        current = option_data.choices
-        current_pairs = [] if current is hikari.UNDEFINED else [(choice.name, choice.value) for choice in current]
-        next_pairs = [(choice.name, choice.value) for choice in choices]
-        if current_pairs == next_pairs and not option_data.autocomplete:
+        if list(option_data.choices or ()) == choices and not option_data.autocomplete:
             return False
 
         option_data.choices = choices
@@ -776,11 +774,10 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
 
     @staticmethod
     def _connection_state_name(connection: hikariwave.VoiceConnection) -> str:
-        state = getattr(connection, "_state", None)
-        if state is None:
+        if getattr(connection, "_state", None) is None:
             return "unknown"
-        name = getattr(state, "name", None)
-        return str(name) if name else str(state)
+        state = connection._state
+        return state.name if hasattr(state, "name") else str(state)
 
     @classmethod
     def _connection_is_ready(cls, connection: hikariwave.VoiceConnection) -> bool:
@@ -1411,7 +1408,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         if value.format is PronunciationFormat.IPA and not self.voice_supports_ipa_pronunciations(voice):
             raise ValueError(f"IPA pronunciations are not supported for voice `{voice}`.")
 
-    def _load_pronunciation_entry(self, raw: object) -> PronunciationOverride | None:
+    def _load_pronunciation_entry(self, raw: JsonValue) -> PronunciationOverride | None:
         if isinstance(raw, str):
             try:
                 value = self._normalise_substitution_value(raw)
@@ -1434,14 +1431,12 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             return None
         return PronunciationOverride(format=format_value, value=value)
 
-    def _load_pronunciation_entries(self, raw: object) -> dict[str, PronunciationOverride]:
+    def _load_pronunciation_entries(self, raw: JsonValue) -> dict[str, PronunciationOverride]:
         if not isinstance(raw, dict):
             return {}
 
         pronunciations: dict[str, PronunciationOverride] = {}
         for source, target in raw.items():
-            if not isinstance(source, str):
-                continue
             entry = self._load_pronunciation_entry(target)
             if entry is None:
                 continue
@@ -1455,7 +1450,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
 
     def _load_pronunciation_voice_map(
         self,
-        raw: object,
+        raw: JsonValue,
         *,
         legacy_voice: str | None = None,
     ) -> dict[str, dict[str, PronunciationOverride]]:
@@ -1470,8 +1465,6 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             return dict(sorted(pronunciations.items()))
 
         for pronunciation_voice, voice_entries_raw in raw.items():
-            if not isinstance(pronunciation_voice, str):
-                continue
             try:
                 voice_key = self._normalise_pronunciation_voice(pronunciation_voice)
             except ValueError:
@@ -1510,7 +1503,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
     def _load_substitution_rule(
         self,
         source: str,
-        raw: object,
+        raw: JsonValue,
     ) -> tuple[str, TextSubstitutionRule] | None:
         case_sensitive = False
         target_raw = raw
@@ -1531,14 +1524,12 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             return None
         return key, TextSubstitutionRule(source=key, target=value, case_sensitive=case_sensitive)
 
-    def _load_substitution_map(self, raw: object) -> dict[str, TextSubstitutionRule]:
+    def _load_substitution_map(self, raw: JsonValue) -> dict[str, TextSubstitutionRule]:
         if not isinstance(raw, dict):
             return {}
 
         substitutions: dict[str, TextSubstitutionRule] = {}
         for source, target in raw.items():
-            if not isinstance(source, str):
-                continue
             loaded = self._load_substitution_rule(source, target)
             if loaded is None:
                 continue
@@ -1546,7 +1537,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             _add_loaded_voice_text_entry(substitutions, key, rule)
         return self._sorted_substitution_map(substitutions)
 
-    def _load_mention_override_map(self, raw: object) -> dict[int, str]:
+    def _load_mention_override_map(self, raw: JsonValue) -> dict[int, str]:
         if not isinstance(raw, dict):
             return {}
 
@@ -1555,7 +1546,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             if not isinstance(spoken_name, str):
                 continue
             try:
-                target_uid = int(str(user_id).strip())
+                target_uid = int(user_id.strip())
                 mention_overrides[target_uid] = self._normalise_substitution_value(spoken_name)
             except (TypeError, ValueError):
                 continue
@@ -1606,7 +1597,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             return
 
         try:
-            raw = json.loads(self._users_path.read_text(config.STR_ENCODE))
+            raw = decode_json(self._users_path.read_text(config.STR_ENCODE))
         except (OSError, ValueError) as xcp:
             log.warning(f"TTS user settings read failed path={self._users_path!s}: {type(xcp).__name__}: {xcp}")
             return
@@ -1695,7 +1686,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             return TextCorrectionCatalog()
 
         try:
-            raw = json.loads(self._corrections_path.read_text(config.STR_ENCODE))
+            raw = decode_json(self._corrections_path.read_text(config.STR_ENCODE))
         except (OSError, ValueError) as xcp:
             log.warning(f"TTS correction file read failed path={self._corrections_path!s}: {type(xcp).__name__}: {xcp}")
             return TextCorrectionCatalog()
@@ -1704,20 +1695,15 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             log.warning(f"TTS correction file invalid path={self._corrections_path!s}: expected a JSON object")
             return TextCorrectionCatalog()
 
-        slang_raw: object = {}
-        typos_raw: object = {}
-        pronunciations_raw: object = {}
-        mention_overrides_raw: object = {}
-        protected_raw: object = ()
+        # Legacy catalogues are flat typo maps, including keys like "slang".
         legacy_mode = all(isinstance(target, str) for target in raw.values())
         if legacy_mode:
-            typos_raw = raw
-        else:
-            slang_raw = raw.get("slang", {})
-            typos_raw = raw.get("typos", {})
-            pronunciations_raw = raw.get("pronunciations", {})
-            mention_overrides_raw = raw.get("mention_overrides", {})
-            protected_raw = raw.get("protected", ())
+            raw = {"typos": raw}
+        slang_raw = raw.get("slang")
+        typos_raw = raw.get("typos")
+        pronunciations_raw = raw.get("pronunciations")
+        mention_overrides_raw = raw.get("mention_overrides")
+        protected_raw = raw.get("protected")
 
         slang = self._load_substitution_map(slang_raw)
         typos = self._load_substitution_map(typos_raw)
@@ -1732,11 +1718,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         if isinstance(typos_raw, dict):
             skipped += len(typos_raw) - len(typos)
         if isinstance(pronunciations_raw, dict):
-            skipped += sum(
-                1
-                for voice, entries in pronunciations_raw.items()
-                if not isinstance(voice, str) or not isinstance(entries, dict)
-            )
+            skipped += sum(not isinstance(entries, dict) for entries in pronunciations_raw.values())
         if isinstance(mention_overrides_raw, dict):
             skipped += len(mention_overrides_raw) - len(mention_overrides)
         if isinstance(protected_raw, list):
@@ -1763,7 +1745,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             tts_log.info(log_message)
         return catalog
 
-    def _load_protected_text_tokens(self, raw: object) -> set[str]:
+    def _load_protected_text_tokens(self, raw: JsonValue) -> set[str]:
         if not isinstance(raw, list):
             return set()
 
@@ -1882,7 +1864,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             return VoiceLinkRules()
 
         try:
-            raw = json.loads(self._voice_link_rules_path.read_text(config.STR_ENCODE))
+            raw = decode_json(self._voice_link_rules_path.read_text(config.STR_ENCODE))
         except (OSError, ValueError) as xcp:
             log.warning(
                 f"TTS link rule file read failed path={self._voice_link_rules_path!s}: {type(xcp).__name__}: {xcp}"
@@ -1989,13 +1971,13 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         value = (config.env_opt(name) or "").strip()
         return SecretStr(value) if value else None
 
-    def _load_voice_link_host_labels(self, raw: object) -> dict[str, str]:
+    def _load_voice_link_host_labels(self, raw: JsonValue) -> dict[str, str]:
         if not isinstance(raw, dict):
             return {}
 
         host_labels: dict[str, str] = {}
         for host, label in raw.items():
-            if not isinstance(host, str) or not isinstance(label, str):
+            if not isinstance(label, str):
                 continue
             normalised_host = host.strip().lower()
             normalised_label = label.strip()
@@ -2004,7 +1986,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             host_labels[normalised_host] = normalised_label
         return dict(sorted(host_labels.items()))
 
-    def _load_voice_link_rule_list(self, raw: object) -> tuple[VoiceLinkRule, ...]:
+    def _load_voice_link_rule_list(self, raw: JsonValue) -> tuple[VoiceLinkRule, ...]:
         if not isinstance(raw, list):
             return ()
 
@@ -2173,7 +2155,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
             template=template,
         )
 
-    def _load_voice_link_rule(self, item: dict[str, object]) -> VoiceLinkRule:
+    def _load_voice_link_rule(self, item: Mapping[str, object]) -> VoiceLinkRule:
         host = item.get("host")
         template = item.get("template")
         if not isinstance(host, str) or not isinstance(template, str):
@@ -2212,7 +2194,7 @@ class VoiceTTSCoreMixin(VoiceTTSSynthesis):
         )
         return self._compile_voice_link_rule(spec)
 
-    def _load_voice_link_rule_mode(self, item: dict[str, object]) -> VoiceLinkRuleMode:
+    def _load_voice_link_rule_mode(self, item: Mapping[str, object]) -> VoiceLinkRuleMode:
         raw_mode = item.get("mode")
         if isinstance(raw_mode, str):
             try:

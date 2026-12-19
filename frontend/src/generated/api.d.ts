@@ -791,6 +791,227 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/monitor/{node_name}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["monitor_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History */
+        get: operations["monitor_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Capabilities */
+        get: operations["monitor_capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/restarts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Restarts */
+        get: operations["monitor_restarts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Action */
+        post: operations["monitor_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Schedule */
+        post: operations["monitor_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/settings/{section}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Settings */
+        get: operations["monitor_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save */
+        put: operations["monitor_save"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Logs */
+        get: operations["monitor_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Log */
+        get: operations["monitor_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Detail */
+        get: operations["monitor_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/{node_name}/operations/{operation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel */
+        post: operations["monitor_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/monitor/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_monitor_operations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -979,6 +1200,22 @@ export interface components {
              */
             new_tab: boolean;
         };
+        /** CapacityEdit */
+        CapacityEdit: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            section: "capacity";
+            /** Cpu Points Total */
+            cpu_points_total: number;
+            /** Cpu Points Reserved */
+            cpu_points_reserved: number;
+            /** Ram Points Total */
+            ram_points_total: number;
+            /** Ram Points Reserved */
+            ram_points_reserved: number;
+        };
         /**
          * Country
          * @enum {string}
@@ -1032,6 +1269,64 @@ export interface components {
              */
             kind: "dialog";
             id: components["schemas"]["Identifier"];
+        };
+        /**
+         * DiscordActivityField
+         * @enum {string}
+         */
+        DiscordActivityField: "ram" | "cpu" | "players" | "app" | "disk_alert";
+        /** DiscordEdit */
+        DiscordEdit: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            section: "discord";
+            /** Fallback Text */
+            fallback_text: string;
+            /** Prefix */
+            prefix: string;
+            /** Separator */
+            separator: string;
+            /** Suffix */
+            suffix: string;
+            /** Refresh Interval Seconds */
+            refresh_interval_seconds: number;
+            /** Units Per App */
+            units_per_app: number;
+            /** Alt Text Percentage */
+            alt_text_percentage: number;
+            /** Fields */
+            fields: components["schemas"]["DiscordActivityField"][];
+        };
+        /**
+         * DiscordServiceState
+         * @description Discord command and gateway readiness reported by a bot node.
+         * @enum {string}
+         */
+        DiscordServiceState: "starting" | "commands_ready" | "ready" | "degraded" | "gateway_degraded" | "failed";
+        /** DiskChoice */
+        DiskChoice: {
+            /** Mount */
+            mount: string;
+            /** Label */
+            label: string;
+            /** Activity */
+            activity: boolean;
+        };
+        /** DiskEdit */
+        DiskEdit: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            section: "disks";
+            /** Primary */
+            primary: string | null;
+            /** Secondary */
+            secondary: string | null;
+            /** Disks */
+            disks: components["schemas"]["DiskChoice"][];
         };
         /** ErrorPagePreview */
         ErrorPagePreview: {
@@ -1091,6 +1386,16 @@ export interface components {
             status: "http_error" | "network_error" | "timeout";
             /** Http Status */
             http_status?: number | null;
+        };
+        /** FontEdit */
+        FontEdit: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            section: "fonts";
+            /** Urls */
+            urls: string;
         };
         /** @enum {string} */
         FrontendFailurePhase: "startup" | "chunk" | "render" | "effect";
@@ -1322,6 +1627,18 @@ export interface components {
             recovering: boolean;
             /** Operation Url */
             operation_url?: string | null;
+        };
+        /** InstallEdit */
+        InstallEdit: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            section: "installs";
+            /** Enabled */
+            enabled: boolean;
+            /** Scopes */
+            scopes: string[];
         };
         /** InstallJob */
         InstallJob: {
@@ -1907,6 +2224,170 @@ export interface components {
             timestamp: components["schemas"]["ModWebTimestampSettings-Output"];
             country: components["schemas"]["Country"] | null;
         };
+        /** MonitorAction */
+        MonitorAction: {
+            action: components["schemas"]["NodeSystemAction"];
+            /** Auto Restart Running Apps */
+            auto_restart_running_apps: boolean;
+            /** Silent */
+            silent: boolean;
+        };
+        /** MonitorConfig */
+        MonitorConfig: {
+            identity: components["schemas"]["BrowserIdentity"];
+            /** Use 24 Hour Time */
+            use_24_hour_time: boolean;
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /** Avatar */
+            avatar: string | null;
+            /** Color */
+            color: string | null;
+            /** Portal */
+            portal: boolean;
+            /** Operator */
+            operator: boolean;
+            /** Root */
+            root: boolean;
+            snapshot: components["schemas"]["MonitorSnapshot"];
+            /** Heartbeat Seconds */
+            heartbeat_seconds: number;
+            /** Probe Url */
+            probe_url: string | null;
+            /** Probe Interval Ms */
+            probe_interval_ms: number;
+            /** Probe Timeout Ms */
+            probe_timeout_ms: number;
+            default_thresholds: components["schemas"]["NodeThresholds"];
+            /** Activity Text Limit */
+            activity_text_limit: number;
+        };
+        MonitorEdit: components["schemas"]["CapacityEdit"] | components["schemas"]["ThresholdEdit"] | components["schemas"]["FontEdit"] | components["schemas"]["InstallEdit"] | components["schemas"]["DiskEdit"] | components["schemas"]["DiscordEdit"];
+        /** MonitorEditor */
+        MonitorEditor: {
+            draft: components["schemas"]["MonitorEdit"];
+            /** Choices */
+            choices?: {
+                [key: string]: string;
+            };
+        };
+        /** MonitorHardware */
+        MonitorHardware: {
+            /** Cores */
+            cores: number[];
+            /** Disks */
+            disks: components["schemas"]["NodeSystemDiskSummary"][];
+            /** Ram Used Bytes */
+            ram_used_bytes: number | null;
+            /** Ram Total Bytes */
+            ram_total_bytes: number | null;
+            /** Storage Free Bytes */
+            storage_free_bytes: number | null;
+            /** Storage Total Bytes */
+            storage_total_bytes: number | null;
+            /** System Uptime */
+            system_uptime: string | null;
+            /** Bot Uptime */
+            bot_uptime: string | null;
+            cpu_points: components["schemas"]["HomePoints"] | null;
+            ram_points: components["schemas"]["HomePoints"] | null;
+            /** Blocked */
+            blocked: string[];
+            /** Scopes */
+            scopes: {
+                [key: string]: boolean;
+            };
+            /** Portal Latency Ms */
+            portal_latency_ms: number | null;
+            /** Discord Latency Ms */
+            discord_latency_ms: number | null;
+            discord_state: components["schemas"]["DiscordServiceState"] | null;
+            /** High Latency */
+            high_latency: boolean;
+            thresholds: components["schemas"]["NodeThresholds"] | null;
+        };
+        /** MonitorLog */
+        MonitorLog: {
+            /** Path */
+            path: string;
+            /** Category */
+            category: string;
+            /** Session */
+            session: number;
+            /** Size */
+            size: number;
+            /** Modified */
+            modified: number;
+        };
+        /** MonitorOperation */
+        MonitorOperation: {
+            /** Node */
+            node: string;
+            /** Operation Id */
+            operation_id: string;
+            /** Kind */
+            kind: string;
+            /** App */
+            app: string | null;
+            /** Subject */
+            subject: string;
+            state: components["schemas"]["NodeOperationState"];
+            /** Active */
+            active: boolean;
+            /** Summary */
+            summary: string;
+            /** Phase */
+            phase: string | null;
+            /** Percent */
+            percent: number | null;
+            /** Created */
+            created: number;
+            /** Started */
+            started: number | null;
+            /** Finished */
+            finished: number | null;
+            /** Revision */
+            revision: number;
+            /** Cancellable */
+            cancellable: boolean;
+        };
+        /** MonitorOperations */
+        MonitorOperations: {
+            /** Sources */
+            sources: components["schemas"]["OperationSource"][];
+            /** Rows */
+            rows: components["schemas"]["MonitorOperation"][];
+        };
+        /** MonitorRestarts */
+        MonitorRestarts: {
+            state: components["schemas"]["NodeRestartState"];
+            /** Schedules */
+            schedules: components["schemas"]["NodeRestartScheduleEntry"][];
+            /** Timezones */
+            timezones: {
+                [key: string]: string;
+            };
+            /** Min Minutes */
+            min_minutes: number;
+            /** Max Minutes */
+            max_minutes: number;
+        };
+        /** MonitorSnapshot */
+        MonitorSnapshot: {
+            availability: components["schemas"]["HomeAvailability"];
+            sample: components["schemas"]["NodeSystemSample"] | null;
+            hardware: components["schemas"]["MonitorHardware"] | null;
+            /** Version */
+            version: string | null;
+            /** Revision */
+            revision: string | null;
+            /** Commit Url */
+            commit_url: string | null;
+            /** Deployed At */
+            deployed_at: number | null;
+        };
         /** NetworkAppContext */
         NetworkAppContext: {
             app: components["schemas"]["NetworkMonitoredApp"];
@@ -2384,6 +2865,164 @@ export interface components {
             /** Unavailable Reason */
             unavailable_reason?: string | null;
         };
+        /**
+         * NodeOperationState
+         * @description The lifecycle states shared by durable node operations.
+         * @enum {string}
+         */
+        NodeOperationState: "queued" | "running" | "cancel_requested" | "succeeded" | "failed" | "cancelled" | "interrupted";
+        /** NodeRestartRecord */
+        NodeRestartRecord: {
+            /** Timestamp */
+            timestamp: number;
+            kind: components["schemas"]["RestartKind"];
+        };
+        /** NodeRestartScheduleEntry */
+        NodeRestartScheduleEntry: {
+            target: components["schemas"]["RestartTarget"];
+            /** Enabled */
+            enabled: boolean;
+            /** Interval Minutes */
+            interval_minutes: number;
+            /** Anchor Timestamp */
+            anchor_timestamp: number | null;
+            /** Last Triggered Timestamp */
+            last_triggered_timestamp: number | null;
+            /** Next Restart Timestamp */
+            next_restart_timestamp: number | null;
+            /** Skipped Through Timestamp */
+            skipped_through_timestamp: number | null;
+        };
+        /** NodeRestartScheduleState */
+        NodeRestartScheduleState: {
+            /** Node */
+            node: string;
+            /** Schedules */
+            schedules: components["schemas"]["NodeRestartScheduleEntry"][];
+        };
+        /** NodeRestartState */
+        NodeRestartState: {
+            /** Node */
+            node: string;
+            process: components["schemas"]["NodeRestartRecord"];
+            voice?: components["schemas"]["NodeRestartRecord"] | null;
+        };
+        /**
+         * NodeSystemAction
+         * @enum {string}
+         */
+        NodeSystemAction: "restart_process" | "reboot_host";
+        /** NodeSystemActionResult */
+        NodeSystemActionResult: {
+            /** Node */
+            node: string;
+            action: components["schemas"]["NodeSystemAction"];
+            /** Message */
+            message: string;
+        };
+        /** NodeSystemCapabilities */
+        NodeSystemCapabilities: {
+            /** Actions */
+            actions: components["schemas"]["NodeSystemAction"][];
+            /**
+             * Supports App Auto Restart
+             * @default false
+             */
+            supports_app_auto_restart: boolean;
+            /**
+             * Supports Silent Restart
+             * @default false
+             */
+            supports_silent_restart: boolean;
+            /**
+             * Supports Node Capacity
+             * @default false
+             */
+            supports_node_capacity: boolean;
+            /**
+             * Supports Node Font Sources
+             * @default false
+             */
+            supports_node_font_sources: boolean;
+            /**
+             * Supports Node Disk Settings
+             * @default true
+             */
+            supports_node_disk_settings: boolean;
+            /**
+             * Supports Discord Settings
+             * @default false
+             */
+            supports_discord_settings: boolean;
+            /**
+             * Supports App Installer Settings
+             * @default false
+             */
+            supports_app_installer_settings: boolean;
+        };
+        /** NodeSystemDiskSummary */
+        NodeSystemDiskSummary: {
+            /** Mountpoint */
+            mountpoint: string;
+            /** Label */
+            label: string;
+            /** Percent */
+            percent: number;
+            /** Free Bytes */
+            free_bytes: number;
+            /** Total Bytes */
+            total_bytes: number;
+        };
+        /** NodeSystemHistory */
+        NodeSystemHistory: {
+            /** Retention Seconds */
+            retention_seconds: number;
+            /** Sample Interval Seconds */
+            sample_interval_seconds: number;
+            /** Samples */
+            samples: components["schemas"]["NodeSystemSample"][];
+        };
+        /** NodeSystemLogEntry */
+        NodeSystemLogEntry: {
+            /** Relative Path */
+            relative_path: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Modified At Epoch Seconds */
+            modified_at_epoch_seconds: number;
+        };
+        /** NodeSystemLogTail */
+        NodeSystemLogTail: {
+            /** Node */
+            node: string;
+            entry: components["schemas"]["NodeSystemLogEntry"];
+            /** Lines */
+            lines: string[];
+            /** Truncated */
+            truncated: boolean;
+        };
+        /** NodeSystemSample */
+        NodeSystemSample: {
+            /** Captured At Epoch Seconds */
+            captured_at_epoch_seconds: number;
+            /** Cpu Percent */
+            cpu_percent: number | null;
+            /** Ram Percent */
+            ram_percent: number | null;
+            /** Storage Percent */
+            storage_percent: number | null;
+            /**
+             * Interval Seconds
+             * @default 10
+             */
+            interval_seconds: number;
+        };
+        /** NodeThresholds */
+        NodeThresholds: {
+            cpu: components["schemas"]["UsageThreshold"];
+            ram: components["schemas"]["UsageThreshold"];
+            storage: components["schemas"]["UsageThreshold"];
+        };
         NotificationAction: components["schemas"]["NotificationLinkAction"] | components["schemas"]["NotificationCommandAction"];
         /** NotificationCatalog */
         NotificationCatalog: {
@@ -2636,6 +3275,18 @@ export interface components {
              */
             resurface: boolean;
         };
+        /** OperationDetail */
+        OperationDetail: {
+            operation: components["schemas"]["MonitorOperation"];
+            /** Detail */
+            detail: string | null;
+            /** Lines */
+            lines: string[];
+            /** Requested By */
+            requested_by: string | null;
+            /** Result */
+            result: string | null;
+        };
         /** OperationNotification */
         OperationNotification: {
             /** Title */
@@ -2676,6 +3327,16 @@ export interface components {
         };
         /** @enum {string} */
         OperationPhase: "running" | "succeeded" | "failed" | "cancelled";
+        /** OperationSource */
+        OperationSource: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            availability: components["schemas"]["HomeAvailability"];
+            /** Received */
+            received: boolean;
+        };
         /** PageNotificationScope */
         PageNotificationScope: {
             /**
@@ -2693,6 +3354,37 @@ export interface components {
             snapshot: components["schemas"]["NetworkContext"] | null;
             /** Error */
             error?: "unavailable" | null;
+        };
+        /**
+         * RestartKind
+         * @enum {string}
+         */
+        RestartKind: "external" | "scheduled_bot" | "scheduled_sys" | "manual_bot" | "manual_sys" | "update_bot" | "scheduled_voice" | "manual_voice";
+        /** RestartPlan */
+        RestartPlan: {
+            /** Interval Minutes */
+            interval_minutes: number;
+            /** Weekday */
+            weekday: number;
+            /** Time */
+            time: string;
+            /** Timezone */
+            timezone: string;
+        };
+        /**
+         * RestartTarget
+         * @enum {string}
+         */
+        RestartTarget: "bot" | "voice" | "system";
+        /** ScheduleChange */
+        ScheduleChange: {
+            target: components["schemas"]["RestartTarget"];
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "save" | "skip" | "disable";
+            plan?: components["schemas"]["RestartPlan"] | null;
         };
         /** SignInAdministrator */
         SignInAdministrator: {
@@ -2848,12 +3540,28 @@ export interface components {
             /** Rtt Ms */
             rtt_ms: number;
         };
+        /** ThresholdEdit */
+        ThresholdEdit: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            section: "thresholds";
+            values: components["schemas"]["NodeThresholds"];
+        };
         /** UploadArchiveSource */
         UploadArchiveSource: {
             /** Archive Sha256 */
             archive_sha256: string;
             /** Original Filename */
             original_filename: string;
+        };
+        /** UsageThreshold */
+        UsageThreshold: {
+            /** Warning */
+            warning: number;
+            /** Critical */
+            critical: number;
         };
         /** UserSettingsActionOption */
         UserSettingsActionOption: {
@@ -4221,6 +4929,415 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusPageDocument"];
+                };
+            };
+        };
+    };
+    monitor_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorConfig"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSystemHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_capabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSystemCapabilities"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_restarts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorRestarts"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_action: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MonitorAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSystemActionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeRestartScheduleState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                section: "capacity" | "thresholds" | "fonts" | "installs" | "disks" | "discord";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorEditor"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_save: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CapacityEdit"] | components["schemas"]["ThresholdEdit"] | components["schemas"]["FontEdit"] | components["schemas"]["InstallEdit"] | components["schemas"]["DiskEdit"] | components["schemas"]["DiscordEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorEditor"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_logs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorLog"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_log: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSystemLogTail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monitor_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_monitor_operations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorOperations"];
                 };
             };
         };

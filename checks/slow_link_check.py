@@ -26,7 +26,6 @@ from apps._app import App
 from node_api.downloads import NodeDownloadStore
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
 from node_api.storage_routes import register_storage_routes
-from node_api.system import NodeSystemHistory, NodeSystemSample, NodeSystemSummary
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 from web_dash.live_updates import CoalescedUiUpdate
 from web_dash.download_progress import DownloadStreamingResponse
@@ -392,16 +391,6 @@ def test_ui_updates_coalesce_wait_for_ack_and_pause_when_hidden_or_disconnected(
         assert apply.call_count == 3
         bridge.delete.assert_called_once()
     asyncio.run(exercise())
-
-
-def test_frequent_chart_samples_advance_history_across_interval_boundaries() -> None:
-    history = NodeSystemHistory(retention_seconds=3600, sample_interval_seconds=10, samples=())
-    for captured_at in range(100, 132, 2):
-        summary = NodeSystemSummary(cpu_percent=25, ram_percent=50, ram_used_bytes=None, ram_total_bytes=None,
-            storage_percent=30, storage_free_bytes=None, storage_total_bytes=None, captured_at_epoch_seconds=captured_at)
-        history = ModWebService._append_node_system_history(history, summary)
-    assert [sample.captured_at_epoch_seconds for sample in history.samples] == [108, 118, 128, 130]
-    assert all(isinstance(sample, NodeSystemSample) for sample in history.samples)
 
 
 def test_visible_surface_replays_latest_value_after_a_missed_browser_update() -> None:

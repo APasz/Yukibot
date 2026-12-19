@@ -2,11 +2,12 @@ import asyncio
 import logging
 import shutil
 import time
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from itertools import chain
 from pathlib import Path
 
 import hikari
@@ -14,11 +15,12 @@ import lightbulb
 
 import config
 from _async_utils import run_blocking, run_on_loop, wait_with_deferred_cancellation
-from _discord import App_Bound, DC_Bound, DC_Relay, RelayEmbedPayload
+from _discord import App_Bound, DC_Bound, DC_Relay, Distils, RelayEmbedPayload
 from _file import atomic_write_bytes
 from _utils import format_player_capacity
 from apps._admission import (
     AppAdmission,
+    AppAdmissionSummary,
     AppPortConflict as AppPortConflict,
     AppStartBlocker as AppStartBlocker,
     AppStartBlockerKind as AppStartBlockerKind,
@@ -278,6 +280,9 @@ class App_Manager(metaclass=config.Singleton):
 
     def active_resource_point_usage(self) -> config.ResourcePointSet:
         return self._admission.active_resource_point_usage()
+
+    def admission_summary(self) -> AppAdmissionSummary:
+        return self._admission.summary()
 
     def app_installer_settings(self) -> config.AppInstallerSettings:
         return self._load_bot_configuration().app_installer
@@ -1777,24 +1782,30 @@ class App_Manager(metaclass=config.Singleton):
         return config.load_bot_configuration(bot_configuration_path)
 
 
+def app_choices(apps: Iterable[ManagedApp]) -> Iterator[tuple[str, str]]:
+    """Show friendly labels and submit canonical names even when labels collide."""
+    return ((app.friendly, app.name) for app in apps)
+
+
 async def ac_enabled_apps(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:
-    await ctx.respond([a.friendly for a in manager.apps.values() if a.cfg.enabled])
+    await Distils.ac_focused(ctx, app_choices(app for app in manager.apps.values() if app.cfg.enabled))
 
 
 async def ac_running_apps(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:
-    await ctx.respond([app.friendly for app in manager.running_apps()])
+    await Distils.ac_focused(ctx, app_choices(manager.running_apps()))
 
 
 async def ac_disabled_apps(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:
-    await ctx.respond([a.friendly for a in manager.apps.values() if not a.cfg.enabled])
+    await Distils.ac_focused(ctx, app_choices(app for app in manager.apps.values() if not app.cfg.enabled))
 
 
 async def ac_all_apps(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:
-    await ctx.respond([a.friendly for a in manager.apps.values()])
+    await Distils.ac_focused(ctx, app_choices(manager.apps.values()))
 
 
 async def ac_app_logs(ctx: lightbulb.AutocompleteContext[str], manager: App_Manager) -> None:
-    await ctx.respond([a.friendly for a in manager.apps.values() if a.dir_log.exists()] + ["System"])
+    logs = app_choices(app for app in manager.apps.values() if app.dir_log.exists())
+    await Distils.ac_focused(ctx, chain((("System", "System"),), logs))
 
 
 class Provider_Process(Activity_Provider):

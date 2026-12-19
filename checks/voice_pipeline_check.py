@@ -330,6 +330,23 @@ def test_espeak_uses_stdin_and_reports_engine_failure(exit_code: int) -> None:
     process.communicate.assert_awaited_once_with((text + "\n").encode())
 
 
+def test_piper_speaker_map_handles_zero_numeric_strings_and_malformed_ids(tmp_path: Path) -> None:
+    synthesizer = VoiceTTSSynthesis.__new__(VoiceTTSSynthesis)
+    synthesizer._piper_config_cache = {}
+    config_path = tmp_path / "voice.onnx.json"
+    config_path.write_text(
+        '{"speaker_id_map":{"Alice":0," Bob ":"2","Invalid":[],"Bool":true,"Fraction":1.5,"Negative":-1}}',
+        encoding="utf-8",
+    )
+    with patch.object(synthesizer, "_piper_config_file", return_value=config_path):
+        assert synthesizer._piper_speaker_id("voice", "ALICE") == 0
+        assert synthesizer._piper_speaker_id("voice", "Bob") == 2
+        for invalid in ("Invalid", "Bool", "Fraction", "Negative", "²"):
+            assert synthesizer._piper_speaker_id("voice", invalid) is None
+        assert synthesizer._piper_available_variants("voice") == ["0", "2", "Alice", "Bob"]
+        assert set(synthesizer._piper_variant_details("voice")) == {"0", "2", "Alice", "Bob"}
+
+
 def test_piper_cli_preserves_model_config_and_speaker_selection() -> None:
     synthesizer = VoiceTTSSynthesis.__new__(VoiceTTSSynthesis)
     synthesizer._engine_kind = "piper"

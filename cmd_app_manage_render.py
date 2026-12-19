@@ -1,23 +1,37 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 import hikari
-from hikari_ui import EditorButton, EditorLayout, EditorPageState, EditorSelectOption
+from hikari_ui import (
+    EditorButton,
+    EditorLayout,
+    EditorPageState,
+    EditorSelectOption,
+    PagedActionCodec,
+)
 
 import _errors
-from _manager import App_Manager
+from _discord import DC_Relay
+from _manager import App_Manager, ManagedApp
 from _security import Access_Control
 from apps._app import App
-from apps._settings import Setting
-from cmd_app_manage import (
+from apps._mod import Mod
+from apps._settings import Setting, Settings_Manager
+from cmd_app_common import (
     APP_MANAGE_ACTION_LEVELS,
+    APP_MANAGE_CAPABILITY_PERMISSIONS,
+    EMBED_SPACER,
+    EMBED_SUBTEXT,
+    PAGE_SIZE,
     AppManageActionKind,
     AppManageCapability,
     AppManageMode,
     AppManageState,
     CreateView,
+    EditorInput,
     EditorStatus,
     LandingView,
     ModsView,
@@ -25,48 +39,37 @@ from cmd_app_manage import (
     SettingChoiceEntry,
     SettingChoicesView,
     SettingsView,
-    _EMBED_SPACER,
-    _EMBED_SUBTEXT,
-    _PAGE_SIZE,
-    _RELAY_CHANNEL_TYPES,
-    _RELAY_VOICE_CHANNEL_TYPES,
-    _all_apps,
-    _app_capabilities,
-    _app_extra_capability_labels,
-    _app_option_description,
-    _app_relay_lines,
-    _app_status_lines,
-    _app_summary_line,
-    _component_text,
-    _default_relay_lines,
-    _display_value,
-    _editor_title,
-    _error_status,
-    _mod_option_description,
-    _mod_overview_lines,
-    _mod_status_lines,
-    _paginate,
-    _required_level_for_capability,
-    _setting_allows_modal_entry,
-    _setting_can_edit,
-    _setting_choice_items,
-    _setting_display_value,
-    _setting_option_description,
-    _setting_recent_items,
-    _setting_requires_choice_browser,
-    _setting_status_lines,
-    _setting_supports_choice_select,
-    _setting_supports_recent_select,
-    _settings_overview_lines,
+    allows_modal_entry,
+    app_override_channels,
+    cached_guild_channel,
+    error_status,
+    manager_default_chat_channels,
+    paginate,
+    recent_items,
+    setting_can_edit,
+    setting_display_value,
+    setting_requires_choice_browser,
+)
+from config import VoiceTargetConfig
+
+_RELAY_CHANNEL_TYPES: tuple[hikari.ChannelType, ...] = (
+    hikari.ChannelType.GUILD_TEXT,
+    hikari.ChannelType.GUILD_NEWS,
+)
+_RELAY_VOICE_CHANNEL_TYPES: tuple[hikari.ChannelType, ...] = (
+    hikari.ChannelType.GUILD_VOICE,
+    hikari.ChannelType.GUILD_STAGE,
 )
 
 
-class PagedActionBuilder(Protocol):
-    def build(self, kind: AppManageActionKind, *, page: int, value: str | None = None) -> str: ...
+@dataclass(frozen=True, slots=True)
+class GuildScopedChannelSummary:
+    current: hikari.Snowflake | None
+    others: tuple[hikari.Snowflake, ...]
 
 
 class AppManageRenderHost(Protocol):
-    _action_codec: PagedActionBuilder
+    _action_codec: PagedActionCodec[AppManageActionKind]
     _voice_target_service: RelayVoiceTargetService | None
 
     def _build_state_action(self, kind: AppManageActionKind, state: AppManageState | None) -> str: ...
@@ -82,6 +85,316 @@ class AppManageRenderHost(Protocol):
         page: int | None = None,
         actor_user_id: int | None = None,
     ) -> AppManageState: ...
+
+
+def _component_text(value: str, /, *, limit: int = 100) -> str:
+    stripped: str = value.strip()
+    if len(stripped) <= limit:
+        return stripped
+    if limit <= 3:
+        return stripped[:limit]
+    return stripped[: limit - 3].rstrip() + "..."
+
+
+def _display_value(values: Sequence[str]) -> str:
+    return "\n".join(values) if values else "None"
+
+
+def _editor_title(title: str, *, status: EditorStatus | None) -> str:
+    return f"Error | {title}" if status is not None and status.is_error else title
+
+
+def _app_capabilities(app: App) -> tuple[AppManageCapability, ...]:
+    capabilities: list[AppManageCapability] = []
+    if app.directory.exists():
+        capabilities.append(AppManageCapability.DOWNLOAD)
+    if app.supports_chat_relay:
+        capabilities.append(AppManageCapability.CHAT)
+    capabilities.append(AppManageCapability.TOGGLE)
+    if app.updater is not None:
+        capabilities.append(AppManageCapability.UPDATE)
+    return tuple(capabilities)
+
+
+def _app_extra_capability_labels(
+    app: App, capabilities: tuple[AppManageCapability, ...] | None = None
+) -> tuple[str, ...]:
+    if capabilities is None:
+        capabilities = _app_capabilities(app)
+    labels: list[str] = []
+    for capability in capabilities:
+        if capability is AppManageCapability.TOGGLE:
+            continue
+        if capability is AppManageCapability.CHAT:
+            chat_label: str | None = app.chat_relay_support.capability_label
+            if chat_label is not None:
+                labels.append(chat_label)
+            continue
+        labels.append(capability.value)
+    if app.mods is not None:
+        labels.append("Mods")
+    if app.settings is not None:
+        labels.append("Settings")
+    return tuple(labels)
+
+
+def _app_option_description(app: App, capabilities: tuple[AppManageCapability, ...] | None = None) -> str:
+    return ", ".join(_app_extra_capability_labels(app, capabilities)) or "No extra actions"
+
+
+def _app_status_lines(app: App) -> tuple[str, ...]:
+    return app.manager_status_lines
+
+
+def _app_summary_line(app: ManagedApp) -> str:
+    if app.check_running():
+        return "Running"
+    return app.cfg.enabled_txt
+
+
+def _all_apps(manager: App_Manager) -> tuple[App, ...]:
+    return tuple(sorted(manager.apps.values(), key=lambda app: app.friendly.casefold()))
+
+
+def _required_level_for_capability(capability: AppManageCapability) -> Access_Control.LvL:
+    return APP_MANAGE_CAPABILITY_PERMISSIONS[capability]
+
+
+def _channel_display(channel_id: hikari.Snowflake | None) -> str:
+    if channel_id is None:
+        return "unset"
+    return f"<#{int(channel_id)}>"
+
+
+def _channels_display(channel_ids: Sequence[hikari.Snowflake]) -> str:
+    if not channel_ids:
+        return "unset"
+    return ", ".join(f"<#{int(channel_id)}>" for channel_id in channel_ids)
+
+
+def _relay_summary_display(summary: GuildScopedChannelSummary) -> str:
+    return f"{_channel_display(summary.current)} | {_channels_display(summary.others)}"
+
+
+def _cached_channel_guild_id(manager: App_Manager, channel_id: hikari.Snowflake) -> hikari.Snowflake | None:
+    if manager.bot is None:
+        return None
+    channel = cached_guild_channel(manager.bot, channel_id) or DC_Relay._channel_objects.get(channel_id)
+    return channel.guild_id if isinstance(channel, hikari.GuildChannel) else None
+
+
+def _guild_scoped_channel_summary(
+    channels: Mapping[hikari.Snowflake, hikari.Snowflake | None],
+    current_guild_id: hikari.Snowflakeish | None,
+) -> GuildScopedChannelSummary:
+    current = None
+    if current_guild_id is not None:
+        current = next((channel for channel, guild in channels.items() if guild == current_guild_id), None)
+    return GuildScopedChannelSummary(current, tuple(channel for channel in channels if channel != current))
+
+
+def _relay_summaries(
+    channels: Sequence[hikari.Snowflake],
+    *,
+    manager: App_Manager,
+    current_guild_id: hikari.Snowflakeish | None,
+    targets: Mapping[hikari.Snowflake, VoiceTargetConfig],
+) -> tuple[GuildScopedChannelSummary, GuildScopedChannelSummary]:
+    """Resolve each text channel once for both summaries, preserving configured order."""
+    text: dict[hikari.Snowflake, hikari.Snowflake | None] = {}
+    voice: dict[hikari.Snowflake, hikari.Snowflake] = {}
+    for channel_id in channels:
+        if channel_id in text:
+            continue
+        guild_id = _cached_channel_guild_id(manager, channel_id)
+        text[channel_id] = guild_id
+        if guild_id is None:
+            continue
+        target = targets.get(guild_id)
+        if target and target.relay_tts_enabled and target.primary_tts_channel == channel_id:
+            voice.setdefault(target.voice_channel, guild_id)
+    return (
+        _guild_scoped_channel_summary(text, current_guild_id),
+        _guild_scoped_channel_summary(voice, current_guild_id),
+    )
+
+
+def _default_relay_lines(
+    manager: App_Manager,
+    *,
+    current_guild_id: hikari.Snowflakeish | None = None,
+    voice_target_service: RelayVoiceTargetService | None = None,
+) -> tuple[str, ...]:
+    text, voice = _relay_summaries(
+        manager_default_chat_channels(manager),
+        manager=manager,
+        current_guild_id=current_guild_id,
+        targets=voice_target_service.voice_targets() if voice_target_service is not None else {},
+    )
+    return f"Text: {_relay_summary_display(text)}", f"Voice: {_relay_summary_display(voice)}"
+
+
+def _app_relay_lines(
+    app: App,
+    manager: App_Manager,
+    *,
+    current_guild_id: hikari.Snowflakeish | None = None,
+    voice_target_service: RelayVoiceTargetService | None = None,
+) -> tuple[str, ...]:
+    targets: Mapping[hikari.Snowflake, VoiceTargetConfig] = (
+        voice_target_service.voice_targets() if voice_target_service is not None else {}
+    )
+    override_text, override_voice = _relay_summaries(
+        app_override_channels(app), manager=manager, current_guild_id=current_guild_id, targets=targets
+    )
+    default_text, default_voice = _relay_summaries(
+        manager_default_chat_channels(manager), manager=manager, current_guild_id=current_guild_id, targets=targets
+    )
+    lines = [
+        f"Support: {app.chat_relay_support.display_value}",
+        f"Text: {_relay_summary_display(override_text)}",
+        f"Voice: {_relay_summary_display(override_voice)}",
+        f"Default: {_channel_display(default_text.current)} | {_channel_display(default_voice.current)}",
+    ]
+    if app.relay_advancements_enabled is not None:
+        lines.append(
+            f"{app.relay_advancement_term_plural}: {'Enabled' if app.relay_advancements_enabled else 'Disabled'}"
+        )
+    return tuple(lines)
+
+
+def _mod_option_description(mod: Mod) -> str:
+    labels = ["Enabled" if mod.cfg.enabled else "Disabled"]
+    if mod.mod_type.classification_locked:
+        labels.append(mod.mod_type.label)
+    elif mod.is_coremod_type:
+        labels.append("Coremod")
+    if not mod.downloadable:
+        labels.append(mod.download_block_label or "Not downloadable")
+    return ", ".join(labels)
+
+
+def _mod_overview_lines(view: ModsView) -> tuple[str, ...]:
+    return (
+        f"total: {view.mods.total_count}",
+        f"enabled: {view.enabled_count}",
+        f"disabled: {view.disabled_count}",
+        f"coremods: {view.coremod_count}",
+        f"downloadable: {view.downloadable_count}",
+    )
+
+
+def _mod_status_lines(
+    mod: Mod,
+    *,
+    acl: Access_Control,
+    actor_user_id: int,
+) -> tuple[str, ...]:
+    lines = [
+        f"name: {mod.name}",
+        f"status: {'Enabled' if mod.cfg.enabled else 'Disabled'}",
+        f"origin: {mod.cfg.origin}",
+        f"version: {mod.cfg.version or 'none'}",
+        f"type: {mod.mod_type.label}",
+        f"coremod: {'Yes' if mod.is_coremod_type else 'No'}",
+        f"downloadable: {'Yes' if mod.downloadable else 'No'}",
+    ]
+    if not mod.downloadable:
+        lines.append(f"download block: {mod.download_block_label or 'Not downloadable'}")
+    if (file_mutation_error := mod.file_mutation_error) is not None:
+        lines.append(f"restriction: {file_mutation_error}")
+    elif mod.is_protected:
+        protected_label = "coremod" if mod.is_coremod_type else f"{mod.mod_type.label.lower()} mod"
+        if acl.can(actor_user_id, acl.LvL.sudo):
+            lines.append(f"restriction: Protected {protected_label}; sudo override is active")
+        else:
+            lines.append(f"restriction: Protected {protected_label}; toggle/remove requires sudo")
+    return tuple(lines)
+
+
+def choice_options(field: EditorInput) -> list[EditorSelectOption]:
+    choices = field.choice_items()
+    if len(choices) > PAGE_SIZE:
+        return []
+    return [
+        EditorSelectOption(label=_component_text(label), value=label, description=_component_text(value))
+        for label, value in choices
+    ]
+
+
+def recent_options(field: EditorInput) -> list[EditorSelectOption]:
+    values = recent_items(field)
+    if len(values) > PAGE_SIZE:
+        return []
+    return [
+        EditorSelectOption(label=_component_text(value), value=str(index), description="Recent value")
+        for index, value in enumerate(values)
+    ]
+
+
+def _setting_choice_summary(setting: Setting, *, limit: int = 6) -> str:
+    labels = [label for label, _ in setting.choice_items()]
+    if not labels:
+        return "custom value"
+    if len(labels) <= limit:
+        return ", ".join(labels)
+    return f"{', '.join(labels[:limit])}, +{len(labels) - limit} more"
+
+
+def _setting_option_description(setting: Setting) -> str:
+    descriptors = [setting.value_type.__name__, setting.power_level.name.title()]
+    choice_count = len(setting.choice_items())
+    if choice_count:
+        descriptors.append(f"{choice_count} choices")
+    return ", ".join(descriptors)
+
+
+def _settings_overview_lines(view: SettingsView) -> tuple[str, ...]:
+    return (
+        f"total: {view.settings.total_count}",
+        f"editable: {view.editable_count}",
+        f"restricted: {view.restricted_count}",
+    )
+
+
+def _setting_status_lines(
+    setting: Setting,
+    *,
+    settings_manager: Settings_Manager,
+    acl: Access_Control,
+    actor_user_id: int,
+) -> tuple[str, ...]:
+    can_edit = setting_can_edit(setting, acl=acl, actor_user_id=actor_user_id)
+    lines = [
+        f"key: {setting.key}",
+        f"type: {setting.value_type.__name__}",
+        (
+            f"value: {setting_display_value(setting, settings_manager=settings_manager, actor_user_id=actor_user_id)}"
+            if can_edit
+            else f"value: hidden (requires {setting.power_level.name.title()})"
+        ),
+        f"permission: {setting.power_level.name.title()}",
+    ]
+    if settings_manager.has_pending_value(actor_user_id, setting):
+        lines.append("draft: pending save")
+    choice_count = len(setting.choice_items())
+    if choice_count:
+        lines.append(f"choices: {_setting_choice_summary(setting)}")
+        if choice_count > PAGE_SIZE:
+            if allows_modal_entry(setting):
+                lines.append("input: use the choice browser or value modal below")
+            else:
+                lines.append("input: use the choice browser below")
+        else:
+            lines.append("input: use the choice selector below")
+    else:
+        lines.append("input: use the value modal below")
+    recent_count = len(recent_items(setting))
+    if recent_count:
+        lines.append(f"recent: {recent_count}")
+    if setting.desc:
+        lines.append(f"details: {setting.desc}")
+    return tuple(lines)
 
 
 def render_landing(
@@ -103,7 +416,7 @@ def render_landing(
     embed.description = "\n".join(
         [
             "Browse apps and relay defaults.",
-            f"{_EMBED_SUBTEXT}Use the selector to open a specific app editor.",
+            f"{EMBED_SUBTEXT}Use the selector to open a specific app editor.",
         ]
     )
     embed.add_field(
@@ -118,7 +431,7 @@ def render_landing(
         inline=True,
     )
     embed.add_field(name="Apps", value=f"{len(manager.apps)} loaded", inline=True)
-    embed.add_field(name=_EMBED_SPACER, value=_EMBED_SPACER, inline=True)
+    embed.add_field(name=EMBED_SPACER, value=EMBED_SPACER, inline=True)
     can_manage_relay = acl.can(actor_user_id, APP_MANAGE_ACTION_LEVELS[AppManageActionKind.SAVE_RELAY_CHANNEL])
 
     if view.apps.visible:
@@ -204,7 +517,7 @@ def render_create(
     embed.description = "\n".join(
         [
             "Create a new instance entry.",
-            f"{_EMBED_SUBTEXT}This updates `instances.json`; provisioning still happens outside the bot.",
+            f"{EMBED_SUBTEXT}This updates `instances.json`; provisioning still happens outside the bot.",
         ]
     )
     embed.add_field(
@@ -263,7 +576,7 @@ def render_home(
     embed.description = "\n".join(
         [
             _app_summary_line(app),
-            f"{_EMBED_SUBTEXT}{', '.join(_app_extra_capability_labels(app)) or 'No extra actions'}",
+            f"{EMBED_SUBTEXT}{_app_option_description(app, capabilities)}",
         ]
     )
     embed.add_field(name="App", value=_display_value(_app_status_lines(app)), inline=False)
@@ -370,14 +683,14 @@ def render_relay(
         )
         description_lines = [
             "Default relay routing.",
-            f"{_EMBED_SUBTEXT}Apps without an override use these guild defaults.",
+            f"{EMBED_SUBTEXT}Apps without an override use these guild defaults.",
         ]
         if current_guild_id is None:
-            description_lines.append(f"{_EMBED_SUBTEXT}Open this editor in a server to manage guild relay channels.")
+            description_lines.append(f"{EMBED_SUBTEXT}Open this editor in a server to manage guild relay channels.")
         else:
-            description_lines.append(f"{_EMBED_SUBTEXT}Selections below only change relay routing for this server.")
+            description_lines.append(f"{EMBED_SUBTEXT}Selections below only change relay routing for this server.")
             if host._voice_target_service is None:
-                description_lines.append(f"{_EMBED_SUBTEXT}Voice relay editing is unavailable on this node.")
+                description_lines.append(f"{EMBED_SUBTEXT}Voice relay editing is unavailable on this node.")
         embed.description = "\n".join(description_lines)
         embed.add_field(
             name="Relay",
@@ -428,14 +741,14 @@ def render_relay(
     )
     description_lines = [
         _app_summary_line(app),
-        f"{_EMBED_SUBTEXT}Relay routing for this app.",
+        f"{EMBED_SUBTEXT}Relay routing for this app.",
     ]
     if current_guild_id is None:
-        description_lines.append(f"{_EMBED_SUBTEXT}Open this editor in a server to manage guild relay channels.")
+        description_lines.append(f"{EMBED_SUBTEXT}Open this editor in a server to manage guild relay channels.")
     else:
-        description_lines.append(f"{_EMBED_SUBTEXT}Selections below only change relay routing for this server.")
+        description_lines.append(f"{EMBED_SUBTEXT}Selections below only change relay routing for this server.")
         if host._voice_target_service is None:
-            description_lines.append(f"{_EMBED_SUBTEXT}Voice relay editing is unavailable on this node.")
+            description_lines.append(f"{EMBED_SUBTEXT}Voice relay editing is unavailable on this node.")
     embed.description = "\n".join(description_lines)
     embed.add_field(name="App", value=_display_value(_app_status_lines(app)), inline=False)
     if not app.supports_chat_relay:
@@ -537,7 +850,7 @@ def render_mods(
     embed.description = "\n".join(
         [
             _app_summary_line(app),
-            f"{_EMBED_SUBTEXT}Mod index, uploads, and per-mod actions.",
+            f"{EMBED_SUBTEXT}Mod index, uploads, and per-mod actions.",
         ]
     )
     embed.add_field(name="App", value=_display_value(_app_status_lines(app)), inline=False)
@@ -549,13 +862,13 @@ def render_mods(
             inline=True,
         )
     else:
-        embed.add_field(name=_EMBED_SPACER, value=_EMBED_SPACER, inline=True)
+        embed.add_field(name=EMBED_SPACER, value=EMBED_SPACER, inline=True)
     embed.add_field(
         name="Upload",
         value="\n".join(
             [
                 "Click `Upload Mod`, then send one attachment in this channel.",
-                f"{_EMBED_SUBTEXT}The first attachment in that message is used.",
+                f"{EMBED_SUBTEXT}The first attachment in that message is used.",
             ]
         ),
         inline=False,
@@ -724,7 +1037,7 @@ def render_settings(
     embed.description = "\n".join(
         [
             _app_summary_line(app),
-            f"{_EMBED_SUBTEXT}Review, edit, and save runtime settings.",
+            f"{EMBED_SUBTEXT}Review, edit, and save runtime settings.",
         ]
     )
     embed.add_field(name="App", value=_display_value(_app_status_lines(app)), inline=True)
@@ -743,13 +1056,13 @@ def render_settings(
             inline=False,
         )
     else:
-        embed.add_field(name=_EMBED_SPACER, value=_EMBED_SPACER, inline=True)
+        embed.add_field(name=EMBED_SPACER, value=EMBED_SPACER, inline=True)
     embed.add_field(
         name="Save",
         value="\n".join(
             [
                 "Changes stay in memory until launch or `Save Settings`.",
-                f"{_EMBED_SUBTEXT}Use save when you need to persist before the next launch.",
+                f"{EMBED_SUBTEXT}Use save when you need to persist before the next launch.",
             ]
         ),
         inline=False,
@@ -772,44 +1085,22 @@ def render_settings(
             placeholder="Choose a setting to manage",
         )
 
-    can_edit_selected_setting = selected_setting is not None and _setting_can_edit(
+    can_edit_selected_setting = selected_setting is not None and setting_can_edit(
         selected_setting, acl=acl, actor_user_id=actor_user_id
     )
-    if (
-        selected_setting is not None
-        and can_edit_selected_setting
-        and _setting_supports_choice_select(selected_setting)
-    ):
-        layout.add_text_select(
-            host._build_state_action(AppManageActionKind.UPDATE_SETTING, selected_state),
-            options=[
-                EditorSelectOption(
-                    label=_component_text(label),
-                    value=label,
-                    description=_component_text(raw_value),
-                )
-                for label, raw_value in _setting_choice_items(selected_setting)
-            ],
-            placeholder=f"Choose a value for {selected_setting.label}",
-        )
-
-    if (
-        selected_setting is not None
-        and can_edit_selected_setting
-        and _setting_supports_recent_select(selected_setting)
-    ):
-        layout.add_text_select(
-            host._build_state_action(AppManageActionKind.REUSE_SETTING, selected_state),
-            options=[
-                EditorSelectOption(
-                    label=_component_text(value),
-                    value=str(index),
-                    description="Recent value",
-                )
-                for index, value in enumerate(_setting_recent_items(selected_setting))
-            ],
-            placeholder=f"Reuse a recent value for {selected_setting.label}",
-        )
+    if selected_setting is not None and can_edit_selected_setting:
+        if options := choice_options(selected_setting):
+            layout.add_text_select(
+                host._build_state_action(AppManageActionKind.UPDATE_SETTING, selected_state),
+                options=options,
+                placeholder=f"Choose a value for {selected_setting.label}",
+            )
+        if recent := recent_options(selected_setting):
+            layout.add_text_select(
+                host._build_state_action(AppManageActionKind.REUSE_SETTING, selected_state),
+                options=recent,
+                placeholder=f"Reuse a recent value for {selected_setting.label}",
+            )
 
     layout.add_buttons(
         EditorButton(
@@ -818,7 +1109,7 @@ def render_settings(
             style=hikari.ButtonStyle.PRIMARY,
             is_disabled=(
                 not can_edit_selected_setting
-                or (selected_setting is not None and not _setting_allows_modal_entry(selected_setting))
+                or (selected_setting is not None and not allows_modal_entry(selected_setting))
             ),
         ),
         EditorButton(
@@ -828,7 +1119,7 @@ def render_settings(
             is_disabled=not (
                 selected_setting is not None
                 and can_edit_selected_setting
-                and _setting_requires_choice_browser(selected_setting)
+                and setting_requires_choice_browser(selected_setting)
             ),
         ),
         EditorButton(
@@ -907,7 +1198,7 @@ def render_setting_choices(
             acl=acl,
             manager=manager,
             state=AppManageState(mode=AppManageMode.SETTINGS, page=0, app_name=app.name),
-            status=_error_status("Error: selected setting is no longer available."),
+            status=error_status("Error: selected setting is no longer available."),
         )
 
     view = build_setting_choices_view(setting=selected_setting, page=state.page)
@@ -930,7 +1221,7 @@ def render_setting_choices(
     embed.description = "\n".join(
         [
             _app_summary_line(app),
-            f"{_EMBED_SUBTEXT}Choose from the available values for this setting.",
+            f"{EMBED_SUBTEXT}Choose from the available values for this setting.",
         ]
     )
     embed.add_field(name="App", value=_display_value(_app_status_lines(app)), inline=False)
@@ -948,7 +1239,7 @@ def render_setting_choices(
     )
     embed.add_field(
         name="Current Value",
-        value=_setting_display_value(selected_setting, settings_manager=app.settings, actor_user_id=actor_user_id),
+        value=setting_display_value(selected_setting, settings_manager=app.settings, actor_user_id=actor_user_id),
         inline=False,
     )
 
@@ -1027,7 +1318,7 @@ def render_setting_choices(
 
 
 def build_landing_view(*, manager: App_Manager, state: AppManageState) -> LandingView:
-    return LandingView(apps=_paginate(_all_apps(manager), state.page))
+    return LandingView(apps=paginate(_all_apps(manager), state.page))
 
 
 def build_create_view(*, manager: App_Manager) -> CreateView:
@@ -1037,7 +1328,7 @@ def build_create_view(*, manager: App_Manager) -> CreateView:
 def build_mods_view(*, app: App, state: AppManageState) -> ModsView:
     manager = app.has_mod_manager
     all_mods = tuple(manager.list_mods())
-    mods = _paginate(all_mods, state.page)
+    mods = paginate(all_mods, state.page)
     selected_mod_slot = state.selected_page_slot
     selected_mod = None
     if selected_mod_slot is not None and 0 <= selected_mod_slot < len(mods.visible):
@@ -1070,17 +1361,17 @@ def build_settings_view(
         raise _errors.UnsupportedSettings(f"{app.friendly} does not support settings")
 
     all_settings: Sequence[Setting] = tuple(app.settings.app.settings_page_options)
-    settings = _paginate(all_settings, state.page)
+    settings = paginate(all_settings, state.page)
     selected_setting_slot = None
     selected_setting = None
     if state.selected_setting_index is not None:
-        page_start = settings.page_state.page * _PAGE_SIZE
+        page_start = settings.page_state.page * PAGE_SIZE
         page_end = page_start + len(settings.visible)
         if page_start <= state.selected_setting_index < page_end:
             selected_setting_slot = state.selected_setting_index - page_start
             selected_setting = settings.visible[selected_setting_slot]
     editable_count = sum(
-        1 for setting in all_settings if _setting_can_edit(setting, acl=acl, actor_user_id=actor_user_id)
+        1 for setting in all_settings if setting_can_edit(setting, acl=acl, actor_user_id=actor_user_id)
     )
     restricted_count = len(all_settings) - editable_count
     return SettingsView(
@@ -1097,10 +1388,10 @@ def build_setting_choices_view(
     setting: Setting,
     page: int,
 ) -> SettingChoicesView:
-    choices = _paginate(
+    choices = paginate(
         tuple(
             SettingChoiceEntry(label=label, raw_value=raw_value)
-            for label, raw_value in _setting_choice_items(setting)
+            for label, raw_value in setting.choice_items()
         ),
         page,
     )

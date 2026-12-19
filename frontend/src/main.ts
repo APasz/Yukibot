@@ -6,6 +6,7 @@ import { clearRecoveryAttempt } from './lib/status';
 import './style.css';
 
 const pageLoaders = {
+  monitor: () => import('./Monitor.svelte'),
   home: () => import('./Home.svelte'),
   previews: () => import('./NoticePreviews.svelte'),
   'dev-previews': () => import('./DevPreviews.svelte'),

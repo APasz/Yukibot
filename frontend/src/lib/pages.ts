@@ -5,13 +5,26 @@ export const STATUS_DOCUMENT_ID = 'yukibot-status';
 export const INLINE_PREVIEWS_PATH = '/mod-web/dev/inline-previews';
 export const NOTIFICATION_PREVIEWS_PATH = '/mod-web/dev/notifications';
 export type StandalonePageName =
-  'home' | 'about' | 'aliases' | 'installer' | 'mirrors' | 'network' | 'signin' | 'settings';
+  | 'monitor'
+  | 'home'
+  | 'about'
+  | 'aliases'
+  | 'installer'
+  | 'mirrors'
+  | 'network'
+  | 'signin'
+  | 'settings';
 export type PageName =
   StandalonePageName | 'previews' | 'dev-previews' | 'status' | 'notification-preview';
+
+export function monitorNodeSegment(pathname: string) {
+  return pathname.match(/^\/mod-web\/nodes\/([^/]+)\/system\/*$/)?.[1];
+}
 
 export function resolvePage(pathname: string, search: string): PageName {
   const path = pathname.replace(/\/+$/, '');
   if (path === '' || path === '/mod-web') return 'home';
+  if (monitorNodeSegment(path)) return 'monitor';
   if (path === INLINE_PREVIEWS_PATH) return 'previews';
   if (path === NOTIFICATION_PREVIEWS_PATH) return 'notification-preview';
   if (path === '/mod-web/dev/previews') return 'dev-previews';
@@ -25,7 +38,8 @@ export function resolvePage(pathname: string, search: string): PageName {
   if (path !== '/mod-web/frontend') return 'network';
 
   const preview = new URLSearchParams(search).get('page');
-  return preview === 'home' ||
+  return preview === 'monitor' ||
+    preview === 'home' ||
     preview === 'about' ||
     preview === 'aliases' ||
     preview === 'installer' ||
