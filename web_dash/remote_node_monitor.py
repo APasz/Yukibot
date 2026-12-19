@@ -6,6 +6,7 @@ import asyncio
 import logging
 import stat
 import threading
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -41,6 +42,7 @@ class RemoteNodeMonitorSnapshot:
     last_event: NodeStateStreamEvent | None = None
     last_error: Exception | None = None
     updated_at: datetime | None = None
+    last_offline_epoch_ms: int | None = None
 
 
 def _validate_apps(node: ModWebNodeLink, entries: tuple[NodeAppEntry, ...]) -> None:
@@ -262,8 +264,8 @@ class RemoteNodeMonitor:
             if event.app_entries is not None:
                 _validate_apps(current.node, event.app_entries)
             has_data = event.app_entries is not None or event.system_summary is not None
-            next_snapshot = RemoteNodeMonitorSnapshot(
-                node=current.node,
+            next_snapshot = replace(
+                current,
                 availability=RemoteNodeAvailability.ONLINE
                 if has_data
                 else current.availability,
@@ -303,6 +305,7 @@ class RemoteNodeMonitor:
                 availability=RemoteNodeAvailability.OFFLINE,
                 last_event=None,
                 last_error=error,
+                last_offline_epoch_ms=round(time.time() * 1000),
             )
         self._replace_snapshot(next_snapshot)
 

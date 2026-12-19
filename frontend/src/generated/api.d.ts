@@ -946,6 +946,11 @@ export interface components {
              */
             pinned_utilities_icon_only: boolean;
             /**
+             * Tooltip Above On Touch Device
+             * @default true
+             */
+            tooltip_above_on_touch_device: boolean;
+            /**
              * Css Variables
              * @default {}
              */
@@ -1185,8 +1190,6 @@ export interface components {
             player_label?: string | null;
             /** Players */
             players: string[];
-            /** Join Address */
-            join_address?: string | null;
             /** Capabilities */
             capabilities: components["schemas"]["HomeCapability"][];
             /** Api Links */
@@ -1221,6 +1224,16 @@ export interface components {
              * @default 15
              */
             heartbeat_seconds: number;
+            /** Probe Interval Ms */
+            probe_interval_ms: number;
+            /** Probe Timeout Ms */
+            probe_timeout_ms: number;
+        };
+        /** HomeMetrics */
+        HomeMetrics: {
+            cpu_percent: components["schemas"]["Percent"] | null;
+            ram_percent: components["schemas"]["Percent"] | null;
+            storage_percent: components["schemas"]["Percent"] | null;
         };
         /** HomeNode */
         HomeNode: {
@@ -1232,6 +1245,8 @@ export interface components {
             href: string;
             /** Avatar Href */
             avatar_href?: string | null;
+            /** Color Hex */
+            color_hex?: string | null;
             /**
              * Is Portal
              * @default false
@@ -1240,8 +1255,23 @@ export interface components {
             availability: components["schemas"]["HomeAvailability"];
             /** Updated At */
             updated_at?: string | null;
+            /** Probe Url */
+            probe_url?: string | null;
             /** Latency Ms */
             latency_ms?: number | null;
+            /** Discord Latency Ms */
+            discord_latency_ms?: number | null;
+            /**
+             * High Latency
+             * @default false
+             */
+            high_latency: boolean;
+            /** Degraded Since */
+            degraded_since?: string | null;
+            /** System Uptime */
+            system_uptime?: string | null;
+            /** Bot Uptime */
+            bot_uptime?: string | null;
             cpu_points?: components["schemas"]["HomePoints"] | null;
             ram_points?: components["schemas"]["HomePoints"] | null;
             /** Apps */
@@ -1258,6 +1288,14 @@ export interface components {
         HomeSnapshot: {
             /** Nodes */
             nodes: components["schemas"]["HomeNode"][];
+            usage?: components["schemas"]["HomeUsage"];
+        };
+        /**
+         * HomeUsage
+         * @description Small, independently replaceable set of readings keyed by node name.
+         */
+        HomeUsage: {
+            [key: string]: components["schemas"]["HomeMetrics"];
         };
         Identifier: string;
         /** IndeterminateNotificationProgress */

@@ -19,7 +19,7 @@ export interface ProbeTiming {
 }
 
 export async function measureProbe(
-  target: Target,
+  target: Pick<Target, 'url'>,
   timing: ProbeTiming,
   timeoutMs: number,
   signal: AbortSignal,

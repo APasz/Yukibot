@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,10 +19,16 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from fastapi.staticfiles import StaticFiles
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Browser, Locator, expect, sync_playwright
 
-from checks.home_frontend_check import ENTRY, NODE, SNAPSHOT
+from checks.home_frontend_check import ENTRY, NODE, SNAPSHOT, SUMMARY, UPDATED
 from checks.home_frontend_check import home as home
+from node_api.route_contracts import (
+    NODE_LATENCY_WARNING_MS,
+    PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
+)
+from node_api.service import PortalNodeLatencyProbe
+from web_api.browser import BrowserIdentity
 from web_api.home_models import HOME_HEARTBEAT_SECONDS
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
@@ -32,6 +40,16 @@ from web_dash.types import ModWebNodeLink
 pytestmark = pytest.mark.skipif(
     not os.environ.get("YUKIBOT_HOME_BROWSER"), reason="Opt-in browser checks."
 )
+APP_URL = f"/mod-web/nodes/{NODE.node_name}/mods/{ENTRY.name}"
+
+
+@pytest.fixture
+def browser() -> Iterator[Browser]:
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch(
+            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+        ) as chromium:
+            yield chromium
 
 
 @pytest.fixture
@@ -67,8 +85,25 @@ def home_server(
                 raise RuntimeError("Home browser test server did not stop.")
 
 
+def _assert_link_coverage(element: Locator, href: str) -> None:
+    """Hit-test the whole row, including gaps between icons and labels."""
+    assert element.evaluate(
+        """(element, href) => {
+            const { left, right, top, bottom, height } = element.getBoundingClientRect();
+            for (const y of [top + 2, top + height / 2, bottom - 2]) {
+                for (let x = left + 2; x < right - 1; x += 8) {
+                    const target = document.elementFromPoint(x, y);
+                    if (target?.closest('a')?.getAttribute('href') !== href) return false;
+                }
+            }
+            return true;
+        }""",
+        href,
+    )
+
+
 def test_layout_live_updates_cached_offline_state_and_expiry(
-    home_server: tuple[str, ModWebService], tmp_path: Path
+    home_server: tuple[str, ModWebService], browser: Browser, tmp_path: Path
 ) -> None:
     base_url, service = home_server
     other = replace(
@@ -79,6 +114,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         other.node_name: replace(
             SNAPSHOT,
             node=other,
+            availability=RemoteNodeAvailability.ONLINE,
             app_entries=(
                 replace(ENTRY, node=other.node_name, friendly="Other instance"),
             ),
@@ -112,15 +148,14 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             side_effect=lambda *, node: snapshots[node.node_name],
         ),
         patch.object(service, "_subscribe_remote_node_monitor", side_effect=subscribe),
-        sync_playwright() as playwright,
     ):
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-        )
         page = browser.new_page(
             extra_http_headers={"x-test-auth": "yes"},
+            locale="en-GB",
+            timezone_id="UTC",
             viewport={"width": 1440, "height": 1000},
         )
+        page.set_default_timeout(5_000)
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.clock.install()
@@ -129,12 +164,42 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(
             page.get_by_role("heading", name="Dashboard", exact=True)
         ).to_be_visible()
-        expect(
-            page.locator(".home-summary").get_by_text("Live", exact=True)
-        ).to_be_visible()
+        summary = page.locator(".home-summary")
+        expect(summary).to_contain_text("2 running")
+        expect(summary).not_to_contain_text("Live")
         assert page.locator(".home-app").count() == 2
         assert page.locator(".home-app [aria-expanded]").count() == 0
-        for width in (1440, 1024, 768, 320):
+        first = page.locator(".home-node").first
+        card = first.locator(".home-app")
+        expect(first.locator(".home-node-label")).to_have_css(
+            "color", "rgb(26, 188, 156)"
+        )
+        expect(first.locator(".home-node-status")).to_contain_text("-- ms")
+        expect(first.locator(".home-running")).to_have_text("Survival")
+        expect(first.locator(".home-measure")).to_have_text(["10%", "20%", "—"])
+        expect(card.locator(".home-runtime")).to_have_text("")
+        expect(card.locator(".home-app-meta")).to_contain_text("2 / 20")
+        expect(card).not_to_contain_text("example.test")
+        for title in ("Mods", "Chat", "Map", "Configs"):
+            expect(card.get_by_role("link", name=title, exact=True)).to_have_count(1)
+        tooltip = page.get_by_role("tooltip")
+        first.locator(".home-node-status").hover()
+        expect(tooltip).to_contain_text("System uptime 1h 2m")
+        for selector, text in (
+            (".home-measure", "CPU usage · 10%"),
+            (".home-point", "8 of 12 CPU points free"),
+        ):
+            cell = first.locator(selector).first
+            divider = cell.evaluate("el => getComputedStyle(el).borderInlineStartColor")
+            cell.hover()
+            expect(tooltip).to_have_text(text)
+            expect(cell).to_have_css("border-inline-start-color", divider)
+        page.mouse.move(0, 0)
+        card.locator(".home-players").focus()
+        expect(tooltip).to_have_text("Finch, Moss")
+        page.keyboard.press("Escape")
+        expect(tooltip).to_have_count(0)
+        for width in (1440, 1024, 768, 390, 320):
             page.set_viewport_size({"width": width, "height": 1000})
             expect(page.locator(".home-app").first).to_be_visible()
             groups = page.locator(".home-node").evaluate_all(
@@ -146,45 +211,79 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             else:
                 assert groups[1]["top"] > groups[0]["bottom"]
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            _assert_link_coverage(card.locator(".home-app-identity"), APP_URL)
             geometry = page.locator(".home-app").first.evaluate(
                 "card => {const strip=card.querySelector('.home-state-strip').getBoundingClientRect(), rail=card.querySelector('.home-capabilities').getBoundingClientRect(); return {strip:strip.bottom, rail:rail.bottom, left:rail.left, edge:strip.right};}"
             )
             assert abs(geometry["strip"] - geometry["rail"]) < 1
             assert abs(geometry["left"] - geometry["edge"]) < 1
+            assert card.evaluate(
+                """card => {
+                  const box = selector => card.querySelector(selector).getBoundingClientRect();
+                  const icon = box('.app-icon'), identity = box('.home-app-identity');
+                  return icon.top === identity.top && icon.bottom === identity.bottom
+                    && box('.home-app-meta').top >= box('h3').bottom;
+                }"""
+            )
             page.screenshot(path=str(tmp_path / f"home-{width}.png"), full_page=True)
 
+        runtime = card.locator(".home-runtime")
+        runtime.focus()
+        expect(tooltip).to_have_text("Running")
+        sample = replace(
+            snapshots[NODE.node_name], system_summary=replace(SUMMARY, cpu_percent=37)
+        )
+        snapshots[NODE.node_name] = sample
+        for callback in tuple(callbacks):
+            callback(sample)
+        expect(first.locator(".home-measure").first).to_have_text("37%")
+        expect(runtime).to_be_focused()
+        expect(tooltip).to_have_text("Running")
+        page.clock.set_system_time(UPDATED + timedelta(minutes=1, seconds=45))
         snapshots[NODE.node_name] = SNAPSHOT
         for callback in tuple(callbacks):
             callback(SNAPSHOT)
-        first = page.locator(".home-node").first
         expect(first).to_have_attribute("data-availability", "offline")
-        expect(first.get_by_text("Last updated", exact=False)).to_be_visible()
+        status = first.locator(".home-node-status")
+        expect(status).to_have_text("Offline for 1m")
+        expect(runtime).to_be_focused()
+        expect(tooltip).to_have_text("Last known · Running")
+        status.hover()
+        expect(tooltip).to_contain_text("Last seen 19 Dec 2026, 00:00:00 UTC")
+        page.clock.fast_forward(16_000)
+        expect(status).to_have_text("Offline for 2m")
+        expect(tooltip).to_contain_text("Last seen 19 Dec 2026, 00:00:00 UTC")
+        page.mouse.move(0, 0)
+        expect(page.locator(".home-summary")).to_contain_text("1 alert")
         expect(first.locator(".home-app")).to_have_attribute("data-stale", "true")
         expect(
             first.get_by_role("heading", name="Survival", exact=True)
         ).to_be_visible()
-        expect(first.get_by_label("CPU points: 8 available out of 12")).to_be_visible()
+        expect(
+            first.get_by_label("Last known · 8 of 12 CPU points free")
+        ).to_be_visible()
         assert errors == []
 
         page.evaluate(
             "Object.defineProperty(document, 'hidden', {value:true, configurable:true}); document.dispatchEvent(new Event('visibilitychange'));"
         )
         expect(
-            page.locator(".home-summary").get_by_text("Last-known state", exact=True)
+            page.locator(".home-summary").get_by_text("Paused", exact=True)
         ).to_be_visible()
         assert disconnected.wait(2)
         assert callbacks == []
+        snapshots[NODE.node_name] = replace(
+            SNAPSHOT, availability=RemoteNodeAvailability.ONLINE
+        )
         page.evaluate(
             "Object.defineProperty(document, 'hidden', {value:false, configurable:true}); document.dispatchEvent(new Event('visibilitychange'));"
         )
-        expect(
-            page.locator(".home-summary").get_by_text("Live", exact=True)
-        ).to_be_visible()
+        expect(summary).to_contain_text("2 running")
         assert len(callbacks) == 2
 
         page.clock.fast_forward(int(HOME_HEARTBEAT_SECONDS * 3_000) + 1)
         assert disconnected.wait(2)
-        expect(page.locator(".home-summary")).to_contain_text("Last-known state")
+        expect(page.locator(".home-summary")).to_contain_text("Paused")
         retry = page.get_by_role("button", name="Retry", exact=True)
         expect(retry).to_be_visible()
         divider = retry.evaluate(
@@ -193,7 +292,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         retry.hover()
         expect(retry).to_have_css("border-inline-start-color", divider)
         page.clock.fast_forward(2_000)
-        expect(page.locator(".home-summary")).to_contain_text("Live")
+        expect(summary).to_contain_text("2 running")
         assert len(callbacks) == 2
 
         with patch.object(
@@ -213,7 +312,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(page.get_by_role("button", name="Retry")).to_have_count(0)
 
         page.goto(f"{base_url}/mod-web?dev_api=0&dev_api=1")
-        expect(page.locator(".home-summary")).to_contain_text("Live")
+        expect(summary).to_contain_text("2 running")
         expect(first.locator(".home-api-links")).to_contain_text("Mods")
         chat = first.locator(".home-features").get_by_role("link", name="Chat")
         expect(chat).to_have_attribute(
@@ -231,4 +330,268 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
                 callback(SNAPSHOT)
             page.wait_for_url("**/auth/signin?**")
             assert "next_path=%2Fmod-web" in page.url
-        browser.close()
+
+
+def test_narrow_sticky_heading_keeps_keyboard_focus_visible(
+    home_server: tuple[str, ModWebService], browser: Browser
+) -> None:
+    base_url, service = home_server
+    node = replace(NODE, label="Melbourne Australia")
+    online = replace(
+        SNAPSHOT,
+        node=node,
+        availability=RemoteNodeAvailability.ONLINE,
+        app_entries=tuple(replace(ENTRY, name=f"game-{i}") for i in range(6)),
+    )
+    with (
+        patch.object(service, "_node_links", return_value=(node,)),
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online),
+        patch.object(
+            service, "_subscribe_remote_node_monitor", return_value=lambda: None
+        ),
+    ):
+        page = browser.new_page(
+            extra_http_headers={"x-test-auth": "yes"},
+            viewport={"width": 320, "height": 480},
+        )
+        page.route(
+            "**/avatar.png",
+            lambda route: route.fulfill(
+                content_type="image/svg+xml",
+                body='<svg xmlns="http://www.w3.org/2000/svg"/>',
+            ),
+        )
+        page.goto(base_url)
+        expect(page.locator(".home-running")).to_have_text("6 running")
+        title = page.locator(".home-node-title")
+        title.focus()
+        expect(page.get_by_role("tooltip")).to_contain_text(node.label)
+        assert title.evaluate("""el => {
+            const avatar = el.querySelector('img');
+            return avatar.offsetHeight === el.offsetHeight
+              && el.querySelector('.home-node-label').offsetHeight < el.offsetHeight;
+        }""")
+        page.locator(".home-app").nth(4).locator("h3 a").focus()
+        for _ in range(12):
+            page.keyboard.press("Shift+Tab")
+            assert page.evaluate("""() => {
+                const focus = document.activeElement.getBoundingClientRect();
+                const header = document.querySelector('.home-node-heading').getBoundingClientRect();
+                return focus.top >= header.bottom && focus.bottom <= innerHeight;
+            }""")
+
+
+def test_browser_latency_and_monitoring_links_on_an_idle_dashboard(
+    home_server: tuple[str, ModWebService], browser: Browser
+) -> None:
+    base_url, service = home_server
+    node = replace(NODE, latency_probe_url="/test-ping")
+    portal = replace(
+        NODE,
+        node_name="portal",
+        label="Portal",
+        url="/mod-web/nodes/portal/system",
+        is_current=True,
+    )
+    idle = replace(
+        SNAPSHOT,
+        node=node,
+        availability=RemoteNodeAvailability.ONLINE,
+        app_entries=(replace(ENTRY, running=False),),
+    )
+    with (
+        patch.object(service, "_node_links", return_value=(node, portal)),
+        patch.object(
+            service, "_node_is_portal", side_effect=lambda link: link.is_current
+        ),
+        patch.object(
+            service, "_remote_node_monitor_snapshot", return_value=idle
+        ) as monitor,
+        patch.object(
+            service, "_subscribe_remote_node_monitor", return_value=lambda: None
+        ) as subscribe,
+    ):
+        page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
+        page.set_default_timeout(5_000)
+        page.clock.install()
+        page.route("**/mod-web/health?*", lambda route: route.fulfill(status=204))
+        page.route("**/test-ping?*", lambda route: route.fulfill(status=204))
+        page.goto(base_url)
+        summary = page.locator(".home-summary")
+        expect(summary).to_contain_text("1 app")
+        expect(summary).not_to_contain_text("running")
+        expect(summary).not_to_contain_text("Live")
+        expect(page.locator(".home-running")).to_have_count(0)
+        for bar, destination in (
+            (summary, portal.url),
+            (page.locator(".home-node-bar"), node.url),
+        ):
+            expect(bar.locator(".home-ping")).to_contain_text(re.compile(r"\d+ ms"))
+            _assert_link_coverage(bar, destination)
+        page.route("**/test-ping?*", lambda route: route.fulfill(status=503))
+        # A new app snapshot must not restart a probe or clear its last reading.
+        live = replace(idle, app_entries=(ENTRY,))
+        monitor.return_value = live
+        subscribe.call_args.kwargs["on_update"](live)
+        expect(summary).to_contain_text("1 running")
+        status = page.locator(".home-node-status")
+        expect(status).to_contain_text(re.compile(r"\d+ ms"), timeout=1_000)
+        page.clock.fast_forward(
+            round(PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000) + 1
+        )
+        expect(status).to_contain_text("-- ms")
+        expect(page.locator(".home-node")).to_have_attribute(
+            "data-availability", "online"
+        )
+        page.route(f"**{portal.url}", lambda route: route.fulfill(body="Monitoring"))
+        summary.click()
+        page.wait_for_url(f"**{portal.url}")
+
+
+def test_touch_hints_and_degraded_node(
+    home_server: tuple[str, ModWebService],
+    browser: Browser,
+) -> None:
+    base_url, service = home_server
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    since = UPDATED - timedelta(hours=2, minutes=5, seconds=13)
+    probe = PortalNodeLatencyProbe(
+        NODE_LATENCY_WARNING_MS,
+        None,
+        None,
+        high_latency_since_epoch_ms=int(since.timestamp() * 1000),
+    )
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=online),
+        patch.object(
+            service, "_subscribe_remote_node_monitor", return_value=lambda: None
+        ),
+        patch.object(
+            service._node_api,
+            "portal_node_latency_probes_async",
+            return_value={NODE.node_name: probe},
+        ),
+        patch.object(service, "browser_identity_for") as identity,
+    ):
+        page = browser.new_page(
+            extra_http_headers={"x-test-auth": "yes"},
+            has_touch=True,
+            is_mobile=True,
+            locale="en-GB",
+            timezone_id="UTC",
+            viewport={"width": 320, "height": 640},
+        )
+        page.set_default_timeout(5_000)
+        page.clock.install(time=UPDATED)
+        touch = page.context.new_cdp_session(page)
+        tooltip = page.get_by_role("tooltip")
+        status = page.locator(".home-node-status")
+
+        def hold(control: Locator) -> None:
+            bounds = control.bounding_box()
+            assert bounds
+            point = {
+                "x": bounds["x"] + bounds["width"] / 2,
+                "y": bounds["y"] + bounds["height"] / 2,
+            }
+            touch.send(
+                "Input.dispatchTouchEvent",
+                {"type": "touchStart", "touchPoints": [point]},
+            )
+            page.clock.fast_forward(500)
+            touch.send(
+                "Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}
+            )
+
+        for above in (True, False):
+            identity.return_value = BrowserIdentity(
+                user_id="42",
+                display_name="Finch",
+                is_admin=True,
+                tooltip_above_on_touch_device=above,
+            )
+            page.goto(base_url)
+            expect(status).to_contain_text("Degraded for 2h 5m")
+            expect(status).to_contain_text("-- ms")
+            expect(page.locator(".home-app")).to_have_attribute("data-stale", "false")
+            hold(status)
+            expect(tooltip).to_contain_text("Degraded since 18 Dec 2026, 21:54:47 UTC")
+            expect(tooltip).to_contain_text(
+                f"Portal to node {NODE_LATENCY_WARNING_MS} ms"
+            )
+            position = tooltip.bounding_box()
+            anchor = status.bounding_box()
+            assert position and anchor
+            assert 0 <= position["x"] <= 320 - position["width"]
+            if above:
+                assert position["y"] + position["height"] <= anchor["y"]
+            else:
+                assert position["y"] >= anchor["y"] + anchor["height"]
+            hold(page.locator(".home-runtime"))
+            expect(tooltip).to_have_text("Running")
+            hold(page.locator(".home-players"))
+            expect(tooltip).to_have_text("Finch, Moss")
+            page.locator("h1").tap()
+            expect(tooltip).to_have_count(0)
+        page.route(f"**{APP_URL}", lambda route: route.fulfill(body="Survival"))
+        page.locator(".home-app").tap(position={"x": 3, "y": 10})
+        page.wait_for_url(f"**{APP_URL}")
+        page.goto(base_url)
+        page.route(f"**{NODE.url}", lambda route: route.fulfill(body="Monitoring"))
+        status.tap()
+        page.wait_for_url(f"**{NODE.url}")
+
+
+def test_long_player_list_remains_readable_on_a_small_screen(
+    home_server: tuple[str, ModWebService],
+    browser: Browser,
+) -> None:
+    base_url, service = home_server
+    players = tuple(f"LongPlayerName{number:03d}" for number in range(100))
+    entry = replace(
+        ENTRY,
+        player_count=len(players),
+        player_capacity=150,
+        connected_player_names=players,
+    )
+    connecting = replace(
+        SNAPSHOT, availability=RemoteNodeAvailability.CONNECTING, app_entries=(entry,)
+    )
+    with (
+        patch.object(service, "_remote_node_monitor_snapshot", return_value=connecting),
+        patch.object(
+            service, "_subscribe_remote_node_monitor", return_value=lambda: None
+        ),
+    ):
+        page = browser.new_page(
+            extra_http_headers={"x-test-auth": "yes"},
+            viewport={"width": 320, "height": 480},
+        )
+        page.set_default_timeout(5_000)
+        page.goto(base_url)
+        summary = page.locator(".home-summary")
+        expect(summary).to_contain_text("Connecting")
+        expect(summary).not_to_contain_text("running")
+        trigger = page.locator(".home-players")
+        tooltip = page.get_by_role("tooltip")
+        trigger.hover()
+        expect(tooltip).to_contain_text(players[-1])
+        assert tooltip.evaluate("""el => {
+            const rect = el.getBoundingClientRect();
+            return rect.top >= 0 && rect.bottom <= innerHeight && el.scrollHeight > el.clientHeight;
+        }""")
+        tooltip.hover()
+        page.mouse.wheel(0, 120)
+        page.wait_for_function("document.querySelector(':popover-open')?.scrollTop > 0")
+        page.mouse.move(0, 0)
+        expect(tooltip).to_have_count(0)
+        trigger.focus()
+        expect(tooltip).to_be_visible()
+        assert tooltip.evaluate("el => el.scrollTop") == 0
+        page.keyboard.press("End")
+        assert tooltip.evaluate(
+            "el => el.scrollHeight - el.scrollTop <= el.clientHeight + 1"
+        )
+        page.keyboard.press("Escape")
+        expect(tooltip).to_have_count(0)
+        expect(trigger).to_be_focused()

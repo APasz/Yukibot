@@ -176,6 +176,7 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert response.json()["identity"]["css_variables"]["--mod-info"] == "#60A5FA"
     assert [link["label"] for link in response.json()["identity"]["pinned_utilities"]] == ["Currency", "About"]
     assert response.json()["identity"]["pinned_utilities_icon_only"]
+    assert not response.json()["identity"]["tooltip_above_on_touch_device"]
     profile = UserSettingsProfile.model_validate(response.json()["profile"])
     assert profile.values == saved
     noop = client.put("/api/user-settings", headers=AUTH, json=profile.model_dump(mode="json"))

@@ -111,6 +111,11 @@
           "title": "Pinned Utilities Icon Only",
           "type": "boolean"
         },
+        "tooltip_above_on_touch_device": {
+          "default": true,
+          "title": "Tooltip Above On Touch Device",
+          "type": "boolean"
+        },
         "css_variables": {
           "additionalProperties": {
             "type": "string"

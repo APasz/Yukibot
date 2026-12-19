@@ -6,14 +6,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import identity
 
-from node_api.route_contracts import DiscordServiceState
+from node_api.route_contracts import DiscordServiceState, high_node_latency
 
 from . import avatars as mod_web_avatars
 from .constants import (
     _APP_SECTION_QUERY_PARAM,
     _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
     _MOD_WEB_REPOSITORY_URL,
-    _NODE_LATENCY_WARNING_MS,
     _SAME_ORIGIN_NODE_PROXY_BASE,
     _TITLE_STATS_REFRESH_INTERVAL_SECONDS,
     log,
@@ -1175,7 +1174,7 @@ class ModWebHomeMixin(ModWebServiceSupport):
                 tooltip_text=status.detail or "The initial node health probe failed.",
             )
         latency_text = "reachable" if status.latency_ms is None else f"{status.latency_ms} ms"
-        tone: BadgeTone = "warn" if status.latency_ms is not None and status.latency_ms >= _NODE_LATENCY_WARNING_MS else "black"
+        tone: BadgeTone = "warn" if high_node_latency(status.latency_ms) else "black"
         return _ModWebBadgeSpec(
             text=f"Node API {latency_text}",
             tone=tone,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from threading import Barrier
@@ -21,7 +21,7 @@ from apps._app import App
 from http_sessions import ThreadLocalHttpSessions
 from mod_web_auth import ModWebUser
 from node_api.map_service import NodeMapService
-from node_api.route_contracts import PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+from node_api.route_contracts import NODE_LATENCY_WARNING_MS, PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from node_auth import NodeApiScope
 from web_dash.service import ModWebService
@@ -281,7 +281,10 @@ def test_probe_callers_share_inflight_work_despite_one_cancellation(portal_servi
         release = asyncio.Event()
         expected = {"yuki": PortalNodeLatencyProbe(12, 34, None)}
 
-        async def measure(_targets: tuple[tuple[str, str], ...]) -> dict[str, PortalNodeLatencyProbe]:
+        async def measure(
+            _targets: tuple[tuple[str, str], ...], *, previous: Mapping[str, PortalNodeLatencyProbe] | None,
+        ) -> dict[str, PortalNodeLatencyProbe]:
+            assert previous is None
             entered.set()
             await release.wait()
             return expected
@@ -324,6 +327,42 @@ def test_probe_cache_expires_and_invalidates_changed_targets(portal_service: Nod
         assert probe.await_args is not None and probe.await_args.args == (changed,)
 
 
+def test_degraded_since_tracks_consecutive_slow_probes(portal_service: NodeApiService) -> None:
+    now = 0.0
+    interval = PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
+
+    async def observe(latency: int | None, *, periods: int = 1) -> int | None:
+        nonlocal now
+        now += interval * periods
+        probe = PortalNodeLatencyProbe(latency, None, None, captured_at_epoch_ms=int(now * 1000))
+        with patch.object(portal_service, "_measure_node_latency_probe", return_value=probe):
+            readings = await portal_service.portal_node_latency_probes_async()
+            assert await portal_service.portal_node_latency_probes_async() == readings
+            return readings["yuki"].high_latency_since_epoch_ms
+
+    async def exercise() -> None:
+        slow = NODE_LATENCY_WARNING_MS
+        started = await observe(slow)
+        assert started == int(now * 1000)
+        assert await observe(slow + 10) == started
+        targets = portal_service._portal_node_latency_targets()
+        expanded = (*targets, ("erin", "https://erin.example/ping"))
+        with patch.object(portal_service, "_portal_node_latency_targets", return_value=expanded):
+            assert await observe(slow) == started
+        assert await observe(slow) == started
+        changed = (("yuki", "https://replacement.example/ping"),)
+        with patch.object(portal_service, "_portal_node_latency_targets", return_value=changed):
+            assert await observe(slow) == int(now * 1000)
+        assert await observe(slow - 1) is None
+        assert await observe(slow) == int(now * 1000)
+        assert await observe(None) is None
+        assert await observe(slow) == int(now * 1000)
+        assert await observe(slow, periods=5) == int(now * 1000)
+
+    with patch("node_api.service.time", SimpleNamespace(monotonic=lambda: now)):
+        asyncio.run(exercise())
+
+
 def test_failed_probe_batches_can_be_retried(portal_service: NodeApiService) -> None:
     expected = {"yuki": PortalNodeLatencyProbe(12, 34, None)}
     with patch.object(
@@ -339,7 +378,10 @@ def test_shutdown_cancels_shared_probes_and_closes_map_sessions(portal_service: 
     async def exercise() -> None:
         entered = asyncio.Event()
 
-        async def measure(_targets: tuple[tuple[str, str], ...]) -> dict[str, PortalNodeLatencyProbe]:
+        async def measure(
+            _targets: tuple[tuple[str, str], ...], *, previous: Mapping[str, PortalNodeLatencyProbe] | None,
+        ) -> dict[str, PortalNodeLatencyProbe]:
+            assert previous is None
             entered.set()
             await asyncio.Event().wait()
             return {}
@@ -364,7 +406,10 @@ def test_shutdown_cancels_probe_batches_superseded_by_changed_targets(portal_ser
         entered: asyncio.Queue[None] = asyncio.Queue()
         release = asyncio.Event()
 
-        async def measure(_targets: tuple[tuple[str, str], ...]) -> dict[str, PortalNodeLatencyProbe]:
+        async def measure(
+            _targets: tuple[tuple[str, str], ...], *, previous: Mapping[str, PortalNodeLatencyProbe] | None,
+        ) -> dict[str, PortalNodeLatencyProbe]:
+            assert previous is None
             entered.put_nowait(None)
             await release.wait()
             return {}

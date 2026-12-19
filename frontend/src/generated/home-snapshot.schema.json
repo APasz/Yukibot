@@ -113,18 +113,6 @@
           "title": "Players",
           "type": "array"
         },
-        "join_address": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Join Address"
-        },
         "capabilities": {
           "items": {
             "$ref": "#/$defs/HomeCapability"
@@ -223,6 +211,48 @@
       "title": "HomeCapability",
       "type": "object"
     },
+    "HomeMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "cpu_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ram_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "storage_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cpu_percent",
+        "ram_percent",
+        "storage_percent"
+      ],
+      "title": "HomeMetrics",
+      "type": "object"
+    },
     "HomeNode": {
       "additionalProperties": false,
       "properties": {
@@ -250,6 +280,18 @@
           "default": null,
           "title": "Avatar Href"
         },
+        "color_hex": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color Hex"
+        },
         "is_portal": {
           "default": false,
           "title": "Is Portal",
@@ -271,6 +313,18 @@
           "default": null,
           "title": "Updated At"
         },
+        "probe_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Probe Url"
+        },
         "latency_ms": {
           "anyOf": [
             {
@@ -283,6 +337,61 @@
           ],
           "default": null,
           "title": "Latency Ms"
+        },
+        "discord_latency_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Discord Latency Ms"
+        },
+        "high_latency": {
+          "default": false,
+          "title": "High Latency",
+          "type": "boolean"
+        },
+        "degraded_since": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Degraded Since"
+        },
+        "system_uptime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System Uptime"
+        },
+        "bot_uptime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bot Uptime"
         },
         "cpu_points": {
           "anyOf": [
@@ -343,6 +452,19 @@
       ],
       "title": "HomePoints",
       "type": "object"
+    },
+    "HomeUsage": {
+      "additionalProperties": {
+        "$ref": "#/$defs/HomeMetrics"
+      },
+      "description": "Small, independently replaceable set of readings keyed by node name.",
+      "title": "HomeUsage",
+      "type": "object"
+    },
+    "Percent": {
+      "maximum": 100,
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "additionalProperties": false,
@@ -353,6 +475,9 @@
       },
       "title": "Nodes",
       "type": "array"
+    },
+    "usage": {
+      "$ref": "#/$defs/HomeUsage"
     }
   },
   "required": [

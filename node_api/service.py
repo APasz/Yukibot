@@ -7,8 +7,8 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
@@ -115,6 +115,7 @@ from .route_contracts import (
     PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
     DiscordHealthSnapshot,
     DiscordServiceState,
+    high_node_latency,
 )
 from .settings import (
     NodeSettingList,
@@ -141,6 +142,7 @@ _NODE_TOKEN_TTL_SECONDS = 15 * 60
 _NODE_RESTART_DELAY_SECONDS = 0.25
 _APP_PLAYER_COUNT_TIMEOUT_SECONDS = 1.5
 _PORTAL_NODE_LATENCY_TIMEOUT_SECONDS = 4.0
+_LATENCY_HISTORY_GRACE_SECONDS = 2 * PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
 _APP_FOOTPRINT_CACHE_TTL_SECONDS = 60.0
 _APP_TRANSITION_TTL_SECONDS = 15.0
 _NODE_APP_ENTRY_CACHE_TTL_SECONDS = 5.0
@@ -150,6 +152,8 @@ _FULL_APP_RUNTIME_CACHE_TTL_SECONDS = 2.0
 _LOCAL_APP_RUNTIME_SUBSCRIPTION_INTERVAL_SECONDS = 0.75
 _LOCAL_NODE_STATE_SUBSCRIPTION_INTERVAL_SECONDS = 2.0
 _NODE_SYSTEM_LOG_MAX_LINES = 500
+
+
 @dataclass(frozen=True, slots=True)
 class PortalNodeLatencyProbe:
     """Portal's current HTTP and Discord latency observations for one node."""
@@ -158,6 +162,7 @@ class PortalNodeLatencyProbe:
     discord_latency_ms: int | None
     discord_service_state: DiscordServiceState | None
     captured_at_epoch_ms: int | None = None
+    high_latency_since_epoch_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +170,23 @@ class _PortalNodeLatencyBatch:
     targets: tuple[tuple[str, str], ...]
     refresh_after_seconds: float
     task: asyncio.Task[dict[str, PortalNodeLatencyProbe]]
+
+    def recent_readings(
+        self, targets: tuple[tuple[str, str], ...], now: float,
+    ) -> Mapping[str, PortalNodeLatencyProbe] | None:
+        """Keep history only for unchanged node endpoints and short gaps between samples."""
+        if (
+            not self.task.done()
+            or self.task.cancelled()
+            or self.task.exception() is not None
+            or now > self.refresh_after_seconds + _LATENCY_HISTORY_GRACE_SECONDS
+        ):
+            return None
+        readings = self.task.result()
+        if targets == self.targets:
+            return readings
+        unchanged = set(self.targets).intersection(targets)
+        return {name: readings[name] for name, _ in unchanged if name in readings}
 
 
 _NODE_CHAT_HISTORY_LIMIT = 100
@@ -1264,26 +1286,23 @@ class NodeApiService:
             if self._shutting_down:
                 return {}
             batch = self._portal_node_latency_batch
+            now = time.monotonic()
+            previous = batch.recent_readings(targets, now) if batch else None
             if batch is not None and batch.targets == targets:
-                if batch.task.done():
-                    if (
-                        not batch.task.cancelled()
-                        and batch.task.exception() is None
-                        and time.monotonic() < batch.refresh_after_seconds
-                    ):
-                        return dict(batch.task.result())
-                elif batch.task.get_loop() is loop:
+                if previous is not None and now < batch.refresh_after_seconds:
+                    return dict(previous)
+                if not batch.task.done() and batch.task.get_loop() is loop:
                     refresh_task = batch.task
             if refresh_task is None:
                 refresh_task = loop.create_task(
-                    self._measure_portal_node_latencies(targets),
+                    self._measure_portal_node_latencies(targets, previous=previous),
                     name="portal-node-latencies",
                 )
                 self._portal_node_latency_tasks.add(refresh_task)
                 refresh_task.add_done_callback(self._discard_portal_node_latency_task)
                 self._portal_node_latency_batch = _PortalNodeLatencyBatch(
                     targets=targets,
-                    refresh_after_seconds=time.monotonic() + PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
+                    refresh_after_seconds=now + PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
                     task=refresh_task,
                 )
         return dict(await asyncio.shield(refresh_task))
@@ -1293,7 +1312,7 @@ class NodeApiService:
             self._portal_node_latency_tasks.discard(task)
 
     async def _measure_portal_node_latencies(
-        self, targets: tuple[tuple[str, str], ...],
+        self, targets: tuple[tuple[str, str], ...], *, previous: Mapping[str, PortalNodeLatencyProbe] | None,
     ) -> dict[str, PortalNodeLatencyProbe]:
         measurements = await asyncio.gather(
             *(
@@ -1301,10 +1320,16 @@ class NodeApiService:
                 for _, ping_url in targets
             )
         )
-        return {
-            node_name: measurement
-            for (node_name, _), measurement in zip(targets, measurements, strict=True)
-        }
+        readings: dict[str, PortalNodeLatencyProbe] = {}
+        for (name, _), probe in zip(targets, measurements, strict=True):
+            if high_node_latency(probe.latency_ms):
+                prior = previous.get(name) if previous else None
+                since = prior.high_latency_since_epoch_ms if prior else None
+                probe = replace(
+                    probe, high_latency_since_epoch_ms=since if since is not None else probe.captured_at_epoch_ms,
+                )
+            readings[name] = probe
+        return readings
 
     async def portal_node_latencies_async(self) -> dict[str, int | None]:
         probes = await self.portal_node_latency_probes_async()

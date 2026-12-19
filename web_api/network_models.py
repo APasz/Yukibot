@@ -9,9 +9,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .browser import BrowserDeployment, BrowserIdentity
+from .browser_contracts import Percent
 from node_api.process import NodeAppProcessSummary
 
-type Percent = Annotated[int, Field(ge=0, le=100)]
 type NetworkNodeId = Annotated[str, Field(min_length=1, max_length=128)]
 type NetworkAppName = Annotated[str, Field(min_length=1, max_length=256)]
 

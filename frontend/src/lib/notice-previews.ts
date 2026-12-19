@@ -132,6 +132,7 @@ const identity: Identity = {
   is_admin: true,
   pinned_utilities: [],
   pinned_utilities_icon_only: false,
+  tooltip_above_on_touch_device: true,
   css_variables: {},
   level_label: 'Sudo',
   level_tone: 'purple',

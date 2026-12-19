@@ -7,8 +7,9 @@
   import Icon from './Icon.svelte';
   import { appIconSource } from './app-icons';
 
-  let { scope, size = 'medium' }: { scope: string; size?: AppIconSize } = $props();
-  const source = $derived(appIconSource(scope));
+  let { scope, size = 'medium' }: { scope: string | null | undefined; size?: AppIconSize } =
+    $props();
+  const source = $derived(scope ? appIconSource(scope) : null);
   const pixels = $derived(size === 'fill' ? undefined : sizes[size]);
   let failedSource = $state<string | null>(null);
 </script>

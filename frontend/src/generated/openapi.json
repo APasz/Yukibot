@@ -2128,6 +2128,11 @@
             "title": "Pinned Utilities Icon Only",
             "default": false
           },
+          "tooltip_above_on_touch_device": {
+            "type": "boolean",
+            "title": "Tooltip Above On Touch Device",
+            "default": true
+          },
           "css_variables": {
             "additionalProperties": {
               "type": "string"
@@ -2800,17 +2805,6 @@
             "type": "array",
             "title": "Players"
           },
-          "join_address": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Join Address"
-          },
           "capabilities": {
             "items": {
               "$ref": "#/components/schemas/HomeCapability"
@@ -2921,15 +2915,69 @@
             "exclusiveMinimum": 0.0,
             "title": "Heartbeat Seconds",
             "default": 15.0
+          },
+          "probe_interval_ms": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Probe Interval Ms"
+          },
+          "probe_timeout_ms": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Probe Timeout Ms"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "identity",
-          "snapshot"
+          "snapshot",
+          "probe_interval_ms",
+          "probe_timeout_ms"
         ],
         "title": "HomeConfiguration"
+      },
+      "HomeMetrics": {
+        "properties": {
+          "cpu_percent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ram_percent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "storage_percent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cpu_percent",
+          "ram_percent",
+          "storage_percent"
+        ],
+        "title": "HomeMetrics"
       },
       "HomeNode": {
         "properties": {
@@ -2956,6 +3004,17 @@
             ],
             "title": "Avatar Href"
           },
+          "color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color Hex"
+          },
           "is_portal": {
             "type": "boolean",
             "title": "Is Portal",
@@ -2976,6 +3035,17 @@
             ],
             "title": "Updated At"
           },
+          "probe_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Url"
+          },
           "latency_ms": {
             "anyOf": [
               {
@@ -2987,6 +3057,57 @@
               }
             ],
             "title": "Latency Ms"
+          },
+          "discord_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discord Latency Ms"
+          },
+          "high_latency": {
+            "type": "boolean",
+            "title": "High Latency",
+            "default": false
+          },
+          "degraded_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded Since"
+          },
+          "system_uptime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Uptime"
+          },
+          "bot_uptime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Uptime"
           },
           "cpu_points": {
             "anyOf": [
@@ -3055,6 +3176,9 @@
             },
             "type": "array",
             "title": "Nodes"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/HomeUsage"
           }
         },
         "additionalProperties": false,
@@ -3063,6 +3187,14 @@
           "nodes"
         ],
         "title": "HomeSnapshot"
+      },
+      "HomeUsage": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/HomeMetrics"
+        },
+        "type": "object",
+        "title": "HomeUsage",
+        "description": "Small, independently replaceable set of readings keyed by node name."
       },
       "Identifier": {
         "type": "string",

@@ -3,6 +3,16 @@
   const eyePath =
     'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0';
   const paths = {
+    grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+    document: 'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4',
+    layout: 'M3 4h18v16H3z M3 12h8 M11 4v16 M11 15h10',
+    cpu: 'M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3',
+    ram: 'M2 6h20v11H2z M6 10v3 M10 10v3 M14 10v3 M18 10v3 M5 17v2 M9 17v2 M15 17v2 M19 17v2',
+    disk: 'M6 4h12l3 10v5H3v-5L6 4z M3 14h18 M16 16.5h2 M6 16.5h.1',
+    signal: 'M4 20v-3 M9 20v-7 M14 20V9 M19 20V5',
+    disabled: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M6 6l12 12',
+    'chevrons-up': 'M5 19l7-7 7 7 M5 11l7-7 7 7',
+    'chevrons-down': 'M5 5l7 7 7-7 M5 13l7 7 7-7',
     package: 'M12 3 3 7.5v9L12 21l9-4.5v-9L12 3 M3 7.5l9 4.5 9-4.5 M12 12v9 M7.5 5.25l9 4.5',
     chat: 'M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5 M8 11h8 M8 15h5',
     map: 'm9 18-6 3V6l6-3 6 3 6-3v15l-6 3-6-3 M9 3v15 M15 6v15',

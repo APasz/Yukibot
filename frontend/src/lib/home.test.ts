@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { checkedHomeSnapshot, featuredCapabilities, pointTone, type HomeApp } from './home';
+import {
+  checkedHomeSnapshot,
+  checkedHomeUsage,
+  capabilityGroups,
+  homeOverview,
+  pointTone,
+  type HomeApp,
+  type HomeNode,
+} from './home';
 
 const app: HomeApp = {
   name: 'test',
@@ -12,7 +20,15 @@ const app: HomeApp = {
   capabilities: [],
   api_links: [],
 };
-const node = { name: 'test', label: 'Test', href: '/', availability: 'online', apps: [app] };
+const node: HomeNode = {
+  name: 'test',
+  label: 'Test',
+  href: '/',
+  availability: 'online',
+  apps: [app],
+  is_portal: false,
+  high_latency: false,
+};
 
 describe('Home presentation contracts', () => {
   it('uses point availability, including overcommit, rather than utilisation', () => {
@@ -27,6 +43,17 @@ describe('Home presentation contracts', () => {
     expect(() => checkedHomeSnapshot({ nodes: [{ availability: 'maybe' }] })).toThrow();
     expect(() => checkedHomeSnapshot({ nodes: [], unrecognised: true })).toThrow();
     expect(() => checkedHomeSnapshot({ nodes: [{ ...node, updated_at: 'invalid' }] })).toThrow();
+    expect(() => checkedHomeSnapshot({ nodes: [{ ...node, degraded_since: 'bad' }] })).toThrow();
+  });
+
+  it('validates usage samples independently and within snapshots', () => {
+    const usage = { test: { cpu_percent: 0, ram_percent: 100, storage_percent: null } };
+    expect(checkedHomeUsage(usage)).toBe(usage);
+    for (const cpu_percent of [-1, 101, '1', undefined]) {
+      const bad = { test: { ...usage.test, cpu_percent } };
+      expect(() => checkedHomeUsage(bad)).toThrow();
+      expect(() => checkedHomeSnapshot({ nodes: [node], usage: bad })).toThrow();
+    }
   });
 
   it.each(['players', 'api_links'])('requires the %s array used by cards', (field) => {
@@ -36,15 +63,109 @@ describe('Home presentation contracts', () => {
     expect(() => checkedHomeSnapshot({ nodes: [{ ...node, apps: [incomplete] }] })).toThrow();
   });
 
-  it('orders major features separately from the complete capability row', () => {
+  it('shows each destination once and retains secondary order', () => {
     const capabilities = [
       { id: 'map', label: 'Map', href: '#map', feature_order: 2 },
       { id: 'configs', label: 'Configs', href: '#configs', feature_order: null },
+      { id: 'custom', label: 'Custom', href: '#custom' },
       { id: 'mods', label: 'Mods', href: '#mods', feature_order: 0 },
     ];
+    const { featured, secondary } = capabilityGroups(capabilities);
+    expect(featured.map((item) => item.id)).toEqual(['mods', 'map']);
+    expect(secondary.map((item) => item.id)).toEqual(['configs', 'custom']);
+    expect(capabilities.map((item) => item.id)).toEqual(['map', 'configs', 'custom', 'mods']);
+  });
+
+  it('keeps healthy status in the tooltip and does not count the portal', () => {
+    const online = {
+      ...node,
+      latency_ms: 2,
+      discord_latency_ms: 93,
+      system_uptime: '1h 2m',
+      bot_uptime: '37m',
+    };
+    const view = homeOverview(
+      { nodes: [online, { ...node, name: 'portal', is_portal: true }] },
+      true,
+    );
+    expect(view).toMatchObject({
+      total: 1,
+      running: 1,
+      alerts: 0,
+      nodes: [
+        {
+          caption: '',
+          icon: 'signal',
+          running: [app],
+          stale: false,
+          tooltip:
+            'Online · Portal to node 2 ms · Discord 93 ms · System uptime 1h 2m · Bot uptime 37m',
+        },
+      ],
+    });
+  });
+
+  it('omits durations for unknown last sightings and unknown degradation times', () => {
+    const nodes: HomeNode[] = [
+      { ...node, availability: 'offline' },
+      { ...node, high_latency: true, updated_at: '2026-12-19T03:04:00Z' },
+    ];
+    const view = homeOverview({ nodes }, true);
+    expect(view.nodes.map(({ caption }) => caption)).toEqual(['Offline', 'Degraded']);
+    expect(view.nodes.map(({ tooltip }) => tooltip)).toEqual(['Offline', 'Degraded']);
+    expect(view.refreshAt).toBe(Infinity);
+  });
+
+  it.each([
+    [-10, '<1m'],
+    [59, '<1m'],
+    [60, '1m'],
+    [3599, '59m'],
+    [3600, '1h'],
+    [3900, '1h 5m'],
+    [86400, '1d'],
+    [93700, '1d 2h'],
+  ] as const)('formats an outage after %i seconds', (elapsed, duration) => {
+    const updated_at = '2026-12-19T03:04:00Z';
+    const nodes: HomeNode[] = [{ ...node, availability: 'offline', updated_at }];
+    const view = homeOverview({ nodes }, true, Date.parse(updated_at) + elapsed * 1000);
+    expect(view.nodes[0]?.caption).toBe(`Offline for ${duration}`);
+  });
+
+  it('keeps degraded readings live and distinguishes cached data from outages', () => {
+    const updated_at = '2026-12-19T03:04:00Z';
+    const degraded_since = '2026-12-19T01:02:30Z';
+    const nodes: HomeNode[] = [
+      { ...node, updated_at, degraded_since, high_latency: true, latency_ms: 650 },
+      { ...node, name: 'other', availability: 'offline', updated_at },
+    ];
+    const view = homeOverview({ nodes }, true, Date.parse('2026-12-19T03:05:15Z'));
+    expect(view).toMatchObject({
+      alerts: 2,
+      running: 1,
+      refreshAt: Date.parse('2026-12-19T03:05:30Z'),
+      nodes: [
+        {
+          status: 'degraded',
+          stale: false,
+          caption: 'Degraded for 2h 2m',
+          tooltip: expect.stringContaining('650 ms'),
+        },
+        {
+          status: 'offline',
+          stale: true,
+          caption: 'Offline for 1m',
+        },
+      ],
+    });
+    const paused = homeOverview({ nodes }, false);
+    expect(paused.running).toBe(0);
+    expect(paused.refreshAt).toBe(Infinity);
     expect(
-      featuredCapabilities({ ...app, capabilities }).map((capability) => capability.id),
-    ).toEqual(['mods', 'map']);
-    expect(capabilities.map((capability) => capability.id)).toEqual(['map', 'configs', 'mods']);
+      paused.nodes.every(
+        (view) =>
+          view.status === 'cached' && view.stale && !view.tooltip.includes('Portal to node'),
+      ),
+    ).toBe(true);
   });
 });

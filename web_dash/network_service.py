@@ -99,6 +99,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
                 if spec.action in settings.user_plate.visible_actions
             ),
             pinned_utilities_icon_only=settings.user_plate.icon_only,
+            tooltip_above_on_touch_device=settings.appearance.tooltip_above_on_touch_device,
             css_variables=appearance_css_variables(settings.appearance),
         )
 

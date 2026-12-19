@@ -2,30 +2,36 @@
   import { onMount } from 'svelte';
   import './home.css';
   import AppShell from './lib/AppShell.svelte';
-  import HomeAppCard from './lib/HomeAppCard.svelte';
+  import HomeNodePanel from './lib/HomeNodePanel.svelte';
+  import HomePing from './lib/HomePing.svelte';
   import Icon from './lib/Icon.svelte';
   import { api, ApiError, errorMessage, requireData, sessionExpired } from './lib/api';
   import { redirectToSignIn } from './lib/signin';
   import { notificationsFor, retryNotices } from './lib/notifications';
   import {
     checkedHomeSnapshot,
-    pointTone,
-    updatedTime,
+    checkedHomeUsage,
+    homeOverview,
     type HomeConfiguration,
     type HomeSnapshot,
+    type HomeUsage,
+    type ProbeSettings,
   } from './lib/home';
 
   let identity = $state.raw<HomeConfiguration['identity'] | null>(null);
   let snapshot = $state.raw<HomeSnapshot | null>(null);
+  let settings = $state.raw<ProbeSettings | null>(null);
+  let usage = $state.raw<HomeUsage>({});
   let error = $state<string | null>(null);
   let loading = $state(true);
   let connected = $state(false);
   let canReconnect = $state(true);
   const center = $derived(notificationsFor(identity?.user_id ?? null));
   const notices = retryNotices(() => center, 'home');
-  const portal = $derived(snapshot?.nodes.find((node) => node.is_portal));
-  const nodes = $derived(snapshot?.nodes.filter((node) => !node.is_portal) ?? []);
-  const appCount = $derived(nodes.reduce((total, node) => total + node.apps.length, 0));
+  let now = $state(Date.now());
+  const overview = $derived(snapshot && homeOverview(snapshot, connected, now));
+  const refreshAt = $derived(overview?.refreshAt ?? Infinity);
+  const aboveOnTouch = $derived(identity?.tooltip_above_on_touch_device ?? true);
   let alive = false;
   let source: EventSource | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -34,14 +40,17 @@
   const accessDenied = 'You no longer have access to the dashboard.';
   const retryBaseMs = 2_000;
   const retryMaximumMs = 30_000;
-  const pointMetrics = [
-    { label: 'CPU', key: 'cpu_points', icon: 'speed' },
-    { label: 'RAM', key: 'ram_points', icon: 'memory' },
-  ] as const;
   const devApi = new URLSearchParams(window.location.search).getAll('dev_api').at(-1);
   const query = { dev_api: devApi };
   const streamUrl = new URL('/api/home/events', window.location.origin);
   if (devApi !== undefined) streamUrl.searchParams.set('dev_api', devApi);
+
+  $effect(() => {
+    const deadline = refreshAt;
+    if (!Number.isFinite(deadline)) return;
+    const timeout = setTimeout(() => (now = Math.max(deadline, Date.now())), deadline - Date.now());
+    return () => clearTimeout(timeout);
+  });
 
   function disconnect(): void {
     clearTimeout(timer);
@@ -58,6 +67,8 @@
     disconnect();
     identity = null;
     snapshot = null;
+    usage = {};
+    settings = null;
     loading = false;
     error = message;
   }
@@ -75,6 +86,12 @@
     timer = setTimeout(() => void connect(), delay);
   }
 
+  function applySnapshot(value: unknown): void {
+    snapshot = checkedHomeSnapshot(value);
+    usage = snapshot.usage ?? {};
+    now = Date.now();
+  }
+
   async function connect(): Promise<void> {
     disconnect();
     if (!alive || !canReconnect || document.hidden) return;
@@ -89,7 +106,11 @@
         { 403: accessDenied, 422: 'The dev_api query parameter is invalid.' },
       );
       if (!alive || controller.signal.aborted) return;
-      snapshot = checkedHomeSnapshot(data.snapshot);
+      applySnapshot(data.snapshot);
+      settings = {
+        probe_interval_ms: data.probe_interval_ms,
+        probe_timeout_ms: data.probe_timeout_ms,
+      };
       identity = data.identity;
       error = null;
       const heartbeatMs = data.heartbeat_seconds * 1_000;
@@ -102,8 +123,7 @@
         notices.show('connection', message, connect, { title: 'Dashboard' });
         schedule();
       };
-      const disconnected = (): void =>
-        failed('Live updates disconnected. Showing the last-known state.');
+      const disconnected = (): void => failed('Live updates paused. Showing cached data.');
       const watchStream = (): void => {
         if (source !== stream) return;
         clearTimeout(timer);
@@ -112,10 +132,12 @@
       };
       watchStream();
       stream.addEventListener('heartbeat', watchStream);
-      stream.addEventListener('snapshot', (event: MessageEvent<string>) => {
+      const receive = (event: MessageEvent<string>): void => {
         if (source !== stream) return;
         try {
-          snapshot = checkedHomeSnapshot(JSON.parse(event.data));
+          const value: unknown = JSON.parse(event.data);
+          if (event.type === 'usage') usage = checkedHomeUsage(value);
+          else applySnapshot(value);
         } catch (cause) {
           failed(errorMessage(cause));
           return;
@@ -124,7 +146,9 @@
         connected = true;
         failures = 0;
         notices.clear('connection');
-      });
+      };
+      stream.addEventListener('snapshot', receive);
+      stream.addEventListener('usage', receive);
       stream.addEventListener('signed-out', () => {
         if (source === stream) signOut();
       });
@@ -173,71 +197,41 @@
         {#if canReconnect}<button onclick={() => void connect()}>Retry</button>{/if}
       </div>{/if}
     {#if loading && !snapshot}<section class="panel" role="status">Loading dashboard…</section>
-    {:else if snapshot}
-      <div class="panel home-summary">
-        <span>{appCount} {appCount === 1 ? 'application' : 'applications'}</span>
-        <span class="muted" role="status">{connected ? 'Live' : 'Last-known state'}</span>
-        {#if portal}<a href={portal.href}><Icon name="server" />{portal.label}</a>{/if}
-      </div>
-      <div class="home-nodes">
-        {#each nodes as node (node.name)}
-          {@const stale = !connected || node.availability !== 'online'}
-          {@const headingId = `home-node-${encodeURIComponent(node.name)}`}
-          <section
-            class="home-node"
-            aria-labelledby={headingId}
-            data-availability={node.availability}
+    {:else if overview && settings}
+      <svelte:element
+        this={overview.portal ? 'a' : 'div'}
+        class="panel home-summary"
+        href={overview.portal?.href}
+      >
+        <span class="home-count"
+          ><Icon name="grid" /><strong
+            >{overview.total} {overview.total === 1 ? 'app' : 'apps'}</strong
           >
-            <header class="home-node-heading">
-              <div class="home-node-title">
-                <h2 id={headingId}>
-                  <a href={node.href}>
-                    {#if node.avatar_href}<img
-                        src={node.avatar_href}
-                        alt=""
-                        loading="lazy"
-                        referrerpolicy="no-referrer"
-                        onload={(event) => event.currentTarget.removeAttribute('hidden')}
-                        onerror={(event) => event.currentTarget.setAttribute('hidden', '')}
-                      />{/if}{node.label}
-                  </a>
-                </h2>
-                <span class="home-node-status"
-                  >{!connected
-                    ? 'Last known: '
-                    : ''}{node.availability}{#if !stale && node.latency_ms != null}
-                    · {node.latency_ms} ms{/if}</span
-                >
-              </div>
-              <div class="home-points">
-                {#each pointMetrics as metric (metric.key)}
-                  {@const points = node[metric.key]}
-                  {#if points}<span
-                      class="home-point"
-                      data-tone={pointTone(points.available, points.capacity)}
-                      aria-label={`${metric.label} points: ${points.available} available out of ${points.capacity}`}
-                    >
-                      <Icon name={metric.icon} /><span>{metric.label}</span>
-                      <strong>{points.available}/{points.capacity}</strong><span>pts free</span>
-                    </span>{/if}
-                {/each}
-              </div>
-            </header>
-            {#if stale && node.updated_at}<p class="home-last-updated">
-                Last updated <time datetime={node.updated_at}>{updatedTime(node.updated_at)}</time>
-              </p>{/if}
-            <div class="home-apps">
-              {#each node.apps as app (app.name)}<HomeAppCard {app} {stale} />
-              {:else}<div class="panel muted">
-                  {node.availability === 'online'
-                    ? 'No apps are available on this node.'
-                    : node.availability === 'connecting'
-                      ? 'Connecting to this node…'
-                      : 'This node is offline. No previous app state is available.'}
-                </div>{/each}
-            </div>
-          </section>
-        {:else}<section class="panel">No application nodes are available.</section>{/each}
+          {#if overview.healthy && overview.running > 0}<span class="muted">·</span
+            >{overview.running} running{/if}
+        </span>
+        {#if !overview.healthy}
+          <span role="status">
+            {#if !connected}<Icon name="history" />Paused
+            {:else if overview.alerts}<Icon name="alert" />{overview.alerts}
+              {overview.alerts === 1 ? 'alert' : 'alerts'}
+            {:else}<Icon name="spinner" />Connecting{/if}
+          </span>
+        {/if}
+        {#if overview.portal}
+          <span class="home-portal"
+            ><Icon name="server" />{overview.portal.label}
+            <span class="home-portal-latency"
+              ><Icon name="signal" />
+              <HomePing url={connected ? overview.portal.probe_url : null} {settings} />
+            </span>
+          </span>
+        {/if}
+      </svelte:element>
+      <div class="home-nodes">
+        {#each overview.nodes as view (view.node.name)}
+          <HomeNodePanel {view} readings={usage[view.node.name]} {settings} {aboveOnTouch} />
+        {:else}<section class="panel">No application nodes available.</section>{/each}
       </div>
     {/if}
   </div>

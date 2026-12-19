@@ -10,6 +10,7 @@ from urllib.parse import quote
 import identity
 
 from fastapi import HTTPException, Request
+from node_api.route_contracts import high_node_latency
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from web_api.about_routes import AboutApplication, AboutConfiguration
 from web_api.browser import BrowserIdentity, BrowserUtilityLink, safe_next_path, sign_in_url
@@ -32,7 +33,6 @@ from web_api.signin_routes import (
 # ruff: noqa: F403, F405
 from .status_support import *
 from .browser import browser_deployment
-from .constants import _NODE_LATENCY_WARNING_MS
 from .remote_node_monitor import RemoteNodeAvailability
 from .ui_helpers import ModWebUiHelpersMixin
 
@@ -322,11 +322,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                 match snapshot.availability:
                     case RemoteNodeAvailability.ONLINE:
                         latency_ms = latencies.get(node.node_name)
-                        state = (
-                            "degraded"
-                            if latency_ms is not None and latency_ms >= _NODE_LATENCY_WARNING_MS
-                            else "alive"
-                        )
+                        state = "degraded" if high_node_latency(latency_ms) else "alive"
                     case RemoteNodeAvailability.OFFLINE:
                         state = "down"
                     case RemoteNodeAvailability.CONNECTING:

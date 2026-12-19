@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request
 
@@ -12,6 +13,8 @@ from _security import Power_Level
 from config import AppScopes
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppTransitionState
+from node_api.route_contracts import high_node_latency
+from node_api.service import PortalNodeLatencyProbe
 from web_api.home_models import (
     HOME_HEARTBEAT_SECONDS,
     HomeApp,
@@ -19,23 +22,37 @@ from web_api.home_models import (
     HomeAvailability,
     HomeCapability,
     HomeConfiguration,
+    HomeMetrics,
     HomeNode,
     HomePoints,
     HomeSnapshot,
+    HomeUsage,
 )
 
 from .constants import (
     _APP_SECTION_QUERY_PARAM,
     _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
+    _HOME_NODE_LATENCY_TIMEOUT_SECONDS,
+    _PORTAL_HEALTH_PATH,
     log,
 )
 from .home import ModWebHomeMixin
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
+from .utils import _format_uptime_seconds
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
 _FEATURE_ORDER = {name: index for index, name in enumerate(("mods", "chat", "map"))}
+
+
+@dataclass(frozen=True, slots=True)
+class _NodeHeader:
+    """Refresh registry and Discord metadata together, independently of system samples."""
+
+    link: ModWebNodeLink
+    avatar_href: str | None
+    color_hex: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,8 +64,37 @@ class _AppViews:
     apps: tuple[HomeApp, ...]
 
 
+def _current_latencies(
+    probes: Mapping[str, PortalNodeLatencyProbe], online: Mapping[str, int | None]
+) -> dict[str, PortalNodeLatencyProbe]:
+    """Discard shared probe results captured before the node's last disconnect."""
+    current: dict[str, PortalNodeLatencyProbe] = {}
+    for name, offline_at in online.items():
+        probe = probes.get(name)
+        if probe is None or probe.latency_ms is None:
+            continue
+        captured = probe.captured_at_epoch_ms
+        if offline_at is None or (captured is not None and captured > offline_at):
+            current[name] = probe
+    return current
+
+
+def _same_latencies(
+    previous: Mapping[str, PortalNodeLatencyProbe],
+    current: Mapping[str, PortalNodeLatencyProbe],
+) -> bool:
+    """Ignore capture times and Discord service metadata the dashboard does not render."""
+    return previous.keys() == current.keys() and all(
+        reading.latency_ms == previous[name].latency_ms
+        and reading.discord_latency_ms == previous[name].discord_latency_ms
+        and reading.high_latency_since_epoch_ms
+        == previous[name].high_latency_since_epoch_ms
+        for name, reading in current.items()
+    )
+
+
 def _same_view(previous: HomeSnapshot, current: HomeSnapshot) -> bool:
-    """Live timestamps advance on system samples even when no visible data changed."""
+    """Usage has its own event. Live timestamps alone never require resending cards."""
     if len(previous.nodes) != len(current.nodes):
         return False
     for old, new in zip(previous.nodes, current.nodes, strict=True):
@@ -78,6 +124,10 @@ def _points(available: int | None, capacity: int | None) -> HomePoints | None:
     if available is None or capacity is None or capacity <= 0:
         return None
     return HomePoints(available=available, capacity=capacity)
+
+
+def _uptime(seconds: int | None) -> str | None:
+    return _format_uptime_seconds(seconds) if seconds is not None else None
 
 
 class ModWebHomeFrontendMixin(ModWebServiceSupport):
@@ -138,7 +188,6 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             player_capacity=entry.player_capacity,
             player_label=player_label,
             players=entry.connected_player_names,
-            join_address=entry.join_address,
             capabilities=capabilities,
             api_links=tuple(
                 HomeCapability(id=action.label, label=action.label, href=action.url)
@@ -148,19 +197,58 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             else (),
         )
 
+    def _home_nodes(self) -> tuple[tuple[_NodeHeader, ...], HomeNode | None]:
+        headers: list[_NodeHeader] = []
+        portal = None
+        for link in self._node_links():
+            if self._node_is_portal(link):
+                # The browser can probe its own origin without a self-subscription.
+                portal = HomeNode(
+                    name=link.node_name,
+                    label=link.label,
+                    href=link.url,
+                    probe_url=_PORTAL_HEALTH_PATH,
+                    is_portal=True,
+                    availability=HomeAvailability.ONLINE,
+                    apps=(),
+                )
+            else:
+                headers.append(
+                    _NodeHeader(
+                        link,
+                        self._node_bot_avatar_uri(node_name=link.node_name),
+                        self._node_role_color_hex(node_name=link.node_name),
+                    )
+                )
+        return tuple(headers), portal
+
     def _home_snapshot(
         self,
         user: ModWebUser,
         *,
         api: bool,
-        states: tuple[tuple[ModWebNodeLink, RemoteNodeMonitorSnapshot], ...],
-        latencies: Mapping[str, int | None],
+        states: tuple[tuple[_NodeHeader, RemoteNodeMonitorSnapshot], ...],
+        portal: HomeNode | None,
+        latencies: Mapping[str, PortalNodeLatencyProbe],
         cards: dict[str, _AppViews],
     ) -> HomeSnapshot:
         nodes: list[HomeNode] = []
+        usage: dict[str, HomeMetrics] = {}
         level = self._user_level(user)
-        for node, snapshot in states:
+        for header, snapshot in states:
+            node = header.link
             summary = snapshot.system_summary
+            if summary is not None:
+                usage[node.node_name] = HomeMetrics(
+                    cpu_percent=summary.cpu_percent,
+                    ram_percent=summary.ram_percent,
+                    storage_percent=summary.storage_percent,
+                )
+            online = snapshot.availability is HomeAvailability.ONLINE
+            probe = latencies.get(node.node_name) if online else None
+            latency = probe.latency_ms if probe else None
+            since = probe.high_latency_since_epoch_ms if probe else None
+            live_summary = summary if online else None
             entries = snapshot.app_entries or ()
             views = cards.get(node.node_name)
             if views is None or views.entries is not entries or views.level != level:
@@ -180,12 +268,22 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     name=node.node_name,
                     label=node.label,
                     href=node.url,
-                    avatar_href=self._node_bot_avatar_uri(node_name=node.node_name),
-                    is_portal=self._node_is_portal(node),
+                    avatar_href=header.avatar_href,
+                    color_hex=header.color_hex,
                     availability=snapshot.availability,
                     updated_at=snapshot.updated_at,
-                    latency_ms=latencies.get(node.node_name)
-                    if snapshot.availability is HomeAvailability.ONLINE
+                    probe_url=node.latency_probe_url,
+                    latency_ms=latency,
+                    discord_latency_ms=probe.discord_latency_ms if probe else None,
+                    high_latency=high_node_latency(latency),
+                    degraded_since=datetime.fromtimestamp(since / 1000, UTC)
+                    if since is not None
+                    else None,
+                    system_uptime=_uptime(live_summary.uptime_seconds)
+                    if live_summary
+                    else None,
+                    bot_uptime=_uptime(live_summary.bot_uptime_seconds)
+                    if live_summary
                     else None,
                     cpu_points=None
                     if summary is None
@@ -200,20 +298,23 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     apps=views.apps,
                 )
             )
-        return HomeSnapshot(nodes=tuple(nodes))
+        if portal is not None:
+            nodes.append(portal)
+        return HomeSnapshot(nodes=tuple(nodes), usage=HomeUsage(usage))
 
     def _home_states(
-        self, nodes: tuple[ModWebNodeLink, ...]
-    ) -> tuple[tuple[ModWebNodeLink, RemoteNodeMonitorSnapshot], ...]:
+        self, headers: tuple[_NodeHeader, ...]
+    ) -> tuple[tuple[_NodeHeader, RemoteNodeMonitorSnapshot], ...]:
         # Monitors must start on the server loop. Registry and presentation work can block.
         return tuple(
-            (node, self._remote_node_monitor_snapshot(node=node)) for node in nodes
+            (header, self._remote_node_monitor_snapshot(node=header.link))
+            for header in headers
         )
 
     async def home_configuration(self, request: Request) -> HomeConfiguration:
         user = await run_blocking(self.authorize_home, request)
-        nodes = await run_blocking(self._node_links)
-        states = self._home_states(nodes)
+        headers, portal = await run_blocking(self._home_nodes)
+        states = self._home_states(headers)
         identity, snapshot = await asyncio.gather(
             run_blocking(self.browser_identity_for, user),
             run_blocking(
@@ -221,11 +322,17 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                 user,
                 api=self._app_list_api_actions_enabled(request),
                 states=states,
+                portal=portal,
                 latencies={},
                 cards={},
             ),
         )
-        return HomeConfiguration(identity=identity, snapshot=snapshot)
+        return HomeConfiguration(
+            identity=identity,
+            snapshot=snapshot,
+            probe_interval_ms=round(_HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS * 1000),
+            probe_timeout_ms=round(_HOME_NODE_LATENCY_TIMEOUT_SECONDS * 1000),
+        )
 
     async def home_events(self, request: Request) -> AsyncGenerator[str]:
         """Coalesce monitor changes and recheck access before publishing each update."""
@@ -233,26 +340,32 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         changed = asyncio.Event()
         api = self._app_list_api_actions_enabled(request)
         nodes: tuple[ModWebNodeLink, ...] = ()
+        headers: tuple[_NodeHeader, ...] = ()
+        portal: HomeNode | None = None
         cards: dict[str, _AppViews] = {}
-        latencies: dict[str, int | None] = {}
+        latencies: dict[str, PortalNodeLatencyProbe] = {}
+        online: dict[str, int | None] = {}
         probe: asyncio.Task[None] | None = None
-        next_probe = next_refresh = 0.0
+        next_refresh = 0.0
         previous: HomeSnapshot | None = None
         subscriptions = ExitStack()
 
         def updated(_: RemoteNodeMonitorSnapshot) -> None:
             loop.call_soon_threadsafe(changed.set)
 
-        async def refresh_latencies() -> None:
+        async def poll_latencies() -> None:
             nonlocal latencies
-            try:
-                readings = await self._node_api.portal_node_latencies_async()
-            except OSError, RuntimeError, ValueError:
-                log.exception("Dashboard latency readings unavailable")
-                readings = {}
-            if latencies != readings:
-                latencies = readings
-                changed.set()
+            while True:
+                try:
+                    probes = await self._node_api.portal_node_latency_probes_async()
+                except OSError, RuntimeError, ValueError:
+                    log.exception("Dashboard latency readings unavailable")
+                    probes = {}
+                readings = _current_latencies(probes, online)
+                if not _same_latencies(latencies, readings):
+                    latencies = readings
+                    changed.set()
+                await asyncio.sleep(_HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS)
 
         async def stop_probe() -> None:
             nonlocal probe
@@ -282,13 +395,14 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                 heartbeat = now >= next_refresh
                 if heartbeat:
                     next_refresh = now + HOME_HEARTBEAT_SECONDS
-                    links = await run_blocking(self._node_links)
+                    headers, portal = await run_blocking(self._home_nodes)
+                    links = tuple(header.link for header in headers)
                     if links != nodes:
                         subscriptions.close()
                         cards.clear()
                         await stop_probe()
                         latencies = {}
-                        next_probe = 0.0
+                        online = {}
                         nodes = links
                         for node in nodes:
                             subscriptions.callback(
@@ -301,32 +415,37 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                         await asyncio.gather(*(monitor.close() for monitor in retired))
 
                 changed.clear()
-                states = self._home_states(nodes)
+                states = self._home_states(headers)
+                active = {
+                    header.link.node_name: state.last_offline_epoch_ms
+                    for header, state in states
+                    if state.availability is HomeAvailability.ONLINE
+                }
                 if probe is not None and probe.done():
                     probe.result()
-                    probe = None
-                if (
-                    probe is None
-                    and now >= next_probe
-                    and any(
-                        state.availability is HomeAvailability.ONLINE
-                        for _, state in states
-                    )
-                ):
-                    next_probe = now + _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
-                    probe = asyncio.create_task(refresh_latencies())
+                if active != online:
+                    await stop_probe()
+                    # A disconnect and recovery can be coalesced into one update.
+                    latencies = _current_latencies(latencies, active)
+                    online = active
+                    if online:
+                        probe = asyncio.create_task(poll_latencies())
 
                 snapshot = await run_blocking(
                     self._home_snapshot,
                     user,
                     api=api,
                     states=states,
+                    portal=portal,
                     latencies=latencies,
                     cards=cards,
                 )
                 if previous is None or not _same_view(previous, snapshot):
                     previous = snapshot
                     yield f"event: snapshot\ndata: {snapshot.model_dump_json()}\n\n"
+                elif previous.usage != snapshot.usage:
+                    previous = snapshot
+                    yield f"event: usage\ndata: {snapshot.usage.model_dump_json()}\n\n"
                 elif heartbeat:
                     yield "event: heartbeat\ndata: {}\n\n"
         finally:

@@ -62,12 +62,12 @@ const validators = {
   validateIdentifier: 'Identifier',
   validateMessageText: 'MessageText',
 };
-const references = Object.fromEntries(
-  Object.entries(validators).map(([name, definition]) => [
-    name,
-    `${schemaId}#/$defs/${definition}`,
-  ]),
-);
+function definitionRefs(id, types) {
+  return Object.fromEntries(
+    Object.entries(types).map(([name, type]) => [name, `${id}#/$defs/${type}`]),
+  );
+}
+const references = definitionRefs(schemaId, validators);
 const catalog = JSON.parse(await readFile(new URL('notification-catalog.json', generated), 'utf8'));
 if (!ajv.getSchema(references.validateCatalog)(catalog))
   throw new Error(`Invalid notification catalog: ${ajv.errorsText()}`);
@@ -103,17 +103,27 @@ async function writeValidators(filename, types, references) {
 }
 
 await writeValidators('notification-validators', validators, references);
-for (const [file, schema, validator, type] of [
+for (const [file, schema, validator, type, nested = {}] of [
   ['recording', 'report', 'validateRecording', 'NetworkReportInput'],
   ['alias', 'alias-profile', 'validateAliasProfile', 'AliasProfile'],
   ['status', 'status-document', 'validateStatusDocument', 'StatusPageDocument'],
   ['frontend-preview', 'frontend-preview', 'validateFrontendPreview', 'FrontendFailurePreview'],
-  ['home', 'home-snapshot', 'validateHomeSnapshot', 'HomeSnapshot'],
+  [
+    'home',
+    'home-snapshot',
+    'validateHomeSnapshot',
+    'HomeSnapshot',
+    { validateHomeUsage: 'HomeUsage' },
+  ],
 ]) {
   const id = `yukibot:${file}`;
   ajv.addSchema(
     JSON.parse(await readFile(new URL(`${schema}.schema.json`, generated), 'utf8')),
     id,
   );
-  await writeValidators(`${file}-validator`, { [validator]: type }, { [validator]: id });
+  await writeValidators(
+    `${file}-validator`,
+    { [validator]: type, ...nested },
+    { [validator]: id, ...definitionRefs(id, nested) },
+  );
 }

@@ -24,9 +24,12 @@ from node_api.app_state import (
     NodeAppTransitionState,
     NodeStateStreamEvent,
 )
+from node_api.route_contracts import NODE_LATENCY_WARNING_MS
+from node_api.service import PortalNodeLatencyProbe
 from node_api.system import NodeSystemSummary
 from web_api.browser import BrowserIdentity
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
+from web_dash.home_frontend import _same_view
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitor,
@@ -61,6 +64,7 @@ ENTRY = NodeAppEntry(
     player_count=2,
     player_capacity=20,
     connected_player_names=("Finch", "Moss"),
+    join_address="example.test:25565",
 )
 SUMMARY = NodeSystemSummary(
     cpu_percent=10,
@@ -74,6 +78,8 @@ SUMMARY = NodeSystemSummary(
     cpu_points_capacity=12,
     ram_points_available=-1,
     ram_points_capacity=24,
+    uptime_seconds=3720,
+    bot_uptime_seconds=480,
 )
 UPDATED = datetime(2026, 12, 19, tzinfo=UTC)
 SNAPSHOT = RemoteNodeMonitorSnapshot(
@@ -104,7 +110,10 @@ def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
         patch.object(service, "_node_links", return_value=(NODE,)),
         patch.object(service, "_remote_node_monitor_snapshot", return_value=SNAPSHOT),
         patch.object(service, "_node_bot_avatar_uri", return_value="/avatar.png"),
-        patch.object(service._node_api, "portal_node_latencies_async", return_value={}),
+        patch.object(service, "_node_role_color_hex", return_value="#1abc9c"),
+        patch.object(
+            service._node_api, "portal_node_latency_probes_async", return_value={}
+        ),
         patch.object(service, "_user_has_level", return_value=True),
         patch.object(
             service,
@@ -195,9 +204,12 @@ def test_offline_projection_retains_apps_and_point_budgets_without_probes(
     assert response.status_code == 200
     node = response.json()["snapshot"]["nodes"][0]
     assert node["availability"] == "offline"
+    assert node["color_hex"] == "#1abc9c"
+    assert node["system_uptime"] is None and node["bot_uptime"] is None
     assert node["updated_at"].startswith("2026-12-19")
     assert node["ram_points"] == {"available": -1, "capacity": 24}
     app = node["apps"][0]
+    assert "join_address" not in app
     assert app["players"] == ["Finch", "Moss"]
     assert app["scope_label"] == "Minecraft"
     capabilities = {item["id"]: item for item in app["capabilities"]}
@@ -205,6 +217,84 @@ def test_offline_projection_retains_apps_and_point_budgets_without_probes(
     assert capabilities["chat"]["popout_href"].endswith("/chat/survival")
     assert capabilities["configs"]["href"].endswith("?tab=configs")
     assert "api_base_url" not in response.text
+
+
+def test_latency_and_uptime_are_presented_without_extra_probes(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    _, service = home
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    (header,), portal = service._home_nodes()
+    for latency, high in (
+        (NODE_LATENCY_WARNING_MS - 1, False),
+        (NODE_LATENCY_WARNING_MS, True),
+    ):
+        probe = PortalNodeLatencyProbe(
+            latency,
+            93,
+            None,
+            high_latency_since_epoch_ms=int(UPDATED.timestamp() * 1000)
+            if high
+            else None,
+        )
+        snapshot = service._home_snapshot(
+            ModWebUser(42, "Finch", None, None),
+            api=False,
+            states=((header, online),),
+            portal=portal,
+            latencies={NODE.node_name: probe},
+            cards={},
+        )
+        (node,) = snapshot.nodes
+        assert node.high_latency is high
+        assert node.degraded_since == (UPDATED if high else None)
+        assert node.latency_ms == latency
+        assert node.discord_latency_ms == 93
+        assert node.system_uptime == "1h 2m" and node.bot_uptime == "8m"
+        updated = node.model_copy(update={"updated_at": UPDATED.replace(minute=1)})
+        assert _same_view(snapshot, snapshot.model_copy(update={"nodes": (updated,)}))
+        if high:
+            restarted = node.model_copy(
+                update={"degraded_since": UPDATED.replace(minute=1)}
+            )
+            assert not _same_view(
+                snapshot, snapshot.model_copy(update={"nodes": (restarted,)})
+            )
+
+
+def test_portal_uses_browser_health_probe_without_a_self_subscription(
+    home: tuple[TestClient, ModWebService],
+) -> None:
+    client, service = home
+    portal = replace(
+        NODE, node_name="portal", label="Portal", url="/portal", is_current=True
+    )
+    with (
+        patch.object(service, "_node_links", return_value=(portal,)),
+        patch.object(service, "_node_is_portal", return_value=True),
+        patch.object(service, "_remote_node_monitor_snapshot") as monitor,
+        patch.object(service, "_subscribe_remote_node_monitor") as subscribe,
+        patch.object(service._node_api, "portal_node_latency_probes_async") as probes,
+    ):
+        response = client.get("/api/home/config", headers={"x-test-auth": "yes"})
+        snapshot = response.json()["snapshot"]
+        (node,) = snapshot["nodes"]
+        assert node["is_portal"] and node["href"] == portal.url and not node["apps"]
+        assert node["probe_url"] == "/mod-web/health"
+        assert snapshot["usage"] == {}
+
+        async def exercise() -> None:
+            stream = service.home_events(_stream_request())
+            try:
+                event = await anext(stream)
+                assert json.loads(event.split("data: ", 1)[1]) == snapshot
+            finally:
+                await stream.aclose()
+
+        asyncio.run(exercise())
+        monitor.assert_not_called()
+        subscribe.assert_not_called()
+        probes.assert_not_called()
 
 
 def test_legacy_utilities_keep_their_query(
@@ -296,6 +386,7 @@ def test_monitor_recovers_after_restart_and_retains_state_when_node_is_offline(
             assert restarted.snapshot.availability is RemoteNodeAvailability.OFFLINE
             assert restarted.snapshot.app_entries == (ENTRY,)
             assert restarted.snapshot.updated_at is not None
+            assert restarted.snapshot.last_offline_epoch_ms is not None
         finally:
             await restarted.close()
 
@@ -475,6 +566,65 @@ def test_stream_rechecks_access_and_unsubscribes(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("coalesced", [False, True])
+def test_reconnecting_node_never_reuses_the_previous_stream_reading(
+    home: tuple[TestClient, ModWebService],
+    coalesced: bool,
+) -> None:
+    _, service = home
+    online = replace(SNAPSHOT, availability=RemoteNodeAvailability.ONLINE)
+    slow = PortalNodeLatencyProbe(
+        NODE_LATENCY_WARNING_MS, None, None, captured_at_epoch_ms=1000
+    )
+    healthy = PortalNodeLatencyProbe(3, None, None, captured_at_epoch_ms=3000)
+    recovered = replace(online, last_offline_epoch_ms=2000)
+
+    async def exercise() -> None:
+        with (
+            patch.object(
+                service, "_subscribe_remote_node_monitor", return_value=Mock()
+            ) as subscribe,
+            patch.object(
+                service, "_remote_node_monitor_snapshot", return_value=online
+            ) as monitor,
+            patch.object(
+                service._node_api,
+                "portal_node_latency_probes_async",
+                side_effect=[
+                    {NODE.node_name: slow},
+                    {NODE.node_name: slow},  # The shared probe cache predates recovery.
+                    {NODE.node_name: healthy},
+                ],
+            ),
+            patch.object(
+                service, "_node_role_color_hex", return_value="#123456"
+            ) as color,
+            patch("web_dash.home_frontend.HOME_UPDATE_INTERVAL_SECONDS", 0),
+            patch(
+                "web_dash.home_frontend._HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS",
+                0.1,
+            ),
+        ):
+            stream = service.home_events(_stream_request())
+            try:
+                assert '"latency_ms":null' in await anext(stream)
+                assert '"high_latency":true' in await anext(stream)
+                notify = subscribe.call_args.kwargs["on_update"]
+                monitor.return_value = SNAPSHOT
+                notify(SNAPSHOT)
+                if not coalesced:
+                    assert '"availability":"offline"' in await anext(stream)
+                monitor.return_value = recovered
+                notify(recovered)
+                assert '"high_latency":false' in await anext(stream)
+                assert '"latency_ms":3' in await anext(stream)
+                color.assert_called_once_with(node_name=NODE.node_name)
+            finally:
+                await stream.aclose()
+
+    asyncio.run(asyncio.wait_for(exercise(), 3))
+
+
 @pytest.mark.parametrize("entries", [(replace(ENTRY, node="wrong"),), (ENTRY, ENTRY)])
 def test_cache_rejects_inconsistent_apps(
     tmp_path: Path, entries: tuple[NodeAppEntry, ...]
@@ -551,7 +701,7 @@ def test_system_samples_reuse_cards_without_hiding_acl_or_point_changes(
         probe_started = asyncio.Event()
         probe_closed = asyncio.Event()
 
-        async def slow_latency() -> dict[str, int | None]:
+        async def slow_latency() -> dict[str, PortalNodeLatencyProbe]:
             probe_started.set()
             try:
                 await asyncio.Event().wait()
@@ -574,7 +724,7 @@ def test_system_samples_reuse_cards_without_hiding_acl_or_point_changes(
             ) as level,
             patch.object(
                 service._node_api,
-                "portal_node_latencies_async",
+                "portal_node_latency_probes_async",
                 side_effect=slow_latency,
             ),
             patch("web_dash.home_frontend.HOME_HEARTBEAT_SECONDS", 0.01),
@@ -586,9 +736,26 @@ def test_system_samples_reuse_cards_without_hiding_acl_or_point_changes(
                 assert "/survival/configs" in initial
                 await probe_started.wait()
                 monitor.return_value = replace(
-                    online, updated_at=UPDATED.replace(second=10)
+                    online,
+                    updated_at=UPDATED.replace(second=10),
+                    system_summary=replace(
+                        SUMMARY, uptime_seconds=3730, bot_uptime_seconds=490
+                    ),
                 )
                 assert (await anext(stream)).startswith("event: heartbeat")
+                monitor.return_value = replace(
+                    online, system_summary=replace(SUMMARY, cpu_percent=0)
+                )
+                event = await anext(stream)
+                assert event.startswith("event: usage")
+                assert json.loads(event.split("data: ", 1)[1]) == {
+                    NODE.node_name: {
+                        "cpu_percent": 0,
+                        "ram_percent": 20,
+                        "storage_percent": None,
+                    }
+                }
+                assert cards.call_count == 1
                 monitor.return_value = replace(
                     online, system_summary=replace(SUMMARY, cpu_points_available=3)
                 )
