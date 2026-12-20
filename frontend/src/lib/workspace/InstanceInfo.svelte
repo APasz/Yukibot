@@ -9,6 +9,11 @@
   }: { config: Configuration; runtime: Runtime; nodeDown: boolean } = $props();
   const phases = ['running', 'startup'] as const;
   const resources = ['cpu', 'ram'] as const;
+  const versionLabel = $derived(
+    config.install_profile === 'undead_legacy'
+      ? runtime.version?.split(' · Game ', 1)[0]
+      : runtime.version,
+  );
 </script>
 
 <div
@@ -38,7 +43,7 @@
   </Detail>
   <Detail title="Game version">
     {#snippet trigger()}
-      <span class="cell"><Icon name="branch" /><b>{runtime.version ?? '—'}</b></span>
+      <span class="cell"><Icon name="branch" /><b>{versionLabel ?? '—'}</b></span>
     {/snippet}
     <dl>
       <dt>Game</dt>

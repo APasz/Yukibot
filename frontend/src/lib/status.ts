@@ -10,6 +10,10 @@ const RECOVERY_ATTEMPT_KEY = 'yukibot:status-recovery';
 const RECOVERY_ATTEMPT_LIFETIME_MS = 60_000;
 type RecoveryAttempt = { destination: string; expiresAt: number };
 
+function recoveryDestination(): string {
+  return location.origin + location.pathname + location.search;
+}
+
 export function clearRecoveryAttempt(): void {
   try {
     sessionStorage.removeItem(RECOVERY_ATTEMPT_KEY);
@@ -35,7 +39,7 @@ function automaticRecoveryAllowed(): boolean {
     )
       return false;
     // Legacy success pages cannot clear Svelte state; a later outage must start fresh.
-    return attempt.destination !== window.location.href || attempt.expiresAt <= Date.now();
+    return attempt.destination !== recoveryDestination() || attempt.expiresAt <= Date.now();
   } catch {
     return false;
   }
@@ -44,7 +48,7 @@ function automaticRecoveryAllowed(): boolean {
 function recordRecoveryAttempt(): boolean {
   try {
     const attempt: RecoveryAttempt = {
-      destination: window.location.href,
+      destination: recoveryDestination(),
       expiresAt: Date.now() + RECOVERY_ATTEMPT_LIFETIME_MS,
     };
     sessionStorage.setItem(RECOVERY_ATTEMPT_KEY, JSON.stringify(attempt));
@@ -87,16 +91,21 @@ export async function monitorRecovery(options: {
   while (!signal.aborted) {
     await waitForVisible(signal);
     if (signal.aborted) return;
+    if (document.hidden) continue;
     const visible = new AbortController();
     const onVisibilityChange = (): void => {
       if (document.hidden) visible.abort();
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    onVisibilityChange();
     const active = AbortSignal.any([signal, visible.signal]);
     try {
       onstate('checking');
-      const result = await check(AbortSignal.any([active, AbortSignal.timeout(10_000)]));
+      let result: RecoveryResult;
+      try {
+        result = await check(AbortSignal.any([active, AbortSignal.timeout(10_000)]));
+      } catch {
+        result = 'waiting';
+      }
       if (active.aborted) continue;
       if (result === 'ready') {
         if (!recordRecoveryAttempt()) {
@@ -118,15 +127,9 @@ export async function monitorRecovery(options: {
       onstate('waiting');
       await pause(delay, active);
       delay = Math.min(delay * 2, maximumDelay);
-    } catch {
-      if (!active.aborted) {
-        onstate('waiting');
-        await pause(delay, active);
-        delay = Math.min(delay * 2, maximumDelay);
-      }
     } finally {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (visible.signal.aborted) delay = initialDelay;
     }
-    if (document.hidden) delay = initialDelay;
   }
 }

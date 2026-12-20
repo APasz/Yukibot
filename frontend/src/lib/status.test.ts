@@ -67,6 +67,21 @@ describe('live page errors', () => {
 });
 
 describe('automatic error recovery', () => {
+  it('does not retry the same failed document again when only the fragment changes', async () => {
+    const original = location.href;
+    try {
+      const check = vi.fn().mockResolvedValue('ready');
+      await recovery(check).done;
+      history.replaceState(null, '', '#console');
+      const repeated = recovery(check);
+      await repeated.done;
+      expect(check).toHaveBeenCalledOnce();
+      expect(repeated.onstate).toHaveBeenLastCalledWith('paused');
+    } finally {
+      history.replaceState(null, '', original);
+    }
+  });
+
   it('pauses after an automatic retry returns to the same failed page, and lets manual retry resume', async () => {
     const check = vi.fn().mockResolvedValue('ready');
     await recovery(check).done;
@@ -156,6 +171,24 @@ describe('automatic error recovery', () => {
       else expect(state.onstate).toHaveBeenLastCalledWith('paused');
     },
   );
+
+  it('resets the retry delay even when a tab returns before the cancelled wait settles', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    const check = vi.fn().mockResolvedValue('waiting');
+    const state = recovery(check);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(check).toHaveBeenCalledTimes(2);
+    for (const value of [true, false]) {
+      hidden.mockReturnValue(value);
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(check).toHaveBeenCalledTimes(3);
+    check.mockResolvedValue('ready');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(state.onready).toHaveBeenCalledOnce();
+    await state.done;
+  });
 
   it('cancels hidden requests and checks immediately when the tab returns', async () => {
     const hidden = vi.spyOn(document, 'hidden', 'get');

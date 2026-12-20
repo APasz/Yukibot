@@ -60,11 +60,21 @@ def browser_server(status_app: tuple[TestClient, ModWebService], tmp_path: Path)
         )
         return status_page_response(StatusPageDocument(page=page, identity=identity), status_code=403, frontend_root=tmp_path)
 
+    @client.app.get("/text-only")
+    def text_only() -> HTMLResponse:
+        page = replace(
+            http_error_configuration(status_code=503),
+            title="A connection to the requested game server could not be established",
+            support_text="Waiting for a response from " + "x" * 200,
+            icon_markup=None,
+        )
+        return status_page_response(StatusPageDocument(page=page), status_code=503, frontend_root=tmp_path)
+
     @client.app.get("/alternate-retry")
-    def alternate_retry() -> HTMLResponse:
+    def alternate_retry(fragment: bool = False) -> HTMLResponse:
         page = replace(
             http_error_configuration(status_code=503, exception=ConnectionError("Node offline")),
-            retry_url="/recoverable?tab=chat#console",
+            retry_url="/alternate-retry?fragment=true#console" if fragment else "/recoverable?tab=chat#console",
         )
         return status_page_response(StatusPageDocument(page=page), status_code=503, frontend_root=tmp_path)
 
@@ -101,22 +111,52 @@ def test_connected_errors_and_collapsed_details(browser_server: tuple[str, threa
             requests: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("request", lambda request: requests.append(request.url))
-            for path, title in [("/http/404", "Page not found"), ("/http/500", "Server error"), ("/signed-in-error", "Access denied")]:
+            for path, title in [
+                ("/http/404", "Page not found"),
+                ("/http/500", "Server error"),
+                ("/http/503", "Service unavailable"),
+                ("/signed-in-error", "Access denied"),
+            ]:
                 response = page.goto(base_url + path)
                 assert response is not None and response.status >= 400
                 expect(page.locator(".status-page").get_by_role("heading", name=title)).to_be_visible()
                 expect(page.locator(".status-figure img")).to_be_visible()
                 expect(page.locator(".status-details pre")).not_to_be_visible()
+                if width == 1440:
+                    assert page.locator(".status-support").evaluate("""body => {
+                        const title = body.previousElementSibling;
+                        return body.clientWidth === title.clientWidth &&
+                            body.clientHeight <= Math.ceil(parseFloat(getComputedStyle(body).lineHeight));
+                    }"""), f"{title} wrapped with room to spare"
                 page.screenshot(path=str(directory / f"error-{path.rsplit('/', 1)[-1]}-{width}.png"), full_page=True)
                 details = page.locator(".status-details summary")
                 details.focus()
                 details.press("Enter")
                 expect(page.locator(".status-details pre")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                if width == 320 and path == "/http/503":
+                    page.add_style_tag(content="html { font-size: 150% }")
+                    assert page.locator(".status-main h1").evaluate("""heading => {
+                        const range = document.createRange();
+                        range.selectNodeContents(heading);
+                        return range.getClientRects().length <= 2;
+                    }"""), "The illustration should yield space before the title splits a word"
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             account = page.get_by_role("button", name="Account · User", exact=True)
             expect(account).to_have_accessible_description("APasz")
             expect(account.locator("svg")).to_be_visible()
             assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--mod-accent').trim()") == "#e879f9"
+            page.goto(base_url + "/text-only")
+            expect(page.locator(".status-main")).to_be_visible()
+            assert page.locator(".status-main").evaluate("""panel => {
+                const title = panel.querySelector('h1').getBoundingClientRect();
+                const body = panel.querySelector('.status-support').getBoundingClientRect();
+                const bounds = panel.getBoundingClientRect();
+                return title.bottom <= body.top && [title, body].every(rect =>
+                    Math.abs((rect.left - bounds.left) - (bounds.right - rect.right)) < 1
+                );
+            }"""), "Text-only status pages should use the whole panel with equal side insets"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not any("/api/" in url or "_nicegui" in url or "socket.io" in url for url in requests)
             assert errors == []
         finally:
@@ -173,6 +213,27 @@ def test_fallback_honours_an_explicit_retry_destination(browser_server: tuple[st
             page.route("**/mod-web/frontend/assets/**", lambda route: route.abort())
             page.goto(base_url + "/alternate-retry?keep=original#original")
             expect(page.get_by_role("link", name="Try again", exact=True)).to_have_attribute("href", "/recoverable?tab=chat#console")
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_fragment_only_retry_requests_the_document_again(
+    browser_server: tuple[str, threading.Event], fallback: bool
+) -> None:
+    base_url, _ = browser_server
+    destination = base_url + "/alternate-retry?fragment=true"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+        try:
+            page = browser.new_page()
+            if fallback:
+                page.route("**/mod-web/frontend/assets/**", lambda route: route.abort())
+            page.goto(destination + "#original")
+            panel = page.locator(".status-fallback" if fallback else ".status-page")
+            with page.expect_request(destination, timeout=5000):
+                panel.get_by_role("link", name="Try again", exact=True).click()
+            expect(page).to_have_url(destination + "#console")
         finally:
             browser.close()
 

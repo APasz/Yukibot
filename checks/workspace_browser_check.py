@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import httpx
 import pytest
@@ -356,6 +356,44 @@ def test_dismissed_outage_does_not_hide_a_new_dialog_failure(
     expect(toast).not_to_contain_text("Properties")
     page.get_by_role("tab", name="Chat").click()
     expect(toast).to_have_count(0)
+
+
+@pytest.mark.parametrize("motion", ["normal", "reduced", "disabled"])
+def test_retry_spinner_finishes_a_turn_on_fast_failure_and_success(
+    workspace_preview: str, page: Page, motion: Literal["normal", "reduced", "disabled"]
+) -> None:
+    from playwright.sync_api import expect
+
+    page.emulate_media(
+        reduced_motion="reduce" if motion == "reduced" else "no-preference"
+    )
+    page.route("**/api/workspace/*/*/properties", lambda route: route.abort(), times=2)
+    page.goto(f"{workspace_preview}/?tab=properties")
+    toast = page.locator(".notification-stack article")
+    retry = toast.get_by_role("button", name="Retry")
+    expect(retry).to_be_enabled()
+    if motion == "disabled":
+        page.add_style_tag(
+            content=".notification-actions * { animation: none !important; }"
+        )
+    page.evaluate("""() => {
+        window.spins = 0;
+        document.addEventListener('animationiteration', event => {
+            if (event.target.closest('.notification-actions button')) window.spins++;
+        }, {capture: true});
+    }""")
+    with page.expect_event(
+        "requestfailed", lambda request: request.url.endswith("/properties")
+    ):
+        retry.click()
+    expect(retry).to_be_enabled()
+    spins = page.evaluate("window.spins")
+    assert spins >= 1 if motion == "normal" else spins == 0
+    retry.click()
+    expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
+    expect(toast).to_have_count(0)
+    additional = page.evaluate("window.spins") - spins
+    assert additional >= 1 if motion == "normal" else additional == 0
 
 
 def test_workspace_dialog_retries(workspace_preview: str, page: Page) -> None:
@@ -1132,6 +1170,95 @@ def test_information_strip_reserves_spare_width_for_version(
     expect(facts.get_by_role("group", name="Game version")).to_contain_text(version)
 
 
+def _use_undead_legacy(page: Page) -> None:
+    def undead_legacy(route: Route) -> None:
+        response = route.fetch()
+        route.fulfill(
+            response=response,
+            json={
+                **response.json(),
+                "install_profile": "undead_legacy",
+                "game": "Undead Legacy",
+                "title": "7 Days to Undead Legacy · Melbourne",
+            },
+        )
+
+    page.route("**/api/workspace/*/*/config", undead_legacy)
+
+
+def test_undead_legacy_strip_keeps_base_version_in_details(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    _use_undead_legacy(page)
+    page.goto(workspace_preview)
+    version = page.get_by_title("Game version", exact=True)
+    expect(version).to_be_visible()
+    full_version = "UL 2.7.40 · Game 2.6:14"
+    assert page.request.post(
+        f"{workspace_preview}/running", params={"version": full_version}
+    ).ok
+    expect(version.locator("b")).to_have_text("UL 2.7.40")
+    version.click()
+    expect(page.get_by_role("group", name="Game version")).to_contain_text(full_version)
+
+
+def test_mobile_header_keeps_the_strip_pinned_and_status_clear_during_partial_scroll(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    _use_undead_legacy(page)
+    page.set_viewport_size({"width": 420, "height": 800})
+    page.goto(f"{workspace_preview}/?mode=auto")
+    hero = page.get_by_role("region", name="App status")
+    expect(hero).to_be_visible()
+    page.get_by_role("tabpanel").evaluate("el => el.style.minHeight = '1600px'")
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(page.get_by_title("Live activity")).to_be_visible()
+    page.emulate_media(reduced_motion="reduce")
+    for offset in (24, 48):
+        hero.evaluate(
+            "(el, offset) => window.scrollBy(0, el.getBoundingClientRect().top + offset)",
+            offset,
+        )
+        expect(hero).to_have_css("--progress", "1")
+        page.wait_for_function("""() => {
+            const hero = document.querySelector('[data-pinned-header]');
+            const edge = getComputedStyle(hero, '::after');
+            return Math.abs(hero.getBoundingClientRect().top + parseFloat(edge.top)) < 1
+                && hero.querySelector('[role="status"]').getBoundingClientRect().top >= parseFloat(edge.borderTopWidth);
+        }""")
+    page.emulate_media(reduced_motion="no-preference")
+    expect(hero).not_to_have_css("--progress", "1")
+    assert hero.evaluate("""el => {
+        const title = el.querySelector('h2').getBoundingClientRect();
+        const status = el.querySelector('[role="status"]').getBoundingClientRect();
+        return title.right <= status.left;
+    }"""), "A long title must not slide underneath the status badge"
+
+
+def test_workspace_header_mode_follows_settings_after_reconnect(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    hero = page.get_by_role("region", name="App status")
+    expect(hero).to_be_visible()
+    page.get_by_role("tabpanel").evaluate("el => el.style.minHeight = '1600px'")
+    page.evaluate("window.scrollTo(0, 600)")
+    expect(hero).to_have_css("--progress", "1")
+    for mode, progress in (("library", "0"), ("compact", "1"), ("auto", "1")):
+        assert page.request.get(f"{workspace_preview}/?mode={mode}").ok
+        with page.expect_response("**/api/workspace/*/*/config"):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(hero).to_have_css("--progress", progress)
+    page.evaluate("window.scrollTo(0, 0)")
+    expect(hero).to_have_css("--progress", "0")
+
+
 @pytest.mark.parametrize("width", [320, 390, 1280])
 @pytest.mark.parametrize("mode", ["auto", "compact", "library"])
 def test_workspace_scroll_and_details(
@@ -1173,8 +1300,18 @@ def test_workspace_scroll_and_details(
         expect(facts.locator(":popover-open")).to_have_count(1)
     assert page.url == original_url
 
-    short_height = 77 if width < 700 else 73
-    full_height = 161 if width < 700 else 179
+    edge = 6
+    assert (
+        hero.evaluate(
+            "el => parseFloat(getComputedStyle(el, '::after').borderTopWidth)"
+        )
+        == edge
+    )
+    assert hero.evaluate(
+        "el => el.getBoundingClientRect().top - document.querySelector('.site-header').getBoundingClientRect().bottom"
+    ) == pytest.approx(0, abs=0.5)
+    short_height = (74 if width <= 700 else 70) + edge
+    full_height = (158 if width <= 700 else 176) + edge
     expect(hero).to_have_css(
         "height", f"{short_height if mode == 'compact' else full_height}px"
     )

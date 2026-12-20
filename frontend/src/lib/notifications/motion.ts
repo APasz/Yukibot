@@ -1,7 +1,6 @@
 import { flip, type AnimationConfig } from 'svelte/animate';
-import { MediaQuery } from 'svelte/reactivity';
+import { prefersReducedMotion } from 'svelte/motion';
 
-export const reducedMotion = new MediaQuery('(prefers-reduced-motion: reduce)', true);
 export const notificationMotion = { enter: 220, exit: 140, reflow: 180 } as const;
 
 export function notificationReflow(
@@ -12,6 +11,6 @@ export function notificationReflow(
   return flip(
     node,
     { from: new DOMRect(from.x, from.y, to.width, to.height), to },
-    { duration: reducedMotion.current ? 0 : notificationMotion.reflow },
+    { duration: prefersReducedMotion.current ? 0 : notificationMotion.reflow },
   );
 }

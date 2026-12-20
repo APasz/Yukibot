@@ -26,12 +26,14 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { prefersReducedMotion } from 'svelte/motion';
+  import { SvelteSet } from 'svelte/reactivity';
   import { fly, fade, slide } from 'svelte/transition';
   import Icon from '../Icon.svelte';
   import { notificationTone } from './contracts';
   import type { NotificationCenter, NotificationView } from './center';
   import { historyDateFormat, historyMessage, historyTime } from './history';
-  import { notificationMotion, reducedMotion } from './motion';
+  import { notificationMotion } from './motion';
 
   let {
     notification,
@@ -54,13 +56,18 @@
   const updatedAt = $derived(new Date(updatedMs));
   const receivedAt = $derived(new Date(notification.created_at_ms));
   const preview = $derived(history ? historyMessage(data.message) : data.message);
+  const firstTurn = new SvelteSet<string>();
+  function actionBusy(id: string): boolean {
+    return notification.busy_actions.includes(id) || firstTurn.has(id);
+  }
+
   const actions = $derived(
     history
       ? data.actions.filter(
           (action) =>
             action.kind === 'link' ||
             notification.available_actions.includes(action.id) ||
-            notification.busy_actions.includes(action.id),
+            actionBusy(action.id),
         )
       : data.actions,
   );
@@ -74,6 +81,36 @@
   const dismissible = $derived(
     (!history || notification.status === 'active') && notification.presentation.dismissible,
   );
+
+  function remainingTurn(element: HTMLElement): number {
+    let remaining = 0;
+    for (const icon of element.querySelectorAll('.busy .icon')) {
+      for (const animation of icon.getAnimations()) {
+        const duration = animation.effect?.getTiming().duration;
+        if (animation.playState === 'running' && typeof duration === 'number')
+          remaining = Math.max(remaining, duration - Number(animation.currentTime));
+      }
+    }
+    return remaining;
+  }
+
+  function trackTurn(button: HTMLButtonElement, id: string) {
+    const remaining = prefersReducedMotion.current ? 0 : remainingTurn(button);
+    if (!remaining) {
+      firstTurn.delete(id);
+      return;
+    }
+    // A cancelled or suspended animation might never dispatch an iteration event.
+    const timeout = setTimeout(() => firstTurn.delete(id), remaining + notificationMotion.exit);
+    return () => clearTimeout(timeout);
+  }
+
+  function leave(card: HTMLElement) {
+    if (history || prefersReducedMotion.current) return { duration: 0 };
+    // A successful read can remove its toast before the first frame of the spinner.
+    const delay = firstTurn.size ? remainingTurn(card) : 0;
+    return fade(card, { delay, duration: notificationMotion.exit });
+  }
 
   function focusLeft(event: FocusEvent): void {
     if (history || !(event.currentTarget instanceof HTMLElement)) return;
@@ -94,23 +131,23 @@
         rel={action.new_tab ? 'noopener noreferrer' : undefined}>{action.label}</a
       >
     {:else}
+      {@const busy = actionBusy(action.id)}
+      {@const available = notification.available_actions.includes(action.id)}
       <button
         type="button"
-        class:busy={notification.busy_actions.includes(action.id)}
-        disabled={!notification.available_actions.includes(action.id) ||
-          notification.busy_actions.includes(action.id)}
-        aria-busy={notification.busy_actions.includes(action.id)}
-        title={!notification.available_actions.includes(action.id)
-          ? 'This action is no longer available.'
-          : undefined}
+        class:busy
+        disabled={!available || busy}
+        aria-busy={busy}
+        title={!available ? 'This action is no longer available.' : undefined}
+        {@attach firstTurn.has(action.id) ? (button) => trackTurn(button, action.id) : undefined}
+        onanimationiteration={() => firstTurn.delete(action.id)}
         onclick={() => {
+          if (!prefersReducedMotion.current) firstTurn.add(action.id);
           void center.invoke(notification.id, action.id).catch(() => {
             /* The card displays the action failure. */
           });
         }}
-        >{#if notification.busy_actions.includes(action.id)}<Icon
-            name="spinner"
-          />{/if}{action.label}</button
+        >{#if busy}<Icon name="spinner" />{/if}{action.label}</button
       >
     {/if}
   {/each}
@@ -122,6 +159,7 @@
     type="button"
     aria-label="Dismiss notification"
     onclick={(event) => {
+      firstTurn.clear();
       if (history) event.currentTarget.closest('article')?.focus();
       center.dismiss(notification.id);
     }}><Icon name="close" /></button
@@ -140,9 +178,9 @@
   tabindex="-1"
   in:fly={{
     y: 10 * (enterFromTop ? -1 : 1),
-    duration: history || reducedMotion.current ? 0 : notificationMotion.enter,
+    duration: history || prefersReducedMotion.current ? 0 : notificationMotion.enter,
   }}
-  out:fade={{ duration: history || reducedMotion.current ? 0 : notificationMotion.exit }}
+  out:leave
   onpointerenter={() => {
     if (!history) center.pause(notification.id, 'pointer', true);
   }}
@@ -170,7 +208,9 @@
     {#if notification.presentation.variant === 'console'}
       <header
         class="notification-chrome"
-        transition:slide={{ duration: reducedMotion.current ? 0 : notificationMotion.reflow }}
+        transition:slide={{
+          duration: prefersReducedMotion.current ? 0 : notificationMotion.reflow,
+        }}
       >
         <div class="notification-class">
           <span class="tone-icon" class:running={activeOperation}><Icon name={icons[tone]} /></span>

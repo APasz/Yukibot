@@ -227,7 +227,7 @@
     min-width: 0;
     --full-height: 176px;
     --short-height: 70px;
-    --edge: 3px;
+    --edge: 6px;
     --pinned: calc(var(--short-height) + var(--edge));
   }
   .app-workspace.library {

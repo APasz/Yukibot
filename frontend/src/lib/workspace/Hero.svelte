@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { prefersReducedMotion } from 'svelte/motion';
   import AppIcon from '../AppIcon.svelte';
   import Icon from '../Icon.svelte';
   import Activity from './Activity.svelte';
@@ -11,7 +12,14 @@
     runtime,
     nodeDown,
   }: { config: Configuration; runtime: Runtime; nodeDown: boolean } = $props();
+  const mode = $derived(config.mode);
   const art = $derived(workspaceArtwork(config, runtime, nodeDown));
+  let scroll = $state(0);
+  let statusWidth = $state(0);
+  // The strip follows the viewport even when the content snaps to its compact layout.
+  const progress = $derived(
+    mode === 'compact' ? 1 : prefersReducedMotion.current ? Number(scroll > 0) : scroll,
+  );
   let copied = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let addressElement = $state<HTMLSpanElement>();
@@ -30,20 +38,12 @@
   }
   onDestroy(() => clearTimeout(timer));
 
-  function followScroll(hero: HTMLElement, mode: Configuration['mode']) {
-    if (mode !== 'auto') return;
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-    let distance = 1,
-      frame = 0,
-      last = -1;
+  function followScroll(hero: HTMLElement) {
+    let distance = 1;
+    let frame = 0;
     function render() {
       frame = 0;
-      const fraction = Math.min(1, Math.max(0, -hero.getBoundingClientRect().top / distance));
-      const progress = reduced.matches ? Number(fraction >= 0.35) : fraction;
-      if (progress === last) return;
-      hero.style.setProperty('--progress', String(progress));
-      hero.classList.toggle('collapsed', progress >= 1 / 3);
-      last = progress;
+      scroll = Math.min(1, Math.max(0, -hero.getBoundingClientRect().top / distance));
     }
     function schedule() {
       if (!frame) frame = requestAnimationFrame(render);
@@ -54,14 +54,11 @@
     });
     observer.observe(hero);
     window.addEventListener('scroll', schedule, { passive: true });
-    reduced.addEventListener('change', schedule);
-    return {
-      destroy() {
-        observer.disconnect();
-        window.removeEventListener('scroll', schedule);
-        reduced.removeEventListener('change', schedule);
-        cancelAnimationFrame(frame);
-      },
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', schedule);
+      cancelAnimationFrame(frame);
+      scroll = 0;
     };
   }
 </script>
@@ -69,27 +66,36 @@
 <section
   class="hero"
   aria-label="App status"
-  data-pinned-header={config.mode !== 'library' ? true : undefined}
-  class:compact={config.mode === 'compact'}
-  class:library={config.mode === 'library'}
+  data-pinned-header={mode !== 'library' ? true : undefined}
+  class:compact={mode === 'compact'}
+  class:collapsed={progress >= 1 / 3}
+  class:library={mode === 'library'}
   class:idle={!runtime.activity.length}
+  style:--scroll={scroll}
+  style:--progress={progress}
+  style:--status-width={`${statusWidth}px`}
   style:--art={art ? `url("${art.src}")` : undefined}
   style:--position={art?.position}
-  use:followScroll={config.mode}
+  {@attach mode === 'auto' ? followScroll : undefined}
 >
   <div class="identity">
     <div class="icon">
       <AppIcon scope={config.scope} profile={config.install_profile} size="fill" />
     </div>
     <div class="game">{config.game}</div>
-    <h2 style={config.title_style ?? undefined} title={config.title}>{config.title}</h2>
+    <h2 class:raised={progress > 0} style={config.title_style ?? undefined} title={config.title}>
+      {config.title}
+    </h2>
     {#if runtime.activity.length}
       <div class="live"><Activity {runtime} /></div>
     {/if}
   </div>
   <div class="connection">
-    <strong role="status" class="status tone-{runtime.tone}" class:running={runtime.running}
-      >{runtime.status}</strong
+    <strong
+      bind:offsetWidth={statusWidth}
+      role="status"
+      class="status tone-{runtime.tone}"
+      class:running={runtime.running}>{runtime.status}</strong
     >
     {#if config.address}
       <button
@@ -109,9 +115,9 @@
 <style>
   .hero {
     width: 100%;
-    --progress: 0;
     --open: calc(1 - var(--progress));
     --slide: min(1, 2.65 * var(--progress));
+    --status-scale: calc(1 - 0.2 * var(--progress));
     --travel: calc(var(--full-height) - var(--short-height));
     --pad: clamp(14px, 2vw, 24px);
     position: sticky;
@@ -125,7 +131,6 @@
     flex: none;
   }
   .hero.compact {
-    --progress: 1;
     --full-height: var(--short-height);
   }
   .hero.library {
@@ -161,7 +166,7 @@
         #07060bf5
       ),
       linear-gradient(0deg, #0a0710a3, transparent 36%), rgb(9 7 13 / calc(0.58 * var(--progress)));
-    top: calc(var(--progress) * var(--travel));
+    top: calc(var(--scroll) * var(--travel));
     border-top: var(--edge) solid var(--app-color);
   }
   .identity {
@@ -221,7 +226,7 @@
   .connection {
     position: absolute;
     right: var(--pad);
-    top: calc(50% + var(--progress) * var(--travel) / 2);
+    top: calc(50% + (var(--edge) + var(--progress) * var(--travel)) / 2);
     transform: translateY(-50%);
     display: grid;
     justify-items: end;
@@ -234,7 +239,7 @@
     font-size: 20px;
     line-height: 1.25;
     font-weight: 750;
-    transform: scale(calc(1 - 0.2 * var(--progress)));
+    transform: scale(var(--status-scale));
     transform-origin: right bottom;
   }
   .status::before {
@@ -298,6 +303,9 @@
     }
   }
   @media (max-width: 700px) {
+    .hero {
+      --status-space: calc(var(--status-width) * var(--status-scale) + 8px);
+    }
     .hero::before {
       background-position: var(--position, center);
     }
@@ -322,13 +330,17 @@
       left: 34px;
       bottom: auto;
       top: 20px;
-      right: 96px;
+      right: var(--status-space);
     }
     h2 {
+      --shift: calc(33px * var(--slide));
+      --scale: calc(1 - 0.35 * var(--progress));
       font-size: clamp(26px, 8.6vw, 40px);
       bottom: calc(72px - 34px * var(--progress));
-      max-width: calc((100% - 118px * var(--progress)) / (1 - 0.35 * var(--progress)));
-      transform: translateX(calc(33px * var(--slide))) scale(calc(1 - 0.35 * var(--progress)));
+      transform: translateX(var(--shift)) scale(var(--scale));
+    }
+    h2.raised {
+      max-width: calc((100% - var(--shift) - var(--status-space)) / var(--scale));
     }
     .idle h2 {
       bottom: calc(62px - 36px * var(--progress));
@@ -341,8 +353,8 @@
     }
     .status {
       position: absolute;
-      right: 12px;
-      top: calc(13px + var(--travel) * var(--progress));
+      right: var(--pad);
+      top: calc(var(--edge) + 13px + var(--travel) * var(--progress));
       font-size: 14px;
       background: #0c0711bd;
       padding: 5px 7px;
@@ -364,8 +376,7 @@
       min-height: 37px;
       max-width: calc(100% - 2 * var(--pad));
     }
-    .hero:global(.collapsed) .connection button,
-    .compact .connection button {
+    .collapsed .connection button {
       visibility: hidden;
     }
     .live {

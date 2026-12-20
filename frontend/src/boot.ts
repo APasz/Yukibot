@@ -20,20 +20,21 @@ interface Window {
   const originalSupport = support.textContent;
   const detail = fallback.querySelector('pre');
   const originalDetails = detail?.textContent ?? '';
+  const sameDocument = (url: URL | HTMLAnchorElement): boolean =>
+    url.origin === location.origin &&
+    url.pathname === location.pathname &&
+    url.search === location.search;
   const retryUrl = (destination: string): string => {
     const url = new URL(destination, location.href);
-    if (
-      url.origin === location.origin &&
-      url.pathname === location.pathname &&
-      url.search === location.search &&
-      !url.hash
-    )
-      return location.pathname + location.search + location.hash;
+    if (sameDocument(url) && !url.hash) return location.pathname + location.search + location.hash;
     return destination;
   };
   const reopen = (destination: string): void => {
-    if (new URL(destination, location.href).href === location.href) location.reload();
-    else location.replace(destination);
+    const url = new URL(destination, location.href);
+    if (!sameDocument(url)) return location.replace(destination);
+    // Changing only the fragment scrolls the failed document without requesting it again.
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+    location.reload();
   };
   const retry = fallback.querySelector<HTMLAnchorElement>('[data-retry]');
   if (retry) retry.setAttribute('href', retryUrl(retry.getAttribute('href') ?? ''));
@@ -47,11 +48,7 @@ interface Window {
       event.altKey
     )
       return;
-    if (
-      event.currentTarget instanceof HTMLAnchorElement &&
-      event.currentTarget.href === location.href
-    ) {
-      // A same-document fragment link only scrolls; retry must request the document again.
+    if (event.currentTarget instanceof HTMLAnchorElement && sameDocument(event.currentTarget)) {
       event.preventDefault();
       reopen(event.currentTarget.href);
     }

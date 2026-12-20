@@ -71,7 +71,7 @@
 <AppShell
   identity={config?.identity ?? null}
   pageTitle={pageError ? undefined : popout ? (config?.title ?? 'Console') : 'App'}
-  connectHeader={!!pageError}
+  connectHeader={!popout || !!pageError}
   currentPage={location.pathname}
 >
   {#if pageError}

@@ -417,8 +417,7 @@ main {
   line-height: 1.6;
 }
 .hero-description {
-  min-width: 0;
-  max-width: 570px;
+  margin-top: 8px;
 }
 .section-description {
   margin-bottom: 12px;

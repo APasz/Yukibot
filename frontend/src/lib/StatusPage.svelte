@@ -105,6 +105,7 @@
 <style>
   .status-page {
     --status-color: var(--mod-muted);
+    container: status / inline-size;
     padding: 0;
     border-top: 3px solid var(--status-color);
   }
@@ -154,41 +155,38 @@
     color: var(--mod-muted);
   }
   .status-main {
+    --status-inset: clamp(20px, 3cqi, 40px);
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 232px;
-    min-height: 250px;
-  }
-  .status-main:not(:has(.status-figure)) {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
+    min-height: clamp(168px, 20cqi, 250px);
   }
   .status-copy {
     display: grid;
     align-content: center;
-    gap: 16px;
+    gap: 12px;
     min-width: 0;
-    padding: clamp(24px, 4vw, 56px);
+    padding: var(--status-inset);
   }
   h1 {
-    font-size: clamp(1.5rem, 3vw, 2.25rem);
+    font-size: clamp(1.5rem, 3cqi, 2.25rem);
     line-height: 1.2;
     letter-spacing: -0.035em;
     overflow-wrap: anywhere;
   }
   .status-support {
-    max-width: 58ch;
     color: var(--mod-muted);
     font-size: 0.875rem;
-    line-height: 1.7;
+    line-height: 1.6;
+    text-wrap: pretty;
   }
   .status-figure {
     display: grid;
     place-items: center;
-    padding: 32px;
+    padding-inline-end: var(--status-inset);
   }
   img {
     display: block;
-    width: 160px;
-    max-width: 100%;
+    width: clamp(84px, 12.5cqi, 160px);
     height: auto;
   }
   .recovery-message {
@@ -253,7 +251,7 @@
     font-size: 0.75rem;
     line-height: 1.7;
   }
-  @media (max-width: 600px) {
+  @container status (max-width: 40rem) {
     .status-heading:has(.status-actions > :nth-child(2)) {
       flex-wrap: wrap;
     }
@@ -266,7 +264,6 @@
       border-top: 1px solid var(--mod-border);
     }
     .status-main {
-      grid-template-columns: minmax(0, 1fr) 100px;
       min-height: 0;
     }
     .status-copy {
@@ -276,19 +273,30 @@
       grid-column: 1;
       grid-row: 1;
       align-content: center;
-      padding: 24px 16px;
+      padding: 20px var(--panel-padding);
       border-bottom: 1px solid var(--mod-border);
     }
     .status-support {
       grid-column: 1 / -1;
       grid-row: 2;
-      padding: 20px 16px;
+      padding: var(--panel-padding);
     }
     .status-figure {
       grid-column: 2;
       grid-row: 1;
-      padding: 12px;
+      padding: 12px var(--panel-padding) 12px 0;
       border-bottom: 1px solid var(--mod-border);
+    }
+    img {
+      width: clamp(56px, 17cqi, 76px);
+    }
+  }
+  @container status (max-width: 16rem) {
+    .status-figure {
+      display: none;
+    }
+    h1 {
+      font-size: 1.375rem;
     }
   }
   @media (prefers-reduced-motion: reduce) {

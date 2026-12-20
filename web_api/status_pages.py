@@ -18,10 +18,10 @@ _FALLBACK_END = "<!--yukibot-fallback-end-->"
 _APPLICATION_ROOT = '<div id="app"></div>'
 _DOCUMENT_ADAPTER = TypeAdapter(StatusPageDocument)
 _FALLBACK_STYLE = (
-    '<style>.status-fallback{max-width:70rem;margin:2rem auto;padding:24px;'
-    'font:16px/1.6 system-ui,sans-serif}.status-fallback nav{display:flex;flex-wrap:wrap;gap:20px}'
-    '.status-fallback details{margin-top:24px}.status-fallback pre{white-space:pre-wrap;'
-    'overflow-wrap:anywhere}</style>'
+    '<style>.status-fallback{box-sizing:border-box;max-width:var(--layout-max,80rem);margin:2rem auto;'
+    'padding:clamp(16px,3vw,32px);display:grid;gap:12px;overflow-wrap:anywhere;font:1rem/1.6 system-ui,sans-serif}'
+    '.status-fallback :is(h1,p){margin:0}.status-fallback h1{font-size:clamp(1.5rem,3vw,2.25rem);line-height:1.2}'
+    '.status-fallback nav{display:flex;flex-wrap:wrap;gap:20px}.status-fallback pre{white-space:pre-wrap}</style>'
 )
 
 
