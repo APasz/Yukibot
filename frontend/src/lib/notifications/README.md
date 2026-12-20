@@ -63,6 +63,15 @@ Commands guard duplicate invocations, pause expiry while running, and expose err
 
 `retryNotices(() => center, 'page-name')` owns persistent, dismissible Retry toasts and their command registrations for a Svelte page. Call `show(key, message, retry)` on failure and `clear(key)` only after recovery or a change of context. Repeated failures update the same entry, including after dismissal, so background polling does not replay a dismissed error even when its history is cleared. Clearing it permits a fresh notice and command for the next failure; earlier history cannot invoke the later recovery action. Page destruction dismisses its notices and unregisters its actions. Retry callbacks can handle errors themselves; recovery controls dismiss explicitly rather than assuming a resolved promise succeeded.
 
+## Recovery
+
+Use `provideRecovery(() => identity?.user_id ?? null)` once during page setup. Descendants call `useRecovery()` to join the same notification. It lists affected views, keeps diagnostics under **Details** and clears when the last failure resolves. Repeated connection attempts respect dismissal. A newly failed load can reopen the notification because it needs manual intervention.
+
+- Spread `recovery.stream('Console')` into the options for `watchLive` or `livePanel`. The next valid update, a tab switch or stream closure removes that retry.
+- Use [resource](../resource.svelte.ts) for reactive reads such as log previews. Pass a label, a function that checks whether the view is active, and a loader that forwards the supplied signal to the API. The helper cancels obsolete requests, bounds each read and ignores duplicate retries while loading.
+- For forms with their own draft lifecycle, register the initial read during component setup with `const notice = recovery.load('Properties', load)`. Call `notice.failed(cause)` on failure and `notice.clear()` on success or when the view closes. Destruction unregisters the read automatically.
+- **Retry** runs each pending callback. Only register stream connections and reads that are safe to repeat. Keep validation failures, mutations and reloads that discard edits with their controls.
+
 ## History and backend boundary
 
 Recent history defaults to 100 entries for 24 hours in `sessionStorage`, partitioned by account and browser tab. Reload/navigation restores history without replaying toasts, commands, or operations. Resolved presentation is stored so archived entries survive changes to developer presets. Writes coalesce over 100 ms and flush on page exit, document hiding, and renderer detachment. A custom host must call `flushHistory()` before leaving. Storage failure does not interrupt delivery and is exposed in history. The snapshot's `active` list includes all visible and queued deliveries independently of the bounded `history` window; the drawer combines both without duplicates. Active entries remain when clearing history; dismiss them separately. Detaching the renderer closes history and clears its delivery pause.

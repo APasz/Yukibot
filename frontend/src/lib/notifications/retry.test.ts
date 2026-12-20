@@ -5,6 +5,7 @@ import { retryNotices } from './retry.svelte';
 const { cleanups } = vi.hoisted(() => ({ cleanups: [] as (() => void)[] }));
 vi.mock('svelte', () => ({ onDestroy: (cleanup: () => void) => cleanups.push(cleanup) }));
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -19,6 +20,16 @@ function setup(ownerId = '42') {
 }
 
 describe('page recovery notices', () => {
+  it('supports HTTP hosts where crypto.randomUUID is unavailable', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    const { center, feedback, snapshot } = setup();
+    const retry = vi.fn();
+    feedback.show('load', 'Offline', retry);
+    const first = snapshot().visible[0]!;
+    await center.invoke(first.id, first.notification.actions[0]!.id);
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it('keeps one persistent notice through failed retries and clears it on recovery', async () => {
     const { center, feedback, snapshot } = setup();
     const retry = vi.fn(async () => {
@@ -75,6 +86,22 @@ describe('page recovery notices', () => {
     feedback.clear('poll');
     feedback.show('poll', 'A new failure', () => {});
     expect(snapshot().visible[0]?.id).not.toBe(id);
+  });
+
+  it('only reopens a dismissed notice when a new request needs attention', () => {
+    const { center, feedback, snapshot } = setup();
+    const retry = vi.fn();
+    feedback.show('connection', 'Offline', retry);
+    const first = snapshot().visible[0]!;
+    feedback.show('connection', 'Cannot load properties', retry, { reopen: true });
+    expect(snapshot().visible[0]?.id).toBe(first.id);
+    center.dismiss(first.id);
+    feedback.show('connection', 'Still offline', retry);
+    expect(snapshot().visible).toHaveLength(0);
+    feedback.show('connection', 'Cannot load logs', retry, { reopen: true });
+    expect(snapshot().visible).toHaveLength(1);
+    expect(snapshot().visible[0]?.id).not.toBe(first.id);
+    expect(center.canInvoke(first.notification.actions[0]!.id)).toBe(false);
   });
 
   it('retires notices and actions when the account changes or page is destroyed', () => {

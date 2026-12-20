@@ -167,8 +167,8 @@
   }
 </script>
 
-<section aria-label="Console actions">
-  {#if action}
+{#if action}
+  <section aria-label="Console actions">
     <div class="action-group quick">
       {#each pinned as item (item.key)}
         <button
@@ -322,10 +322,8 @@
         close={() => (picker = undefined)}
       />
     {/if}
-  {:else}
-    <p class="muted">No actions are available for this app.</p>
-  {/if}
-</section>
+  </section>
+{/if}
 
 {#if confirmation}
   {@const request = confirmation}
@@ -356,13 +354,8 @@
     background: var(--mod-border);
   }
   .quick,
-  .hint,
-  section > p {
+  .hint {
     background: var(--mod-card-2);
-  }
-  section > p {
-    grid-column: 1/-1;
-    padding: 12px;
   }
   section > button {
     justify-content: start;

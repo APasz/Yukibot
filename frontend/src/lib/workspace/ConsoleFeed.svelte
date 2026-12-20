@@ -10,6 +10,7 @@
 
   let {
     active,
+    hasActions,
     logPath,
     feed,
     connection,
@@ -23,6 +24,7 @@
     resetSize,
   }: {
     active: boolean;
+    hasActions: boolean;
     logPath?: InstancePath;
     feed: Feed;
     connection: Output['connection'];
@@ -37,7 +39,8 @@
   } = $props();
   const bottomTolerance = 16;
   const filters = ['All', 'Output', 'Actions'] as const;
-  let filter = $state<(typeof filters)[number]>('All');
+  let selectedFilter = $state<(typeof filters)[number]>('All');
+  const filter = $derived(hasActions ? selectedFilter : 'All');
   let search = $state('');
   let paused = $state.raw<Feed>();
   let follow = $state(true);
@@ -72,7 +75,7 @@
 
   function resetFilters() {
     search = '';
-    filter = 'All';
+    selectedFilter = 'All';
     follow = true;
   }
 
@@ -83,7 +86,7 @@
     if (view) view.scrollTop = view.scrollHeight;
   }
   $effect(() => {
-    if (!active) panel = undefined;
+    if (!active || (panel === 'logs' && !logPath)) panel = undefined;
     if (!active || !view || !follow || paused) return;
     visible;
     view.scrollTop = view.scrollHeight;
@@ -155,17 +158,19 @@
     <span role="status" data-state={status}><span class="sr-only">Feed </span>{status}</span>
   </div>
   <div class="sources">
-    <div class="action-group filters" role="group" aria-label="Feed source">
-      {#each filters as item}
-        <button
-          aria-pressed={filter === item}
-          onclick={() => {
-            filter = item;
-            follow = true;
-          }}>{item}</button
-        >
-      {/each}
-    </div>
+    {#if hasActions}
+      <div class="action-group filters" role="group" aria-label="Feed source">
+        {#each filters as item}
+          <button
+            aria-pressed={filter === item}
+            onclick={() => {
+              selectedFilter = item;
+              follow = true;
+            }}>{item}</button
+          >
+        {/each}
+      </div>
+    {/if}
     <ConsoleSearch
       label="Filter console"
       placeholder="Filter lines…"
@@ -334,7 +339,7 @@
 <style>
   .toolbar {
     display: grid;
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     background: var(--mod-border);
     gap: 1px;
     border-bottom: 1px solid var(--mod-border);
@@ -383,7 +388,12 @@
     background: var(--mod-negative);
   }
   .sources {
-    display: contents;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+  }
+  .sources:has(.filters) {
+    grid-template-columns: auto minmax(0, 1fr);
   }
   .toolbar .action-group {
     flex-wrap: nowrap;
@@ -535,10 +545,7 @@
       grid-area: 1/2;
     }
     .sources {
-      display: grid;
       grid-column: 1/-1;
-      grid-template-columns: auto minmax(0, 1fr);
-      gap: 1px;
     }
     .filters button {
       padding-inline: 9px;

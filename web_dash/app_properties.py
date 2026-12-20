@@ -51,7 +51,7 @@ from .constants import _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS
 from .links import mod_web_node_path
 from .node_transport import NodeHttpError
 from .service_base import ModWebServiceSupport
-from .types import ModWebNodeLink
+from .types import ModWebNodeLink, RemoteNodeCircuitOpenError
 from .utils import _resolve_app_scope
 
 
@@ -71,6 +71,8 @@ def node_request(*, token: bool = False) -> Generator[None]:
     except NodeHttpError as error:
         detail = "Steam token update failed." if token else error.detail
         raise HTTPException(error.status_code, detail) from None
+    except RemoteNodeCircuitOpenError:
+        raise HTTPException(503, "This node is temporarily unavailable. Please try again shortly.") from None
     except RuntimeError, ValueError:
         detail = "Steam token update failed." if token else "Invalid or missing node response."
         raise HTTPException(502, detail) from None

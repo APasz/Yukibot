@@ -64,7 +64,7 @@ def _logs_path(app_name: str) -> str:
 def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTab, ...]:
     """Only advertise sections with a native workspace panel, including on Home."""
     tabs: list[WorkspaceTab] = []
-    if entry.supports_console_actions and level >= _CONSOLE_LEVEL:
+    if level >= _CONSOLE_LEVEL:
         tabs.append(_CONSOLE)
     if entry.supports_chat:
         tabs.append(_CHAT)
@@ -117,12 +117,18 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
 
         return await run_blocking(resolve)
 
+    async def _workspace_entry(
+        self, request: Request, node_name: str, app_name: str, *, level: Power_Level
+    ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
+        user, node = await self.workspace_access(request, node_name, level=level)
+        with node_request():
+            entry = await self._remote_app_entry_async(node, app_name, user, properties_only=True)
+        return user, node, entry
+
     async def workspace_configuration(
         self, request: Request, node_name: str, app_name: str
     ) -> WorkspaceShell:
-        user, node = await self.workspace_access(request, node_name)
-        with node_request():
-            entry = await self._remote_app_entry_async(node, app_name, user, properties_only=True)
+        user, _, entry = await self._workspace_entry(request, node_name, app_name, level=Power_Level.visitor)
         return await run_blocking(self._workspace_shell, entry, user)
 
     def _workspace_shell(self, entry: NodeAppEntry, user: ModWebUser) -> WorkspaceShell:
@@ -352,25 +358,23 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
 
     async def console_access(
         self, request: Request, node_name: str, app_name: str
-    ) -> tuple[ModWebUser, ModWebNodeLink, str]:
-        user, node = await self.workspace_access(request, node_name, level=_CONSOLE_LEVEL)
-        with node_request():
-            entry = await self._remote_app_entry_async(node, app_name, user, properties_only=True)
-        if not entry.supports_console_actions:
-            raise HTTPException(404, "This app does not expose a console.")
-        return user, node, entry.name
+    ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
+        return await self._workspace_entry(request, node_name, app_name, level=_CONSOLE_LEVEL)
 
     async def console_configuration(
         self, request: Request, node_name: str, app_name: str
     ) -> ConsoleConfiguration:
-        user, node, name = await self.console_access(request, node_name, app_name)
-        with node_request():
-            listing = await self._remote_console_action_list_async(node, name, user)
+        user, node, entry = await self.console_access(request, node_name, app_name)
+        actions: tuple[ConsoleAction, ...] = ()
+        if entry.supports_console_actions:
+            with node_request():
+                listing = await self._remote_console_action_list_async(node, entry.name, user)
+            actions = tuple(
+                ConsoleAction.model_validate(item, from_attributes=True) for item in listing.actions
+            )
         return ConsoleConfiguration(
             user_id=str(user.discord_id),
-            actions=tuple(
-                ConsoleAction.model_validate(item, from_attributes=True) for item in listing.actions
-            ),
+            actions=actions,
             max_lines=CONSOLE_MAX_LINES,
             heartbeat_seconds=_HEARTBEAT_SECONDS,
         )
@@ -378,10 +382,12 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
     async def console_execute(
         self, request: Request, node_name: str, app_name: str, command: ConsoleCommand
     ) -> ConsoleResult:
-        user, node, name = await self.console_access(request, node_name, app_name)
+        user, node, entry = await self.console_access(request, node_name, app_name)
+        if not entry.supports_console_actions:
+            raise HTTPException(404, "This app does not support console actions.")
         with node_request():
             result = await self._remote_execute_console_action_async(
-                node, name, command.action_key, (command.value or "").strip() or None, user
+                node, entry.name, command.action_key, (command.value or "").strip() or None, user
             )
 
         return ConsoleResult(

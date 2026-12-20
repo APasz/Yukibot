@@ -20,9 +20,13 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. Console comes first for users with app control access, followed by Chat for visitors. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
+[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. Console comes first for every game at User level or higher. Chat is available from Visitor level on games that support it. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) keeps panel drafts in memory. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
+
+If the app cannot open, the [workspace](src/Workspace.svelte) shows the shared [error page](src/lib/StatusPage.svelte) with the node and app name. Once a snapshot is available, reconnecting leaves the workspace and drafts in place. Losing access clears the workspace.
+
+Live connections retry automatically. One dismissible [notification](src/lib/notifications/README.md#recovery) covers the workspace, active tab and open dialogs. **Retry** reconnects interrupted streams and retries failed loads without replacing drafts. **Details** shows the underlying errors. Closing a dialog or switching tabs removes its pending retry. Commands, chat messages, saves and **Discard & reload** always require a separate action.
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
@@ -33,6 +37,8 @@ Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) togeth
 ## Console
 
 [Console](src/lib/workspace/Console.svelte) fills the remaining viewport. Drag the lower corner to resize it. **Output options** restores the automatic height. Fullscreen and **Pop out** leave the game connection under the same Portal session and access checks.
+
+Every game streams output. When a game has no console actions, the toolbar keeps text filtering and hides the source selector. The command bar, shortcuts and history appear only when the game supplies actions.
 
 **All actions** searches the current game’s action catalogue. Pin shortcuts or reset the game defaults. A pinned action with no arguments runs immediately unless it requires confirmation. Actions with inputs open the command bar. Player suggestions come from the current runtime snapshot. Each action has its own draft. Use ↑ and ↓ for history, Enter for one line and Ctrl or Command with Enter for multiline input. Raw commands, Lua, shutdown, repairs, kicks and access changes require confirmation.
 
@@ -46,7 +52,7 @@ Define action behaviour alongside each game’s `ConsoleAction` using [ConsoleHi
 
 ## Server logs
 
-Open **Logs** in the Console toolbar or beside Properties on apps without Console. The [drawer](src/lib/workspace/LogsDrawer.svelte) lists the files on the instance, including when the game is stopped. The portal and node both require sudo. Logs may contain private information.
+Open **Logs** in the Console toolbar. The [drawer](src/lib/workspace/LogsDrawer.svelte) lists the files on the instance, including when the game is stopped. The portal and node both require sudo. Logs may contain private information.
 
 Search by filename or open **History** under a source. Preview shows the last 100 lines, expandable to 500, within a 256 KiB tail. Gzip previews stop at 32 MiB of decompressed data. Full downloads have no preview limit. Download one file directly, or select files across searches for a ZIP. **Download all** includes all accessible files regardless of the filter.
 

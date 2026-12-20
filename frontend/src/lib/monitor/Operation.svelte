@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, errorMessage } from '../api';
-  import { resource } from './load.svelte';
+  import { resource } from '../resource.svelte';
   import { result, type Clock, type Schema } from './model';
   import Dialog from '../Dialog.svelte';
 
@@ -27,6 +27,7 @@
   const id = $derived(operation.operation_id);
   const params = $derived({ path: { node_name: name, operation_id: id } });
   const detail = resource(
+    'operation details',
     () => online && expanded,
     async (signal) => {
       revision;

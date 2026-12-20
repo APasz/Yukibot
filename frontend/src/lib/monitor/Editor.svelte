@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, type ValidationIssue } from '../api';
-  import { resource } from './load.svelte';
+  import { resource } from '../resource.svelte';
   import {
     metrics,
     path,
@@ -54,6 +54,7 @@
   const baseline = $derived(saved && serializeDraft(saved.draft));
   const dirty = $derived(draft !== null && serializeDraft(draft) !== baseline);
   const editor = resource(
+    untrack(() => titles[section]),
     () => online && !untrack(() => dirty),
     async (signal) =>
       result(
@@ -125,7 +126,7 @@
       {dirty}
       {saving}
       loading={editor.loading}
-      message={editor.error && !draft ? 'Unavailable' : justSaved ? 'Saved' : ''}
+      message={editor.failed && !draft ? 'Unavailable' : justSaved ? 'Saved' : ''}
     />
     <div class="action-group panel-actions">
       <button type="button" disabled={!dirty || saving} onclick={() => saved && apply(saved)}

@@ -39,6 +39,7 @@ from web_dash.types import (
     ModWebConsoleStdoutUpdate,
     ModWebNodeLink,
     ModWebOverviewPageModel,
+    RemoteNodeCircuitOpenError,
 )
 
 USER = ModWebUser(42, "Tester", None, None)
@@ -242,13 +243,27 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         response = client.post(BASE + "/console", json=command, headers={"Origin": "https://other.test"})
         assert response.status_code == 403
         read.return_value = replace(entry, supports_chat=False, supports_console_actions=False)
-        unsupported = config()
-        assert not unsupported.tabs and unsupported.chat_url is None and unsupported.logs
-        assert client.get(BASE + "/console").status_code == 404
-        assert client.get(BASE + "/console/events").status_code == 404
+        output_only = config()
+        assert [tab.id for tab in output_only.tabs] == ["console"]
+        assert output_only.chat_url is None and output_only.logs
         assert client.post(BASE + "/console", json=command).status_code == 404
+        backend.user_level.return_value = Power_Level.user
+        viewer = config()
+        assert viewer.tabs == output_only.tabs and not viewer.logs
+        response = client.get(BASE + "/console")
+        assert response.status_code == 200 and response.json()["actions"] == []
+        backend.user_level.return_value = Power_Level.visitor
+        assert not config().tabs
         listing.assert_not_awaited()
         execute.assert_not_awaited()
+
+        backend.user_level.return_value = Power_Level.user
+        read.side_effect = RemoteNodeCircuitOpenError(node_name="private-node", retry_after_seconds=5)
+        for suffix in ("/config", "/console", "/console/events"):
+            response = client.get(BASE + suffix)
+            assert response.status_code == 503
+            assert "temporarily unavailable" in response.json()["detail"]
+            assert "private-node" not in response.text
 
 
 def test_missing_instance_stops_workspace_retries_after_legacy_lookup() -> None:

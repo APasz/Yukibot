@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import { api, ApiError, validatedData, errorMessage } from '../api';
+  import { getAbortSignal, untrack } from 'svelte';
+  import { api, ApiError, readSignal, validatedData, errorMessage } from '../api';
+  import { useRecovery } from '../notifications';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
   import PropertyFields from './PropertyFields.svelte';
@@ -34,14 +35,21 @@
   let error = $state('');
   let stale = $state(false);
   let review = $state(false);
+  let lifetime: AbortSignal;
+  const loadNotice = useRecovery().load('Properties', load);
   const groups = $derived(config && draft && controls(config, draft));
   const edits = $derived(config && draft ? changes(config, draft, groups) : []);
 
   $effect(() => {
-    if (open)
-      untrack(() => {
-        if (!edits.length && !pending) void load();
-      });
+    if (!open) return;
+    lifetime = getAbortSignal();
+    untrack(() => {
+      if (!edits.length && !pending) void load();
+    });
+    return () => {
+      if (pending === 'load') pending = null;
+      loadNotice.clear();
+    };
   });
 
   function syncStatus(key: 'enabled' | 'running') {
@@ -57,15 +65,19 @@
   syncStatus('running');
 
   async function load() {
+    if (!open || pending) return;
+    const signal = lifetime;
     const atRequest = runtime;
     pending = 'load';
     error = '';
     if (!stale) config = undefined;
     try {
       const data = validatedData(
-        await api.GET(propertiesPath, { params: { path } }),
+        await api.GET(propertiesPath, { params: { path }, signal: readSignal(signal) }),
         validationMessages,
       );
+      if (signal.aborted) return;
+      loadNotice.clear();
       // A live event can arrive after the node reads the configuration but before GET returns.
       if (runtime !== atRequest) {
         data.enabled = runtime.enabled ?? data.enabled;
@@ -77,9 +89,12 @@
       stale = false;
       review = false;
     } catch (reason) {
-      error = errorMessage(reason);
+      if (signal.aborted) return;
+      // Only an explicit Discard & reload may replace an existing draft.
+      if (stale) error = errorMessage(reason);
+      else loadNotice.failed(reason);
     } finally {
-      pending = null;
+      if (!signal.aborted) pending = null;
     }
   }
 
@@ -145,8 +160,8 @@
           onbusy={(busy) => (pending = busy ? 'action' : null)}
         />
       </div>
-    {:else if error}
-      <div class="feedback" role="alert">{error}<button onclick={load}>Retry</button></div>
+    {:else}
+      <p class="feedback muted" role="status">Properties unavailable.</p>
     {/if}
     {#snippet footer()}
       {#if config && draft && pending !== 'load'}

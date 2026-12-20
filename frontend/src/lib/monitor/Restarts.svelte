@@ -3,7 +3,7 @@
   import Icon from '../Icon.svelte';
   import SelectionLabel from '../SelectionLabel.svelte';
   import { api, errorMessage } from '../api';
-  import { resource } from './load.svelte';
+  import { resource } from '../resource.svelte';
   import { path, result, type Clock, type Capabilities, type Schema } from './model';
   import Schedule from './Schedule.svelte';
   let {
@@ -20,6 +20,7 @@
     active: boolean;
   } = $props();
   const restarts = resource(
+    'restart schedules',
     () => online && active,
     async (signal) =>
       result(await api.GET('/api/monitor/{node_name}/restarts', { params: path(name), signal })),

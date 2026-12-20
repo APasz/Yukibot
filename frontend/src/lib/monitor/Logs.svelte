@@ -1,11 +1,12 @@
 <script lang="ts">
   import { api } from '../api';
-  import { resource } from './load.svelte';
+  import { resource } from '../resource.svelte';
   import { path, result, logEvent, type Clock } from './model';
   import Icon from '../Icon.svelte';
 
   let { name, online, clock }: { name: string; online: boolean; clock: Clock } = $props();
   const catalog = resource(
+    'machine logs',
     () => online,
     async (signal) =>
       result(await api.GET('/api/monitor/{node_name}/logs', { params: path(name), signal })),
@@ -19,7 +20,8 @@
   let preview = $state('');
   const previewing = $derived(!!preview && selected?.path === preview);
   const tail = resource(
-    () => online && !catalog.loading && previewing,
+    'log preview',
+    () => online && !catalog.loading && !catalog.failed && previewing,
     async (signal) =>
       result(
         await api.GET('/api/monitor/{node_name}/log', {
@@ -45,7 +47,7 @@
       >
       <button
         class="primary"
-        disabled={!online || !selected || catalog.loading || tail.loading}
+        disabled={!online || !selected || catalog.loading || catalog.failed || tail.loading}
         onclick={() => {
           preview = selected?.path ?? '';
           tail.reload();
@@ -91,14 +93,16 @@
   {:else}<div class="row">
       {catalog.loading
         ? 'Loading…'
-        : catalog.error
+        : catalog.failed
           ? 'Logs unavailable.'
           : 'No structured logs available.'}
     </div>{/if}
 </section>
-{#if previewing && tail.error}<div class="notice error" role="alert">{tail.error}</div>{/if}
-{#if previewing && tail.loading}<div class="row">Loading preview…</div>{/if}
-{#if previewing && tail.data?.entry.relative_path === preview}
+{#if previewing && tail.failed}
+  <div class="row muted">Preview unavailable.</div>
+{:else if previewing && tail.loading}
+  <div class="row">Loading preview…</div>
+{:else if previewing && tail.data?.entry.relative_path === preview}
   <section class="panel editor">
     <div class="panel-heading">
       <h2>

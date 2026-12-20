@@ -58,7 +58,7 @@ def http_error_detail_text(exception: Exception) -> str:
 
 
 def http_error_configuration(
-    *, status_code: int, exception: Exception, home_url: str = "/mod-web"
+    *, status_code: int, exception: Exception | None = None, home_url: str = "/mod-web"
 ) -> StatusPageConfiguration:
     title = "Server error"
     support = "Something went wrong while opening this page. Try again or return home."
@@ -89,13 +89,16 @@ def http_error_configuration(
     elif status_code in {502, 503, 504}:
         title = "Service unavailable" if status_code == 503 else "Connection interrupted"
         support = "The service is taking a break or having trouble responding. Please try again shortly."
+    show_exception = (
+        exception is not None and status_code >= 500 and not isinstance(getattr(exception, "detail", None), str)
+    )
     return StatusPageConfiguration(
         title=title,
         support_text=support,
         badge_text=str(status_code),
         badge_tone=tone,
         icon_markup=status_svg_markup(icon, fallback_name="generic_error.svg"),
-        detail_text=http_error_detail_text(exception),
-        detail_label="Details" if isinstance(getattr(exception, "detail", None), str) or status_code < 500 else "Exception",
+        detail_text=http_error_detail_text(exception) if exception is not None else None,
+        detail_label="Exception" if show_exception else "Details",
         actions=(StatusPageLink(label="Home", url=home_url),),
     )

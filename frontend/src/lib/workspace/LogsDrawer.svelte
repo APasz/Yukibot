@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { getAbortSignal } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import type { components } from '../../generated/api';
-  import { api, errorMessage, sessionExpired, validatedData } from '../api';
+  import { api, validatedData } from '../api';
   import { bytes } from '../metrics';
+  import { resource } from '../resource.svelte';
   import { redirectToSignIn } from '../signin';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
@@ -13,23 +13,54 @@
 
   type LogInfo = components['schemas']['LogInfo'];
   type LogGroup = { current: LogInfo[]; history: LogInfo[] };
-  type Preview = components['schemas']['LogPreview'];
 
   let { path, close }: { path: InstancePath; close: () => void } = $props();
   const base = $derived(workspaceUrl(path) + '/logs');
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const selected = new SvelteSet<string>();
   const openHistory = new SvelteSet<LogInfo['source']>();
-  let files = $state.raw<LogInfo[]>([]);
   let search = $state('');
-  let revision = $state(0);
-  let loading = $state(true);
-  let error = $state('');
   let current = $state.raw<LogInfo>();
-  let preview = $state.raw<Preview>();
-  let previewError = $state('');
   let expanded = $state(false);
 
+  function logData<T>(result: { data?: T; error?: unknown; response: Response }) {
+    if (result.response.status === 401) redirectToSignIn();
+    return validatedData(result, validationMessages);
+  }
+
+  const listing = resource(
+    'server logs',
+    () => true,
+    async (signal) => {
+      const result = await api.GET(logsPath, { params: { path }, signal });
+      signal.throwIfAborted();
+      if (result.response.status === 403) {
+        selected.clear();
+        current = undefined;
+      }
+      const { files } = logData(result);
+      if (selected.size) {
+        const available = new Set(files.map((file) => file.id));
+        for (const id of selected) if (!available.has(id)) selected.delete(id);
+      }
+      return files;
+    },
+  );
+  const tail = resource(
+    'log preview',
+    () => !!current,
+    async (signal) => {
+      const result = await api.GET(`${logsPath}/{log_id}/preview`, {
+        params: { path: { ...path, log_id: current!.id }, query: { expanded } },
+        signal,
+      });
+      signal.throwIfAborted();
+      return logData(result);
+    },
+  );
+  const files = $derived(listing.failed ? [] : (listing.data ?? []));
+  const loading = $derived(listing.loading);
+  const preview = $derived(tail.loading ? null : tail.data);
   const query = $derived(search.trim().toLowerCase());
   const groups = $derived.by(() => {
     const result = new Map<LogInfo['source'], LogGroup>();
@@ -48,51 +79,6 @@
   const total = $derived(
     (selection.length ? selection : files).reduce((sum, file) => sum + file.size, 0),
   );
-
-  $effect(() => {
-    revision;
-    void refresh(getAbortSignal());
-  });
-
-  async function refresh(signal: AbortSignal) {
-    loading = true;
-    error = '';
-    try {
-      const result = await api.GET(logsPath, { params: { path }, signal });
-      if (signal.aborted) return;
-      files = validatedData(result, validationMessages).files;
-      const available = new Set(files.map((file) => file.id));
-      for (const id of selected) if (!available.has(id)) selected.delete(id);
-    } catch (cause) {
-      if (signal.aborted) return;
-      if (sessionExpired(cause)) redirectToSignIn();
-      files = [];
-      selected.clear();
-      error = errorMessage(cause);
-    } finally {
-      if (!signal.aborted) loading = false;
-    }
-  }
-
-  $effect(() => {
-    if (current) void loadPreview(current.id, expanded, getAbortSignal());
-  });
-
-  async function loadPreview(log_id: string, expanded: boolean, signal: AbortSignal) {
-    preview = undefined;
-    previewError = '';
-    try {
-      const result = await api.GET(`${logsPath}/{log_id}/preview`, {
-        params: { path: { ...path, log_id }, query: { expanded } },
-        signal,
-      });
-      if (!signal.aborted) preview = validatedData(result, validationMessages);
-    } catch (cause) {
-      if (signal.aborted) return;
-      if (sessionExpired(cause)) redirectToSignIn();
-      previewError = errorMessage(cause);
-    }
-  }
 </script>
 
 {#snippet download(file: LogInfo)}
@@ -142,14 +128,14 @@
       aria-label="Refresh logs"
       title="Refresh logs"
       disabled={loading}
-      onclick={() => revision++}><Icon name={loading ? 'spinner' : 'refresh'} /></button
+      onclick={listing.reload}><Icon name={loading ? 'spinner' : 'refresh'} /></button
     >
   {/snippet}
   <div class="search">
     <ConsoleSearch bind:value={search} label="Search logs" placeholder="Find a log file…" />
   </div>
-  {#if error}
-    <div class="notice error" role="alert">{error}</div>
+  {#if listing.failed}
+    <p class="muted" role="status">Logs unavailable.</p>
   {:else if loading && !files.length}
     <p role="status">Loading logs…</p>
   {:else}
@@ -214,8 +200,8 @@
   {@const file = current}
   <Dialog title={current.name} onclose={() => (current = undefined)} closeOnBackdrop flush>
     {#snippet headerActions()}{@render download(file)}{/snippet}
-    {#if previewError}
-      <div class="notice error" role="alert">{previewError}</div>
+    {#if tail.failed}
+      <p class="muted" role="status">Preview unavailable.</p>
     {:else if preview}
       <div class="summary">
         <span

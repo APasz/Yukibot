@@ -1,0 +1,93 @@
+import { createContext, onDestroy } from 'svelte';
+import { errorMessage } from '../api';
+import { truncateMessage } from './contracts';
+import { retryNotices, type Retry } from './retry.svelte';
+import { notificationsFor } from './runtime';
+
+type Failure = { label: string; live: boolean; message: string; retry: Retry };
+const list = new Intl.ListFormat('en');
+const [useRecovery, setRecovery] = createContext<ReturnType<typeof recoveryNotices>>();
+
+/** One notification for the page's disconnected streams and outstanding reads. */
+function recoveryNotices(owner: () => string | null) {
+  const center = $derived(notificationsFor(owner()));
+  const notices = retryNotices(() => center, 'recovery');
+  const pending = new Map<symbol, Failure>();
+
+  $effect(() => {
+    center;
+    return () => {
+      pending.clear();
+      notices.clearAll();
+    };
+  });
+
+  async function retry() {
+    await Promise.all([...pending.values()].map((item) => item.retry()));
+  }
+
+  function update(reopen = false) {
+    if (!pending.size) return notices.clear('connection');
+    const streams = new Set<string>();
+    const loads = new Set<string>();
+    const details = new Set<string>();
+    for (const { label, live, message } of pending.values()) {
+      (live ? streams : loads).add(label);
+      if (message.trim()) details.add(message);
+    }
+    const message = [
+      streams.size ? `${list.format(streams)} will reconnect automatically.` : '',
+      loads.size ? `Choose Retry to load ${list.format(loads)}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    notices.show('connection', message, retry, {
+      reopen,
+      title: streams.size ? 'Connection interrupted' : 'Unable to load',
+      tone: streams.size ? 'warning' : 'negative',
+      details: details.size ? truncateMessage([...details].join('\n')) : null,
+    });
+  }
+
+  function source(label: string, live: boolean) {
+    const key = Symbol(label);
+    function clear() {
+      if (pending.delete(key)) update();
+    }
+    function failed(message: string, retry: Retry) {
+      const previous = pending.get(key);
+      if (previous?.message === message && previous.retry === retry) return;
+      pending.set(key, { label, live, message, retry });
+      // A new load may need manual recovery even if the user dismissed a stream outage.
+      update(!live && !previous);
+    }
+    return { failed, clear };
+  }
+
+  return {
+    stream(label: string) {
+      const notice = source(label, true);
+      return { onFailure: notice.failed, onClearFailure: notice.clear };
+    },
+    load(label: string, retry: Retry) {
+      const notice = source(label, false);
+      let destroyed = false;
+      onDestroy(() => {
+        destroyed = true;
+        notice.clear();
+      });
+      return {
+        failed(cause: unknown) {
+          if (!destroyed) notice.failed(errorMessage(cause), retry);
+        },
+        clear: notice.clear,
+      };
+    },
+  };
+}
+
+export function provideRecovery(owner: () => string | null) {
+  return setRecovery(recoveryNotices(owner));
+}
+
+export { useRecovery };

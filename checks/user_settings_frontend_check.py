@@ -835,7 +835,12 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
                 "request",
                 lambda request: writes.append(request.url) if request.method == "PUT" else None,
             )
+            page.route("**/api/user-settings/config", lambda route: route.abort(), times=1)
             page.goto(f"http://127.0.0.1:{port}/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
+            notice = page.locator(".notification-stack article")
+            expect(notice).to_contain_text("Settings")
+            notice.get_by_role("button", name="Retry").click()
+            expect(notice).to_have_count(0)
             expect(page.locator(".site-header").get_by_role("heading", name="Settings", level=1, exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             expect(page.get_by_role("link", name="Back", exact=True)).to_have_count(0)

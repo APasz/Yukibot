@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { validateMonitorOperations } from '../../generated/operations-validator';
   import { watchLive } from '../live';
+  import { useRecovery } from '../notifications';
   import { eventsUrl, type Clock, type Config, type Schema } from './model';
   import Operation from './Operation.svelte';
 
@@ -39,8 +40,10 @@
         (activity === 'all' || operation.active === (activity === 'active')),
     ),
   );
+  const recovery = useRecovery();
   onMount(() => {
     const live = watchLive({
+      ...recovery.stream('Operations'),
       url: eventsUrl(config.name, true),
       denied: 'You no longer have access to Operations.',
       prepare: async () => config.heartbeat_seconds,

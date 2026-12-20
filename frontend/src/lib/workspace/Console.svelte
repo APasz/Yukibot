@@ -3,6 +3,7 @@
   import { validateConsoleOutput } from '../../generated/console-validator';
   import { api, validatedData } from '../api';
   import { livePanel, requirePanelViewer } from '../live-panel.svelte';
+  import { useRecovery } from '../notifications';
   import { consolePath, workspaceEvents, validationMessages, type InstancePath } from './api';
   import {
     addAction,
@@ -38,8 +39,7 @@
   const prefs = untrack(() => new ConsolePreferences(userId, path));
   let catalog = $state.raw<Catalog>();
   let feed = $state.raw(emptyFeed);
-  let streamError = $state('');
-  let stopped = $state(false);
+  let stopReason = $state('');
   let connection = $state<Output['connection']>('Connecting');
   let subscribed = $state(false);
   let firstFrame = true;
@@ -47,7 +47,8 @@
   let expanded = $state(false);
   const limit = $derived(prefs.data.limit ?? catalog?.max_lines);
 
-  const live = livePanel(() => active, {
+  livePanel(() => active, {
+    ...useRecovery().stream('Console'),
     url: untrack(() => workspaceEvents(path, '/console')),
     denied: 'You no longer have access to this console.',
     async prepare(signal) {
@@ -61,7 +62,6 @@
       firstFrame = true;
       subscribed = true;
       connection = 'Connecting';
-      streamError = '';
       return data.heartbeat_seconds;
     },
     receive(update) {
@@ -75,14 +75,10 @@
       subscribed = false;
       connection = 'Reconnecting';
     },
-    onFailure(message) {
-      streamError = message;
-    },
     onStop(message) {
-      stopped = true;
       catalog = undefined;
       feed = emptyFeed;
-      streamError = message;
+      stopReason = message;
       expanded = false;
     },
   });
@@ -148,19 +144,14 @@
   }}
 />
 
-{#snippet streamNotice()}
-  <div class="notice error" role="alert">
-    {streamError}
-    {#if !stopped}<button onclick={() => live.retry()}>Retry</button>{/if}
-  </div>
-{/snippet}
 {#if catalog}
+  {@const hasActions = catalog.actions.length > 0}
   <section aria-label="Console" class="console" class:expanded bind:this={root} use:sizePanel>
-    {#if streamError}{@render streamNotice()}{/if}
     {#if prefs.warning}<div class="notice error" role="alert">{prefs.warning}</div>{/if}
     <ConsoleFeed
       logPath={logs ? path : undefined}
       {active}
+      {hasActions}
       {feed}
       {connection}
       {prefs}
@@ -172,18 +163,20 @@
       clear={() => (feed = { ...feed, rows: [] })}
       resetSize={() => root?.style.removeProperty('height')}
     />
-    <ConsoleActions
-      {path}
-      {runtime}
-      {active}
-      {prefs}
-      {append}
-      actions={catalog.actions}
-      disabled={unavailable || !subscribed}
-    />
+    {#if hasActions}
+      <ConsoleActions
+        {path}
+        {runtime}
+        {active}
+        {prefs}
+        {append}
+        actions={catalog.actions}
+        disabled={unavailable || !subscribed}
+      />
+    {/if}
   </section>
-{:else if streamError}
-  {@render streamNotice()}
+{:else if stopReason}
+  <div class="notice error" role="alert">{stopReason}</div>
 {:else}
   <section class="panel" role="status">Loading console…</section>
 {/if}

@@ -5,7 +5,7 @@
 
   let {
     configuration,
-    recovery = 'waiting',
+    recovery,
     preview = false,
   }: {
     configuration: components['schemas']['StatusPageConfiguration'];
@@ -30,9 +30,9 @@
     paused: 'alert',
     recovered: 'check',
   };
-  const recoveryIcon = $derived(preview ? 'cloud_sync' : recoveryIcons[recovery]);
+  const recoveryIcon = $derived(preview || !recovery ? 'cloud_sync' : recoveryIcons[recovery]);
   const statusIcon = $derived(
-    configuration.recovery_url
+    recovery
       ? recoveryIcon
       : configuration.badge_tone === 'red' || configuration.badge_tone === 'warn'
         ? 'alert'
@@ -79,7 +79,7 @@
       <div class="status-figure"><img src={illustration} alt="" width="160" height="160" /></div>
     {/if}
   </div>
-  {#if configuration.recovery_url}
+  {#if recovery}
     <p class="recovery-message" role="status" aria-live="polite">
       <Icon name={recoveryIcon} />
       <span

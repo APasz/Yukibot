@@ -136,7 +136,7 @@ def create_workspace_router(
 
     @router.get(prefix + "/console/events", include_in_schema=False)
     async def output(request: Request, node_name: str, app_name: str) -> StreamingResponse:
-        user, node, name = await service().console_access(request, node_name, app_name)
-        return _stream(service().console_events(request, user, node, name))
+        user, node, entry = await service().console_access(request, node_name, app_name)
+        return _stream(service().console_events(request, user, node, entry.name))
 
     return router

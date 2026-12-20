@@ -51,7 +51,11 @@
   deployment={configuration.deployment ?? null}
   connectHeader
 >
-  <StatusPage configuration={page} {recovery} preview={Boolean(configuration.preview_href)} />
+  <StatusPage
+    configuration={page}
+    recovery={page.recovery_url ? recovery : undefined}
+    preview={Boolean(configuration.preview_href)}
+  />
   {#if configuration.preview_href}
     <a class="text-button" href={configuration.preview_href}>Back to Dev Previews</a>
   {/if}

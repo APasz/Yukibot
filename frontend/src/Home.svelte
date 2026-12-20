@@ -7,7 +7,7 @@
   import Icon from './lib/Icon.svelte';
   import { api, requireData } from './lib/api';
   import { watchLive } from './lib/live';
-  import { notificationsFor, retryNotices } from './lib/notifications';
+  import { provideRecovery } from './lib/notifications';
   import {
     checkedHomeSnapshot,
     checkedHomeUsage,
@@ -22,17 +22,13 @@
   let snapshot = $state.raw<HomeSnapshot | null>(null);
   let settings = $state.raw<ProbeSettings | null>(null);
   let usage = $state.raw<HomeUsage>({});
-  let error = $state<string | null>(null);
-  let loading = $state(true);
+  let stopReason = $state<string | null>(null);
   let connected = $state(false);
-  let canReconnect = $state(true);
-  const center = $derived(notificationsFor(identity?.user_id ?? null));
-  const notices = retryNotices(() => center, 'home');
+  const recovery = provideRecovery(() => identity?.user_id ?? null);
   let now = $state(Date.now());
   const overview = $derived(snapshot && homeOverview(snapshot, connected, now));
   const refreshAt = $derived(overview?.refreshAt ?? Infinity);
   const aboveOnTouch = $derived(identity?.tooltip_above_on_touch_device ?? true);
-  let live: ReturnType<typeof watchLive>;
   const accessDenied = 'You no longer have access to the dashboard.';
   const devApi = new URLSearchParams(window.location.search).getAll('dev_api').at(-1);
   const query = { dev_api: devApi };
@@ -53,7 +49,8 @@
   }
 
   onMount(() => {
-    live = watchLive({
+    const live = watchLive({
+      ...recovery.stream('Dashboard'),
       url: streamUrl,
       events: ['snapshot', 'usage'],
       denied: accessDenied,
@@ -69,33 +66,22 @@
           probe_timeout_ms: data.probe_timeout_ms,
         };
         identity = data.identity;
-        error = null;
-        loading = false;
         return data.heartbeat_seconds;
       },
       receive(value, event) {
         if (event === 'usage') usage = checkedHomeUsage(value);
         else applySnapshot(value);
         connected = true;
-        notices.clear('connection');
       },
       onDisconnect() {
         connected = false;
       },
-      onFailure(message, retry) {
-        loading = false;
-        if (identity) notices.show('connection', message, retry, { title: 'Dashboard' });
-        else error = message;
-      },
       onStop(message) {
-        notices.clear('connection');
-        canReconnect = false;
         identity = null;
         snapshot = null;
         usage = {};
         settings = null;
-        loading = false;
-        error = message;
+        stopReason = message;
       },
     });
     return live.close;
@@ -106,11 +92,8 @@
 
 <AppShell {identity} pageTitle="Dashboard" currentPage="/mod-web" connectHeader>
   <div class="home-overview">
-    {#if error}<div class="notice error" role="alert">
-        {error}
-        {#if canReconnect}<button onclick={() => void live.retry()}>Retry</button>{/if}
-      </div>{/if}
-    {#if loading && !snapshot}<section class="panel" role="status">Loading dashboard…</section>
+    {#if stopReason}<div class="notice error" role="alert">{stopReason}</div>
+    {:else if !snapshot}<section class="panel" role="status">Loading dashboard…</section>
     {:else if overview && settings}
       <svelte:element
         this={overview.portal ? 'a' : 'div'}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict, replace
+from http import HTTPStatus
 from pathlib import Path
 from textwrap import dedent
 
@@ -26,8 +28,8 @@ from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
 from web_api.preview_routes import FrontendFailurePreview, create_preview_router  # noqa: E402
 from web_api.signin_routes import create_signin_router  # noqa: E402
-from web_api.status_models import StatusPageDocument  # noqa: E402
-from web_api.status_content import frontend_failure_configuration  # noqa: E402
+from web_api.status_models import StatusPageConfiguration, StatusPageDocument  # noqa: E402
+from web_api.status_content import frontend_failure_configuration, http_error_configuration  # noqa: E402
 from web_api.status_pages import frontend_fallback_html  # noqa: E402
 from web_api.status_routes import create_status_router  # noqa: E402
 from web_api.user_settings_routes import create_user_settings_router  # noqa: E402
@@ -52,6 +54,36 @@ from map_annotations import (  # noqa: E402
     MapTileIndexResponse,
     MapWorldSettings,
 )
+
+
+def http_error_templates() -> dict[str, object]:
+    """Generate the complete 4xx/5xx lookup, sharing identical pages and illustrations."""
+    first = HTTPStatus.BAD_REQUEST.value
+    templates: dict[StatusPageConfiguration, int] = {}
+    indices: list[int] = []
+    for status in range(first, 600):
+        page = replace(http_error_configuration(status_code=status), badge_text="")
+        indices.append(templates.setdefault(page, len(templates)))
+
+    illustrations: dict[str, int] = {}
+    pages: list[dict[str, object]] = []
+    for page in templates:
+        if not page.icon_markup:
+            raise ValueError(f"Missing HTTP error illustration for {page.title!r}")
+        fields = {
+            key: value
+            for key, value in asdict(page).items()
+            if value is not None and key not in {"icon_markup", "badge_text"}
+        }
+        fields["illustration"] = illustrations.setdefault(page.icon_markup, len(illustrations))
+        pages.append(fields)
+    return {
+        "first_status": first,
+        "indices": indices,
+        "connection": indices[HTTPStatus.BAD_GATEWAY - first],
+        "pages": pages,
+        "illustrations": list(illustrations),
+    }
 
 
 def main() -> None:
@@ -103,6 +135,7 @@ def main() -> None:
         ("report.schema.json", NetworkReportInput.model_json_schema()),
         ("alias-profile.schema.json", AliasProfile.model_json_schema()),
         ("status-document.schema.json", TypeAdapter(StatusPageDocument).json_schema()),
+        ("http-errors.json", http_error_templates()),
         ("frontend-preview.schema.json", TypeAdapter(FrontendFailurePreview).json_schema()),
         ("frontend-failure.json", TypeAdapter(StatusPageDocument).dump_python(
             StatusPageDocument(page=frontend_failure_configuration()), mode="json"

@@ -7,6 +7,11 @@ export const api = createClient<paths>({
   cache: 'no-store',
 });
 
+/** Bound a read without treating an expired deadline as a cancelled view. */
+export function readSignal(lifetime: AbortSignal): AbortSignal {
+  return AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]);
+}
+
 export type ValidationIssue = { path: readonly (string | number)[]; message: string };
 
 export class ApiError extends Error {
@@ -27,12 +32,12 @@ export function requireData<T>(
   result: { data?: T; response: Response },
   messages: Readonly<Partial<Record<number, string>>> = {},
 ): T {
-  if (!result.response.ok || result.data === undefined) {
+  if (!result.response.ok) {
     const defaults: Record<number, string> = {
       401: 'Your session has expired. Sign in again to continue.',
       403: 'You do not have permission for this action.',
-      413: 'This report is too large to save. Export it to keep a local copy.',
-      422: 'The report did not pass validation. Export it to keep a local copy.',
+      413: 'The request is too large.',
+      422: 'Check the submitted values.',
     };
     throw new ApiError(
       result.response.status,
@@ -41,6 +46,7 @@ export function requireData<T>(
         `The server returned HTTP ${result.response.status}. Please try again.`,
     );
   }
+  if (result.data === undefined) throw new Error('The server returned an empty response.');
   return result.data;
 }
 

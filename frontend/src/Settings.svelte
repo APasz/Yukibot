@@ -6,6 +6,7 @@
   import SelectionLabel from './lib/SelectionLabel.svelte';
   import TimezoneInput from './lib/TimezoneInput.svelte';
   import { api, ApiError, errorMessage, validatedData, sessionExpired } from './lib/api';
+  import { provideRecovery } from './lib/notifications';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import {
     effectiveColor,
@@ -19,6 +20,10 @@
   } from './lib/user-settings';
 
   let configuration = $state.raw<UserSettingsConfiguration | null>(null);
+  const loadNotice = provideRecovery(() => configuration?.identity.user_id ?? null).load(
+    'Settings',
+    load,
+  );
   let draft = $state<UserSettings | null>(null);
   let loading = $state(true);
   let saving = $state(false);
@@ -60,6 +65,7 @@
         }),
       );
       draft = structuredClone(configuration.profile.values);
+      loadNotice.clear();
       appearanceResetRevision += 1;
       conflicted = false;
       expired = false;
@@ -67,6 +73,7 @@
     } catch (cause) {
       expired = sessionExpired(cause);
       if (expired && !dirty) redirectToSignIn();
+      else if (!configuration) loadNotice.failed(cause);
       else error = expired ? expiredSessionMessage : errorMessage(cause);
     } finally {
       loading = false;
@@ -167,11 +174,7 @@
 >
   <div class="settings-page" style:--save-bar-height={`${saveBarHeight}px`}>
     {#if !configuration}
-      {#if loading}<p role="status">Loading…</p>
-      {:else}<div class="panel load-error">
-          <p role="alert">{error}</p>
-          <button onclick={() => void load()}><Icon name="refresh" />Retry</button>
-        </div>{/if}
+      <p role="status">{loading ? 'Loading…' : 'Settings unavailable.'}</p>
     {:else if draft}
       <form onsubmit={save} aria-busy={saving || loading}>
         <div class="settings-content">
@@ -555,11 +558,6 @@
   }
   .save-error a {
     text-decoration: underline;
-  }
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: 12px;
   }
   @media (max-width: 960px) {
     .settings-content {

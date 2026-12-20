@@ -730,11 +730,20 @@ def test_monitor_partial_load_and_refresh(
             page.goto(base + NODE.url)
         expect(page.get_by_text("Core 1", exact=True)).to_be_visible()
         expect(page.get_by_text("Loading history…")).to_have_count(0)
-        expect(page.get_by_role("button", name="Retry")).to_have_count(0)
+        notice = page.locator(".notification-stack article")
+        expect(notice).to_have_count(1)
+        expect(notice).to_contain_text("utilisation history")
+        expect(notice).to_contain_text("node capabilities")
         expect(page.get_by_role("alert")).to_have_count(0)
-        expect(page.get_by_text("Node request failed.", exact=False)).to_have_count(0)
-        page.reload()
-        expect(page.get_by_text("Utilisation history")).to_be_visible()
+        expect(page.locator("main")).not_to_contain_text("Node request failed.")
+        page.get_by_role("tab", name="Logs").click()
+        expect(notice).not_to_contain_text("utilisation history")
+        expect(notice).to_contain_text("node capabilities")
+        notice.get_by_role("button", name="Retry").click()
+        expect(notice).to_have_count(0)
+        with page.expect_response(f"**{API}/history"):
+            page.get_by_role("tab", name="Overview").click()
+        expect(page.get_by_role("heading", name="Utilisation history")).to_be_visible()
         expect(page.get_by_role("tab", name="Discord")).to_be_visible()
     finally:
         page.close()
@@ -936,13 +945,19 @@ def test_monitor_browser(
         expect(page.get_by_text("No matching events.")).to_be_visible()
         page.get_by_role("button", name="Clear filter").click()
         expect(page.get_by_text("Check storage", exact=True)).to_be_visible()
+        page.route(f"**{API}/log?*", lambda route: route.abort(), times=1)
+        page.get_by_role("button", name="Load preview").click()
+        notice = page.locator(".notification-stack article")
+        expect(notice).to_contain_text("log preview")
+        expect(page.get_by_text("Check storage", exact=True)).to_have_count(0)
         with patch.object(
             service,
             "_remote_node_system_log_tail_async",
             return_value=NodeSystemLogTail("erin", LOG, (), False),
         ):
-            page.get_by_role("button", name="Load preview").click()
+            notice.get_by_role("button", name="Retry").click()
             expect(page.get_by_text("This log is empty.")).to_be_visible()
+            expect(notice).to_have_count(0)
         rotated = NodeSystemLogEntry("_machine/System.1.jsonl", 90, NOW)
         with patch.object(
             service,

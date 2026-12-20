@@ -53,16 +53,21 @@
   });
 
   onMount(() => {
-    // Popovers escape clipping; parenting inside the active modal keeps actions outside its inert area.
+    // The innermost modal owns focus, and fullscreen elements sit above earlier popovers.
+    const focusedModal = () => document.activeElement?.closest('dialog:modal');
+    const baseLayer = () => document.fullscreenElement ?? document.body;
     const placeLayer = (): void => {
-      const dialogs = [...document.querySelectorAll<HTMLDialogElement>('dialog:modal')];
-      const active =
-        dialogs.find((dialog) => dialog.contains(document.activeElement)) ?? dialogs.at(-1);
-      const parent = active ?? document.body;
+      const parent =
+        focusedModal() ?? [...document.querySelectorAll('dialog:modal')].at(-1) ?? baseLayer();
       if (layer.parentElement !== parent) parent.append(layer);
       if (!layer.matches(':popover-open')) layer.showPopover();
+      // Only a temporary host can disappear. Ignore live feed DOM churn on the page.
+      observer.observe(document.body, {
+        subtree: true,
+        childList: parent !== document.body,
+        attributeFilter: ['open'],
+      });
     };
-    placeLayer();
     const observer = new MutationObserver((mutations) => {
       if (
         !layer.isConnected ||
@@ -73,20 +78,16 @@
       )
         placeLayer();
     });
-    observer.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['open'],
-    });
+    placeLayer();
     const focusChanged = (): void => {
-      const parent = document.activeElement?.closest('dialog:modal') ?? document.body;
-      if (layer.parentElement !== parent) placeLayer();
+      if (layer.parentElement !== (focusedModal() ?? baseLayer())) placeLayer();
     };
     document.addEventListener('focusin', focusChanged);
+    document.addEventListener('fullscreenchange', placeLayer);
     return () => {
       observer.disconnect();
       document.removeEventListener('focusin', focusChanged);
+      document.removeEventListener('fullscreenchange', placeLayer);
       layer.remove();
     };
   });

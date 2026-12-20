@@ -1,3 +1,4 @@
+import { randomId } from '../id';
 import {
   catalog,
   commonInput,
@@ -226,6 +227,10 @@ export class NotificationCenter {
 
   hasNotification(id: string): boolean {
     return this.records.has(id);
+  }
+
+  isActive(id: string): boolean {
+    return this.records.get(id)?.entry.status === 'active';
   }
 
   notify(input: MessageInput): NotificationHandle<MessagePatch> {
@@ -513,7 +518,7 @@ export class NotificationCenter {
         grouped = true;
       }
     }
-    id ??= crypto.randomUUID();
+    id ??= randomId();
     const old = this.records.get(id);
     if (old && old.entry.notification.kind !== notification.kind)
       throw new Error('A notification cannot change kind.');

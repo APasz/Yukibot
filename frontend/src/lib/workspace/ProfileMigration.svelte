@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { api, ApiError, validatedData, errorMessage } from '../api';
+  import { api, ApiError, readSignal, validatedData, errorMessage } from '../api';
+  import { useRecovery } from '../notifications';
   import Dialog from '../Dialog.svelte';
   import SelectionLabel from '../SelectionLabel.svelte';
   import type { components } from '../../generated/api';
@@ -31,6 +32,8 @@
   let result = $state.raw<Schema['ProfileMigrationResult']>();
   let busy = $state(false);
   let error = $state('');
+  const lifetime = new AbortController();
+  const loadNotice = useRecovery().load('player profiles', load);
 
   const visible = $derived(
     rows.filter(
@@ -111,7 +114,8 @@
       await operation();
     } catch (reason) {
       resetReview();
-      error = migrationError(reason);
+      if (inventory) error = migrationError(reason);
+      else loadNotice.failed(reason);
     } finally {
       busy = false;
     }
@@ -120,10 +124,11 @@
   function load() {
     return run(async () => {
       const data = validatedData(
-        await api.GET(profilesPath, { params: { path } }),
+        await api.GET(profilesPath, { params: { path }, signal: readSignal(lifetime.signal) }),
         validationMessages,
       );
       inventory = data;
+      loadNotice.clear();
       if (data.eos_available) {
         destination = data.profiles.some((p) => p.identity.backend !== data.current_backend)
           ? data.current_backend
@@ -143,6 +148,7 @@
 
   onMount(() => {
     void load();
+    return () => lifetime.abort();
   });
 
   function inspect() {
@@ -181,7 +187,7 @@
   }
 </script>
 
-<Dialog title="Migrate player profiles" {onclose} {busy} flush>
+<Dialog title="Migrate player profiles" {onclose} busy={busy && !!inventory} flush>
   {#if result}
     <div role="status" class="message">
       <strong>{result.message}</strong>
@@ -296,6 +302,8 @@
     </fieldset>
   {:else if busy}
     <p role="status">Loading profiles…</p>
+  {:else}
+    <p role="status">Profiles unavailable.</p>
   {/if}
 
   {#snippet footer()}
@@ -330,8 +338,6 @@
               onclick={execute}>Migrate</button
             >
           </div>
-        {:else if error}
-          <button type="button" onclick={load}>Retry</button>
         {/if}
       </div>
     {/if}

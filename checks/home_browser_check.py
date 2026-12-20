@@ -117,7 +117,13 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
             node=other,
             availability=RemoteNodeAvailability.ONLINE,
             app_entries=(
-                replace(ENTRY, node=other.node_name, friendly="Other instance"),
+                replace(
+                    ENTRY,
+                    node=other.node_name,
+                    friendly="Other instance",
+                    supports_console_actions=False,
+                    supports_chat=False,
+                ),
             ),
         ),
     }
@@ -188,6 +194,10 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(card).not_to_contain_text("example.test")
         for title in ("Chat", "Console"):
             expect(card.get_by_role("link", name=title, exact=True)).to_have_count(1)
+        output_only = page.locator(".home-app").nth(1)
+        expect(
+            output_only.get_by_role("link", name="Console", exact=True)
+        ).to_have_attribute("href", "/mod-web/nodes/yuki/mods/survival?tab=console")
         tooltip = page.get_by_role("tooltip")
         first.locator(".home-node-status").hover()
         expect(tooltip.locator(".home-node-hint-title")).to_have_text("Erin Online")

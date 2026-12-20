@@ -8,7 +8,8 @@
   import Tabs from './lib/Tabs.svelte';
   import { api } from './lib/api';
   import { watchLive } from './lib/live';
-  import { resource } from './lib/monitor/load.svelte';
+  import { provideRecovery } from './lib/notifications';
+  import { resource } from './lib/resource.svelte';
   import {
     discordStates,
     eventsUrl,
@@ -33,6 +34,7 @@
 
   const name = nodeName(location);
   let config = $state.raw<Config | null>(null);
+  const recovery = provideRecovery(() => config?.identity.user_id ?? null);
   const clock = $derived(config && monitorClock(config.use_24_hour_time));
   let avatar = $derived(config?.avatar);
   let snapshot = $state.raw<Snapshot | null>(null);
@@ -42,6 +44,7 @@
   let operationId = $state(new URLSearchParams(location.search).get('operation_id'));
   const online = $derived(connected && snapshot?.availability === 'online');
   const capabilities = resource(
+    'node capabilities',
     () => !!config?.operator && online,
     async (signal) =>
       result(
@@ -102,6 +105,7 @@
   }
   onMount(() => {
     const live = watchLive({
+      ...recovery.stream('Monitoring'),
       url: eventsUrl(name),
       denied: 'Access changed. Reload the page to check your permissions.',
       async prepare(signal) {
@@ -234,7 +238,7 @@
                 <Editor {config} {section} online={online && active === tab.id} />
               {:else}<div class="panel muted">No editable properties on this node.</div>{/each}
             {:else}<div class="panel muted">
-                {capabilities.error ? 'Properties unavailable.' : 'Waiting for node capabilities…'}
+                {capabilities.failed ? 'Properties unavailable.' : 'Waiting for node capabilities…'}
               </div>{/if}
           {/if}
         </div>

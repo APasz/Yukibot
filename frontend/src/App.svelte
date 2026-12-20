@@ -432,6 +432,10 @@
           body: { ...recording, title: title.trim() || recording.title, notes },
           signal: AbortSignal.timeout(15000),
         }),
+        {
+          413: 'This report is too large to save. Export it to keep a local copy.',
+          422: 'The report did not pass validation. Export it to keep a local copy.',
+        },
       );
       recording = report.recording;
       saved = true;

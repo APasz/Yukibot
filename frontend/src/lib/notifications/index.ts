@@ -24,5 +24,6 @@ export type {
 } from './contracts';
 export { notificationsFor } from './runtime';
 export { retryNotices } from './retry.svelte';
+export { provideRecovery, useRecovery } from './recovery.svelte';
 export { catalog, parseEvent, parseNotification, textLimits, truncateMessage } from './contracts';
 export { default as NotificationHost } from './NotificationHost.svelte';

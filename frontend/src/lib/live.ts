@@ -7,8 +7,9 @@ type LiveOptions = {
   receive: (value: unknown, event: string) => void;
   events?: string[];
   onDisconnect: () => void;
-  onFailure?: (message: string, retry: () => void) => void;
-  onStop: (message: string) => void;
+  onFailure?: (message: string, retry: () => void, status?: number) => void;
+  onClearFailure?: () => void;
+  onStop: (message: string, status: number) => void;
   onSignOut?: () => void;
   initiallyPaused?: boolean;
   denied: string;
@@ -22,6 +23,12 @@ export function watchLive(options: LiveOptions) {
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
+
+  function clearFailure() {
+    if (!failures) return;
+    failures = 0;
+    options.onClearFailure?.();
+  }
 
   function disconnect() {
     clearTimeout(timer);
@@ -37,42 +44,48 @@ export function watchLive(options: LiveOptions) {
     stopped = true;
     document.removeEventListener('visibilitychange', visibility);
     disconnect();
+    clearFailure();
   }
 
-  function stop(message: string) {
+  function stop(message: string, status: number) {
     close();
-    options.onStop(message);
+    options.onStop(message, status);
   }
 
   function signOut() {
-    stop('Your session has expired.');
+    stop('Your session has expired.', 401);
     (options.onSignOut ?? redirectToSignIn)();
   }
 
-  function failed(message: string) {
+  function failed(message: string, status?: number) {
     disconnect();
     if (stopped || paused || document.hidden) return;
     const delay = Math.min(30_000, 2_000 * 2 ** failures);
     if (delay < 30_000) failures++;
     timer = setTimeout(connect, delay);
-    options.onFailure?.(message, connect);
+    options.onFailure?.(message, retry, status);
+  }
+
+  function retry() {
+    if (!source) return connect();
   }
 
   async function connect() {
-    if (stopped || paused || document.hidden) return;
+    if (stopped || paused || document.hidden || request) return;
     disconnect();
     const controller = new AbortController();
     request = controller;
     try {
-      const seconds = await options.prepare(
-        AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
-      );
-      if (controller.signal.aborted) return;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+      const seconds = await options.prepare(signal);
+      signal.throwIfAborted();
+      if (!Number.isFinite(seconds) || seconds <= 0)
+        throw new Error('Invalid live update interval.');
       request = undefined;
       const stream = new EventSource(options.url);
       source = stream;
       const lost = () => {
-        if (source === stream) failed('Live updates paused. Showing cached data.');
+        if (source === stream) failed('The connection to live updates was interrupted.');
       };
       const heartbeat = () => {
         if (source !== stream) return;
@@ -80,20 +93,25 @@ export function watchLive(options: LiveOptions) {
         timer = setTimeout(lost, seconds * 3000);
       };
       heartbeat();
-      stream.addEventListener('heartbeat', heartbeat);
       stream.addEventListener('signed-out', () => {
         if (source === stream) signOut();
       });
       stream.addEventListener('forbidden', () => {
-        if (source === stream) stop(options.denied);
+        if (source === stream) stop(options.denied, 403);
       });
       stream.onerror = lost;
+      let received = false;
       for (const name of options.events ?? ['snapshot']) {
         stream.addEventListener(name, (event) => {
           if (source !== stream || !(event instanceof MessageEvent)) return;
           try {
             options.receive(JSON.parse(event.data), name);
-            failures = 0;
+            // Heartbeats alone must never keep an empty view loading indefinitely.
+            if (!received) {
+              stream.addEventListener('heartbeat', heartbeat);
+              received = true;
+            }
+            clearFailure();
             heartbeat();
           } catch (error) {
             failed(errorMessage(error));
@@ -103,9 +121,10 @@ export function watchLive(options: LiveOptions) {
     } catch (error) {
       if (controller.signal.aborted) return;
       if (sessionExpired(error)) return signOut();
-      if (error instanceof ApiError && [403, 404, 422].includes(error.status))
-        return stop(error.message);
-      failed(errorMessage(error));
+      const status = error instanceof ApiError ? error.status : undefined;
+      if (status === 403 || status === 404 || status === 422)
+        return stop(errorMessage(error), status);
+      failed(errorMessage(error), status);
     }
   }
 
@@ -116,11 +135,12 @@ export function watchLive(options: LiveOptions) {
   document.addEventListener('visibilitychange', visibility);
   void connect();
   return {
-    retry: connect,
+    retry,
     pause() {
       if (paused || stopped) return;
       paused = true;
       disconnect();
+      clearFailure();
     },
     resume() {
       if (!paused || stopped) return;

@@ -246,13 +246,221 @@ def test_workspace_preserves_app_tab_deep_links(
     )
 
 
+@pytest.mark.parametrize("width,manual_retry", [(390, True), (1280, False)])
+def test_workspace_error_page_recovers(
+    workspace_preview: str, page: Page, width: int, manual_retry: bool
+) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 844})
+    config = "**/api/workspace/*/*/config"
+    detail = "Invalid or missing node response."
+    page.route(config, lambda route: route.fulfill(status=502, json={"detail": detail}))
+    page.goto(f"{workspace_preview}/?tab=console#output")
+    error = page.locator(".status-page")
+    expect(error.get_by_role("heading", name="Connection interrupted")).to_be_visible()
+    expect(page).to_have_title("Connection interrupted · Yukibot")
+    expect(error.locator(".status-indicator")).to_have_text("502")
+    expect(error.locator(".status-context")).to_have_text("erin / example")
+    expect(error.locator(".status-figure img")).to_be_visible()
+    expect(error.get_by_role("link", name="Home")).to_have_attribute("href", "/mod-web")
+    retry = error.get_by_role("link", name="Try again")
+    expect(retry).to_have_attribute(
+        "href", "/mod-web/nodes/erin/mods/example?tab=console#output"
+    )
+    expect(error.get_by_role("status")).to_contain_text("automatically")
+    expect(error.locator("pre")).to_be_hidden()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-workspace-error-{width}.png")
+    error.get_by_text("Technical details").click()
+    expect(error.locator("pre")).to_have_text(detail)
+    page.unroute(config)
+    if manual_retry:
+        retry.click()
+    expect(page.get_by_label("Console output", exact=True)).to_contain_text(
+        "First line", timeout=10_000
+    )
+    expect(error).to_have_count(0)
+    expect(page).to_have_title("Example server · Yukibot")
+    expect(page).to_have_url(re.compile(r"\?tab=console#output$"))
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_workspace_reconnect_keeps_drafts(
+    workspace_preview: str, page: Page, width: int
+) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(workspace_preview)
+    command = page.get_by_label("Command", exact=True)
+    command.fill("unfinished")
+    config = "**/api/workspace/*/*/config"
+    console = "**/api/workspace/*/*/console"
+    for url in (config, console):
+        page.route(url, lambda route: route.abort())
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    warning = page.locator(".notification-stack article")
+    expect(warning).to_have_count(1)
+    expect(warning).to_contain_text("App")
+    expect(warning).to_contain_text("Console")
+    identifier = warning.get_attribute("data-notification-id")
+    expect(page.get_by_role("button", name="Retry")).to_have_count(1)
+    expect(page.locator("main")).not_to_contain_text("Failed to fetch")
+    expect(page.locator(".status-page")).to_have_count(0)
+    expect(command).to_have_value("unfinished")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(
+            path=f"/tmp/yukibot-reconnect-{width}.png", animations="disabled"
+        )
+    page.unroute(config)
+    retry = warning.get_by_role("button", name="Retry")
+    retry.click()
+    expect(warning).not_to_contain_text("App")
+    expect(warning).to_contain_text("Console")
+    assert warning.get_attribute("data-notification-id") == identifier
+    page.unroute(console)
+    retry.click()
+    expect(warning).to_have_count(0)
+    expect(command).to_have_value("unfinished")
+
+
+def test_dismissed_outage_does_not_hide_a_new_dialog_failure(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    expect(page.get_by_label("Console output", exact=True)).to_contain_text(
+        "First line"
+    )
+    console = "**/api/workspace/*/*/console"
+    page.route(console, lambda route: route.abort())
+    reconnect = "document.dispatchEvent(new Event('visibilitychange'))"
+    page.evaluate(reconnect)
+    toast = page.locator(".notification-stack article")
+    toast.get_by_label("Dismiss notification").click()
+    expect(toast).to_have_count(0)
+    with page.expect_event(
+        "requestfailed", lambda request: request.url.endswith("/console")
+    ):
+        page.evaluate(reconnect)
+    expect(toast).to_have_count(0)
+
+    page.route("**/api/workspace/*/*/properties", lambda route: route.abort(), times=1)
+    page.get_by_role("button", name="Properties", exact=True).click()
+    expect(toast).to_contain_text("Properties")
+    expect(toast).to_contain_text("Console")
+    page.get_by_label("Close properties").click()
+    expect(toast).not_to_contain_text("Properties")
+    page.get_by_role("tab", name="Chat").click()
+    expect(toast).to_have_count(0)
+
+
+def test_workspace_dialog_retries(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    toast = page.locator(".notification-stack article")
+    retry = toast.get_by_role("button", name="Retry")
+    properties = page.get_by_role("button", name="Properties", exact=True)
+    page.route("**/api/workspace/*/*/properties", lambda route: route.abort(), times=2)
+    properties.click()
+    expect(toast).to_contain_text("Properties")
+    page.get_by_label("Close properties").click()
+    expect(toast).to_have_count(0)
+    properties.click()
+    expect(toast).to_contain_text("Properties")
+    retry.click()
+    expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
+    expect(toast).to_have_count(0)
+    page.route("**/api/workspace/*/*/profiles", lambda route: route.abort(), times=1)
+    page.get_by_role("button", name="Instance actions").click()
+    page.get_by_role("button", name="Migrate player profiles").click()
+    expect(toast).to_contain_text("player profiles")
+    retry.click()
+    expect(page.get_by_label("Destination backend")).to_have_value("Steam")
+    expect(toast).to_have_count(0)
+    page.keyboard.press("Escape")
+    page.get_by_label("Close properties").click()
+
+    page.route("**/api/workspace/*/*/logs", lambda route: route.abort(), times=1)
+    page.get_by_role("button", name="Logs", exact=True).click()
+    expect(toast).to_contain_text("server logs")
+    retry.click()
+    expect(toast).to_have_count(0)
+    selected = page.get_by_role("checkbox", name="Select stdout.log", exact=True)
+    page.get_by_text("stdout.log", exact=True).click()
+    expect(selected).to_be_checked()
+    page.route("**/api/workspace/*/*/logs", lambda route: route.abort(), times=1)
+    page.get_by_label("Refresh logs").click()
+    expect(toast).to_contain_text("server logs")
+    expect(page.get_by_role("button", name="Download selected")).to_be_disabled()
+    retry.click()
+    expect(selected).to_be_checked()
+    expect(toast).to_have_count(0)
+    page.route("**/logs/*/preview*", lambda route: route.abort(), times=1)
+    page.get_by_label("Preview stdout.log").click()
+    expect(toast).to_contain_text("log preview")
+    retry.click()
+    expect(page.get_by_role("dialog", name="stdout.log", exact=True)).to_contain_text(
+        "Newest"
+    )
+    expect(toast).to_have_count(0)
+
+
+def test_console_recovery_in_fullscreen(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    page.get_by_role("button", name="Fullscreen", exact=True).click()
+    expect(page.get_by_role("button", name="Exit fullscreen")).to_be_visible()
+    console = "**/api/workspace/*/*/console"
+    page.route(console, lambda route: route.abort())
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    toast = page.locator(".notification-stack article")
+    expect(toast).to_contain_text("Console")
+    page.unroute(console)
+    toast.get_by_role("button", name="Retry").click(timeout=1500)
+    expect(toast).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    "status,title", [(403, "Access denied"), (404, "Page not found")]
+)
+def test_workspace_terminal_error_page(
+    workspace_preview: str, page: Page, status: int, title: str
+) -> None:
+    from playwright.sync_api import expect
+
+    page.route(
+        "**/api/workspace/*/*/config",
+        lambda route: route.fulfill(status=status, json={"detail": "App unavailable."}),
+    )
+    page.goto(f"{workspace_preview}/?popout=console")
+    error = page.locator(".status-page")
+    expect(error.get_by_role("heading", name=title)).to_be_visible()
+    expect(error.get_by_role("link", name="Home")).to_be_visible()
+    expect(error.get_by_role("link", name="Try again")).to_have_count(0)
+    expect(error.locator(".recovery-message")).to_have_count(0)
+    expect(page.get_by_role("tablist", name="App sections")).to_have_count(0)
+
+
 def test_workspace_without_available_tabs(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     def no_tabs(route: Route) -> None:
         response = route.fetch()
         route.fulfill(
-            response=response, json={**response.json(), "tabs": [], "chat_url": None}
+            response=response,
+            json={
+                **response.json(),
+                "tabs": [],
+                "chat_url": None,
+                "properties": False,
+                "logs": False,
+            },
         )
 
     requests: list[str] = []
@@ -261,9 +469,8 @@ def test_workspace_without_available_tabs(workspace_preview: str, page: Page) ->
     page.goto(f"{workspace_preview}/?tab=mods&dev_api=1")
     expect(page.get_by_text("No sections are available for this app.")).to_be_visible()
     expect(page.get_by_role("tablist", name="App sections")).to_have_count(0)
-    expect(page.get_by_role("button", name="Properties", exact=True)).to_be_enabled()
-    page.get_by_role("button", name="Logs", exact=True).click()
-    expect(page.get_by_role("dialog", name="Server logs")).to_contain_text("stdout.log")
+    expect(page.get_by_role("button", name="Properties", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Logs", exact=True)).to_have_count(0)
     assert "tab=" not in page.url and "dev_api=1" in page.url
     assert not any("/api/chat/" in url or "/console" in url for url in requests)
 
@@ -318,6 +525,32 @@ def test_workspace_log_drawer(workspace_preview: str, page: Page, width: int) ->
     assert archive.value.url.endswith("/logs/archive")
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_output_only_console(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(f"{workspace_preview}/?app_name=gmod&tab=console")
+    expect(page.get_by_role("tab")).to_have_text(["Console"])
+    output = page.get_by_label("Console output", exact=True)
+    expect(output).to_contain_text("First line")
+    expect(page.get_by_role("region", name="Console actions")).to_have_count(0)
+    expect(page.get_by_role("group", name="Feed source")).to_have_count(0)
+    assert page.request.post(f"{workspace_preview}/append").ok
+    expect(output).to_contain_text("Next line")
+    search = page.get_by_label("Filter console")
+    search.fill("Next")
+    expect(output).not_to_contain_text("First line")
+    expect(output).to_contain_text("Next line")
+    search.clear()
+    expect(output).to_contain_text("First line")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-output-only-{width}.png")
+    page.get_by_role("button", name="Logs", exact=True).click()
+    expect(page.get_by_role("dialog", name="Server logs")).to_contain_text("stdout.log")
 
 
 def test_console_actions_and_output(workspace_preview: str, page: Page) -> None:
@@ -739,6 +972,22 @@ def test_properties_stale_draft_and_independent_actions(
     expect(drawer.get_by_role("alert")).to_contain_text("changed elsewhere")
     expect(save).to_be_disabled()
     expect(field).to_have_value("Unsubmitted")
+    page.route(
+        "**/api/workspace/*/*/properties",
+        lambda route: route.fulfill(status=503, json={"detail": "Offline"}),
+        times=1,
+    )
+    drawer.get_by_role("button", name="Discard & reload").click()
+    expect(drawer.get_by_role("alert")).to_contain_text("Offline")
+    expect(field).to_have_value("Unsubmitted")
+    field.fill("Newer edits")
+    page.route("**/api/workspace/*/*/console", lambda route: route.abort(), times=1)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    toast = page.locator(".notification-stack article")
+    expect(toast).to_contain_text("Console")
+    toast.get_by_role("button", name="Retry").click()
+    expect(toast).to_have_count(0)
+    expect(field).to_have_value("Newer edits")
     drawer.get_by_role("button", name="Discard & reload").click()
     expect(field).to_have_value("Example server")
 
@@ -1053,7 +1302,25 @@ def _serve_preview(port: int) -> None:
     app.include_router(create_properties_router(service))
     service._require_http_user = Mock(return_value=user)
     service._remote_node_link = Mock(return_value=node)
-    service._remote_app_entry_async = AsyncMock(return_value=entry)
+    output_only = replace(
+        entry,
+        name="gmod",
+        scope="gmod",
+        supports_chat=False,
+        supports_console_actions=False,
+    )
+    entries = {item.name: item for item in (entry, output_only)}
+
+    async def read_entry(
+        node: ModWebNodeLink,
+        app_name: str,
+        user: ModWebUser,
+        *,
+        properties_only: bool = False,
+    ) -> NodeAppEntry:
+        return entries[app_name]
+
+    service._remote_app_entry_async = read_entry
     service._remote_node_system_summary_or_none_async = AsyncMock(return_value=None)
     service._remote_app_runtime_summary_async = AsyncMock(
         return_value=NodeAppRuntimeSummary(
@@ -1401,7 +1668,7 @@ def _serve_preview(port: int) -> None:
         return StreamingResponse(stream(), media_type="text/event-stream")
 
     @app.get("/")
-    def preview(request: Request) -> RedirectResponse:
+    def preview(request: Request, app_name: str = entry.name) -> RedirectResponse:
         service._backend.user_settings_for = Mock(
             return_value=ModWebUserSettings(
                 appearance=ModWebAppearanceSettings(
@@ -1412,7 +1679,7 @@ def _serve_preview(port: int) -> None:
             )
         )
         return RedirectResponse(
-            service.workspace_path("example") + "?" + request.url.query
+            service.workspace_path(app_name) + "?" + request.url.query
         )
 
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")

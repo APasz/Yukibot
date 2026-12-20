@@ -2,10 +2,13 @@
   import { onMount } from 'svelte';
   import { validateWorkspaceSnapshot } from './generated/workspace-validator';
   import AppShell from './lib/AppShell.svelte';
-  import { api, validatedData } from './lib/api';
+  import StatusPage from './lib/StatusPage.svelte';
+  import { api, ApiError, validatedData } from './lib/api';
   import { watchLive } from './lib/live';
+  import { provideRecovery } from './lib/notifications';
+  import { failurePage, type PageFailure } from './lib/page-failure';
   import { appSegments } from './lib/pages';
-  import { workspacePath, workspaceEvents } from './lib/workspace/api';
+  import { validationMessages, workspacePath, workspaceEvents } from './lib/workspace/api';
   import type { Configuration, WorkspaceSnapshot } from './lib/workspace/model';
   import Console from './lib/workspace/Console.svelte';
   import WorkspaceShell from './WorkspaceShell.svelte';
@@ -17,19 +20,24 @@
   let config = $state.raw<Configuration>();
   let snapshot = $state.raw<WorkspaceSnapshot>();
   let connected = $state(false);
-  let error = $state('');
-  let live: ReturnType<typeof watchLive>;
+  let failure = $state.raw<PageFailure>();
+  const recovery = provideRecovery(() => config?.identity.user_id ?? null).stream('App');
+  const pageError = $derived(
+    failure && !snapshot ? failurePage(failure, path.node_name + ' / ' + path.app_name) : null,
+  );
 
   onMount(() => {
-    live = watchLive({
+    const live = watchLive({
       url: workspaceEvents(path),
       denied: 'Your access to this app has changed. Reload to check access.',
       async prepare(signal) {
         const data = validatedData(
           await api.GET(`${workspacePath}/config`, { params: { path }, signal }),
-          {},
+          validationMessages,
         );
         signal.throwIfAborted();
+        if (popout && !data.tabs.some((tab) => tab.id === 'console'))
+          throw new ApiError(403, 'Console is unavailable for this app.');
         if (config?.identity.user_id !== data.identity.user_id) snapshot = undefined;
         config = data;
         return data.heartbeat_seconds;
@@ -38,59 +46,53 @@
         if (!validateWorkspaceSnapshot(value)) throw new Error('Invalid app status update.');
         snapshot = value;
         connected = true;
-        error = '';
+        failure = undefined;
       },
       onDisconnect() {
         connected = false;
       },
-      onFailure(message) {
-        error = message;
+      onFailure(message, retry, status) {
+        if (snapshot) recovery.onFailure(message, retry);
+        else failure = { message, status, retrying: true };
       },
-      onStop(message) {
+      onClearFailure: recovery.onClearFailure,
+      onStop(message, status) {
         snapshot = undefined;
         config = undefined;
-        error = message;
+        failure = { message, status, retrying: false };
       },
     });
     return live.close;
   });
 </script>
 
-<svelte:head><title>{config?.title ?? 'App'} · Yukibot</title></svelte:head>
+<svelte:head><title>{pageError?.title ?? config?.title ?? 'App'} · Yukibot</title></svelte:head>
 
 <AppShell
   identity={config?.identity ?? null}
-  pageTitle={popout ? (config?.title ?? 'Console') : 'App'}
+  pageTitle={pageError ? undefined : popout ? (config?.title ?? 'Console') : 'App'}
+  connectHeader={!!pageError}
   currentPage={location.pathname}
 >
-  {#if error}
-    <div class="notice error" role="alert">
-      {error}
-      {#if config}<button onclick={() => live.retry()}>Retry</button>
-      {:else}<button onclick={() => location.reload()}>Reload</button>{/if}
-    </div>
-  {/if}
-  {#if config && snapshot}
+  {#if pageError}
+    <StatusPage configuration={pageError} recovery={failure?.retrying ? 'waiting' : undefined} />
+  {:else if config && snapshot}
     {#key config.identity.user_id}
       {#if popout}
-        {#if config.tabs.some((tab) => tab.id === 'console')}
-          <Console
-            {path}
-            runtime={snapshot.runtime}
-            unavailable={snapshot.node_down || !connected}
-            logs={config.logs}
-            userId={config.identity.user_id}
-            active
-            popout
-          />
-        {:else}
-          <p class="notice error" role="alert">Console is unavailable for this app.</p>
-        {/if}
+        <Console
+          {path}
+          runtime={snapshot.runtime}
+          unavailable={snapshot.node_down || !connected}
+          logs={config.logs}
+          userId={config.identity.user_id}
+          active
+          popout
+        />
       {:else}
         <WorkspaceShell initial={config} {snapshot} {path} {connected} />
       {/if}
     {/key}
-  {:else if !error}
+  {:else}
     <section class="panel" role="status">Loading app…</section>
   {/if}
 </AppShell>

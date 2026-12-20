@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { failurePage } from './page-failure';
 import {
   clearRecoveryAttempt,
   monitorRecovery,
@@ -36,6 +37,32 @@ describe('error document bootstrap', () => {
     script.textContent = JSON.stringify({ page: { title: 'Missing fields' } });
     document.body.append(script);
     expect(() => readStatusDocument(document)).toThrow('invalid');
+  });
+});
+
+describe('live page errors', () => {
+  it('resolves a complete HTTP page for every client and server error', () => {
+    for (let status = 400; status < 600; status++) {
+      const page = failurePage({ status, message: 'Failed', retrying: false }, 'erin');
+      expect(page.badge_text).toBe(String(status));
+      expect(page.icon_markup).toContain('<svg');
+      expect(page.retry_url).toBeNull();
+    }
+  });
+
+  it('shows a connection error without inventing an HTTP status when the network fails', () => {
+    const page = failurePage({ message: 'Failed to fetch', retrying: true }, 'erin / ets_alpha');
+    expect(page.title).toBe('Connection interrupted');
+    expect(page.badge_text).toBe('Reconnecting');
+    expect(page.icon_markup).toContain('<svg');
+    expect(page.detail_text).toBe('Failed to fetch');
+    expect(page.context_label).toBe('erin / ets_alpha');
+  });
+
+  it('retains an unlisted HTTP code when using a generic error page', () => {
+    const page = failurePage({ status: 507, message: 'Storage full', retrying: true }, 'erin');
+    expect(page.title).toBe('Server error');
+    expect(page.badge_text).toBe('507');
   });
 });
 

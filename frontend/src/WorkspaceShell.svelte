@@ -6,7 +6,6 @@
   import Tabs from './lib/Tabs.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
   import { redirectToSignIn } from './lib/signin';
-  import LogsDrawer from './lib/workspace/LogsDrawer.svelte';
   import Console from './lib/workspace/Console.svelte';
   import PropertiesDrawer from './lib/workspace/PropertiesDrawer.svelte';
   import { withProperties, type Snapshot } from './lib/workspace/properties';
@@ -55,8 +54,6 @@
     initial.tabs.map((tab) => ({ ...tab, icon: workspaceIcon(tab.id, 'grid') })),
   );
   let requested = $state(readTab());
-  const separateLogs = $derived(initial.logs && !tabs.some((tab) => tab.id === 'console'));
-  let logsOpen = $state(false);
   let propertiesOpen = $state(untrack(() => initial.properties && requested === 'properties'));
   const active = $derived(tabs.find((tab) => tab.id === requested)?.id ?? tabs[0]?.id);
 
@@ -125,7 +122,7 @@
 >
   <Hero {config} {runtime} {nodeDown} />
   <InstanceInfo {config} {runtime} {nodeDown} />
-  {#if runtime.start_stop || initial.properties || runtime.kill || separateLogs}
+  {#if runtime.start_stop || initial.properties || runtime.kill}
     <div class="controls">
       {#if runtime.start_stop}
         {@const control = runtime.start_stop}
@@ -138,12 +135,6 @@
           <Icon name={control.tone === 'danger' ? 'stop' : 'power'} />
           {pending === 'start' ? 'Starting…' : pending === 'stop' ? 'Stopping…' : control.label}
         </button>
-      {/if}
-      {#if separateLogs}
-        <button aria-haspopup="dialog" onclick={() => (logsOpen = true)}
-          ><Icon name="document" />Logs</button
-        >
-        {#if logsOpen}<LogsDrawer {path} close={() => (logsOpen = false)} />{/if}
       {/if}
       {#if initial.properties}
         <button class="properties" onclick={() => (propertiesOpen = true)}

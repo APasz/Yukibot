@@ -2,7 +2,9 @@
   import { tick, untrack } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
+  import { randomId } from './lib/id';
   import { livePanel, requirePanelViewer } from './lib/live-panel.svelte';
+  import { provideRecovery, useRecovery } from './lib/notifications';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import { appSegments } from './lib/pages';
   import {
@@ -46,14 +48,12 @@
     location.origin,
   );
   const embedded = inline || new URLSearchParams(location.search).get('embedded') === '1';
-  const sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
-    value.toString(16).padStart(2, '0'),
-  ).join('');
+  const sessionId = randomId();
   let config = $state.raw<Configuration | null>(null);
   let snapshot = $state.raw<Snapshot | null>(null);
-  let error = $state<string | null>(null);
+  let stopReason = $state<string | null>(null);
   let actionError = $state<string | null>(null);
-  let stopped = $state(false);
+  const recovery = inline ? useRecovery() : provideRecovery(() => config?.identity.user_id ?? null);
   const use24Hour = $derived(config?.use_24_hour_time);
   const clock = $derived(use24Hour === undefined ? null : chatClock(use24Hour));
   let connection = $state<'checking' | 'connecting' | 'live'>('checking');
@@ -106,7 +106,8 @@
     actionError = null;
   }
 
-  const live = livePanel(() => active, {
+  livePanel(() => active, {
+    ...recovery.stream('Chat'),
     url,
     denied: 'You no longer have access to this chat.',
     onSignOut: signOut,
@@ -122,26 +123,20 @@
       config = data;
       connection = 'connecting';
       await applySnapshot(initial);
-      error = null;
       return data.heartbeat_seconds;
     },
     receive(value) {
       void applySnapshot(chatSnapshot(value));
       connection = 'live';
-      error = null;
     },
     onDisconnect() {
       connection = 'checking';
     },
-    onFailure(message) {
-      error = message;
-    },
     onStop(message) {
-      stopped = true;
       clearDraft();
       config = null;
       snapshot = null;
-      error = message;
+      stopReason = message;
     },
   });
 
@@ -263,12 +258,6 @@
           </div>
         {/if}
       </header>
-      {#if error}
-        <div class="chat-error" role="status">
-          {error}
-          <button type="button" onclick={() => live.retry()}>Retry</button>
-        </div>
-      {/if}
       <div
         class="chat-scroll"
         bind:this={scroll}
@@ -386,13 +375,8 @@
           <p>Chat relay delivery is not available on this node.</p>
         {/if}
       </form>
-    {:else if error}
-      <div class="chat-error" role="alert">
-        {error}
-        {#if !stopped}
-          <button type="button" onclick={() => live.retry()}>Retry</button>
-        {/if}
-      </div>
+    {:else if stopReason}
+      <div class="chat-error" role="alert">{stopReason}</div>
     {:else}
       <p class="chat-empty">Loading chat…</p>
     {/if}

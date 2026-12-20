@@ -4,7 +4,7 @@
   import TooltipControl from '../TooltipControl.svelte';
   import { api } from '../api';
   import { dataSize } from '../metrics';
-  import { resource } from './load.svelte';
+  import { resource } from '../resource.svelte';
   import {
     appendSample,
     discordStates,
@@ -36,7 +36,8 @@
     online: boolean;
   } = $props();
   const data = resource(
-    () => online,
+    'utilisation history',
+    () => active && online,
     async (signal) =>
       result(
         await api.GET('/api/monitor/{node_name}/history', { params: path(config.name), signal }),
@@ -52,7 +53,7 @@
   });
   $effect(() => {
     const base = data.data;
-    if (!base || !sample || !online) return;
+    if (!active || !base || !sample || !online) return;
     const current = untrack(() => history) ?? base;
     if (
       current === base &&
@@ -62,7 +63,7 @@
     history = appendSample(current, sample);
   });
   $effect(() => {
-    if (!online) return;
+    if (!active || !online) return;
     // Reconcile long-lived views with the node's downsampled history.
     const timer = setInterval(data.reload, 60 * 60 * 1000);
     return () => clearInterval(timer);

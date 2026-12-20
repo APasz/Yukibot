@@ -1,8 +1,9 @@
 import { onDestroy } from 'svelte';
+import { randomId } from '../id';
 import type { NotificationCenter, NotificationHandle } from './center';
 import { truncateMessage, type MessageInput } from './contracts';
 
-type Retry = () => void | Promise<void>;
+export type Retry = () => void | Promise<void>;
 interface RetryNotice {
   center: NotificationCenter;
   handle: NotificationHandle;
@@ -32,12 +33,13 @@ export function retryNotices(center: () => NotificationCenter, namespace: string
     key: string,
     message: string,
     retry: Retry,
-    options: Pick<MessageInput, 'title' | 'tone'> = {},
+    options: Pick<MessageInput, 'title' | 'tone' | 'details'> & { reopen?: boolean } = {},
   ): void {
     if (destroyed) return;
     const current = center();
+    const { reopen, ...content } = options;
     let notice = notices.get(key);
-    if (notice && notice.center !== current) {
+    if (notice && (notice.center !== current || (reopen && !current.isActive(notice.handle.id)))) {
       clear(key);
       notice = undefined;
     }
@@ -45,9 +47,9 @@ export function retryNotices(center: () => NotificationCenter, namespace: string
       notice.unregister();
       return;
     }
-    const actionId = notice?.actionId ?? `${namespace}.retry.${crypto.randomUUID()}`;
+    const actionId = notice?.actionId ?? `${namespace}.retry.${randomId()}`;
     const input: MessageInput = {
-      ...options,
+      ...content,
       tone: options.tone ?? 'negative',
       message: truncateMessage(message),
       preset: 'persistent',
