@@ -8,6 +8,7 @@ import {
 
 const defaults: UserSettings = {
   appearance: {
+    workspace_mode: 'auto',
     color_scheme: 'current',
     tooltip_above_on_touch_device: true,
     primary_color_hex: null,
@@ -25,6 +26,7 @@ const defaults: UserSettings = {
 function editedSettings(): UserSettings {
   const values = structuredClone(defaults);
   values.appearance.color_scheme = 'dark';
+  values.appearance.workspace_mode = 'compact';
   values.appearance.primary_color_hex = '#22C55E';
   values.appearance.tooltip_above_on_touch_device = false;
   values.user_plate.visible_actions = ['about', 'settings'];
@@ -44,6 +46,7 @@ describe('settings drafts', () => {
     const original = editedSettings();
     const appearance = resetSettingsSection(original, defaults, 'appearance');
     expect(appearance.appearance.primary_color_hex).toBeNull();
+    expect(appearance.appearance.workspace_mode).toBe('auto');
     expect(appearance.appearance.color_scheme).toBe('dark');
     expect(appearance.country).toBe('AU');
     const regional = resetSettingsSection(original, defaults, 'regional');

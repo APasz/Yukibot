@@ -9,6 +9,7 @@ from web_api.status_models import (
     StatusPageLink as _ModWebLinkSpec,
 )
 
+from apps._install_types import AppInstallProfile
 from apps._names import NameGroup
 from .nicegui_protocols import ModWebNotificationType
 from .runtime_imports import (
@@ -16,7 +17,6 @@ from .runtime_imports import (
     AppTitleFont,
     AppUpdateInfo,
     AppUpdateStatus,
-    Awaitable,
     Button,
     Callable,
     ChatAuthorKind,
@@ -51,12 +51,10 @@ from .runtime_imports import (
     NodeSystemSummary,
     Power_Level,
     Protocol,
-    TypeAlias,
     dataclass,
     field,
 )
 
-ChatMediaPreviewKind: TypeAlias = Literal["image", "video", "audio"]
 
 
 class RemoteNodeCircuitOpenError(RuntimeError):
@@ -89,13 +87,6 @@ class _SettingSecretConfig:
     style: str
     cycle_duration_seconds: float
     cycle_delay_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
-class _ChatMediaPreview:
-    kind: ChatMediaPreviewKind
-    url: str
-    label: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,34 +411,13 @@ class _ModWebModUpdateCacheEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class _ModWebChatPanelConfig:
-    initial_snapshot: NodeChatRoomSnapshot
-    refresh_snapshot: Callable[[], Awaitable[NodeChatRoomSnapshot]]
-    send_message: Callable[["_ModWebChatComposeRequest"], Awaitable[ChatEvent]] | None
-    subscribe_updates: Callable[[Callable[["_ModWebChatPanelSignal"], None]], Callable[[], None]] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebChatSurfaceConfig:
-    panel: _ModWebChatPanelConfig
-    node_name: str
-    app_friendly: str
-    app_color_hex: str | None
-    app_stats: NodeAppRuntimeSummary | None
-    hero_badges: tuple[_ModWebBadgeSpec, ...] = ()
-    refresh_app_stats: Callable[[], Awaitable[NodeAppRuntimeSummary | None]] | None = None
-    publish_fake_event: Callable[[ChatEvent], Awaitable[ChatEvent]] | None = None
-    popout_url: str | None = None
-    map_url: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class _ModWebChatPanelSignal:
     chat_changed: bool = False
     runtime_changed: bool = False
     snapshot: NodeChatRoomSnapshot | None = None
     app_stats: NodeAppRuntimeSummary | None = None
     events: tuple[ChatEvent, ...] = ()
+    revision: int = 0
 
     def __post_init__(self) -> None:
         if not self.chat_changed and not self.runtime_changed:
@@ -497,18 +467,6 @@ class RemoteChatBrokerEvent:
     def __post_init__(self) -> None:
         if self.signal is None and self.stream_healthy is None:
             raise ValueError("Remote chat broker events require a signal or health state.")
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebChatComposeRequest:
-    content: str
-    reply_to_event_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebChatEventGroup:
-    head_event: ChatEvent
-    events: tuple[ChatEvent, ...]
 
 
 class _ModWebFakeChatMessageMode(Enum):
@@ -814,6 +772,7 @@ class ModWebBasePageModel:
     activity_providers: tuple[NodeAppActivityProviderEntry, ...] = field(default=(), kw_only=True)
     load_warnings: tuple["ModWebPageLoadWarning", ...] = field(default=(), kw_only=True)
     app_scope: str | None = field(default=None, kw_only=True)
+    install_profile: AppInstallProfile = field(default=AppInstallProfile.STANDARD, kw_only=True)
     minecraft_recipes: ModWebMinecraftRecipeBookSummary | None = field(default=None, kw_only=True)
     minecraft_item_registry: ModWebMinecraftItemRegistrySummary | None = field(default=None, kw_only=True)
     minecraft_item_icon_api_url: str | None = field(default=None, kw_only=True)
@@ -849,12 +808,6 @@ class ModWebPageModel(ModWebBasePageModel):
 @dataclass(frozen=True, slots=True)
 class ModWebOverviewPageModel(ModWebBasePageModel):
     pass
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebAppTabLoadResult:
-    model: ModWebBasePageModel
-    chat_surface: _ModWebChatSurfaceConfig | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1089,13 +1042,11 @@ class ModWebHomeNodeSummary:
 
 
 __all__: tuple[str, ...] = (
-    "ChatMediaPreviewKind",
     "ModDownloadKind",
     "ModWebAppLink",
     "ModWebAppSectionKind",
     "ModWebAppTabContext",
     "ModWebAppTabDefinition",
-    "ModWebAppTabLoadResult",
     "ModWebBasePageModel",
     "ModWebConfigEditorLayout",
     "ModWebConfigEditorShape",
@@ -1116,17 +1067,12 @@ __all__: tuple[str, ...] = (
     "ModWebSettingControlKind",
     "ModWebTitleStat",
     "ModWebTitleStatLine",
-    "_ChatMediaPreview",
     "_ModWebAppCardBadgeSpec",
     "_ModWebAppHeroCornerBindings",
     "_ModWebAppHeroRuntimeDetails",
     "_ModWebAppRuntimeState",
     "_ModWebBadgeSpec",
-    "_ModWebChatComposeRequest",
-    "_ModWebChatEventGroup",
-    "_ModWebChatPanelConfig",
     "_ModWebChatPanelSignal",
-    "_ModWebChatSurfaceConfig",
     "_ModWebFakeChatMessageMode",
     "_ModWebFakeChatPreviewState",
     "_ModWebKillControlState",

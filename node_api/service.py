@@ -24,6 +24,7 @@ import apps.minecraft.node_api as minecraft_node_api
 import apps.satisfactory.node_api as satisfactory_node_api
 import authority_service
 import identity
+from chat_contracts import CHAT_HISTORY_LIMIT
 import config
 from _async_utils import run_blocking
 from apps._name_files import supports_name_groups
@@ -190,7 +191,6 @@ class _PortalNodeLatencyBatch:
         return {name: readings[name] for name, _ in unchanged if name in readings}
 
 
-_NODE_CHAT_HISTORY_LIMIT = 100
 log = logging.getLogger(__name__)
 traffic_log = logging.getLogger(config.LOGGER_TRAFFIC)
 
@@ -302,7 +302,7 @@ class NodeApiService:
         )
         self.chat = chat_service.NodeChatService(
             http_exception=_http_exception,
-            history_limit=_NODE_CHAT_HISTORY_LIMIT,
+            history_limit=CHAT_HISTORY_LIMIT,
             build_live_runtime_summary=lambda app: self.build_live_app_runtime_summary(
                 app
             ),
@@ -711,7 +711,7 @@ class NodeApiService:
             resolve_app=self._resolve_app,
             chat=self.chat,
             api_prefix=_NODE_API_PREFIX,
-            history_limit=_NODE_CHAT_HISTORY_LIMIT,
+            history_limit=CHAT_HISTORY_LIMIT,
             traffic_log=traffic_log,
         )
 

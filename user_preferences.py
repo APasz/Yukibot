@@ -37,9 +37,16 @@ class ModWebColorScheme(StrEnum):
     LIGHT = "light"
 
 
+class WorkspaceMode(StrEnum):
+    AUTO = "auto"
+    LIBRARY = "library"
+    COMPACT = "compact"
+
+
 class ModWebAppearanceSettings(_UserSettingsModel):
     """Stored appearance choices for the mod-web UI."""
 
+    workspace_mode: WorkspaceMode = WorkspaceMode.AUTO
     color_scheme: ModWebColorScheme = ModWebColorScheme.CURRENT
     tooltip_above_on_touch_device: bool = True
     primary_color_hex: str | None = None

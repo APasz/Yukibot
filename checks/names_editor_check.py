@@ -275,11 +275,10 @@ def test_page_data_preserves_name_groups_and_lazy_tab_loading_refreshes_names(is
                 node=node,
                 app_entry=entry,
                 app_name=entry.name,
-                request=Request({"type": "http", "query_string": b"tab=names"}),
                 user=context.user,
             )
         )
-    assert loaded.model.name_groups == groups
+    assert loaded.name_groups == groups
     remote_io.assert_awaited_once()
     assert remote_io.call_args.kwargs["path"] == f"/apps/{entry.name}/names"
 
@@ -300,7 +299,7 @@ def test_successful_names_saves_invalidate_the_mods_tab_only_when_the_revision_c
     ):
         service._render_page_section(
             ui=_cast_mod_web_route_ui(ui), model=model, user=context.user, tab=tab,
-            chat_surface=None, on_names_saved=on_saved,
+            on_names_saved=on_saved,
         )
         result = asyncio.run(render.call_args.kwargs["on_save"](group, group.names))
     assert result is saved
@@ -333,12 +332,12 @@ def test_loading_mods_after_names_refreshes_the_client_pack_state(is_current: bo
     ):
         loaded = asyncio.run(service._load_remote_app_tab(
             tab_id="mods", model=model, node=node, app_entry=entry, app_name=model.app_name,
-            request=Request({"type": "http", "query_string": b"tab=mods"}), user=context.user,
+            user=context.user,
         ))
-    assert loaded.model.client_pack_content_dirty
-    assert loaded.model.client_pack_automated_changelog == current_entry.client_pack_automated_changelog
-    assert loaded.model.client_pack_next_version == current_entry.client_pack_next_version
-    assert loaded.model.name_groups is groups
+    assert loaded.client_pack_content_dirty
+    assert loaded.client_pack_automated_changelog == current_entry.client_pack_automated_changelog
+    assert loaded.client_pack_next_version == current_entry.client_pack_next_version
+    assert loaded.name_groups is groups
     load_mods.assert_awaited_once_with(node, model.app_name, context.user)
     load_entry.assert_awaited_once_with(node, model.app_name, context.user)
 
@@ -378,7 +377,7 @@ def test_names_deep_link_loads_groups_or_falls_back_to_loaded_mods(supports_name
         patch.object(service, "_remote_mod_list_async", new=remote_mods),
         patch.object(service, "_remote_app_runtime_summary_async", new=AsyncMock(return_value=None)),
         patch.object(service, "_remote_node_system_summary_or_none_async", new=AsyncMock(return_value=None)),
-        patch.object(service, "_render_page", new=render_page),
+        patch.object(service, "_render_app_workspace", new=render_page),
         patch.object(service, "_request_path", return_value=current_url),
         patch.object(service, "_user_has_level", return_value=True),
         patch.object(
@@ -650,6 +649,7 @@ def test_duplicates_sort_preserves_occurrences_and_combines_with_search(can_writ
                     if isinstance(e, (Button, Label)) and e.text in group.names and e.visible
                 ]
 
+            assert isinstance(sort.options, dict)
             assert sort.options["duplicates"] == "Duplicates"
             sort.set_value("duplicates")
             assert visible_names() == ["Charlie", "Alice", "Charlie", "Alice", "雪", "雪"]

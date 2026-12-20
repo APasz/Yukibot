@@ -170,22 +170,9 @@ class ModWebStatusChatPreviewMixin(ModWebStatusFeatureSupport):
                 ui.label(str(xcp)).classes("mod-subtitle text-sm mod-error-text")
                 return
 
-            def ignore_preview_reply(_event: ChatEvent) -> None:
-                return None
-
-            with ui.column().classes("mod-chat-timeline-shell w-full").style("min-height: auto;"):
-                with (
-                    ui.column()
-                    .classes("mod-chat-timeline w-full")
-                    .style("min-height: 0; max-height: none; overflow: visible;")
-                ):
-                    self._render_chat_event_group(
-                        ui=ui,
-                        group=_ModWebChatEventGroup(head_event=preview_event, events=(preview_event,)),
-                        room_id=preview_event.room_id,
-                        can_reply=False,
-                        on_reply=ignore_preview_reply,
-                    )
+            with ui.column().classes("mod-chat-timeline-shell w-full"):
+                with ui.column().classes("mod-chat-timeline w-full"):
+                    self._render_chat_preview_event(ui=ui, event=preview_event)
 
         def _refresh_preview() -> None:
             _preview_body.refresh()

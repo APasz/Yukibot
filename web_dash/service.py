@@ -12,7 +12,6 @@ from . import avatars as mod_web_avatars
 from .actions import ModWebActionsMixin
 from .app_page import ModWebAppPageMixin
 from .backend import ModWebDashboardBackend
-from .chat import ModWebChatMixin
 from .constants import (
     _MOD_WEB_STARTUP_TIMEOUT_SECONDS,
     log,
@@ -84,7 +83,6 @@ class ModWebService(
     ModWebRoutesMixin,
     ModWebPageHandlersMixin,
     ModWebStreamsMixin,
-    ModWebChatMixin,
     ModWebTabsMixin,
     ModWebModelsMixin,
     ModWebPortalAppInstallerMixin,

@@ -29,7 +29,7 @@
   }: {
     identity: Identity | null;
     deployment?: Deployment | null;
-    children: Snippet;
+    children?: Snippet;
     currentPage?: string;
     signInHref?: string;
     showHeader?: boolean;
@@ -80,7 +80,8 @@
 
     const fitShortcuts = (): void => {
       frame = 0;
-      const focused = document.activeElement;
+      const root = nav.getRootNode();
+      const focused = root instanceof ShadowRoot ? root.activeElement : document.activeElement;
       // Measure the full row before hiding overflow so shortcuts can return after a resize.
       for (const link of links) {
         if (link.hidden) link.hidden = false;
@@ -144,15 +145,16 @@
     }
   }}
   onpointerdown={(event) => {
-    if (!(event.target instanceof Node)) return;
-    if (!utilities?.contains(event.target)) closeMenu();
-    if (!buildInfo?.contains(event.target)) hideBuildInfo();
+    const path = event.composedPath();
+    if (!utilities || !path.includes(utilities)) closeMenu();
+    if (!buildInfo || !path.includes(buildInfo)) hideBuildInfo();
   }}
 />
 
-<a class="skip-link" href="#main-content">Skip to content</a>
+{#if children}<a class="skip-link" href="#main-content">Skip to content</a>{/if}
 <div
   class="app-shell"
+  class:header-only={!children}
   class:connected={showHeader && connectHeader}
   style:padding-bottom={`${notificationBottomInset}px`}
 >
@@ -251,13 +253,15 @@
       </nav>
     </header>
   {/if}
-  <main
-    id="main-content"
-    tabindex="-1"
-    aria-labelledby={showHeader && pageTitle ? pageTitleId : undefined}
-  >
-    {@render children()}
-  </main>
+  {#if children}
+    <main
+      id="main-content"
+      tabindex="-1"
+      aria-labelledby={showHeader && pageTitle ? pageTitleId : undefined}
+    >
+      {@render children()}
+    </main>
+  {/if}
   {#if deployment}
     {@const shortRevision = deployment.revision.slice(0, 7)}
     <footer class="build-footer" aria-label="Deployment">
@@ -307,6 +311,9 @@
     display: flex;
     flex-direction: column;
     min-height: 100dvh;
+  }
+  .app-shell.header-only {
+    min-height: 0;
   }
   .build-footer {
     position: relative;

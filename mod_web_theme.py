@@ -4744,6 +4744,34 @@ class ModWebTheme:
                 .mod-app-properties-card {{
                     max-width: min(56rem, 100%);
                 }}
+                .q-dialog__inner:has(> .workspace-properties) {{
+                    padding: 0;
+                }}
+                .q-dialog__inner > .workspace-properties {{
+                    width: min(34rem, 100vw);
+                    max-width: 100vw !important;
+                    height: 100dvh;
+                    max-height: 100dvh !important;
+                    border-radius: 0;
+                    padding: 0 1rem;
+                    overscroll-behavior: contain;
+                    overflow: auto;
+                }}
+                .workspace-properties .workspace-properties-heading,
+                .workspace-properties .mod-app-details-actions {{
+                    position: sticky;
+                    z-index: 2;
+                    padding-block: 0.75rem;
+                    background: var(--mod-card);
+                }}
+                .workspace-properties .workspace-properties-heading {{
+                    top: 0;
+                    border-bottom: 1px solid var(--mod-border);
+                }}
+                .workspace-properties .mod-app-details-actions {{
+                    bottom: 0;
+                    border-top: 1px solid var(--mod-border);
+                }}
                 .mod-app-details-section {{
                     width: 100%;
                     display: flex;
@@ -5556,114 +5584,9 @@ class ModWebTheme:
                     gap: 0.9rem;
                     flex-wrap: wrap;
                 }}
-                .mod-chat-dialog-card {{
-                    width: min(64rem, calc(100vw - 1.5rem)) !important;
-                    max-width: none !important;
-                    max-height: calc(100vh - 2rem) !important;
-                    overflow: hidden;
-                }}
-                .mod-chat-panel-card > .nicegui-content,
-                .mod-chat-dialog-card > .nicegui-content {{
-                    width: 100%;
-                }}
-                .mod-chat-panel {{
-                    --mod-chat-panel-inline-padding: 1rem;
-                    gap: 0.88rem;
-                    padding: 0.92rem var(--mod-chat-panel-inline-padding) 0.98rem;
-                    min-height: 0;
-                }}
-                .mod-chat-shell {{
-                    --mod-chat-shell-inline-padding: clamp(0.5rem, 2vw, 1.25rem);
-                    gap: 0.64rem;
-                    min-height: 100%;
-                }}
-                .mod-chat-shell-card {{
-                    width: min(92rem, calc(100vw - 1.5rem)) !important;
-                    max-width: 100% !important;
-                    min-height: clamp(36rem, 78vh, 58rem);
-                    margin-inline: auto;
-                    overflow: hidden;
-                }}
-                .mod-chat-shell-header {{
-                    align-items: center;
-                }}
-                .mod-chat-shell-header .mod-corner-badges {{
-                    flex: 1 1 34rem;
-                    min-width: 0;
-                    max-width: none;
-                }}
-                .mod-chat-shell-header .mod-corner-badge-row {{
-                    align-items: center;
-                    justify-content: flex-end;
-                }}
-                .mod-chat-shell-header-main {{
-                    flex: 1 1 0;
-                    min-width: 0;
-                }}
-                .mod-chat-panel-embedded {{
-                    --mod-chat-panel-inline-padding: 0rem;
-                    --mod-chat-shell-inline-padding: 0rem;
-                    padding: 0.08rem 0 0 !important;
-                    flex: 1 1 auto;
-                    min-height: 0;
-                }}
-                .mod-chat-header {{
-                    gap: 0.7rem;
-                    padding: 0.1rem 0.15rem 0.95rem;
-                    border-bottom: 1px solid var(--mod-accent-glow);
-                }}
-                .mod-chat-header-top {{
-                    align-items: flex-end;
-                }}
-                .mod-chat-header-main {{
-                    flex: 0 1 auto;
-                    min-width: max-content !important;
-                    max-width: min(100%, 42rem);
-                }}
-                .mod-chat-title {{
-                    color: var(--mod-text) !important;
-                    font-size: clamp(1.35rem, 2vw, 2rem) !important;
-                    font-weight: 950 !important;
-                    line-height: 1.05 !important;
-                    hyphens: none !important;
-                    overflow-wrap: normal !important;
-                    white-space: nowrap !important;
-                    word-break: normal !important;
-                }}
-                .mod-chat-subtitle {{
-                    max-width: 34rem;
-                    font-size: 0.78rem !important;
-                    line-height: 1.3 !important;
-                    letter-spacing: 0.01em;
-                }}
-                .mod-chat-status-row {{
-                    min-height: 2.25rem;
-                    margin-left: auto;
-                }}
-                .mod-chat-close {{
-                    min-width: 5rem;
-                }}
-                .mod-chat-section-head {{
-                    min-height: 1.4rem;
-                }}
-                .mod-chat-section-label {{
-                    color: var(--mod-text) !important;
-                    font-size: 0.68rem !important;
-                    font-weight: 950 !important;
-                    letter-spacing: 0.12em;
-                    line-height: 1 !important;
-                    text-transform: uppercase;
-                }}
-                .mod-chat-section-hint {{
-                    font-size: 0.72rem !important;
-                    line-height: 1.2 !important;
-                    text-align: right;
-                }}
                 .mod-chat-timeline-shell {{
                     gap: 0.38rem;
                     position: relative;
-                    width: calc(100% + ((var(--mod-chat-panel-inline-padding) + var(--mod-chat-shell-inline-padding)) * 2));
-                    margin-inline: calc((var(--mod-chat-panel-inline-padding) + var(--mod-chat-shell-inline-padding)) * -1);
                     padding: 0.58rem 0 0.62rem;
                     border-top: 1px solid rgba(63, 63, 70, 0.74);
                     border-bottom: 1px solid rgba(63, 63, 70, 0.74);
@@ -5674,40 +5597,13 @@ class ModWebTheme:
                         rgba(7, 7, 10, 0.92);
                     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
                     flex: 1 1 auto;
-                    min-height: clamp(20rem, 46vh, 34rem);
                     overflow: hidden;
-                }}
-                .mod-chat-scroll-area {{
-                    height: min(60vh, 40rem);
-                    min-height: clamp(18rem, 40vh, 28rem);
-                    max-height: min(60vh, 40rem);
-                    width: 100%;
-                    flex: 1 1 auto;
-                    scroll-behavior: auto;
-                    scrollbar-color: #52525b transparent;
-                    scrollbar-width: thin;
-                    scrollbar-gutter: stable;
-                    overscroll-behavior: contain;
-                }}
-                .mod-chat-scroll-area .q-scrollarea__content {{
-                    width: 100%;
-                    padding: 0 !important;
                 }}
                 .mod-chat-timeline {{
                     gap: 0;
-                    min-height: 100%;
                     overflow: visible;
                     overflow-anchor: none;
                     padding: 0.08rem 0 0.18rem 0;
-                }}
-                .mod-chat-empty {{
-                    min-height: 16rem;
-                    justify-content: center;
-                    padding: 2.2rem 1.2rem;
-                    border: 1px dashed rgba(82, 82, 91, 0.78);
-                    background:
-                        radial-gradient(circle at 14% 18%, var(--mod-accent-faint), transparent 19rem),
-                        linear-gradient(180deg, rgba(10, 10, 14, 0.94), rgba(10, 10, 14, 0.72));
                 }}
                 .mod-chat-message {{
                     --mod-chat-source-rail: #52525b;
@@ -5988,13 +5884,6 @@ class ModWebTheme:
                 }}
                 .mod-chat-entry + .mod-chat-entry {{
                     margin-top: -0.08rem;
-                }}
-                .mod-chat-entry-live {{
-                    animation: mod-chat-entry-arrive 320ms var(--mod-motion-ease) both;
-                }}
-                @keyframes mod-chat-entry-arrive {{
-                    from {{ opacity: 0; translate: 0 0.28rem; }}
-                    to {{ opacity: 1; translate: 0 0; }}
                 }}
                 .mod-chat-entry-main {{
                     gap: 0.04rem !important;
@@ -6322,132 +6211,6 @@ class ModWebTheme:
                     text-overflow: ellipsis;
                     white-space: nowrap;
                 }}
-                .mod-chat-composer {{
-                    gap: 0.3rem;
-                }}
-                .mod-chat-reply-banner {{
-                    padding: 0.38rem 0.42rem;
-                    border: 1px solid var(--mod-accent-border);
-                    background: linear-gradient(90deg, rgba(61, 37, 97, 0.58), rgba(16, 16, 22, 0.84));
-                }}
-                .mod-chat-reply-copy {{
-                    flex: 1 1 0;
-                }}
-                .mod-chat-reply-label {{
-                    color: var(--mod-accent-border-strong) !important;
-                    font-size: 0.63rem !important;
-                    font-weight: 950 !important;
-                    letter-spacing: 0.07em;
-                    line-height: 1 !important;
-                    text-transform: uppercase;
-                }}
-                .mod-chat-reply-text {{
-                    color: #e4e4e7 !important;
-                    font-size: 0.78rem !important;
-                    line-height: 1.32 !important;
-                }}
-                .mod-chat-reply-clear {{
-                    color: rgba(228, 228, 231, 0.86) !important;
-                    padding: 0.14rem 0.26rem !important;
-                }}
-                .mod-chat-composer-surface {{
-                    gap: 0.4rem;
-                    padding: 0.56rem;
-                    border: 1px solid rgba(63, 63, 70, 0.74);
-                    background:
-                        linear-gradient(180deg, var(--mod-accent-wash), transparent),
-                        rgba(8, 8, 12, 0.92);
-                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
-                }}
-                .mod-chat-composer-row {{
-                    align-items: stretch;
-                }}
-                .mod-chat-input {{
-                    flex: 1 1 24rem;
-                    min-width: 18rem;
-                }}
-                .mod-chat-input .q-field__control {{
-                    background:
-                        linear-gradient(180deg, var(--mod-accent-wash), transparent),
-                        rgba(8, 8, 12, 0.94) !important;
-                    border: 1px solid rgba(82, 82, 91, 0.78);
-                    min-height: 2.7rem;
-                }}
-                .mod-chat-input.q-field--focused .q-field__control {{
-                    border-color: var(--mod-accent-border);
-                }}
-                .mod-chat-input .q-field__native,
-                .mod-chat-input input {{
-                    color: var(--mod-text) !important;
-                }}
-                .mod-chat-send {{
-                    min-width: 7rem;
-                    padding: 0.36rem 0.72rem !important;
-                    flex: 0 0 auto;
-                }}
-                .mod-chat-send .q-btn__content {{
-                    width: 100%;
-                }}
-                .mod-chat-send-stack {{
-                    align-items: center;
-                    gap: 0.08rem !important;
-                }}
-                .mod-chat-send-label {{
-                    color: #ffffff !important;
-                    font-size: 0.84rem !important;
-                    font-weight: 950 !important;
-                    line-height: 1 !important;
-                    letter-spacing: 0.02em;
-                }}
-                .mod-chat-send-subtext {{
-                    color: rgba(228, 228, 231, 0.74) !important;
-                    font-size: 0.57rem !important;
-                    font-weight: 900 !important;
-                    line-height: 1 !important;
-                    letter-spacing: 0.08em;
-                }}
-                .mod-chat-unread-bar {{
-                    position: absolute;
-                    right: 0.82rem;
-                    bottom: 0.72rem;
-                    z-index: 3;
-                    align-items: center;
-                    justify-content: center;
-                    max-width: min(16rem, calc(100% - 1.44rem));
-                    min-height: 2rem;
-                    padding: 0.28rem 0.62rem;
-                    border: 1px solid var(--mod-accent-border);
-                    border-radius: 0;
-                    background: rgba(16, 16, 22, 0.92);
-                    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.32);
-                    backdrop-filter: blur(12px);
-                    cursor: pointer;
-                    transition: background 140ms ease, border-color 140ms ease;
-                }}
-                .mod-chat-unread-bar:hover {{
-                    background: rgba(28, 28, 38, 0.96);
-                    border-color: var(--mod-accent-border);
-                }}
-                .mod-chat-unread-live {{
-                    animation: mod-chat-unread-arrive 260ms var(--mod-motion-ease) both;
-                }}
-                @keyframes mod-chat-unread-arrive {{
-                    0% {{ opacity: 0; scale: 0.96; translate: 0 0.25rem; }}
-                    70% {{ opacity: 1; scale: 1.015; translate: 0 0; }}
-                    100% {{ opacity: 1; scale: 1; translate: 0 0; }}
-                }}
-                .mod-chat-unread-count {{
-                    color: rgba(228, 228, 231, 0.86) !important;
-                    font-size: 0.65rem !important;
-                    font-weight: 900 !important;
-                    letter-spacing: 0.04em;
-                    line-height: 1.1 !important;
-                    text-align: center;
-                    white-space: nowrap;
-                }}
-                .mod-chat-composer-warning {{
-                    padding-inline: 0.1rem;
-                }}
                 .mod-detail-grid {{
                     width: 100%;
                     gap: 0.85rem;
@@ -6528,12 +6291,6 @@ class ModWebTheme:
                         width: 100%;
                         min-width: 0;
                         justify-content: flex-start;
-                    }}
-                    .mod-chat-shell-header {{ flex-wrap: wrap !important; }}
-                    .mod-chat-shell-header-main {{ flex-basis: 100%; }}
-                    .mod-chat-shell-card {{
-                        width: min(100%, calc(100vw - 1rem)) !important;
-                        min-height: 32rem;
                     }}
                     .mod-corner-badges {{
                         width: 100%;
@@ -6669,16 +6426,6 @@ class ModWebTheme:
                     .mod-chat-entry-reply {{
                         opacity: 1;
                     }}
-                    .mod-chat-input {{
-                        min-width: 0;
-                    }}
-                    .mod-chat-timeline-shell {{
-                        min-height: 16rem;
-                    }}
-                    .mod-chat-scroll-area {{
-                        height: min(54vh, 32rem);
-                        min-height: 14rem;
-                    }}
                     .mod-setting-shell {{
                         grid-template-columns: 1fr;
                         padding-right: 3.05rem;
@@ -6710,46 +6457,10 @@ class ModWebTheme:
                     .mod-row-meta {{ grid-column: 2; justify-content: flex-start; min-width: 0; }}
                     .mod-row-download {{ grid-column: 2; }}
                     .mod-detail-grid {{ grid-template-columns: 1fr !important; }}
-                    .mod-chat-panel {{
-                        --mod-chat-panel-inline-padding: 0.8rem;
-                        padding: 0.8rem;
-                    }}
-                    .mod-chat-panel-embedded {{
-                        --mod-chat-panel-inline-padding: 0rem;
-                        --mod-chat-shell-inline-padding: 0rem;
-                        padding: 0.1rem 0 0 !important;
-                    }}
-                    .mod-chat-header-top {{ align-items: flex-start; }}
-                    .mod-chat-status-row {{
-                        width: 100%;
-                        margin-left: 0;
-                        justify-content: flex-start;
-                    }}
-                    .mod-chat-section-head {{
-                        align-items: flex-start !important;
-                    }}
-                    .mod-chat-section-hint {{
-                        text-align: left;
-                    }}
                     .mod-chat-timeline-shell {{ padding: 0.7rem 0; }}
-                    .mod-chat-composer-surface {{ padding: 0.7rem; }}
-                    .mod-chat-unread-bar {{
-                        left: 0.7rem;
-                        right: 0.7rem;
-                        bottom: 0.7rem;
-                        max-width: none;
-                        justify-content: center;
-                    }}
-                    .mod-chat-dialog-card {{
-                        width: calc(100vw - 0.75rem) !important;
-                        max-height: calc(100vh - 0.75rem) !important;
-                    }}
                     .mod-fake-chat-dialog-card {{
                         width: calc(100vw - 0.75rem) !important;
                     }}
-                    .mod-chat-timeline {{ max-height: none; }}
-                    .mod-chat-input {{ flex-basis: 100%; min-width: 0; }}
-                    .mod-chat-send {{ width: 100%; }}
                 }}
                 @media (max-width: 30rem) {{
                     .mod-names-add .mod-list-button {{ flex: 1 1 auto; }}

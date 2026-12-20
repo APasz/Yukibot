@@ -1,0 +1,225 @@
+<script lang="ts">
+  import Detail from './Detail.svelte';
+  import Icon from '../Icon.svelte';
+  import type { Configuration, Runtime } from './model';
+  let {
+    config,
+    runtime,
+    nodeDown,
+  }: { config: Configuration; runtime: Runtime; nodeDown: boolean } = $props();
+  const phases = ['running', 'startup'] as const;
+  const resources = ['cpu', 'ram'] as const;
+</script>
+
+<div
+  class="facts"
+  role="group"
+  aria-label="Instance information"
+  style:--node-color={config.node_color}
+>
+  <Detail title="Node details">
+    {#snippet trigger()}
+      <span class="cell node-cell"
+        ><Icon name="server" /><em>Node</em><b class="node" class:down={nodeDown}>{config.node}</b
+        ></span
+      >
+    {/snippet}
+    <dl>
+      <dt>Node</dt>
+      <dd>{config.node}</dd>
+      <dt>Node status</dt>
+      <dd>{nodeDown ? 'Unavailable' : 'Online'}</dd>
+      <dt>App status</dt>
+      <dd>{runtime.status}</dd>
+      {#if config.address}<dt>Address</dt>
+        <dd>{config.address}</dd>{/if}
+      {#if config.direct_address}<dt>Direct IP</dt>
+        <dd>{config.direct_address}</dd>{/if}
+    </dl>
+  </Detail>
+  <Detail title="Game version">
+    {#snippet trigger()}
+      <span class="cell"><Icon name="branch" /><em>Version</em><b>{runtime.version ?? '—'}</b></span
+      >
+    {/snippet}
+    <dl>
+      <dt>Game</dt>
+      <dd>{config.game}</dd>
+      <dt>Version</dt>
+      <dd>{runtime.version ?? 'Unknown'}</dd>
+      {#if runtime.version_source}<dt>Source</dt>
+        <dd>{runtime.version_source}</dd>{/if}
+    </dl>
+  </Detail>
+  <Detail title="Resource points">
+    {#snippet trigger()}
+      {#each resources as key}
+        {@const points = runtime[key]}
+        <span class="cell"
+          ><Icon name={key === 'cpu' ? 'cpu' : 'memory'} /><em>{key} <i>pts</i></em>
+          <b
+            >{points?.running ?? '—'}{#if points && points.startup !== points.running}<span
+                class="startup"
+              >
+                ({points.startup})</span
+              >{/if}</b
+          >
+        </span>
+      {/each}
+    {/snippet}
+    {#if runtime.cpu || runtime.ram}
+      <table>
+        <thead
+          ><tr
+            ><th>Phase</th>{#each resources as key}<th scope="col">{key.toUpperCase()}</th
+              >{/each}</tr
+          ></thead
+        >
+        <tbody
+          >{#each phases as phase}
+            <tr
+              ><th scope="row">{phase === 'running' ? 'Running' : 'Startup'}</th>
+              {#each resources as key}<td>{runtime[key]?.[phase] ?? '—'}</td>{/each}</tr
+            >
+          {/each}</tbody
+        >
+      </table>
+      <p>Parentheses show a different startup cost.</p>
+    {:else}Resource points are unavailable.{/if}
+  </Detail>
+  <Detail title="Chat relay">
+    {#snippet trigger()}
+      <span class="cell"
+        ><Icon name="chat" /><em>Relay</em><b>{runtime.relay?.label ?? '—'}</b></span
+      >
+    {/snippet}
+    {#if runtime.relay}
+      <dl>
+        <dt>Game → Chat</dt>
+        <dd>{runtime.relay.outbound ? 'Supported' : 'Unsupported'}</dd>
+        <dt>Chat → Game</dt>
+        <dd>{runtime.relay.inbound ? 'Supported' : 'Unsupported'}</dd>
+        <dt>App status</dt>
+        <dd>{runtime.status}</dd>
+      </dl>
+    {:else}Relay information is unavailable.{/if}
+  </Detail>
+</div>
+
+<style>
+  .facts {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1.18fr 1.92fr 1.36fr;
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--node-color, var(--mod-card-2)) 7%, var(--mod-card-2)),
+      var(--mod-card-2) 28%
+    );
+    border-left: 1px solid var(--mod-border);
+  }
+  .cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: 4px;
+  }
+  .cell + .cell {
+    margin-left: clamp(8px, 2vw, 24px);
+  }
+  em {
+    color: var(--mod-muted);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.075em;
+    font-style: normal;
+  }
+  i {
+    font-style: normal;
+  }
+  b {
+    font-size: 13px;
+    letter-spacing: 0.02em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .cell :global(.icon) {
+    width: 14px;
+    height: 14px;
+    color: var(--mod-muted);
+  }
+  .node-cell :global(.icon) {
+    color: var(--node-color, var(--mod-muted));
+  }
+  .node {
+    text-transform: uppercase;
+  }
+  .node.down {
+    color: var(--mod-negative);
+  }
+  .startup {
+    margin-inline-start: 0.25em;
+    color: var(--mod-muted);
+    font-weight: 500;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  th,
+  td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--mod-border-hot);
+  }
+  thead th {
+    color: var(--mod-muted);
+    font-size: 11px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+  }
+  tr > :first-child {
+    text-align: left;
+    padding-left: 0;
+  }
+  p {
+    font-size: 12px;
+    margin-top: 12px;
+    color: var(--mod-muted);
+  }
+  @media (max-width: 1000px) {
+    .cell :global(.icon),
+    i {
+      display: none;
+    }
+    .cell {
+      gap: 6px;
+    }
+  }
+  @media (max-width: 800px) {
+    .facts {
+      grid-template-columns: 0.88fr 1.06fr 1.57fr 1.34fr;
+    }
+    .cell {
+      flex-direction: column;
+      flex: 1;
+      gap: 2px;
+      padding: 0 1px;
+    }
+    .cell + .cell {
+      margin: 0;
+    }
+    b {
+      font-size: clamp(10px, 3vw, 12px);
+      letter-spacing: 0;
+    }
+    em {
+      font-size: clamp(8px, 2.4vw, 10px);
+    }
+  }
+</style>

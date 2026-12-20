@@ -452,14 +452,16 @@ class AppPropertiesSection:
             )
         self._delete_instance_dialog.open()
 
-    def render(self) -> None:
+    def render(self, *, close: Callable[[], object] | None = None) -> None:
         with self._ui.card().classes(f"{self._card_classes} mod-app-properties-card"):
             with self._ui.column().classes("w-full gap-4 mod-app-details-layout"):
-                with self._ui.column().classes("gap-1"):
+                with self._ui.row().classes("w-full items-center justify-between workspace-properties-heading"):
                     self._ui.label("Properties").classes("text-xl font-black mod-title-small")
-                    self._ui.label("Update instance-level details shown across web and relay surfaces.").classes(
-                        "mod-subtitle text-sm"
-                    )
+                    if close is not None:
+                        self._ui.button(icon="close", on_click=close).props('flat aria-label="Close properties"')
+                self._ui.label("Update instance-level details shown across web and relay surfaces.").classes(
+                    "mod-subtitle text-sm"
+                )
                 if self._can_edit_app_details:
                     with self._ui.column().classes("mod-app-details-section"):
                         self._render_identity_fields()

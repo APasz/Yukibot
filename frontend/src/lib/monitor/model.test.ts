@@ -10,7 +10,8 @@ import {
   requestedTab,
   serializeDraft,
   trend,
-  warnings,
+  metricWarning,
+  startStatus,
   type History,
   type Draft,
   type Sample,
@@ -89,7 +90,16 @@ describe('Monitoring', () => {
     expect(trend(samples, metrics[0])).toBeNull();
     expect(trend(samples, metrics[1])).toEqual({ delta: 0, minutes: 1 });
   });
-  it('uses the correct thresholds for each metric and reports scarce and blocked resources', () => {
+  it('distinguishes missing start data from a clear or blocked node', () => {
+    expect(startStatus(undefined).text).toBe('Start status unavailable');
+    expect(startStatus([]).text).toBe('No starts blocked');
+    expect(startStatus(['survival', 'lobby'])).toEqual({
+      text: 'Start blocked · survival, lobby',
+      icon: 'alert',
+      tone: 'warning',
+    });
+  });
+  it('combines threshold and capacity warnings for each metric using the highest severity', () => {
     const standard = { warning: 75, critical: 90 };
     const defaults = { cpu: standard, ram: standard, storage: standard };
     const snapshot: Snapshot = {
@@ -119,19 +129,35 @@ describe('Monitoring', () => {
         high_latency: false,
       },
     };
-    expect(warnings(snapshot, defaults)).toEqual([
-      { text: 'CPU at 50%', tone: 'negative' },
-      { text: '1 CPU point free', tone: 'warning' },
-      { text: 'RAM at 75%', tone: 'warning' },
-      { text: 'RAM overcommitted by 1 point', tone: 'negative' },
-      { text: 'Start blocked · survival', tone: 'warning' },
-    ]);
-    snapshot.hardware!.cpu_points = { available: -2, capacity: 8 };
-    expect(warnings(snapshot, defaults)).toContainEqual({
-      text: 'CPU overcommitted by 2 points',
+    expect(metricWarning(snapshot, defaults, metrics[0])).toEqual({
+      text: 'CPU at 50% · Critical threshold 50%\n1 CPU point free',
       tone: 'negative',
     });
-    expect(warnings({ ...snapshot, hardware: null }, defaults)).toEqual([]);
+    expect(metricWarning(snapshot, defaults, metrics[1])).toEqual({
+      text: 'RAM at 75% · Warning threshold 75%\nRAM overcommitted by 1 point',
+      tone: 'negative',
+    });
+    expect(metricWarning(snapshot, defaults, metrics[2])).toBeNull();
+    snapshot.hardware!.cpu_points = { available: -2, capacity: 8 };
+    expect(metricWarning(snapshot, defaults, metrics[0])).toEqual({
+      text: 'CPU at 50% · Critical threshold 50%\nCPU overcommitted by 2 points',
+      tone: 'negative',
+    });
+    snapshot.hardware!.thresholds = null;
+    snapshot.hardware!.cpu_points = null;
+    expect(metricWarning(snapshot, defaults, metrics[0])).toBeNull();
+    expect(metricWarning(snapshot, defaults, metrics[1])?.text).toContain('Warning threshold 75%');
+    snapshot.sample!.storage_percent = 90;
+    expect(metricWarning(snapshot, defaults, metrics[2])).toEqual({
+      text: 'Storage at 90% · Critical threshold 90%',
+      tone: 'negative',
+    });
+    snapshot.sample!.ram_percent = null;
+    expect(metricWarning(snapshot, defaults, metrics[1])).toEqual({
+      text: 'RAM overcommitted by 1 point',
+      tone: 'negative',
+    });
+    expect(metricWarning({ ...snapshot, hardware: null }, defaults, metrics[0])).toBeNull();
   });
   it('respects the chosen hour cycle, including noon and midnight', () => {
     const clock12 = monitorClock(false, 'en-GB');

@@ -80,6 +80,7 @@ class BrowserBodyLimitMiddleware:
             or (scope["method"] == "PUT" and scope["path"] == "/api/user-settings")
             or (scope["method"] in {"PUT", "POST"} and scope["path"].startswith("/api/monitor/"))
             or (scope["method"] == "POST" and scope["path"].startswith("/api/app-installer/"))
+            or (scope["method"] == "POST" and scope["path"].startswith("/api/chat/"))
             or (scope["method"] in {"POST", "PUT"} and scope["path"].startswith("/api/mirrors/") and scope["path"] != "/api/mirrors/upload")
         ):
             await self.app(scope, receive, send)
@@ -118,6 +119,27 @@ async def no_browser_cache(response: Response) -> None:
     response.headers.update(BROWSER_NO_STORE_HEADERS)
 
 
+def frontend_access_error(
+    request: Request,
+    *,
+    authorize: Callable[[Request], object],
+    frontend_root: Path = FRONTEND_ROOT,
+) -> HTMLResponse | RedirectResponse | None:
+    """Check access before rendering a page or redirecting a legacy link."""
+    try:
+        authorize(request)
+    except HTTPException as error:
+        if error.status_code == 401:
+            return RedirectResponse(
+                sign_in_url(browser_request_path(request)), status_code=303, headers=BROWSER_NO_STORE_HEADERS
+            )
+        return status_page_response(
+            StatusPageDocument(page=http_error_configuration(status_code=error.status_code, exception=error)),
+            status_code=error.status_code, headers=error.headers, frontend_root=frontend_root,
+        )
+    return None
+
+
 def frontend_page(
     request: Request,
     *,
@@ -125,19 +147,10 @@ def frontend_page(
     title: str,
     frontend_root: Path = FRONTEND_ROOT,
 ) -> HTMLResponse | FileResponse | RedirectResponse:
-    headers = BROWSER_NO_STORE_HEADERS
-    try:
-        if authorize is not None:
-            authorize(request)
-    except HTTPException as error:
-        if error.status_code == 401:
-            return RedirectResponse(
-                sign_in_url(browser_request_path(request)), status_code=303, headers=headers
-            )
-        return status_page_response(
-            StatusPageDocument(page=http_error_configuration(status_code=error.status_code, exception=error)),
-            status_code=error.status_code, headers=error.headers, frontend_root=frontend_root,
-        )
+    if authorize is not None:
+        denied = frontend_access_error(request, authorize=authorize, frontend_root=frontend_root)
+        if denied is not None:
+            return denied
     index = frontend_root / "index.html"
     if not index.is_file():
         return status_page_response(
@@ -154,7 +167,7 @@ def frontend_page(
             )),
             status_code=503, frontend_root=frontend_root,
         )
-    return FileResponse(index, headers=headers)
+    return FileResponse(index, headers=BROWSER_NO_STORE_HEADERS)
 
 
 def require_same_origin(request: Request) -> str:

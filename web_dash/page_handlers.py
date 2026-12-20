@@ -46,7 +46,6 @@ from .runtime_imports import (
 from .service_base import ModWebServiceSupport
 from .types import (
     ModWebAppLink,
-    ModWebAppTabLoadResult,
     ModWebBasePageModel,
     ModWebMinecraftItemRegistrySummary,
     ModWebMinecraftRecipeBookSummary,
@@ -322,9 +321,8 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         node: ModWebNodeLink,
         app_entry: NodeAppEntry,
         app_name: str,
-        request: Request,
         user: ModWebUser,
-    ) -> ModWebAppTabLoadResult:
+    ) -> ModWebBasePageModel:
         normalized_tab_id: str = tab_id.strip().casefold()
         available_tab_ids: frozenset[str] = frozenset(tab.tab_id.casefold() for tab in model.tabs)
         if normalized_tab_id not in available_tab_ids:
@@ -471,18 +469,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         if tuple(load_warnings) != loaded_model.load_warnings:
             loaded_model = replace(loaded_model, load_warnings=tuple(load_warnings))
 
-        chat_surface = None
-        if normalized_tab_id == "chat" and loaded_model.supports_chat:
-            chat_surface = await self._remote_chat_surface_config(
-                node=node,
-                app_name=app_name,
-                request=request,
-                user=user,
-                app_entry=app_entry,
-                app_stats=loaded_model.app_stats,
-                include_runtime_updates=False,
-            )
-        return ModWebAppTabLoadResult(model=loaded_model, chat_surface=chat_surface)
+        return loaded_model
 
     async def _render_node_mods_page(self, *, ui: ModWebUi, node_name: str, app_name: str, request: Request) -> None:
         user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
@@ -724,59 +711,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     can_write_map_annotations=can_manage_app,
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),
                 )
-                chat_surface = (
-                    await self._remote_chat_surface_config(
-                        node=node,
-                        app_name=app_name,
-                        request=request,
-                        user=user,
-                        app_entry=app_entry,
-                        app_stats=model.app_stats,
-                        include_runtime_updates=False,
-                    )
-                    if model.supports_chat and active_tab_id == "chat"
-                    else None
-                )
-
-                async def _refresh_app_stats() -> NodeAppRuntimeSummary | None:
-                    return await self._remote_app_runtime_summary_async(node, app_name, user)
-
-                async def _refresh_runtime_model() -> ModWebBasePageModel:
-                    return await self._refresh_runtime_model(model=model, user=user)
-
-                async def _load_tab(tab_id: str) -> ModWebAppTabLoadResult:
-                    return await self._load_remote_app_tab(
-                        tab_id=tab_id,
-                        model=model,
-                        node=node,
-                        app_entry=app_entry,
-                        app_name=app_name,
-                        request=request,
-                        user=user,
-                    )
-
-                def _subscribe_app_state(
-                    on_update: Callable[[NodeAppStateStreamEvent], None],
-                ) -> Callable[[], None]:
-                    return self._create_remote_app_state_subscription(
-                        node=node,
-                        app_name=app_name,
-                        user=user,
-                        on_update=on_update,
-                    )
-
-                self._render_page(
-                    ui=ui,
-                    model=model,
-                    user=user,
-                    current_url=self._request_path(request),
-                    refresh_async_app_stats=_refresh_app_stats,
-                    refresh_async_runtime_model=_refresh_runtime_model,
-                    subscribe_app_state_updates=_subscribe_app_state,
-                    initial_system_summary=system_summary,
-                    chat_surface=chat_surface,
-                    load_tab=_load_tab,
-                )
             else:
                 empty_saves = (
                     self._empty_remote_save_list(app_entry=app_entry, node=node)
@@ -893,59 +827,44 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     can_write_map_annotations=can_manage_app,
                     chat_url=(self.node_app_chat_path(node.node_name, app_entry.name) if app_entry.supports_chat else None),
                 )
-                chat_surface = (
-                    await self._remote_chat_surface_config(
-                        node=node,
-                        app_name=app_name,
-                        request=request,
-                        user=user,
-                        app_entry=app_entry,
-                        app_stats=model.app_stats,
-                        include_runtime_updates=False,
-                    )
-                    if model.supports_chat and active_tab_id == "chat"
-                    else None
-                )
 
-                async def _refresh_app_stats() -> NodeAppRuntimeSummary | None:
-                    return await self._remote_app_runtime_summary_async(node, app_name, user)
+            async def _refresh_app_stats() -> NodeAppRuntimeSummary | None:
+                return await self._remote_app_runtime_summary_async(node, app_name, user)
 
-                async def _refresh_runtime_model() -> ModWebBasePageModel:
-                    return await self._refresh_runtime_model(model=model, user=user)
+            async def _refresh_runtime_model() -> ModWebBasePageModel:
+                return await self._refresh_runtime_model(model=model, user=user)
 
-                async def _load_tab(tab_id: str) -> ModWebAppTabLoadResult:
-                    return await self._load_remote_app_tab(
-                        tab_id=tab_id,
-                        model=model,
-                        node=node,
-                        app_entry=app_entry,
-                        app_name=app_name,
-                        request=request,
-                        user=user,
-                    )
-
-                def _subscribe_app_state(
-                    on_update: Callable[[NodeAppStateStreamEvent], None],
-                ) -> Callable[[], None]:
-                    return self._create_remote_app_state_subscription(
-                        node=node,
-                        app_name=app_name,
-                        user=user,
-                        on_update=on_update,
-                    )
-
-                self._render_overview_page(
-                    ui=ui,
+            async def _load_tab(tab_id: str) -> ModWebBasePageModel:
+                return await self._load_remote_app_tab(
+                    tab_id=tab_id,
                     model=model,
+                    node=node,
+                    app_entry=app_entry,
+                    app_name=app_name,
                     user=user,
-                    current_url=self._request_path(request),
-                    refresh_async_app_stats=_refresh_app_stats,
-                    refresh_async_runtime_model=_refresh_runtime_model,
-                    subscribe_app_state_updates=_subscribe_app_state,
-                    initial_system_summary=system_summary,
-                    chat_surface=chat_surface,
-                    load_tab=_load_tab,
                 )
+
+            def _subscribe_app_state(
+                on_update: Callable[[NodeAppStateStreamEvent], None],
+            ) -> Callable[[], None]:
+                return self._create_remote_app_state_subscription(
+                    node=node,
+                    app_name=app_name,
+                    user=user,
+                    on_update=on_update,
+                )
+
+            self._render_app_workspace(
+                ui=ui,
+                model=model,
+                user=user,
+                current_url=self._request_path(request),
+                refresh_async_app_stats=_refresh_app_stats,
+                refresh_async_runtime_model=_refresh_runtime_model,
+                subscribe_app_state_updates=_subscribe_app_state,
+                initial_system_summary=system_summary,
+                load_tab=_load_tab,
+            )
         except Exception as xcp:
             if self._remote_node_error_is_transient(xcp):
                 detail = self._friendly_remote_node_error_text(xcp)

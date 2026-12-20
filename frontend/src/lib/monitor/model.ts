@@ -3,6 +3,7 @@ import { validatedData } from '../api';
 import { redirectToSignIn } from '../signin';
 import { monitorNodeSegment } from '../pages';
 import { pointTone } from '../home';
+import { clockFields } from '../time';
 
 export type Schema = components['schemas'];
 export type Config = Schema['MonitorConfig'];
@@ -131,11 +132,7 @@ export type Clock = ReturnType<typeof monitorClock>;
 
 /** Use the viewer's hour cycle without overriding their locale or the selected anchor zone. */
 export function monitorClock(use24Hour: boolean, locale?: string) {
-  const time = {
-    hourCycle: use24Hour ? 'h23' : 'h12',
-    hour: use24Hour ? '2-digit' : 'numeric',
-    minute: '2-digit',
-  } as const;
+  const time = clockFields(use24Hour);
   const withSeconds = { ...time, second: '2-digit' } as const;
   const dateTime = new Intl.DateTimeFormat(locale, {
     ...withSeconds,
@@ -180,40 +177,49 @@ export const discordStates = {
   { label: string; tone: 'negative' | 'warning' | undefined }
 >;
 
-export function warnings(snapshot: Snapshot, defaults: Schema['NodeThresholds']) {
+export function startStatus(blocked: readonly string[] | undefined) {
+  if (!blocked) return { text: 'Start status unavailable', icon: 'info', tone: 'neutral' } as const;
+  if (!blocked.length)
+    return { text: 'No starts blocked', icon: 'check', tone: 'neutral' } as const;
+  return { text: 'Start blocked · ' + blocked.join(', '), icon: 'alert', tone: 'warning' } as const;
+}
+
+export function metricWarning(
+  snapshot: Snapshot,
+  defaults: Schema['NodeThresholds'],
+  metric: Metric,
+) {
   const hardware = snapshot.hardware;
-  const messages: { text: string; tone: 'warning' | 'negative' }[] = [];
-  if (!hardware) return messages;
-  for (const metric of metrics) {
-    const value = snapshot.sample?.[metric.key];
-    const thresholds = (hardware.thresholds ?? defaults)[metric.name];
-    if (value != null && value >= thresholds.warning)
-      messages.push({
-        text: metric.label + ' at ' + percent(value),
-        tone: value >= thresholds.critical ? 'negative' : 'warning',
-      });
-    const points =
-      metric.name === 'storage'
-        ? null
-        : hardware[metric.name === 'cpu' ? 'cpu_points' : 'ram_points'];
-    if (points) {
-      const tone = pointTone(points.available, points.capacity);
-      if (tone !== 'neutral') {
-        const count = Math.abs(points.available);
-        const unit = count === 1 ? 'point' : 'points';
-        messages.push({
-          text:
-            points.available < 0
-              ? `${metric.label} overcommitted by ${count} ${unit}`
-              : `${count} ${metric.label} ${unit} free`,
-          tone,
-        });
-      }
+  if (!hardware) return null;
+  const messages: string[] = [];
+  let tone: 'warning' | 'negative' = 'warning';
+  const value = snapshot.sample?.[metric.key];
+  const thresholds = (hardware.thresholds ?? defaults)[metric.name];
+  if (value != null && value >= thresholds.warning) {
+    const critical = value >= thresholds.critical;
+    if (critical) tone = 'negative';
+    messages.push(
+      `${metric.label} at ${percent(value)} · ${critical ? 'Critical' : 'Warning'} threshold ${percent(critical ? thresholds.critical : thresholds.warning)}`,
+    );
+  }
+  const points =
+    metric.name === 'storage'
+      ? null
+      : hardware[metric.name === 'cpu' ? 'cpu_points' : 'ram_points'];
+  if (points) {
+    const pointSeverity = pointTone(points.available, points.capacity);
+    if (pointSeverity !== 'neutral') {
+      if (pointSeverity === 'negative') tone = 'negative';
+      const count = Math.abs(points.available);
+      const unit = count === 1 ? 'point' : 'points';
+      messages.push(
+        points.available < 0
+          ? `${metric.label} overcommitted by ${count} ${unit}`
+          : `${count} ${metric.label} ${unit} free`,
+      );
     }
   }
-  if (hardware.blocked.length)
-    messages.push({ text: 'Start blocked · ' + hardware.blocked.join(', '), tone: 'warning' });
-  return messages;
+  return messages.length ? { text: messages.join('\n'), tone } : null;
 }
 
 export function appendSample(history: History, sample: Sample): History {

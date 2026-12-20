@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import Icon from '../Icon.svelte';
+  import TooltipControl from '../TooltipControl.svelte';
   import { api } from '../api';
   import { dataSize } from '../metrics';
   import { resource } from './load.svelte';
@@ -13,7 +14,7 @@
     result,
     type Clock,
     trend,
-    warnings,
+    metricWarning,
     type ChartOptions,
     type Config,
     type History,
@@ -45,7 +46,6 @@
   let history = $state.raw<History | null>(null);
   const sample = $derived(snapshot.sample);
   const hardware = $derived(snapshot.hardware);
-  const alerts = $derived(warnings(snapshot, config.default_thresholds));
   $effect(() => {
     const initial = data.data;
     if (initial) history = initial;
@@ -73,12 +73,29 @@
   {#each metrics as metric}
     {@const value = sample?.[metric.key]}
     {@const change = hardware && history ? trend(history.samples, metric) : null}
-    <div class="usage" style:--series={metric.color} style:--fill={percent(value ?? 0)}>
+    {@const warning = metricWarning(snapshot, config.default_thresholds, metric)}
+    <div
+      class="usage"
+      data-tone={warning?.tone}
+      style:--series={metric.color}
+      style:--fill={percent(value ?? 0)}
+    >
       <div>
         <Icon name={metric.icon} />{metric.label}
         {#if change}<span class="muted" title={'Change over ' + change.minutes + ' minutes'}
             >{change.delta > 0 ? '+' : ''}{change.delta}pp · {change.minutes}m</span
           >{/if}
+      </div>
+      <div class="warning-slot">
+        {#if warning}
+          <TooltipControl
+            class="metric-warning"
+            tooltip={warning.text}
+            aboveOnTouch={config.identity.tooltip_above_on_touch_device}
+          >
+            <Icon name="alert" />
+          </TooltipControl>
+        {/if}
       </div>
       <strong>{percent(value)}</strong>
       {#if hardware && metric.name === 'ram' && hardware.ram_used_bytes != null && hardware.ram_total_bytes != null}
@@ -94,10 +111,6 @@
   {/each}
 </div>
 {#if hardware}
-  {#if alerts.length}<div class="signals" role="status">
-      {#each alerts as alert}<span data-tone={alert.tone}><Icon name="alert" />{alert.text}</span
-        >{/each}
-    </div>{/if}
   {#if hardware.portal_latency_ms != null || hardware.discord_state || hardware.discord_latency_ms != null || Object.keys(hardware.scopes).length}
     <div class="signals">
       {#if hardware.portal_latency_ms != null}<span
@@ -190,7 +203,7 @@
     width: var(--fill);
     transition: width var(--mod-motion-medium);
   }
-  .usage > div,
+  .usage > div:first-child,
   .signals,
   .signals > * {
     display: flex;
@@ -198,16 +211,45 @@
     flex-wrap: wrap;
     gap: 8px;
   }
-  .usage > div {
+  .usage > div:first-child {
+    padding-right: 24px;
     font-size: 0.85rem;
     font-weight: 700;
   }
-  .usage > div :global(svg) {
+  .usage > div:first-child :global(svg) {
     color: var(--series);
   }
-  .usage > div span {
+  .usage > div:first-child span {
     margin-left: auto;
     font-size: 0.74rem;
+  }
+  .usage[data-tone='warning'] {
+    box-shadow: inset 0 0 0 1px var(--mod-warning);
+  }
+  .usage[data-tone='negative'] {
+    box-shadow: inset 0 0 0 1px var(--mod-negative);
+  }
+  .warning-slot {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    width: 24px;
+    height: 24px;
+  }
+  .warning-slot :global(.metric-warning) {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--mod-warning-text);
+    cursor: pointer;
+  }
+  .usage[data-tone='negative'] .warning-slot :global(.metric-warning) {
+    color: var(--mod-negative-text);
   }
   .usage > strong {
     display: inline-block;
@@ -286,11 +328,11 @@
     .usage {
       padding: 9px 8px 12px;
     }
-    .usage > div {
+    .usage > div:first-child {
       gap: 4px;
       font-size: 0.75rem;
     }
-    .usage > div span,
+    .usage > div:first-child span,
     .usage small {
       display: block;
       width: 100%;

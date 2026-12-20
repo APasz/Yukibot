@@ -17,6 +17,16 @@ from apps._mod_catalog import (
 )
 from apps.sevendays.horde import HordeStatus
 from mod_web_theme import mod_web_tooltip_css
+from web_api.workspace_shell import (
+    WorkspaceAction,
+    WorkspaceActivity,
+    WorkspaceControl,
+    WorkspacePoints,
+    WorkspaceRelay,
+    WorkspaceRuntime,
+    WorkspaceShell,
+    WorkspaceTab,
+)
 
 
 from .app_page_factorio import ModWebAppPageFactorioMixin
@@ -93,7 +103,6 @@ from .runtime_imports import (
     assert_never,
     asyncio,
     cast,
-    dataclass,
     escape,
     json,
     parse_qsl,
@@ -106,41 +115,34 @@ from .service_base import ModWebServiceSupport
 from .types import (
     ModWebAppSectionKind,
     ModWebAppTabDefinition,
-    ModWebAppTabLoadResult,
     ModWebBasePageModel,
     ModWebModlistFormat,
     ModWebModSortOrder,
-    ModWebOverviewPageModel,
     ModWebPageLoadWarning,
     ModWebPageModel,
     _ModWebAppHeroCornerBindings,
     _ModWebAppHeroRuntimeDetails,
     _ModWebBadgeSpec,
-    _ModWebChatSurfaceConfig,
     _ModWebEnableableControl,
     _ModWebModToolbarBindings,
     _ModWebNodePresenceBadgeSpec,
     _ModWebRuntimeToolbarBindings,
+    _ModWebStartStopControlState,
+    _ModWebKillControlState,
     _ModWebTabActionSpec,
 )
 from .ui_helpers import ModWebUiHelpersMixin
-from .utils import _format_player_capacity
+from .workspace_activity import activity_text, game_time, workspace_activity
+from .workspace_assets import workspace_assets
+from .utils import _app_display_name, _format_player_capacity, _resolve_app_scope
 
 if TYPE_CHECKING:
     from nicegui.element import Element
+    from nicegui.elements.dialog import Dialog
     from nicegui.elements.tabs import Tab
-    from nicegui.elements.tooltip import Tooltip
 
 
 _LEAFLET_VENDOR_DIRECTORY: Path = Path(__file__).resolve().parent.parent / "resources" / "vendor" / "leaflet"
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebSectionChromeBindings:
-    endpoint_count_label: Label | None = None
-    endpoint_count_tooltip: "Tooltip | None" = None
-    endpoint_count_tooltip_content: Html | None = None
-    mod_update_check_badge: Label | None = None
 
 
 class _ModActionAvailability(Protocol):
@@ -182,6 +184,155 @@ class ModWebAppPageMixin(
     ModWebServiceSupport,
     ABC,
 ):
+    def _workspace_runtime(
+        self,
+        *,
+        model: ModWebBasePageModel,
+        user: ModWebUser,
+        start_stop: _ModWebStartStopControlState | None = None,
+        kill: _ModWebKillControlState | None = None,
+    ) -> WorkspaceRuntime:
+        details = self._app_hero_runtime_details(model.app_stats)
+        stats = model.app_stats
+        points = model.resource_points
+        activity: list[WorkspaceActivity] = []
+        if stats is not None and stats.running and stats.player_count is not None:
+            activity.append(
+                WorkspaceActivity(
+                    id="players",
+                    label="Players",
+                    value=details.player_count_badge.text
+                    if details.player_count_badge
+                    else str(stats.player_count),
+                    detail="\n".join(stats.connected_player_names) or None,
+                )
+            )
+        for provider in self._visible_app_activity_providers(
+            app_stats=stats, activity_providers=self._enabled_app_activity_providers(model)
+        ):
+            if (
+                stats
+                and stats.player_count is not None
+                and provider.provider_id.casefold() in {"player", "players"}
+            ):
+                continue
+            activity.append(workspace_activity(provider))
+        if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.START)):
+            start_stop = start_stop or AppRuntimeToolbar._start_stop_control_state(model)
+        else:
+            start_stop = None
+        if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
+            kill = kill or AppRuntimeToolbar._kill_control_state(model)
+        else:
+            kill = None
+        return WorkspaceRuntime(
+            status=details.status_text,
+            running=stats.running if stats else None,
+            player_count=stats.player_count if stats and stats.running else None,
+            tone=details.status_tone,
+            version=stats.version if stats else None,
+            version_source=self._app_version_badge_tooltip(stats.version_source) if stats else None,
+            cpu=WorkspacePoints(running=points.cpu_points_running, startup=points.cpu_points_startup)
+            if points
+            else None,
+            ram=WorkspacePoints(running=points.ram_points_running, startup=points.ram_points_startup)
+            if points
+            else None,
+            relay=WorkspaceRelay(
+                label=stats.relay_support.display_value.replace("<->", "↔").replace("->", "→"),
+                inbound=stats.relay_support.supports_inbound,
+                outbound=stats.relay_support.supports_outbound,
+            )
+            if stats
+            else None,
+            activity=tuple(activity),
+            start_stop=WorkspaceControl(
+                action=WorkspaceAction.START_STOP,
+                label=start_stop.label,
+                disabled=start_stop.disabled,
+                tone=(
+                    "danger"
+                    if model.app_stats
+                    and (
+                        model.app_stats.running
+                        or model.app_stats.transition_state is NodeAppTransitionState.STOPPING
+                    )
+                    else "primary"
+                ),
+            )
+            if start_stop
+            else None,
+            kill=WorkspaceControl(
+                action=WorkspaceAction.KILL,
+                label=kill.label,
+                disabled=kill.disabled,
+                tone="danger",
+            )
+            if kill
+            else None,
+        )
+
+    def _render_workspace_shell(
+        self,
+        *,
+        ui: ModWebUi,
+        model: ModWebBasePageModel,
+        user: ModWebUser,
+        current_url: str,
+        tabs: tuple[ModWebAppTabDefinition, ...],
+        properties: bool,
+    ) -> WorkspaceRuntime | None:
+        try:
+            assets = workspace_assets()
+        except (OSError, ValueError) as error:
+            log.warning("Svelte app workspace unavailable; using the existing page: %s", error)
+            return None
+        settings = self._backend.user_settings_for(user_id=user.discord_id)
+        scope = _resolve_app_scope(app_name=model.app_name, app_scope=model.app_scope)
+        initial = WorkspaceShell(
+            identity=self.browser_identity_for(user, settings=settings),
+            mode=settings.appearance.workspace_mode,
+            scope=scope,
+            game=_app_display_name(scope, model.install_profile),
+            install_profile=model.install_profile,
+            node_color=self._node_role_color_hex(node_name=model.node_name),
+            properties=properties,
+            title=model.app_friendly,
+            node=model.node_name,
+            color=model.app_color_hex,
+            title_style=self._app_title_font_style(
+                app_name=model.app_name, app_scope=scope, title_font_preset=model.app_title_font_preset
+            ),
+            address=model.join_address,
+            direct_address=model.join_direct_ip_address,
+            tabs=tuple(WorkspaceTab(id=tab.tab_id, label=tab.label) for tab in tabs),
+            active_tab=self._initial_page_tab_id(current_url=current_url, tabs=tabs) if tabs else None,
+            runtime=self._workspace_runtime(model=model, user=user),
+        )
+        host = ui.element("div").classes("workspace-host")
+        ui.add_head_html("""<style>
+            html.yukibot-workspace-ready .workspace-host { display: contents; }
+            html.yukibot-workspace-ready .mod-page-app { row-gap: 0; }
+            @media (max-width: 700px) {
+                html.yukibot-workspace-ready .mod-page-app { padding-inline: 0; padding-top: 0; }
+            }
+            html.yukibot-workspace-ready .workspace-legacy-header,
+            html.yukibot-workspace-ready [data-workspace-legacy-hero],
+            html.yukibot-workspace-ready .mod-section-strip { display: none !important; }
+        </style>""")
+        script = json.dumps(assets.script)
+        css = json.dumps(assets.styles)
+        config_json = initial.model_dump_json()
+        ui.run_javascript(
+            f"""(async () => {{
+                const host = getHtmlElement({host.id});
+                if (!host) throw new Error('App workspace host is missing.');
+                const module = await import({script});
+                await module.mountShell(host, {config_json}, {css}, () => Boolean(getElement({host.id})));
+            }})().catch(error => console.error('App workspace could not start:', error));"""
+        )
+        return initial.runtime
+
     @abstractmethod
     def _render_mods_section(
         self,
@@ -321,36 +472,81 @@ class ModWebAppPageMixin(
             """
         )
 
-    def _render_page(
+    def _render_app_workspace(
         self,
         *,
         ui: ModWebUi,
-        model: ModWebPageModel,
+        model: ModWebBasePageModel,
         user: ModWebUser,
         current_url: str,
-        refresh_async_app_stats: Callable[[], Awaitable[NodeAppRuntimeSummary | None]] | None = None,
-        refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
+        refresh_async_app_stats: Callable[[], Awaitable[NodeAppRuntimeSummary | None]]
+        | None = None,
+        refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]]
+        | None = None,
         subscribe_app_state_updates: Callable[
             [Callable[[NodeAppStateStreamEvent], None]],
             Callable[[], None],
         ]
         | None = None,
         initial_system_summary: NodeSystemSummary | None = None,
-        chat_surface: _ModWebChatSurfaceConfig | None = None,
-        load_tab: Callable[[str], Awaitable[ModWebAppTabLoadResult]] | None = None,
+        load_tab: Callable[[str], Awaitable[ModWebBasePageModel]] | None = None,
     ) -> None:
-        if chat_surface is not None and not model.supports_chat:
-            raise ValueError("App page received chat configuration for an app without chat support.")
         self._apply_theme_for_user(ui=ui, user=user)
         ModWebUiHelpersMixin._render_skip_link(ui=ui)
         current_model: ModWebBasePageModel = model
         last_system_summary: NodeSystemSummary | None = initial_system_summary
-        with ui.column().classes(self._app_page_classes()).props("id=mod-main-content role=main tabindex=-1"):
-            self._render_user_header(ui=ui, user=user)
-            hero_card: Card = ui.card().classes(self._app_hero_card_classes(model.app_stats)).style(
-                self._hero_card_style(model.app_color_hex)
+        tabs = self._page_tabs_for_user(model=model, user=user)
+        sections = tuple(tab for tab in tabs if not self._is_local_app_properties_tab(tab))
+        has_properties = len(sections) != len(tabs)
+        apply_properties: Callable[[ModWebBasePageModel], None] | None = None
+        with (
+            ui.column()
+            .classes(self._app_page_classes())
+            .props("id=mod-main-content role=main tabindex=-1")
+        ):
+            last_runtime = self._render_workspace_shell(
+                ui=ui, model=model, user=user, current_url=current_url, tabs=sections, properties=has_properties
             )
-            hero_runtime_refresh = None if subscribe_app_state_updates is not None else refresh_async_app_stats
+            if last_runtime is not None and has_properties:
+                requested_properties = self._initial_page_tab_id(current_url=current_url, tabs=tabs) == "properties"
+                tabs = sections
+                apply_properties = self._render_properties_drawer(
+                    ui=ui, model=model, user=user, initially_open=requested_properties
+                )
+            with ui.element("div").classes("workspace-legacy-header w-full"):
+                self._render_user_header(ui=ui, user=user)
+            hero_card: Card = (
+                ui.card()
+                .classes(self._app_hero_card_classes(model.app_stats))
+                .props("data-workspace-legacy-hero")
+                .style(self._hero_card_style(model.app_color_hex))
+            )
+
+            def dispatch_workspace_runtime(
+                runtime_model: ModWebBasePageModel,
+                start_stop: _ModWebStartStopControlState | None = None,
+                kill: _ModWebKillControlState | None = None,
+            ) -> None:
+                nonlocal last_runtime
+                if last_runtime is None:
+                    return
+                runtime = self._workspace_runtime(
+                    model=runtime_model, user=user, start_stop=start_stop, kill=kill
+                )
+                if runtime == last_runtime:
+                    return
+                last_runtime = runtime
+                with hero_card:
+                    ui.run_javascript(
+                        f"window.yukibotWorkspaceRuntime = {runtime.model_dump_json()}; "
+                        "window.dispatchEvent(new Event('yukibot-workspace-runtime'));"
+                    )
+
+            hero_runtime_refresh = (
+                None
+                if subscribe_app_state_updates is not None
+                else refresh_async_app_stats
+            )
             with hero_card:
                 hero_corner_bindings = self._render_app_hero_corner_badges(
                     ui=ui,
@@ -360,26 +556,32 @@ class ModWebAppPageMixin(
                     initial_app_stats=model.app_stats,
                 )
                 with ui.column().classes(self._app_page_hero_shell_classes()):
-                    apply_app_hero_runtime: Callable[[NodeAppRuntimeSummary | None], None] = (
-                        self._render_live_app_hero_runtime(
-                            ui=ui,
-                            hero_card=hero_card,
-                            app_name=model.app_name,
-                            title=model.app_friendly,
-                            title_font_preset=model.app_title_font_preset,
-                            join_address=model.join_address,
-                            join_direct_ip_address=model.join_direct_ip_address,
-                            activity_providers=self._enabled_app_activity_providers(model),
-                            initial_app_stats=model.app_stats,
-                            refresh_async_app_stats=hero_runtime_refresh,
-                        )
-                    )
-                    toolbar_bindings: _ModWebRuntimeToolbarBindings = self._render_global_app_toolbar(
+                    apply_app_hero_runtime: Callable[
+                        [NodeAppRuntimeSummary | None], None
+                    ] = self._render_live_app_hero_runtime(
                         ui=ui,
-                        model=model,
-                        user=user,
-                        refresh_async_runtime_model=refresh_async_runtime_model,
-                        poll_runtime_model=subscribe_app_state_updates is None,
+                        hero_card=hero_card,
+                        app_name=model.app_name,
+                        title=model.app_friendly,
+                        app_scope=model.app_scope,
+                        title_font_preset=model.app_title_font_preset,
+                        join_address=model.join_address,
+                        join_direct_ip_address=model.join_direct_ip_address,
+                        activity_providers=self._enabled_app_activity_providers(model),
+                        initial_app_stats=model.app_stats,
+                        refresh_async_app_stats=hero_runtime_refresh,
+                    )
+                    toolbar_bindings: _ModWebRuntimeToolbarBindings = (
+                        self._render_global_app_toolbar(
+                            ui=ui,
+                            model=model,
+                            user=user,
+                            refresh_async_runtime_model=refresh_async_runtime_model,
+                            poll_runtime_model=subscribe_app_state_updates is None,
+                            on_state_change=dispatch_workspace_runtime
+                            if last_runtime is not None
+                            else None,
+                        )
                     )
             self._render_app_active_operation_summary(
                 ui=ui,
@@ -391,19 +593,21 @@ class ModWebAppPageMixin(
                 ui=ui,
                 load_warnings=getattr(model, "load_warnings", ()),
             )
-            tabs: tuple[ModWebAppTabDefinition, ...] = self._page_tabs_for_user(model=model, user=user)
-            apply_section_runtime_model: Callable[[ModWebBasePageModel], None] | None = (
-                self._render_tabbed_page_sections(
+            if not tabs:
+                apply_section_runtime_model = None
+            else:
+                apply_section_runtime_model: (
+                    Callable[[ModWebBasePageModel], None] | None
+                ) = self._render_tabbed_page_sections(
                     ui=ui,
                     model=model,
                     user=user,
                     current_url=current_url,
                     tabs=tabs,
-                    chat_surface=chat_surface,
                     refresh_async_runtime_model=refresh_async_runtime_model,
                     load_tab=load_tab,
+                    workspace_enabled=last_runtime is not None,
                 )
-            )
             if subscribe_app_state_updates is not None:
                 page_closed = False
                 loop: AbstractEventLoop = asyncio.get_running_loop()
@@ -412,142 +616,31 @@ class ModWebAppPageMixin(
                     nonlocal current_model, last_system_summary
                     if page_closed:
                         return
-                    current_model, last_system_summary = self._apply_live_app_state_update(
-                        model=current_model,
-                        event=event,
-                        last_system_summary=last_system_summary,
-                    )
-                    hero_corner_bindings.apply_node_summary(last_system_summary)
-                    hero_corner_bindings.apply_app_stats(current_model.app_stats)
-                    apply_app_hero_runtime(current_model.app_stats)
-                    if toolbar_bindings.apply_runtime_model is not None:
-                        toolbar_bindings.apply_runtime_model(current_model)
-                    if apply_section_runtime_model is not None:
-                        apply_section_runtime_model(current_model)
-
-                def _handle_update(event: NodeAppStateStreamEvent) -> None:
-                    loop.call_soon_threadsafe(lambda: _apply_update(event))
-
-                unsubscribe: Callable[[], None] = subscribe_app_state_updates(_handle_update)
-
-                def _cleanup_live_updates() -> None:
-                    nonlocal page_closed
-                    page_closed = True
-                    unsubscribe()
-
-                self._register_client_cleanup(ui=ui, cleanup=_cleanup_live_updates)
-
-    def _render_overview_page(
-        self,
-        *,
-        ui: ModWebUi,
-        model: ModWebOverviewPageModel,
-        user: ModWebUser,
-        current_url: str,
-        refresh_async_app_stats: Callable[[], Awaitable[NodeAppRuntimeSummary | None]] | None = None,
-        refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
-        subscribe_app_state_updates: Callable[
-            [Callable[[NodeAppStateStreamEvent], None]],
-            Callable[[], None],
-        ]
-        | None = None,
-        initial_system_summary: NodeSystemSummary | None = None,
-        chat_surface: _ModWebChatSurfaceConfig | None = None,
-        load_tab: Callable[[str], Awaitable[ModWebAppTabLoadResult]] | None = None,
-    ) -> None:
-        if chat_surface is not None and not model.supports_chat:
-            raise ValueError("Overview page received chat configuration for an app without chat support.")
-        self._apply_theme_for_user(ui=ui, user=user)
-        ModWebUiHelpersMixin._render_skip_link(ui=ui)
-        current_model: ModWebBasePageModel = model
-        last_system_summary: NodeSystemSummary | None = initial_system_summary
-        with ui.column().classes(self._app_page_classes()).props("id=mod-main-content role=main tabindex=-1"):
-            self._render_user_header(ui=ui, user=user)
-            hero_card: Card = ui.card().classes(self._app_hero_card_classes(model.app_stats)).style(
-                self._hero_card_style(model.app_color_hex)
-            )
-            hero_runtime_refresh = None if subscribe_app_state_updates is not None else refresh_async_app_stats
-            with hero_card:
-                hero_corner_bindings = self._render_app_hero_corner_badges(
-                    ui=ui,
-                    node_name=model.node_name,
-                    top_badges=self._app_page_hero_badges(model),
-                    initial_system_summary=initial_system_summary,
-                    initial_app_stats=model.app_stats,
-                )
-                with ui.column().classes(self._app_page_hero_shell_classes()):
-                    apply_app_hero_runtime: Callable[[NodeAppRuntimeSummary | None], None] = (
-                        self._render_live_app_hero_runtime(
-                            ui=ui,
-                            hero_card=hero_card,
-                            app_name=model.app_name,
-                            title=model.app_friendly,
-                            title_font_preset=model.app_title_font_preset,
-                            join_address=model.join_address,
-                            join_direct_ip_address=model.join_direct_ip_address,
-                            activity_providers=self._enabled_app_activity_providers(model),
-                            initial_app_stats=model.app_stats,
-                            refresh_async_app_stats=hero_runtime_refresh,
+                    current_model, last_system_summary = (
+                        self._apply_live_app_state_update(
+                            model=current_model,
+                            event=event,
+                            last_system_summary=last_system_summary,
                         )
                     )
-                    toolbar_bindings: _ModWebRuntimeToolbarBindings = self._render_global_app_toolbar(
-                        ui=ui,
-                        model=model,
-                        user=user,
-                        refresh_async_runtime_model=refresh_async_runtime_model,
-                        poll_runtime_model=subscribe_app_state_updates is None,
-                    )
-            self._render_app_active_operation_summary(
-                ui=ui,
-                user=user,
-                node_name=model.node_name,
-                app_name=model.app_name,
-            )
-            self._render_page_load_warnings(
-                ui=ui,
-                load_warnings=getattr(model, "load_warnings", ()),
-            )
-            tabs: tuple[ModWebAppTabDefinition, ...] = self._page_tabs_for_user(model=model, user=user)
-            if not tabs:
-                apply_section_runtime_model = None
-            else:
-                apply_section_runtime_model: Callable[[ModWebBasePageModel], None] | None = (
-                    self._render_tabbed_page_sections(
-                        ui=ui,
-                        model=model,
-                        user=user,
-                        current_url=current_url,
-                        tabs=tabs,
-                        chat_surface=chat_surface,
-                        refresh_async_runtime_model=refresh_async_runtime_model,
-                        load_tab=load_tab,
-                    )
-                )
-            if subscribe_app_state_updates is not None:
-                page_closed = False
-                loop: AbstractEventLoop = asyncio.get_running_loop()
-
-                def _apply_update(event: NodeAppStateStreamEvent) -> None:
-                    nonlocal current_model, last_system_summary
-                    if page_closed:
-                        return
-                    current_model, last_system_summary = self._apply_live_app_state_update(
-                        model=current_model,
-                        event=event,
-                        last_system_summary=last_system_summary,
-                    )
                     hero_corner_bindings.apply_node_summary(last_system_summary)
                     hero_corner_bindings.apply_app_stats(current_model.app_stats)
                     apply_app_hero_runtime(current_model.app_stats)
                     if toolbar_bindings.apply_runtime_model is not None:
                         toolbar_bindings.apply_runtime_model(current_model)
+                    elif last_runtime is not None:
+                        dispatch_workspace_runtime(current_model)
                     if apply_section_runtime_model is not None:
                         apply_section_runtime_model(current_model)
+                    if apply_properties is not None:
+                        apply_properties(current_model)
 
                 def _handle_update(event: NodeAppStateStreamEvent) -> None:
                     loop.call_soon_threadsafe(lambda: _apply_update(event))
 
-                unsubscribe: Callable[[], None] = subscribe_app_state_updates(_handle_update)
+                unsubscribe: Callable[[], None] = subscribe_app_state_updates(
+                    _handle_update
+                )
 
                 def _cleanup_live_updates() -> None:
                     nonlocal page_closed
@@ -703,19 +796,10 @@ class ModWebAppPageMixin(
                     lines.append(f"Schematic: {schematic_name.strip()}")
             else:
                 lines.append(f"Current value: {current_value}")
-        elif provider_id == "time":
-            is_horde_alert: bool = current_value.startswith("!")
-            raw_value: str = current_value[1:] if is_horde_alert else current_value
-            if raw_value.startswith("D") and "/H" in raw_value:
-                day_text, hour_text = raw_value[1:].split("/H", 1)
-                if day_text.isdigit() and hour_text.isdigit():
-                    lines.extend((f"Day: {int(day_text)}", f"Hour: {int(hour_text)}"))
-                    if is_horde_alert:
-                        lines.append(HordeStatus.UNAVAILABLE.value)
-                else:
-                    lines.append(f"Current value: {current_value}")
-            else:
-                lines.append(f"Current value: {current_value}")
+        elif provider_id == "time" and (clock := game_time(current_value)):
+            lines.extend((f"Day: {clock.day}", f"Hour: {clock.hour}"))
+            if clock.urgent:
+                lines.append(HordeStatus.UNAVAILABLE.value)
         else:
             lines.append(f"Current value: {current_value}")
         if provider_id in {"player", "players"}:
@@ -725,33 +809,13 @@ class ModWebAppPageMixin(
 
     @staticmethod
     def _app_activity_provider_badge_markup(*, provider_id: str, label: str, current_value: str) -> str:
-        if provider_id.casefold() == "day" and current_value.startswith("D") and current_value[1:].isdigit():
-            return escape(f"Day {int(current_value[1:])}")
-        if provider_id.casefold() == "map_age":
-            return escape(current_value)
-        if provider_id.casefold() == "stage":
-            tier_prefix = current_value
-            schematic_name = ""
-            if ":" in current_value:
-                tier_prefix, schematic_name = (part.strip() for part in current_value.split(":", 1))
-            if tier_prefix.startswith("T") and tier_prefix[1:].isdigit():
-                tier_text = f"Tier {int(tier_prefix[1:])}"
-                if schematic_name:
-                    return escape(f"{tier_text}: {schematic_name}")
-                return escape(tier_text)
-        if provider_id.casefold() == "time":
-            is_blood_moon = current_value.startswith("!")
-            raw_value = current_value[1:] if is_blood_moon else current_value
-            if raw_value.startswith("D") and "/H" in raw_value:
-                day_text, hour_text = raw_value[1:].split("/H", 1)
-                if day_text.isdigit() and hour_text.isdigit():
-                    day_markup = (
-                        f'<span class="mod-app-activity-alert">{escape(str(int(day_text)))}</span>'
-                        if is_blood_moon
-                        else escape(str(int(day_text)))
-                    )
-                    return f"Day {day_markup} Hour {escape(str(int(hour_text)))}"
-        return escape(f"{label}: {current_value}")
+        key = provider_id.casefold()
+        if key == "time" and (clock := game_time(current_value)):
+            day = str(clock.day)
+            if clock.urgent:
+                day = f'<span class="mod-app-activity-alert">{day}</span>'
+            return f"Day {day} Hour {clock.hour}"
+        return escape(activity_text(key, label, current_value))
 
     @classmethod
     def _app_resource_point_badges(cls, model: ModWebBasePageModel) -> tuple[_ModWebBadgeSpec, ...]:
@@ -1008,22 +1072,15 @@ class ModWebAppPageMixin(
         )
 
     @staticmethod
-    def _app_scope_from_name(app_name: str) -> str | None:
-        scope, separator, _instance_key = app_name.partition("_")
-        if not separator or not scope.strip():
-            return None
-        return scope
-
-    @classmethod
     def _app_title_font_style(
-        cls,
         *,
         app_name: str,
         title_font_preset: str,
+        app_scope: str | None = None,
     ) -> str | None:
         resolved_font = resolve_app_title_font(
             value=title_font_preset,
-            scope=cls._app_scope_from_name(app_name),
+            scope=_resolve_app_scope(app_name=app_name, app_scope=app_scope),
         )
         if resolved_font.css_font_family is None:
             return None
@@ -1045,6 +1102,7 @@ class ModWebAppPageMixin(
         title_font_preset: str,
         activity_providers: tuple[NodeAppActivityProviderEntry, ...],
         initial_app_stats: NodeAppRuntimeSummary | None,
+        app_scope: str | None = None,
         join_address: str | None = None,
         join_direct_ip_address: str | None = None,
         refresh_async_app_stats: Callable[[], Awaitable[NodeAppRuntimeSummary | None]] | None = None,
@@ -1056,6 +1114,7 @@ class ModWebAppPageMixin(
                     title_label = ui.label(title).classes(self._hero_title_classes())
                     title_style = self._app_title_font_style(
                         app_name=app_name,
+                        app_scope=app_scope,
                         title_font_preset=title_font_preset,
                     )
                     if title_style is not None:
@@ -1292,15 +1351,14 @@ class ModWebAppPageMixin(
         model: ModWebBasePageModel,
         user: ModWebUser,
         tab: ModWebAppTabDefinition,
-        chat_surface: _ModWebChatSurfaceConfig | None,
     ) -> tuple[_ModWebTabActionSpec, ...]:
         if tab.builtin_kind is ModWebAppSectionKind.CHAT:
-            if chat_surface is None or chat_surface.popout_url is None:
+            if model.chat_url is None:
                 return ()
             return (
                 _ModWebTabActionSpec(
                     label="Pop Out",
-                    url=chat_surface.popout_url,
+                    url=model.chat_url,
                     new_tab=True,
                     extra_classes="mod-action-border-accent",
                 ),
@@ -1794,9 +1852,9 @@ class ModWebAppPageMixin(
         user: ModWebUser,
         current_url: str,
         tabs: tuple[ModWebAppTabDefinition, ...],
-        chat_surface: _ModWebChatSurfaceConfig | None,
         refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
-        load_tab: Callable[[str], Awaitable[ModWebAppTabLoadResult]] | None = None,
+        load_tab: Callable[[str], Awaitable[ModWebBasePageModel]] | None = None,
+        workspace_enabled: bool = False,
     ) -> Callable[[ModWebBasePageModel], None] | None:
         if not tabs:
             return None
@@ -1833,102 +1891,42 @@ class ModWebAppPageMixin(
             *,
             tab: ModWebAppTabDefinition,
             tab_model: ModWebBasePageModel,
-            tab_chat_surface: _ModWebChatSurfaceConfig | None,
-        ) -> _ModWebSectionChromeBindings:
-            section_actions: tuple[_ModWebTabActionSpec, ...] = self._page_tab_actions(
-                model=tab_model,
-                user=user,
-                tab=tab,
-                chat_surface=tab_chat_surface,
-            )
-            if tab.builtin_kind is ModWebAppSectionKind.CHAT:
-                if tab_chat_surface is None:
-                    raise ValueError("The Chat tab requires a chat surface configuration.")
-                with ui.row().classes("mod-section-chrome-badge-row items-center justify-start gap-2 flex-wrap"):
-                    if tab_chat_surface.map_url is not None:
-                        self._badge_link(
-                            ui=ui,
-                            text="Map",
-                            tone="purple",
-                            url=tab_chat_surface.map_url,
-                            new_tab=True,
-                        )
-                    endpoint_label, endpoint_tooltip, endpoint_tooltip_content = self._render_chat_endpoint_badge(
-                        ui=ui,
-                        snapshot=tab_chat_surface.panel.initial_snapshot,
-                    )
-                show_fake_chat = (
-                    tab_chat_surface.publish_fake_event is not None
-                    and self._user_has_level(user, Power_Level.root)
-                )
-                if section_actions or show_fake_chat:
-                    with ui.row().classes("mod-section-chrome-actions items-center justify-start gap-2 flex-wrap"):
-                        for action in section_actions:
-                            self._action_link(
-                                ui=ui,
-                                label=action.label,
-                                url=action.url,
-                                compact=True,
-                                extra_classes=action.extra_classes,
-                                new_tab=action.new_tab,
-                            )
-                        if show_fake_chat:
-                            assert tab_chat_surface.publish_fake_event is not None
-                            self._render_fake_chat_preview_control(
-                                ui=ui,
-                                user=user,
-                                app_name=tab_chat_surface.panel.initial_snapshot.room_id,
-                                app_friendly=tab_chat_surface.app_friendly,
-                                publish_event=tab_chat_surface.publish_fake_event,
-                            )
-                return _ModWebSectionChromeBindings(
-                    endpoint_count_label=endpoint_label,
-                    endpoint_count_tooltip=endpoint_tooltip,
-                    endpoint_count_tooltip_content=endpoint_tooltip_content,
-                )
-
-            section_badges: tuple[_ModWebBadgeSpec, ...] = self._page_section_badges(
-                model=tab_model,
-                user=user,
-                tab=tab,
-            )
-            if section_badges:
+        ) -> Label | None:
+            section_actions = self._page_tab_actions(model=tab_model, user=user, tab=tab)
+            is_chat = tab.builtin_kind is ModWebAppSectionKind.CHAT
+            show_preview = is_chat and self._user_has_level(user, Power_Level.root)
+            mod_update_check_badge: Label | None = None
+            if is_chat:
+                if tab_model.map_url is not None:
+                    with ui.row().classes("mod-section-chrome-badge-row items-center justify-start gap-2 flex-wrap"):
+                        self._badge_link(ui=ui, text="Map", tone="purple", url=tab_model.map_url, new_tab=True)
+            elif section_badges := self._page_section_badges(model=tab_model, user=user, tab=tab):
                 with ui.row().classes("mod-section-chrome-badge-row items-center justify-start gap-2 flex-wrap"):
                     for badge in section_badges:
                         self._badge(ui=ui, text=badge.text, tone=badge.tone)
-                    mod_update_check_badge: Label | None = None
                     if tab.builtin_kind is ModWebAppSectionKind.MODS:
                         mod_update_check_badge = self._badge(ui=ui, text="Checking", tone="grey")
                         self._set_element_visibility(mod_update_check_badge, visible=False)
-            else:
-                mod_update_check_badge = None
-            if section_actions:
+            if section_actions or show_preview:
                 with ui.row().classes("mod-section-chrome-actions items-center justify-start gap-2 flex-wrap"):
                     for action in section_actions:
                         self._action_link(
-                            ui=ui,
-                            label=action.label,
-                            url=action.url,
-                            compact=True,
-                            extra_classes=action.extra_classes,
-                            new_tab=action.new_tab,
+                            ui=ui, label=action.label, url=action.url, compact=True,
+                            extra_classes=action.extra_classes, new_tab=action.new_tab,
                         )
-            return _ModWebSectionChromeBindings(mod_update_check_badge=mod_update_check_badge)
+                    if show_preview:
+                        self._render_app_chat_preview(ui=ui, model=tab_model, user=user)
+            return mod_update_check_badge
 
         def render_section(
             *,
             tab: ModWebAppTabDefinition,
             tab_model: ModWebBasePageModel,
-            tab_chat_surface: _ModWebChatSurfaceConfig | None,
         ) -> None:
             chrome = section_chrome_by_tab_id[tab.tab_id]
             chrome.clear()
             with chrome:
-                chrome_bindings = render_section_chrome(
-                    tab=tab,
-                    tab_model=tab_model,
-                    tab_chat_surface=tab_chat_surface,
-                )
+                mod_update_check_badge = render_section_chrome(tab=tab, tab_model=tab_model)
 
             panel = section_panel_by_tab_id[tab.tab_id]
             panel.clear()
@@ -1938,12 +1936,8 @@ class ModWebAppPageMixin(
                     model=tab_model,
                     user=user,
                     tab=tab,
-                    chat_surface=tab_chat_surface,
                     refresh_async_runtime_model=refresh_async_runtime_model,
-                    chat_endpoint_count_label=chrome_bindings.endpoint_count_label,
-                    chat_endpoint_tooltip=chrome_bindings.endpoint_count_tooltip,
-                    chat_endpoint_tooltip_content=chrome_bindings.endpoint_count_tooltip_content,
-                    mod_update_check_badge=chrome_bindings.mod_update_check_badge,
+                    mod_update_check_badge=mod_update_check_badge,
                     on_names_saved=names_saved,
                 )
             if section_runtime_model is not None:
@@ -1954,6 +1948,11 @@ class ModWebAppPageMixin(
             next_tab_id: str = _value_as_text(event).strip()
             if next_tab_id not in tab_by_id:
                 return
+            ui.run_javascript(
+                f"window.yukibotWorkspaceActive = {json.dumps(next_tab_id)}; "
+                "window.dispatchEvent(new CustomEvent('yukibot-workspace-active', "
+                "{detail: window.yukibotWorkspaceActive}));"
+            )
             current_section_url = self._page_tab_url(current_section_url, tab_id=next_tab_id)
             self._replace_browser_url(ui=ui, target_url=current_section_url)
             set_section_chrome_visibility(next_tab_id)
@@ -1961,11 +1960,7 @@ class ModWebAppPageMixin(
                 return
             next_tab = next(tab for tab in tabs if tab.tab_id == next_tab_id)
             if self._is_local_app_properties_tab(next_tab):
-                render_section(
-                    tab=next_tab,
-                    tab_model=section_model,
-                    tab_chat_surface=None,
-                )
+                render_section(tab=next_tab, tab_model=section_model)
                 loaded_tab_ids.add(next_tab_id)
                 return
             if load_tab is None:
@@ -1987,11 +1982,7 @@ class ModWebAppPageMixin(
                         return
                     if next_tab_id != "mods" or loading_names_revision == names_revision:
                         break
-                render_section(
-                    tab=next_tab,
-                    tab_model=loaded.model,
-                    tab_chat_surface=loaded.chat_surface,
-                )
+                render_section(tab=next_tab, tab_model=loaded)
                 loaded_tab_ids.add(next_tab_id)
             except Exception as xcp:
                 log.warning(
@@ -2029,6 +2020,9 @@ class ModWebAppPageMixin(
                                 target=tab_element,
                                 text=f"Open {tab.label} section",
                             )
+                        if workspace_enabled:
+                            targets = {tab_id: element.id for tab_id, element in tab_by_id.items()}
+                            ui.run_javascript(f"window.yukibotWorkspaceTabs = {json.dumps(targets)};")
             with ui.row().classes("mod-section-chrome w-full items-start justify-start gap-3 flex-wrap"):
                 for tab in tabs:
                     chrome_classes = "mod-section-chrome-panel items-start justify-start gap-3 flex-wrap"
@@ -2045,11 +2039,7 @@ class ModWebAppPageMixin(
                         ui.tab_panel(tab_by_id[tab.tab_id]).classes("mod-section-panel w-full")
                     )
             initial_tab = next(tab for tab in tabs if tab.tab_id == initial_tab_id)
-            render_section(
-                tab=initial_tab,
-                tab_model=section_model,
-                tab_chat_surface=chat_surface,
-            )
+            render_section(tab=initial_tab, tab_model=section_model)
             set_section_chrome_visibility(initial_tab_id)
         if current_url != current_section_url:
             self._replace_browser_url(ui=ui, target_url=current_section_url)
@@ -2071,11 +2061,7 @@ class ModWebAppPageMixin(
         model: ModWebBasePageModel,
         user: ModWebUser,
         tab: ModWebAppTabDefinition,
-        chat_surface: _ModWebChatSurfaceConfig | None,
         refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
-        chat_endpoint_count_label: Label | None = None,
-        chat_endpoint_tooltip: Tooltip | None = None,
-        chat_endpoint_tooltip_content: Html | None = None,
         mod_update_check_badge: Label | None = None,
         on_names_saved: Callable[[], None] | None = None,
     ) -> Callable[[ModWebBasePageModel], None] | None:
@@ -2120,15 +2106,8 @@ class ModWebAppPageMixin(
             case ModWebAppSectionKind.CONSOLE:
                 return self._render_console_editor(ui=ui, model=model, user=user)
             case ModWebAppSectionKind.CHAT:
-                if chat_surface is None:
-                    raise ValueError("The Chat section requires a chat surface configuration.")
-                return self._render_chat_section(
-                    ui=ui,
-                    chat_surface=chat_surface,
-                    endpoint_count_label=chat_endpoint_count_label,
-                    endpoint_count_tooltip=chat_endpoint_tooltip,
-                    endpoint_count_tooltip_content=chat_endpoint_tooltip_content,
-                )
+                self._render_chat_section(ui=ui, model=model)
+                return None
             case _:
                 assert_never(tab.builtin_kind)
 
@@ -2664,6 +2643,37 @@ class ModWebAppPageMixin(
             """
         )
 
+    def _render_properties_drawer(
+        self, *, ui: ModWebUi, model: ModWebBasePageModel, user: ModWebUser, initially_open: bool
+    ) -> Callable[[ModWebBasePageModel], None]:
+        """Create the existing permission-checked form once, on first open."""
+        drawer: Dialog | None = None
+        update: Callable[[ModWebBasePageModel], None] | None = None
+
+        def open_drawer() -> None:
+            nonlocal drawer, update
+            if drawer is None:
+                with ui.dialog().props('position=right aria-label="Properties"') as dialog:
+                    update = self._render_app_properties_section(
+                        ui=ui, model=model, user=user, tab=self._app_properties_tab_definition(), close=dialog.close
+                    )
+                drawer = dialog
+            drawer.open()
+
+        def apply(runtime_model: ModWebBasePageModel) -> None:
+            nonlocal model
+            model = runtime_model
+            if update is not None:
+                update(model)
+
+        # Keep the launcher usable if the browser cannot load the Svelte bundle.
+        ui.button("Properties", on_click=open_drawer).classes("workspace-legacy-header mod-list-button").props(
+            f"data-workspace-action={WorkspaceAction.PROPERTIES.value}"
+        )
+        if initially_open:
+            open_drawer()
+        return apply
+
     def _render_app_properties_section(
         self,
         *,
@@ -2671,6 +2681,7 @@ class ModWebAppPageMixin(
         model: ModWebBasePageModel,
         user: ModWebUser,
         tab: ModWebAppTabDefinition,
+        close: Callable[[], object] | None = None,
     ) -> Callable[[ModWebBasePageModel], None] | None:
         del tab
         can_manage_app_state: bool = self._user_has_level(
@@ -2709,10 +2720,10 @@ class ModWebAppPageMixin(
             can_manage_app_state=can_manage_app_state,
             can_delete_instance=can_delete_instance,
             can_manage_steam_game_server_login_token=can_manage_steam_game_server_login_token,
-            card_classes=self._flat_tab_card_classes(),
+            card_classes="mod-card workspace-properties" if close else self._flat_tab_card_classes(),
             render_utilities=lambda: self._render_profile_migration_button(ui=ui, model=model, user=user),
         )
-        section.render()
+        section.render(close=close)
         return section.apply_runtime_model if can_manage_app_state else None
 
     def _render_global_app_toolbar(
@@ -2723,6 +2734,7 @@ class ModWebAppPageMixin(
         user: ModWebUser,
         refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
         poll_runtime_model: bool = True,
+        on_state_change: Callable[[ModWebBasePageModel, _ModWebStartStopControlState | None, _ModWebKillControlState | None], None] | None = None,
     ) -> _ModWebRuntimeToolbarBindings:
         can_control_app_runtime: bool = self._user_has_level(
             user, required_app_mutation_level(NodeAppMutationAction.START)
@@ -2740,6 +2752,7 @@ class ModWebAppPageMixin(
             can_control=can_control_app_runtime,
             can_kill=can_kill_app_runtime,
             refresh=refresh_async_runtime_model,
+            on_state_change=on_state_change,
         )
         toolbar.render()
         if poll_runtime_model and refresh_async_runtime_model is not None:

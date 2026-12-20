@@ -329,6 +329,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/chat/{node_name}/{app_name}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["chat_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/{node_name}/{app_name}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send */
+        post: operations["chat_send"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mirrors/config": {
         parameters: {
             query?: never;
@@ -791,6 +825,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/contracts/workspace/shell": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_workspace_shell_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/monitor/{node_name}/config": {
         parameters: {
             query?: never;
@@ -1216,6 +1267,120 @@ export interface components {
             /** Ram Points Reserved */
             ram_points_reserved: number;
         };
+        /** ChatAsset */
+        ChatAsset: {
+            /** Label */
+            label: string;
+            /** Url */
+            url: string | null;
+            kind?: components["schemas"]["ChatMediaPreviewKind"] | null;
+        };
+        /** ChatBadge */
+        ChatBadge: {
+            /** Text */
+            text: string;
+            /**
+             * Tone
+             * @enum {string}
+             */
+            tone: "black" | "purple" | "red" | "warn" | "grey";
+        };
+        /** ChatConfiguration */
+        ChatConfiguration: {
+            identity: components["schemas"]["BrowserIdentity"];
+            /** Use 24 Hour Time */
+            use_24_hour_time: boolean;
+            /** Title */
+            title: string;
+            /** Node */
+            node: string;
+            /** Color */
+            color: string | null;
+            /** Map Url */
+            map_url: string | null;
+            /** App Url */
+            app_url: string;
+            /** Can Send */
+            can_send: boolean;
+            /**
+             * Max Message Length
+             * @default 1000
+             */
+            max_message_length: number;
+            /**
+             * History Limit
+             * @default 100
+             */
+            history_limit: number;
+            /**
+             * Heartbeat Seconds
+             * @default 15
+             */
+            heartbeat_seconds: number;
+            snapshot: components["schemas"]["ChatSnapshot"];
+        };
+        /** @enum {string} */
+        ChatMediaPreviewKind: "image" | "video" | "audio";
+        /** ChatMessage */
+        ChatMessage: {
+            /** Id */
+            id: string;
+            /** Author */
+            author: string;
+            /** Avatar */
+            avatar: string | null;
+            /** Color */
+            color: string;
+            /** Source */
+            source: string;
+            source_kind: components["schemas"]["ChatSourceKind"];
+            /** Badges */
+            badges: components["schemas"]["ChatBadge"][];
+            /** Timestamp */
+            timestamp: number;
+            /** Html */
+            html: string;
+            /** Copy Text */
+            copy_text: string;
+            reference: components["schemas"]["ChatReference"] | null;
+            /** Assets */
+            assets: components["schemas"]["ChatAsset"][];
+            /** Group With Previous */
+            group_with_previous: boolean;
+        };
+        /** ChatReference */
+        ChatReference: {
+            /** Label */
+            label: string;
+            /** Html */
+            html: string;
+        };
+        /** ChatSend */
+        ChatSend: {
+            /** Content */
+            content: string;
+            /** Reply To Event Id */
+            reply_to_event_id?: string | null;
+            /** Session Id */
+            session_id: string;
+        };
+        /** ChatSnapshot */
+        ChatSnapshot: {
+            /** Messages */
+            messages: components["schemas"]["ChatMessage"][];
+            /** Endpoint Count */
+            endpoint_count: number;
+            /** Endpoints */
+            endpoints: string[];
+            /** Status */
+            status: string;
+            /** Players */
+            players: string | null;
+            /** Revision */
+            revision: number;
+        };
+        /** @enum {string} */
+        ChatSourceKind: "system" | "game" | "discord" | "web" | "unknown";
         /**
          * Country
          * @enum {string}
@@ -1996,6 +2161,8 @@ export interface components {
          * @description Stored appearance choices for the mod-web UI.
          */
         "ModWebAppearanceSettings-Input": {
+            /** @default auto */
+            workspace_mode: components["schemas"]["WorkspaceMode"];
             /** @default current */
             color_scheme: components["schemas"]["ModWebColorScheme"];
             /**
@@ -2019,6 +2186,8 @@ export interface components {
          * @description Stored appearance choices for the mod-web UI.
          */
         "ModWebAppearanceSettings-Output": {
+            /** @default auto */
+            workspace_mode: components["schemas"]["WorkspaceMode"];
             /** @default current */
             color_scheme: components["schemas"]["ModWebColorScheme"];
             /**
@@ -2157,6 +2326,7 @@ export interface components {
         "ModWebUserSettings-Input": {
             /**
              * @default {
+             *       "workspace_mode": "auto",
              *       "color_scheme": "current",
              *       "tooltip_above_on_touch_device": true
              *     }
@@ -2194,6 +2364,7 @@ export interface components {
         "ModWebUserSettings-Output": {
             /**
              * @default {
+             *       "workspace_mode": "auto",
              *       "color_scheme": "current",
              *       "tooltip_above_on_touch_device": true
              *     }
@@ -3642,6 +3813,131 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * WorkspaceAction
+         * @enum {string}
+         */
+        WorkspaceAction: "start_stop" | "kill" | "properties";
+        /** WorkspaceActivity */
+        WorkspaceActivity: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Value */
+            value: string | components["schemas"]["WorkspaceClock"];
+            /** Detail */
+            detail?: string | null;
+            /**
+             * Urgent
+             * @default false
+             */
+            urgent: boolean;
+        };
+        /** WorkspaceClock */
+        WorkspaceClock: {
+            /** Day */
+            day: number;
+            /** Hour */
+            hour: number;
+        };
+        /** WorkspaceControl */
+        WorkspaceControl: {
+            action: components["schemas"]["WorkspaceAction"];
+            /** Label */
+            label: string;
+            /** Disabled */
+            disabled: boolean;
+            /**
+             * Tone
+             * @enum {string}
+             */
+            tone: "primary" | "danger";
+        };
+        /**
+         * WorkspaceMode
+         * @enum {string}
+         */
+        WorkspaceMode: "auto" | "library" | "compact";
+        /** WorkspacePoints */
+        WorkspacePoints: {
+            /** Running */
+            running: number;
+            /** Startup */
+            startup: number;
+        };
+        /** WorkspaceRelay */
+        WorkspaceRelay: {
+            /** Label */
+            label: string;
+            /** Inbound */
+            inbound: boolean;
+            /** Outbound */
+            outbound: boolean;
+        };
+        /** WorkspaceRuntime */
+        WorkspaceRuntime: {
+            /** Status */
+            status: string;
+            /** Running */
+            running: boolean | null;
+            /** Player Count */
+            player_count: number | null;
+            /**
+             * Tone
+             * @enum {string}
+             */
+            tone: "black" | "purple" | "red" | "warn" | "grey";
+            /** Version */
+            version: string | null;
+            /** Version Source */
+            version_source: string | null;
+            cpu: components["schemas"]["WorkspacePoints"] | null;
+            ram: components["schemas"]["WorkspacePoints"] | null;
+            relay: components["schemas"]["WorkspaceRelay"] | null;
+            /** Activity */
+            activity: components["schemas"]["WorkspaceActivity"][];
+            start_stop: components["schemas"]["WorkspaceControl"] | null;
+            kill: components["schemas"]["WorkspaceControl"] | null;
+        };
+        /** WorkspaceShell */
+        WorkspaceShell: {
+            identity: components["schemas"]["BrowserIdentity"];
+            mode: components["schemas"]["WorkspaceMode"];
+            /** Title */
+            title: string;
+            /** Scope */
+            scope: string;
+            /** Game */
+            game: string;
+            install_profile: components["schemas"]["AppInstallProfile"];
+            /** Node */
+            node: string;
+            /** Node Color */
+            node_color: string | null;
+            /** Color */
+            color: string | null;
+            /** Title Style */
+            title_style: string | null;
+            /** Address */
+            address: string | null;
+            /** Direct Address */
+            direct_address: string | null;
+            /** Tabs */
+            tabs: components["schemas"]["WorkspaceTab"][];
+            /** Active Tab */
+            active_tab: string | null;
+            /** Properties */
+            properties: boolean;
+            runtime: components["schemas"]["WorkspaceRuntime"];
+        };
+        /** WorkspaceTab */
+        WorkspaceTab: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -4212,6 +4508,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstallJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatConfiguration"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_send: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatSend"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatMessage"];
                 };
             };
             /** @description Validation Error */
@@ -4929,6 +5293,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusPageDocument"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_workspace_shell_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceShell"];
                 };
             };
         };

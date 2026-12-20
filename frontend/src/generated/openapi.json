@@ -796,6 +796,118 @@
         }
       }
     },
+    "/api/chat/{node_name}/{app_name}/config": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Configuration",
+        "operationId": "chat_configuration",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConfiguration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/{node_name}/{app_name}/messages": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Send",
+        "operationId": "chat_send",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatSend"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMessage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mirrors/config": {
       "get": {
         "tags": [
@@ -1694,6 +1806,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StatusPageDocument"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/workspace/shell": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_workspace_shell_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceShell"
                 }
               }
             }
@@ -2892,6 +3022,367 @@
           "ram_points_reserved"
         ],
         "title": "CapacityEdit"
+      },
+      "ChatAsset": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatMediaPreviewKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "title": "ChatAsset"
+      },
+      "ChatBadge": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "black",
+              "purple",
+              "red",
+              "warn",
+              "grey"
+            ],
+            "title": "Tone"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "tone"
+        ],
+        "title": "ChatBadge"
+      },
+      "ChatConfiguration": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "use_24_hour_time": {
+            "type": "boolean",
+            "title": "Use 24 Hour Time"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "map_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Map Url"
+          },
+          "app_url": {
+            "type": "string",
+            "title": "App Url"
+          },
+          "can_send": {
+            "type": "boolean",
+            "title": "Can Send"
+          },
+          "max_message_length": {
+            "type": "integer",
+            "title": "Max Message Length",
+            "default": 1000
+          },
+          "history_limit": {
+            "type": "integer",
+            "title": "History Limit",
+            "default": 100
+          },
+          "heartbeat_seconds": {
+            "type": "number",
+            "title": "Heartbeat Seconds",
+            "default": 15.0
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ChatSnapshot"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "use_24_hour_time",
+          "title",
+          "node",
+          "color",
+          "map_url",
+          "app_url",
+          "can_send",
+          "snapshot"
+        ],
+        "title": "ChatConfiguration"
+      },
+      "ChatMediaPreviewKind": {
+        "type": "string",
+        "enum": [
+          "image",
+          "video",
+          "audio"
+        ]
+      },
+      "ChatMessage": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "author": {
+            "type": "string",
+            "title": "Author"
+          },
+          "avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar"
+          },
+          "color": {
+            "type": "string",
+            "title": "Color"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/ChatSourceKind"
+          },
+          "badges": {
+            "items": {
+              "$ref": "#/components/schemas/ChatBadge"
+            },
+            "type": "array",
+            "title": "Badges"
+          },
+          "timestamp": {
+            "type": "number",
+            "title": "Timestamp"
+          },
+          "html": {
+            "type": "string",
+            "title": "Html"
+          },
+          "copy_text": {
+            "type": "string",
+            "title": "Copy Text"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "assets": {
+            "items": {
+              "$ref": "#/components/schemas/ChatAsset"
+            },
+            "type": "array",
+            "title": "Assets"
+          },
+          "group_with_previous": {
+            "type": "boolean",
+            "title": "Group With Previous"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "avatar",
+          "color",
+          "source",
+          "source_kind",
+          "badges",
+          "timestamp",
+          "html",
+          "copy_text",
+          "reference",
+          "assets",
+          "group_with_previous"
+        ],
+        "title": "ChatMessage"
+      },
+      "ChatReference": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "html": {
+            "type": "string",
+            "title": "Html"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "html"
+        ],
+        "title": "ChatReference"
+      },
+      "ChatSend": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "reply_to_event_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To Event Id"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9-]+$",
+            "title": "Session Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content",
+          "session_id"
+        ],
+        "title": "ChatSend"
+      },
+      "ChatSnapshot": {
+        "properties": {
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
+          "endpoint_count": {
+            "type": "integer",
+            "title": "Endpoint Count"
+          },
+          "endpoints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Endpoints"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "players": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Players"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "messages",
+          "endpoint_count",
+          "endpoints",
+          "status",
+          "players",
+          "revision"
+        ],
+        "title": "ChatSnapshot"
+      },
+      "ChatSourceKind": {
+        "type": "string",
+        "enum": [
+          "system",
+          "game",
+          "discord",
+          "web",
+          "unknown"
+        ]
       },
       "Country": {
         "type": "string",
@@ -5208,6 +5699,10 @@
       },
       "ModWebAppearanceSettings-Input": {
         "properties": {
+          "workspace_mode": {
+            "$ref": "#/components/schemas/WorkspaceMode",
+            "default": "auto"
+          },
           "color_scheme": {
             "$ref": "#/components/schemas/ModWebColorScheme",
             "default": "current"
@@ -5280,6 +5775,10 @@
       },
       "ModWebAppearanceSettings-Output": {
         "properties": {
+          "workspace_mode": {
+            "$ref": "#/components/schemas/WorkspaceMode",
+            "default": "auto"
+          },
           "color_scheme": {
             "$ref": "#/components/schemas/ModWebColorScheme",
             "default": "current"
@@ -5348,6 +5847,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "workspace_mode",
           "color_scheme",
           "tooltip_above_on_touch_device",
           "primary_color_hex",
@@ -5531,6 +6031,7 @@
           "appearance": {
             "$ref": "#/components/schemas/ModWebAppearanceSettings-Input",
             "default": {
+              "workspace_mode": "auto",
               "color_scheme": "current",
               "tooltip_above_on_touch_device": true
             }
@@ -5579,6 +6080,7 @@
           "appearance": {
             "$ref": "#/components/schemas/ModWebAppearanceSettings-Output",
             "default": {
+              "workspace_mode": "auto",
               "color_scheme": "current",
               "tooltip_above_on_touch_device": true
             }
@@ -10077,6 +10579,453 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WorkspaceAction": {
+        "type": "string",
+        "enum": [
+          "start_stop",
+          "kill",
+          "properties"
+        ],
+        "title": "WorkspaceAction"
+      },
+      "WorkspaceActivity": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceClock"
+              }
+            ],
+            "title": "Value"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "urgent": {
+            "type": "boolean",
+            "title": "Urgent",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "value"
+        ],
+        "title": "WorkspaceActivity"
+      },
+      "WorkspaceClock": {
+        "properties": {
+          "day": {
+            "type": "integer",
+            "title": "Day"
+          },
+          "hour": {
+            "type": "integer",
+            "title": "Hour"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "day",
+          "hour"
+        ],
+        "title": "WorkspaceClock"
+      },
+      "WorkspaceControl": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/WorkspaceAction"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "danger"
+            ],
+            "title": "Tone"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "label",
+          "disabled",
+          "tone"
+        ],
+        "title": "WorkspaceControl"
+      },
+      "WorkspaceMode": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "library",
+          "compact"
+        ],
+        "title": "WorkspaceMode"
+      },
+      "WorkspacePoints": {
+        "properties": {
+          "running": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Running"
+          },
+          "startup": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Startup"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "running",
+          "startup"
+        ],
+        "title": "WorkspacePoints"
+      },
+      "WorkspaceRelay": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "inbound": {
+            "type": "boolean",
+            "title": "Inbound"
+          },
+          "outbound": {
+            "type": "boolean",
+            "title": "Outbound"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "inbound",
+          "outbound"
+        ],
+        "title": "WorkspaceRelay"
+      },
+      "WorkspaceRuntime": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running"
+          },
+          "player_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Player Count"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "black",
+              "purple",
+              "red",
+              "warn",
+              "grey"
+            ],
+            "title": "Tone"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "version_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Source"
+          },
+          "cpu": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspacePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ram": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspacePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relay": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceRelay"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceActivity"
+            },
+            "type": "array",
+            "title": "Activity"
+          },
+          "start_stop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceControl"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceControl"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "running",
+          "player_count",
+          "tone",
+          "version",
+          "version_source",
+          "cpu",
+          "ram",
+          "relay",
+          "activity",
+          "start_stop",
+          "kill"
+        ],
+        "title": "WorkspaceRuntime"
+      },
+      "WorkspaceShell": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/WorkspaceMode"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "game": {
+            "type": "string",
+            "title": "Game"
+          },
+          "install_profile": {
+            "$ref": "#/components/schemas/AppInstallProfile"
+          },
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "node_color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Color"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "title_style": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Style"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "direct_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direct Address"
+          },
+          "tabs": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceTab"
+            },
+            "type": "array",
+            "title": "Tabs"
+          },
+          "active_tab": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Tab"
+          },
+          "properties": {
+            "type": "boolean",
+            "title": "Properties"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/WorkspaceRuntime"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity",
+          "mode",
+          "title",
+          "scope",
+          "game",
+          "install_profile",
+          "node",
+          "node_color",
+          "color",
+          "title_style",
+          "address",
+          "direct_address",
+          "tabs",
+          "active_tab",
+          "properties",
+          "runtime"
+        ],
+        "title": "WorkspaceShell"
+      },
+      "WorkspaceTab": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "WorkspaceTab"
       }
     }
   }

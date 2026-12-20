@@ -882,6 +882,8 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.get_by_role("button", name="Discard changes", exact=True).click()
             expect(pin_display).to_have_attribute("aria-pressed", "false")
             tooltip_preference = page.get_by_role("checkbox", name="Touch tooltips above controls", exact=True)
+            header_mode = page.get_by_label("App header", exact=True)
+            expect(header_mode).to_have_value("auto")
             page.get_by_text("Touch tooltips above controls", exact=True).click()
             expect(tooltip_preference).not_to_be_checked()
             tooltip_preference.press("Space")
@@ -904,6 +906,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page.get_by_role("button", name="Discard changes", exact=True).click()
             expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
             set_accent("#22c55e")
+            header_mode.select_option("compact")
             page.get_by_text("Touch tooltips above controls", exact=True).click()
             page.get_by_label("Timezone", exact=True).fill("Melbourne")
             page.get_by_label("Time format", exact=True).select_option(label="12-hour · 2:30 PM")
@@ -916,6 +919,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             assert store.get(user_id=42).country is config.Country.AUSTRALIA
             assert store.get(user_id=42).user_plate.icon_only
+            assert store.get(user_id=42).appearance.workspace_mode == "compact"
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-info')") == "#60A5FA"

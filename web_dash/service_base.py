@@ -129,7 +129,6 @@ from .types import (
     RemoteChatBrokerEvent,
     _ModWebAppCardBadgeSpec,
     _ModWebBadgeSpec,
-    _ModWebChatSurfaceConfig,
     _ModWebModUpdateBatchResult,
     _ModWebModUpdateCacheEntry,
     _ModWebModUpdateCacheKey,
@@ -507,9 +506,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_chat_player_count_badge"]) -> Callable[..., _ModWebBadgeSpec | None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_chat_client_javascript"]) -> Callable[[], str]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_chat_room_app"]) -> Callable[..., object | None]: ...
 
     @overload
@@ -623,11 +619,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_known_bot_snapshot_for_node"]
     ) -> Callable[..., config.BotMetadataSnapshot | None]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_local_chat_surface_config"]
-    ) -> Callable[..., Awaitable[_ModWebChatSurfaceConfig]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_model_with_runtime_state"]) -> Callable[..., ModWebBasePageModel]: ...
@@ -824,11 +815,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_remote_apps_async"]) -> Callable[..., Awaitable[tuple[NodeAppEntry, ...]]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_chat_surface_config"]
-    ) -> Callable[..., Awaitable[_ModWebChatSurfaceConfig]]: ...
 
     @overload
     def __getattr__(
@@ -1165,20 +1151,10 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_render_app_node_badge"]) -> Callable[..., None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_chat_event_group"]) -> Callable[..., None]: ...
+    def __getattr__(self, name: Literal["_render_chat_preview_event"]) -> Callable[..., None]: ...
 
     @overload
-    def __getattr__(
-        self, name: Literal["_render_chat_endpoint_badge"]
-    ) -> Callable[..., tuple[Label, Tooltip, Html]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_chat_page"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_render_chat_section"]
-    ) -> Callable[..., Callable[[ModWebBasePageModel], None]]: ...
+    def __getattr__(self, name: Literal["_render_chat_section", "_render_app_chat_preview"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_config_editor"]) -> Callable[..., None]: ...
@@ -1279,13 +1255,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_render_node_unavailable_card"]) -> Callable[..., None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_overview_page"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_page"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_render_remote_chat_page"]) -> Callable[..., Awaitable[None]]: ...
+    def __getattr__(self, name: Literal["_render_app_workspace"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_render_remote_node_unavailable_page"]) -> Callable[..., NoReturn]: ...
@@ -1349,9 +1319,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_set_html_tooltip_state"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_set_chat_endpoint_badge_state"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_set_optional_badge_state"]) -> Callable[..., None]: ...

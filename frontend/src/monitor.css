@@ -64,6 +64,22 @@
 .monitor .node-heading[data-healthy='true'] .state {
   color: var(--mod-positive-text);
 }
+.monitor .start-status {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mod-muted);
+  cursor: pointer;
+}
+.monitor .start-status[data-tone='warning'] {
+  color: var(--mod-warning-text);
+}
 .monitor .connection-notice {
   position: sticky;
   top: 0;

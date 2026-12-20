@@ -217,6 +217,17 @@
                   </div>
                 {/each}
               </div>
+              <label class="colour-field workspace-mode">
+                <span id="settings-workspace-label">App header</span>
+                <select
+                  aria-labelledby="settings-workspace-label"
+                  bind:value={draft.appearance.workspace_mode}
+                >
+                  <option value="auto">Auto · Shrink on scroll</option>
+                  <option value="library">Library</option>
+                  <option value="compact">Compact</option>
+                </select>
+              </label>
               <label class="selection-row">
                 <input
                   type="checkbox"
@@ -452,6 +463,12 @@
     align-items: stretch;
     min-width: 0;
     background: var(--mod-card);
+  }
+  .workspace-mode {
+    grid-template-columns: 1fr minmax(0, 190px);
+    align-items: center;
+    padding-left: 8px;
+    color: var(--mod-text);
   }
   .colour-field label {
     display: flex;

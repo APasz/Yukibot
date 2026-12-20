@@ -26,6 +26,7 @@ from web_api.network_bandwidth import (
 from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
+from web_api.chat_routes import create_chat_router
 from web_api.monitor_routes import create_monitor_router
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
 from web_api.mirrors_routes import create_mirrors_router
@@ -40,6 +41,7 @@ from web_api.user_settings_routes import create_user_settings_router
 
 from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
+from .chat import ModWebChatMixin
 from .constants import (
     _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
     _MOD_WEB_PAGE_PATH,
@@ -148,6 +150,7 @@ class ModWebRoutesMixin(
     ModWebMirrorsMixin,
     ModWebHomeFrontendMixin,
     ModWebMonitoringMixin,
+    ModWebChatMixin,
 ):
     @staticmethod
     def _app_page_route(
@@ -235,6 +238,7 @@ class ModWebRoutesMixin(
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_home_router(self))
+        nicegui_app.include_router(create_chat_router(self))
         nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
         nicegui_app.include_router(create_status_router(self.status_recovery))
@@ -478,13 +482,6 @@ class ModWebRoutesMixin(
             return self._static_text_asset_response(
                 request=request,
                 asset=cacheable_text_asset(self._map_client_script(), "text/javascript"),
-            )
-
-        @nicegui_app.get("/mod-web/assets/chat.js")
-        async def _chat_script(request: Request) -> StarletteResponse:
-            return self._static_text_asset_response(
-                request=request,
-                asset=cacheable_text_asset(self._chat_client_javascript(), "text/javascript"),
             )
 
         @nicegui_app.get("/mod-web/assets/fonts/{asset_path:path}")
@@ -1151,16 +1148,6 @@ class ModWebRoutesMixin(
             traffic_log.info("Rendering mod web apps alias page: app=%s", app_name)
             await self._render_mods_page(ui=ui, app_name=app_name, request=request)
 
-        @protected_page("/chat/{app_name}")
-        async def _chat_alias_page(app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering chat alias page: app=%s", app_name)
-            await self._render_chat_page(ui=ui, app_name=app_name, request=request)
-
-        @protected_page("/mod-web/chat/{app_name}")
-        async def _mod_web_chat_page(app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering mod web chat page: app=%s", app_name)
-            await self._render_chat_page(ui=ui, app_name=app_name, request=request)
-
         @protected_page(app_page=True, path=_MOD_WEB_PAGE_PATH)
         async def _mods_page(app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web mods page: app=%s", app_name)
@@ -1170,8 +1157,3 @@ class ModWebRoutesMixin(
         async def _node_mods_page(node_name: str, app_name: str, request: Request) -> None:
             traffic_log.info("Rendering mod web node mods page: node=%s app=%s", node_name, app_name)
             await self._render_node_mods_page(ui=ui, node_name=node_name, app_name=app_name, request=request)
-
-        @protected_page("/mod-web/nodes/{node_name}/chat/{app_name}")
-        async def _node_chat_page(node_name: str, app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering mod web node chat page: node=%s app=%s", node_name, app_name)
-            await self._render_remote_chat_page(ui=ui, node_name=node_name, app_name=app_name, request=request)

@@ -1,0 +1,246 @@
+{
+  "$defs": {
+    "ChatAsset": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Url"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatMediaPreviewKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "label",
+        "url"
+      ],
+      "title": "ChatAsset",
+      "type": "object"
+    },
+    "ChatBadge": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "tone": {
+          "enum": [
+            "black",
+            "purple",
+            "red",
+            "warn",
+            "grey"
+          ],
+          "title": "Tone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "tone"
+      ],
+      "title": "ChatBadge",
+      "type": "object"
+    },
+    "ChatMediaPreviewKind": {
+      "enum": [
+        "image",
+        "video",
+        "audio"
+      ],
+      "type": "string"
+    },
+    "ChatMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "author": {
+          "title": "Author",
+          "type": "string"
+        },
+        "avatar": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Avatar"
+        },
+        "color": {
+          "title": "Color",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "source_kind": {
+          "$ref": "#/$defs/ChatSourceKind"
+        },
+        "badges": {
+          "items": {
+            "$ref": "#/$defs/ChatBadge"
+          },
+          "title": "Badges",
+          "type": "array"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "number"
+        },
+        "html": {
+          "title": "Html",
+          "type": "string"
+        },
+        "copy_text": {
+          "title": "Copy Text",
+          "type": "string"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assets": {
+          "items": {
+            "$ref": "#/$defs/ChatAsset"
+          },
+          "title": "Assets",
+          "type": "array"
+        },
+        "group_with_previous": {
+          "title": "Group With Previous",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "avatar",
+        "color",
+        "source",
+        "source_kind",
+        "badges",
+        "timestamp",
+        "html",
+        "copy_text",
+        "reference",
+        "assets",
+        "group_with_previous"
+      ],
+      "title": "ChatMessage",
+      "type": "object"
+    },
+    "ChatReference": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "html": {
+          "title": "Html",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "html"
+      ],
+      "title": "ChatReference",
+      "type": "object"
+    },
+    "ChatSourceKind": {
+      "enum": [
+        "system",
+        "game",
+        "discord",
+        "web",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "messages": {
+      "items": {
+        "$ref": "#/$defs/ChatMessage"
+      },
+      "title": "Messages",
+      "type": "array"
+    },
+    "endpoint_count": {
+      "title": "Endpoint Count",
+      "type": "integer"
+    },
+    "endpoints": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Endpoints",
+      "type": "array"
+    },
+    "status": {
+      "title": "Status",
+      "type": "string"
+    },
+    "players": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Players"
+    },
+    "revision": {
+      "title": "Revision",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "messages",
+    "endpoint_count",
+    "endpoints",
+    "status",
+    "players",
+    "revision"
+  ],
+  "title": "ChatSnapshot",
+  "type": "object"
+}

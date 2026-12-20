@@ -5,6 +5,7 @@ Keep artwork organised by its role rather than its file format.
 | Folder | Purpose |
 | --- | --- |
 | [cats](cats/README.md) | Yukibot's mascot illustrations, compact faces, perches, cable scenes, optional animation, preview and generator |
+| [apps](apps) | App banners. Register game or installation profile art in the [workspace artwork catalogue](../../frontend/src/lib/workspace/artwork.ts). |
 | avatars | User avatar fallback SVG template and its PNG reference; account-specific accents are applied by `web_dash/avatars.py` |
 | minecraft | Default skin head SVG template; skin textures remain in `resources/minecraft_default_skins` |
 

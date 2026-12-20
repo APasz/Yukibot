@@ -4,6 +4,7 @@
   import AppShell from './lib/AppShell.svelte';
   import HomePing from './lib/HomePing.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
+  import TooltipControl from './lib/TooltipControl.svelte';
   import Tabs from './lib/Tabs.svelte';
   import { api } from './lib/api';
   import { watchLive } from './lib/live';
@@ -17,6 +18,7 @@
     type Section,
     propertySections,
     requestedTab,
+    startStatus,
     result,
     type Config,
     type Snapshot,
@@ -64,6 +66,7 @@
   });
   const active = $derived(tabs.some((tab) => tab.id === requested) ? requested : 'overview');
   const hardware = $derived(snapshot?.hardware);
+  const starts = $derived(startStatus(hardware?.blocked));
   const discordWarning = $derived.by(() => {
     const state = hardware?.discord_state;
     if (!state || state === 'starting' || !discordStates[state].tone) return null;
@@ -158,6 +161,14 @@
             <h2 style:color={config.color}>{config.label}</h2>
             <span class="state"><Icon name={online ? 'signal' : 'history'} />{status}</span>
             {#if online}<HomePing url={config.probe_url} settings={config} />{/if}
+            <TooltipControl
+              class="start-status"
+              tone={starts.tone}
+              tooltip={starts.text}
+              aboveOnTouch={config.identity.tooltip_above_on_touch_device}
+            >
+              <Icon name={starts.icon} />
+            </TooltipControl>
           </div>
         </div>
         {#if hardware}

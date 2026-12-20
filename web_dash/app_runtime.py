@@ -15,6 +15,7 @@ from node_api.app_state import (
     NodeAppRuntimeSummary,
     NodeAppTransitionState,
 )
+from web_api.workspace_shell import WorkspaceAction
 
 from .app_control_contracts import AppMutationHandler
 from .constants import _DOWNLOAD_FEEDBACK_DELAY_SECONDS, log
@@ -53,6 +54,15 @@ class AppRuntimeToolbar:
         can_control: bool,
         can_kill: bool,
         refresh: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
+        on_state_change: Callable[
+            [
+                ModWebBasePageModel,
+                _ModWebStartStopControlState | None,
+                _ModWebKillControlState | None,
+            ],
+            None,
+        ]
+        | None = None,
     ) -> None:
         self._ui = ui
         self._model = model
@@ -62,6 +72,7 @@ class AppRuntimeToolbar:
         self._can_control = can_control
         self._can_kill = can_kill
         self._refresh = refresh
+        self._on_state_change = on_state_change
         self._start_stop_button: Button | None = None
         self._kill_button: Button | None = None
         self._current_start_stop_state: _ModWebStartStopControlState | None = None
@@ -76,7 +87,9 @@ class AppRuntimeToolbar:
             return
         button.enable()
 
-    def apply_runtime_model(self, runtime_model: ModWebBasePageModel, *, force: bool = False) -> None:
+    def apply_runtime_model(
+        self, runtime_model: ModWebBasePageModel, *, force: bool = False
+    ) -> None:
         self._model = runtime_model
         if self._can_control and self._start_stop_button is not None:
             next_start_stop_state = self._start_stop_control_state(
@@ -84,20 +97,34 @@ class AppRuntimeToolbar:
             )
             if force or next_start_stop_state != self._current_start_stop_state:
                 self._start_stop_button.set_text(next_start_stop_state.label)
-                self._start_stop_button.classes(replace=next_start_stop_state.button_classes)
-                self._set_button_disabled(button=self._start_stop_button, disabled=next_start_stop_state.disabled)
+                self._start_stop_button.classes(
+                    replace=next_start_stop_state.button_classes
+                )
+                self._set_button_disabled(
+                    button=self._start_stop_button,
+                    disabled=next_start_stop_state.disabled,
+                )
                 self._current_start_stop_state = next_start_stop_state
         if self._can_kill and self._kill_button is not None:
             next_kill_state = self._kill_control_state(
                 runtime_model,
-                start_pending=self._pending_start_stop_action is NodeAppMutationAction.START,
+                start_pending=self._pending_start_stop_action
+                is NodeAppMutationAction.START,
                 kill_pending=self._kill_pending,
             )
             if force or next_kill_state != self._current_kill_state:
                 self._kill_button.set_text(next_kill_state.label)
-                self._kill_button.classes(replace="mod-list-button danger mod-toolbar-button")
-                self._set_button_disabled(button=self._kill_button, disabled=next_kill_state.disabled)
+                self._kill_button.classes(
+                    replace="mod-list-button danger mod-toolbar-button"
+                )
+                self._set_button_disabled(
+                    button=self._kill_button, disabled=next_kill_state.disabled
+                )
                 self._current_kill_state = next_kill_state
+        if self._on_state_change is not None:
+            self._on_state_change(
+                self._model, self._current_start_stop_state, self._current_kill_state
+            )
 
     async def _run_app_action(self, action: _RuntimeAction) -> None:
         if action is NodeAppMutationAction.KILL:
@@ -191,12 +218,16 @@ class AppRuntimeToolbar:
                         self._start_stop_button = self._ui.button(
                             "",
                             on_click=self._handle_start_stop_click,
-                        ).classes("mod-list-button mod-toolbar-button")
+                        ).classes("mod-list-button mod-toolbar-button").props(
+                            f"data-workspace-action={WorkspaceAction.START_STOP.value}"
+                        )
                     if self._can_kill:
                         self._kill_button = self._ui.button(
                             "",
                             on_click=self._handle_kill_click,
-                        ).classes("mod-list-button danger mod-toolbar-button")
+                        ).classes("mod-list-button danger mod-toolbar-button").props(
+                            f"data-workspace-action={WorkspaceAction.KILL.value}"
+                        )
         self.apply_runtime_model(self._model, force=True)
 
     @staticmethod

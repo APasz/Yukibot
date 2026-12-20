@@ -9,12 +9,15 @@ type LiveOptions = {
   onDisconnect: () => void;
   onFailure?: (message: string, retry: () => void) => void;
   onStop: (message: string) => void;
+  onSignOut?: () => void;
+  initiallyPaused?: boolean;
   denied: string;
 };
 
 /** Own one visible-tab stream. Every retry bootstraps a fresh, authorised snapshot. */
 export function watchLive(options: LiveOptions) {
   let stopped = false;
+  let paused = options.initiallyPaused ?? false;
   let source: EventSource | undefined;
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -25,23 +28,30 @@ export function watchLive(options: LiveOptions) {
     source?.close();
     source = undefined;
     request?.abort();
+    request = undefined;
     options.onDisconnect();
   }
 
-  function stop(message: string) {
+  function close() {
+    if (stopped) return;
     stopped = true;
+    document.removeEventListener('visibilitychange', visibility);
     disconnect();
+  }
+
+  function stop(message: string) {
+    close();
     options.onStop(message);
   }
 
   function signOut() {
     stop('Your session has expired.');
-    redirectToSignIn();
+    (options.onSignOut ?? redirectToSignIn)();
   }
 
   function failed(message: string) {
     disconnect();
-    if (stopped || document.hidden) return;
+    if (stopped || paused || document.hidden) return;
     const delay = Math.min(30_000, 2_000 * 2 ** failures);
     if (delay < 30_000) failures++;
     timer = setTimeout(connect, delay);
@@ -49,8 +59,8 @@ export function watchLive(options: LiveOptions) {
   }
 
   async function connect() {
+    if (stopped || paused || document.hidden) return;
     disconnect();
-    if (stopped || document.hidden) return;
     const controller = new AbortController();
     request = controller;
     try {
@@ -58,6 +68,7 @@ export function watchLive(options: LiveOptions) {
         AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
       );
       if (controller.signal.aborted) return;
+      request = undefined;
       const stream = new EventSource(options.url);
       source = stream;
       const lost = () => {
@@ -106,10 +117,16 @@ export function watchLive(options: LiveOptions) {
   void connect();
   return {
     retry: connect,
-    close() {
-      stopped = true;
-      document.removeEventListener('visibilitychange', visibility);
+    pause() {
+      if (paused || stopped) return;
+      paused = true;
       disconnect();
     },
+    resume() {
+      if (!paused || stopped) return;
+      paused = false;
+      void connect();
+    },
+    close,
   };
 }

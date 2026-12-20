@@ -175,6 +175,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
     _PORTAL_OWNED_PATH_PREFIXES: tuple[str, ...] = (
         LEGACY_UTILITIES_PATH,
         "/api/home/",
+        "/api/chat/",
         "/api/monitor/",
         "/auth/",
         "/mod-web/assets/",
@@ -774,6 +775,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     app_friendly=page_data.mods.app_friendly,
                     app_color_hex=entry.color_hex,
                     app_scope=entry.scope,
+                    install_profile=entry.install_profile,
                     supports_configs=entry.supports_configs,
                     config_read_level=entry.config_read_level,
                     config_write_level=entry.config_write_level,
@@ -854,6 +856,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     app_friendly=entry.friendly,
                     app_color_hex=entry.color_hex,
                     app_scope=entry.scope,
+                    install_profile=entry.install_profile,
                     supports_configs=entry.supports_configs,
                     config_read_level=entry.config_read_level,
                     config_write_level=entry.config_write_level,

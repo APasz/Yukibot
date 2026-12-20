@@ -19,6 +19,8 @@ from web_api.aliases_routes import create_aliases_router  # noqa: E402
 from web_api.aliases_models import AliasProfile  # noqa: E402
 from web_api.about_routes import create_about_router  # noqa: E402
 from web_api.app_installer_routes import create_app_installer_router  # noqa: E402
+from web_api.chat_routes import create_chat_router  # noqa: E402
+from web_api.chat_models import ChatSnapshot  # noqa: E402
 from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
 from web_api.preview_routes import FrontendFailurePreview, create_preview_router  # noqa: E402
@@ -32,6 +34,7 @@ from web_api.home_routes import create_home_router  # noqa: E402
 from web_api.monitor_routes import create_monitor_router  # noqa: E402
 from web_api.monitor_models import MonitorOperations, MonitorSnapshot  # noqa: E402
 from web_api.home_models import HomeSnapshot  # noqa: E402
+from web_api.workspace_shell import WorkspaceShell  # noqa: E402
 from web_api.notification_models import (  # noqa: E402
     NotificationCatalog,
     NotificationCenterSettings,
@@ -56,6 +59,7 @@ def main() -> None:
     application.include_router(create_aliases_router())
     application.include_router(create_about_router())
     application.include_router(create_app_installer_router())
+    application.include_router(create_chat_router())
     application.include_router(create_mirrors_router())
     application.include_router(create_signin_router())
     application.include_router(create_status_router())
@@ -77,6 +81,7 @@ def main() -> None:
     ):
         application.add_api_route(f"/contracts/notifications/{name}", contract_only, response_model=model)
     application.add_api_route("/contracts/status/document", contract_only, response_model=StatusPageDocument)
+    application.add_api_route("/contracts/workspace/shell", contract_only, response_model=WorkspaceShell)
     application.include_router(create_monitor_router())
     application.add_api_route("/contracts/monitor/operations", contract_only, response_model=MonitorOperations)
     destination = ROOT / "frontend" / "src" / "generated"
@@ -86,6 +91,7 @@ def main() -> None:
         ("monitor-snapshot.schema.json", MonitorSnapshot.model_json_schema()),
         ("monitor-operations.schema.json", MonitorOperations.model_json_schema()),
         ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
+        ("chat-snapshot.schema.json", ChatSnapshot.model_json_schema()),
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),
         ("alias-profile.schema.json", AliasProfile.model_json_schema()),

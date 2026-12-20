@@ -4,6 +4,9 @@ import { resolvePage } from './pages';
 describe('standalone page routing', () => {
   it.each([
     ['/', '', 'home'],
+    ['/mod-web/nodes/alpha%20node/chat/my%20game/', '?embedded=1', 'chat'],
+    ['/mod-web/nodes/alpha/chat/', '', 'network'],
+    ['/mod-web/nodes/alpha/chat/game/extra', '', 'network'],
     ['/mod-web/nodes/portal/system', '?tab=logs', 'monitor'],
     ['/mod-web/nodes/alpha%20node/system/', '?tab=operations&operation_id=123', 'monitor'],
     ['/mod-web/frontend/', '?page=monitor&node=erin', 'monitor'],
