@@ -161,7 +161,7 @@ def test_identical_snapshots_do_not_write_controls_again() -> None:
                 patch.object(start, "set_text", wraps=start.set_text) as set_start,
                 patch.object(kill, "set_text", wraps=kill.set_text) as set_kill,
             ):
-                toolbar.apply_runtime_model(replace(model, app_notes="Changed elsewhere."))
+                toolbar.apply_runtime_model(replace(model, app_friendly="Changed elsewhere"))
                 set_start.assert_not_called()
                 set_kill.assert_not_called()
 

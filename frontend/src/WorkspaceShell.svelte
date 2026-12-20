@@ -3,6 +3,8 @@
   import AppShell from './lib/AppShell.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
+  import PropertiesDrawer from './lib/workspace/PropertiesDrawer.svelte';
+  import { withProperties, type Snapshot } from './lib/workspace/properties';
   import InstanceInfo from './lib/workspace/InstanceInfo.svelte';
   import Hero from './lib/workspace/Hero.svelte';
   import {
@@ -22,13 +24,21 @@
     action: (action: Action) => void;
   } = $props();
   let runtime = $state.raw<Runtime>(untrack(() => initial.runtime));
+  let propertiesOpen = $state(untrack(() => initial.open_properties));
+  let saved = $state.raw<Snapshot>();
+  const config = $derived(
+    saved
+      ? { ...initial, title: saved.values.friendly_name, title_style: saved.title_style }
+      : initial,
+  );
   let active = $state(untrack(() => initial.active_tab));
   let nodeDown = $state(false);
   let confirmKill = $state(false);
   let nav = $state<HTMLElement>();
 
   export function update(value: Runtime) {
-    runtime = value;
+    // Runtime events contain the resource points from the original page model.
+    runtime = saved ? { ...value, cpu: runtime.cpu, ram: runtime.ram } : value;
     if (!value.kill || value.kill.disabled) confirmKill = false;
   }
   export function select(value: string) {
@@ -55,8 +65,8 @@
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
 >
   <AppShell identity={initial.identity} pageTitle="App" currentPage={location.pathname} />
-  <Hero config={initial} {runtime} {nodeDown} />
-  <InstanceInfo config={initial} {runtime} {nodeDown} />
+  <Hero {config} {runtime} {nodeDown} />
+  <InstanceInfo {config} {runtime} {nodeDown} />
   {#if runtime.start_stop || initial.properties || runtime.kill}
     <div class="controls">
       {#if runtime.start_stop}
@@ -71,7 +81,7 @@
         </button>
       {/if}
       {#if initial.properties}
-        <button class="properties" onclick={() => action('properties')}
+        <button class="properties" onclick={() => (propertiesOpen = true)}
           ><Icon name="settings" />Properties</button
         >
       {/if}
@@ -108,8 +118,19 @@
       </label>
     </div>
   {/if}
+  {#if initial.properties}
+    <PropertiesDrawer
+      bind:open={propertiesOpen}
+      path={{ node_name: initial.node, app_name: initial.app_name }}
+      {runtime}
+      onsync={(snapshot) => {
+        saved = snapshot;
+        runtime = withProperties(runtime, snapshot.values);
+      }}
+    />
+  {/if}
   {#if confirmKill && runtime.kill}
-    <Dialog title="Kill {initial.title}?" onclose={() => (confirmKill = false)}>
+    <Dialog title="Kill {config.title}?" onclose={() => (confirmKill = false)}>
       <p>This skips a normal shutdown. Unsaved progress could be lost.</p>
       <div class="confirm">
         <button onclick={() => (confirmKill = false)}>Cancel</button>

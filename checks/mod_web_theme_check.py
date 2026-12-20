@@ -475,9 +475,7 @@ class ModWebThemeTests(unittest.TestCase):
             ".mod-mod-override-datetime input[type=datetime-local]::-webkit-calendar-picker-indicator",
             css,
         )
-        self.assertIn(".mod-app-details-notes", css)
         self.assertIn(".mod-app-details-toggle", css)
-        self.assertIn(".mod-app-properties-card", css)
         self.assertIn(".mod-client-pack-dialog-card", css)
         self.assertRegex(css, r"(?s)\.mod-section-layout \{.*?gap: 0\.35rem;")
         self.assertIn("scrollbar-color:", css)
@@ -517,7 +515,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-client-pack-config-group", css)
         self.assertIn(".mod-client-pack-config-policy", css)
         self.assertIn(".mod-client-pack-config-invalid .q-field__control", css)
-        self.assertIn(".mod-app-details-state-button", css)
         self.assertIn(".mod-toolbar-button-fill", css)
         self.assertIn(".mod-toolbar-status-button", css)
         self.assertRegex(
@@ -636,9 +633,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn("filter: drop-shadow(0 12px 24px var(--mod-negative-glow));", css)
         self.assertIn("width: min(52rem, calc(100vw - 1.5rem)) !important;", css)
         self.assertIn("width: min(44rem, calc(100vw - 1.5rem)) !important;", css)
-        self.assertIn("min-height: 11.5rem !important;", css)
-        self.assertIn("min-height: 9.5rem !important;", css)
-        self.assertIn("max-width: 15rem !important;", css)
         self.assertIn("border: 1px solid rgba(82, 82, 91, 0.82) !important;", css)
         self.assertIn("image-rendering: pixelated", css)
         self.assertIn(".mod-setting-meta-secret-cycle", css)

@@ -26,6 +26,7 @@ from web_api.network_bandwidth import (
 from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
+from web_api.properties_routes import create_properties_router
 from web_api.chat_routes import create_chat_router
 from web_api.monitor_routes import create_monitor_router
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
@@ -41,6 +42,7 @@ from web_api.user_settings_routes import create_user_settings_router
 
 from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
+from .app_properties import ModWebPropertiesMixin
 from .chat import ModWebChatMixin
 from .constants import (
     _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
@@ -151,6 +153,7 @@ class ModWebRoutesMixin(
     ModWebHomeFrontendMixin,
     ModWebMonitoringMixin,
     ModWebChatMixin,
+    ModWebPropertiesMixin,
 ):
     @staticmethod
     def _app_page_route(
@@ -239,6 +242,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_home_router(self))
         nicegui_app.include_router(create_chat_router(self))
+        nicegui_app.include_router(create_properties_router(self))
         nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
         nicegui_app.include_router(create_status_router(self.status_recovery))

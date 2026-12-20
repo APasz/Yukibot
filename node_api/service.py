@@ -34,7 +34,6 @@ from _security import Access_Control, Power_Level
 from _sys import Stats_System
 from apps._app import App, AppActivityProviderEntry, ConfigT
 from apps._config import (
-    AppResourcePointProfile,
     AppTitleFont,
     BulkLauncherMetadataDiscovery,
     LauncherMetadataDiscovery,
@@ -279,6 +278,7 @@ class NodeApiService:
                 app_name=app_name
             ),
             invalidate_mod_inventory=self._invalidate_mod_inventory,
+            build_property_entry=self.build_property_entry,
             build_runtime_summary=lambda app: self.build_app_runtime_summary(app),
             build_live_runtime_summary=lambda app: self.build_live_app_runtime_summary(
                 app
@@ -671,6 +671,7 @@ class NodeApiService:
             list_apps=self.list_apps,
             resolve_app=self._resolve_app,
             build_live_app_entry=self.build_live_app_entry,
+            build_property_entry=self.build_property_entry,
             node_ping_headers=self._node_ping_headers,
             realtime=self.realtime,
             relay_tts=self.relay_tts,
@@ -875,18 +876,9 @@ class NodeApiService:
             else player_snapshot.connected_player_names,
         )
 
-    def build_app_entry(
-        self,
-        app: App[ConfigT],
-        *,
-        transition_state: NodeAppTransitionState | None = None,
-        player_count: int | None = None,
-        player_capacity: int | None = None,
-        connected_player_names: tuple[str, ...] = (),
-    ) -> NodeAppEntry:
+    def build_property_entry(self, app: App[ConfigT]) -> NodeAppEntry:
+        """Read current configuration without polling players or scanning client packs."""
         app_scope = getattr(app, "scope", None)
-        update_info = getattr(app, "update_info", None)
-        update_status = getattr(app, "update_status", None)
         relay_notice_player_session = getattr(
             app, "relay_notice_player_session_enabled", None
         )
@@ -914,6 +906,54 @@ class NodeApiService:
             if isinstance(app_scope, str)
             else app_scope_from_name(app.name),
             install_profile=app.install_profile,
+            config_read_level=app.lowest_config_file_read_level,
+            config_write_level=app.config_file_write_level,
+            save_write_level=app.save_file_write_level,
+            resource_points=NodeAppResourcePointSummary.from_profile(app.cfg.resource_points),
+            title_font_preset=getattr(
+                app.cfg, "title_font_preset", AppTitleFont.AUTO.value
+            ),
+            notes=getattr(app.cfg, "notes", None),
+            lifecycle_notice_started=getattr(app.cfg, "lifecycle_notice_started", True),
+            lifecycle_notice_stopped=getattr(app.cfg, "lifecycle_notice_stopped", True),
+            lifecycle_notice_crashed=getattr(app.cfg, "lifecycle_notice_crashed", True),
+            relay_notice_player_session=relay_notice_player_session,
+            relay_notice_player_death=relay_notice_player_death,
+            relay_notice_progress=relay_notice_progress,
+            relay_notice_progress_label=(
+                getattr(app, "relay_progress_notice_term", None)
+                if relay_notice_progress is not None
+                else None
+            ),
+            relay_advancements_enabled=relay_advancements_enabled,
+            relay_advancement_term=(
+                getattr(app, "relay_advancement_term", None)
+                if relay_advancements_enabled is not None
+                else None
+            ),
+            factorio_chat_relay_use_shout=(
+                getattr(app.cfg, "factorio_chat_relay_use_shout", True)
+                if app.scope == "factorio"
+                else None
+            ),
+            rcon_requires_online_players=rcon_requires_online_players,
+            steam_game_server_login_token_status=steam_game_server_login_token_status,
+            activity_providers=self._activity_provider_entries(app.activity_provider_entries),
+        )
+
+    def build_app_entry(
+        self,
+        app: App[ConfigT],
+        *,
+        transition_state: NodeAppTransitionState | None = None,
+        player_count: int | None = None,
+        player_capacity: int | None = None,
+        connected_player_names: tuple[str, ...] = (),
+    ) -> NodeAppEntry:
+        update_info = getattr(app, "update_info", None)
+        update_status = getattr(app, "update_status", None)
+        return replace(
+            self.build_property_entry(app),
             transition_state=(
                 self._app_mutations.transition_state(app.name)
                 if transition_state is None
@@ -949,44 +989,11 @@ class NodeApiService:
             runtime_fault=getattr(app, "runtime_fault", None),
             update_info=update_info,
             update_status=update_status,
-            config_read_level=app.lowest_config_file_read_level,
-            config_write_level=app.config_file_write_level,
-            save_write_level=app.save_file_write_level,
             color_hex=self.app_color_hex(app.manage_embed_color),
             map_url=app.public_map_url,
             supports_map=app.supports_map,
             join_address=app.cfg.join_address,
             join_direct_ip_address=app.cfg.join_direct_ip_address,
-            resource_points=self._app_resource_point_summary(app.cfg.resource_points),
-            title_font_preset=getattr(
-                app.cfg, "title_font_preset", AppTitleFont.AUTO.value
-            ),
-            notes=getattr(app.cfg, "notes", None),
-            lifecycle_notice_started=getattr(app.cfg, "lifecycle_notice_started", True),
-            lifecycle_notice_stopped=getattr(app.cfg, "lifecycle_notice_stopped", True),
-            lifecycle_notice_crashed=getattr(app.cfg, "lifecycle_notice_crashed", True),
-            relay_notice_player_session=relay_notice_player_session,
-            relay_notice_player_death=relay_notice_player_death,
-            relay_notice_progress=relay_notice_progress,
-            relay_notice_progress_label=(
-                getattr(app, "relay_progress_notice_term", None)
-                if relay_notice_progress is not None
-                else None
-            ),
-            relay_advancements_enabled=relay_advancements_enabled,
-            relay_advancement_term=(
-                getattr(app, "relay_advancement_term", None)
-                if relay_advancements_enabled is not None
-                else None
-            ),
-            factorio_chat_relay_use_shout=(
-                getattr(app.cfg, "factorio_chat_relay_use_shout", True)
-                if app.scope == "factorio"
-                else None
-            ),
-            rcon_requires_online_players=rcon_requires_online_players,
-            steam_game_server_login_token_status=steam_game_server_login_token_status,
-            activity_providers=self._activity_provider_entries(app.activity_provider_entries),
         )
 
     @staticmethod
@@ -1017,17 +1024,6 @@ class NodeApiService:
                 f"App colour must be between 0x000000 and 0xFFFFFF, got {color!r}."
             )
         return f"#{color:06X}"
-
-    @staticmethod
-    def _app_resource_point_summary(profile: AppResourcePointProfile) -> NodeAppResourcePointSummary:
-        startup = profile.startup_points
-        return NodeAppResourcePointSummary(
-            cpu_points_running=profile.running.cpu_points,
-            cpu_points_startup=startup.cpu_points,
-            ram_points_running=profile.running.ram_points,
-            ram_points_startup=startup.ram_points,
-            startup_defined=profile.startup is not None,
-        )
 
     @staticmethod
     def _app_footprint_paths(app: App[ConfigT]) -> tuple[Path, ...]:

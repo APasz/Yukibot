@@ -10,6 +10,7 @@ from node_api.app_state import (
     NodeAppActivityProviderEntry,
     NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
+    NodeAppStateStreamEvent,
     NodeAppTransitionState,
 )
 from web_api.workspace_shell import WorkspaceClock, WorkspacePoints, WorkspaceRelay
@@ -138,3 +139,21 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
     assert players.value == "0 / 8"
     assert clock.value == WorkspaceClock(day=42, hour=21)
     assert clock.urgent and clock.detail == "Warning"
+
+
+def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
+    service = ModWebService()
+    clock = NodeAppActivityProviderEntry("time", "Game time", False)
+    initial = replace(model(), activity_providers=(clock,))
+    assert initial.app_stats is not None
+    stats = replace(
+        initial.app_stats,
+        running=True,
+        activity_providers=(replace(clock, enabled=True, current_value="!D42/H21"),),
+    )
+    updated, _ = service._apply_live_app_state_update(
+        model=initial,
+        event=NodeAppStateStreamEvent.runtime(app_name=initial.app_name, app_stats=stats),
+        last_system_summary=None,
+    )
+    assert updated.activity_providers == stats.activity_providers

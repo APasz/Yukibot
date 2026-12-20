@@ -182,8 +182,7 @@ def test_missing_workspace_bundle_keeps_existing_page_usable(
     expect(page.get_by_role("heading", name="Example server")).not_to_be_visible()
     page.get_by_role("tab", name="Configs").click()
     expect(page.get_by_text("Configs panel")).to_be_visible()
-    page.get_by_role("button", name="Properties", exact=True).click()
-    expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Properties", exact=True)).to_have_count(0)
 
 
 def test_workspace_preserves_app_tab_deep_links(
@@ -246,6 +245,270 @@ def test_activity_overflow_keeps_warning_and_restores_readings(
     expect(activity.get_by_text("+1", exact=True)).not_to_be_visible()
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_properties_edit_without_reloading_the_workspace(
+    workspace_preview: str,
+    page: Page,
+    width: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 740})
+    page.goto(workspace_preview)
+    draft = page.get_by_label("Draft", exact=True)
+    draft.fill("Pending update")
+    page.get_by_role("button", name="Properties", exact=True).click()
+    drawer = page.get_by_role("dialog", name="Properties", exact=True)
+    name = drawer.get_by_label("Friendly name", exact=True)
+    expect(name).to_have_value("Example server")
+    expect(drawer.get_by_text("Steam updates", exact=True)).to_have_count(0)
+    expect(drawer.get_by_label("Target branch")).to_have_count(0)
+    assert drawer.evaluate(
+        "el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().left >= 0"
+    )
+    assert drawer.locator(".save-bar").evaluate("el => el.clientHeight < 60")
+    page.screenshot(path=f"/tmp/yukibot-properties-{width}.png")
+    cpu = drawer.get_by_label("Startup CPU", exact=True)
+    ram = drawer.get_by_label("Startup RAM", exact=True)
+    link = drawer.get_by_role("button", name="Link startup CPU to running CPU")
+    expect(cpu).to_have_value("3")
+    expect(ram).not_to_be_editable()
+    link.click()
+    expect(link).to_have_attribute("aria-pressed", "true")
+    drawer.get_by_label("Running CPU", exact=True).fill("9")
+    expect(cpu).to_have_value("9")
+    link.click()
+    expect(cpu).to_have_value("3")
+    expect(ram).to_have_value("6")
+    drawer.get_by_role("button", name="Select all").click()
+    expect(drawer.get_by_text("5 of 5")).to_be_visible()
+    drawer.get_by_role("button", name="Clear all").click()
+    expect(drawer.get_by_text("0 of 5")).to_be_visible()
+    drawer.get_by_role("button", name="Discard").click()
+    expect(drawer.get_by_text("4 of 5")).to_be_visible()
+    name.fill("Edited server")
+    drawer.get_by_label("Shared notes").fill("Temporary")
+    drawer.get_by_role("button", name="2 unsaved").click()
+    drawer.get_by_role("button", name="Undo Shared notes").click()
+    expect(drawer.get_by_label("Shared notes")).to_have_value("")
+    drawer.get_by_role("button", name="Save", exact=True).click()
+    expect(drawer.get_by_role("button", name="Saved", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(
+        page.get_by_role("heading", name="Edited server", exact=True)
+    ).to_be_visible()
+    expect(draft).to_have_value("Pending update")
+
+
+def test_startup_zero_is_independent_until_linked_or_cleared(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?tab=properties")
+    drawer = page.get_by_role("dialog", name="Properties", exact=True)
+    cpu = drawer.get_by_label("Startup CPU", exact=True)
+    ram = drawer.get_by_label("Startup RAM", exact=True)
+    cpu_link = drawer.get_by_role("button", name="Link startup CPU to running CPU")
+    ram_link = drawer.get_by_role("button", name="Link startup RAM to running RAM")
+    cpu.fill("0")
+    ram_link.click()
+    ram.fill("0")
+    drawer.get_by_role("button", name="Save", exact=True).click()
+    expect(drawer.get_by_role("button", name="Saved", exact=True)).to_be_visible()
+
+    drawer.get_by_label("Running CPU", exact=True).fill("7")
+    drawer.get_by_label("Running RAM", exact=True).fill("9")
+    for field in (cpu, ram):
+        expect(field).to_be_editable()
+        expect(field).to_have_value("0")
+    cpu_link.click()
+    expect(cpu).to_have_value("7")
+    cpu_link.click()
+    expect(cpu).to_have_value("0")
+    cpu_link.click()
+    ram.clear()
+    ram.press("Tab")
+    expect(ram).to_have_value("9")
+    for field in (cpu, ram):
+        expect(field).not_to_be_editable()
+    expect(cpu).to_have_value("7")
+    expect(ram).to_have_value("9")
+
+
+def test_clear_then_click_link_keeps_startup_linked(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?tab=properties")
+    drawer = page.get_by_role("dialog", name="Properties", exact=True)
+    cpu = drawer.get_by_label("Startup CPU", exact=True)
+    cpu.clear()
+    drawer.get_by_role("button", name="Link startup CPU to running CPU").click()
+    expect(cpu).not_to_be_editable()
+    drawer.get_by_label("Running CPU", exact=True).fill("7")
+    expect(cpu).to_have_value("7")
+
+
+def test_runtime_change_during_properties_load_blocks_migration(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import Route, expect
+
+    pending: list[Route] = []
+    page.route("**/api/workspace/*/*/properties", lambda route: pending.append(route))
+    page.goto(workspace_preview)
+    with page.expect_request("**/api/workspace/*/*/properties"):
+        page.get_by_role("button", name="Properties", exact=True).click()
+    (route,) = pending
+    stopped = route.fetch()
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(page.get_by_title("Live activity")).to_contain_text("Day 42")
+    route.fulfill(response=stopped)
+    page.get_by_role("button", name="Instance actions").click()
+    expect(page.get_by_role("button", name="Migrate player profiles")).to_be_disabled()
+
+
+def test_saved_points_survive_runtime_updates_and_activity_can_return(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?tab=properties")
+    drawer = page.get_by_role("dialog", name="Properties", exact=True)
+    drawer.get_by_label("Running RAM", exact=True).fill("12")
+    drawer.get_by_text("Game time", exact=True).click()
+    drawer.get_by_role("button", name="Save", exact=True).click()
+    expect(drawer.get_by_role("button", name="Saved", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    # The next node event reports Game time enabled again.
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(page.get_by_title("Live activity")).to_contain_text("Day 42")
+    expect(page.get_by_title("Resource points")).to_contain_text("12")
+
+
+def test_properties_stale_draft_and_independent_actions(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import Route, expect
+
+    def reject_save(route: Route) -> None:
+        if route.request.method == "PUT":
+            route.fulfill(status=412, json={"detail": "Properties changed elsewhere."})
+        else:
+            route.continue_()
+
+    page.route("**/api/workspace/*/*/properties", reject_save)
+    page.goto(f"{workspace_preview}/?tab=properties")
+    drawer = page.get_by_role("dialog", name="Properties", exact=True)
+    field = drawer.get_by_label("Friendly name", exact=True)
+    field.fill("Unsubmitted")
+    drawer.get_by_role("button", name="Instance actions").click()
+    drawer.get_by_role("button", name="Disable instance").click()
+    expect(drawer.get_by_role("button", name="Enable instance")).to_be_visible()
+    drawer.get_by_role("button", name="Delete instance").click()
+    confirm = page.get_by_role("dialog", name="Delete Example server?")
+    expect(confirm).to_be_visible()
+    confirm.get_by_role("button", name="Cancel").click()
+    expect(field).to_have_value("Unsubmitted")
+    save = drawer.get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(drawer.get_by_role("alert")).to_contain_text("changed elsewhere")
+    expect(save).to_be_disabled()
+    expect(field).to_have_value("Unsubmitted")
+    drawer.get_by_role("button", name="Discard & reload").click()
+    expect(field).to_have_value("Example server")
+
+
+def test_running_instance_blocks_migration_without_resetting_draft(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?tab=properties")
+    field = page.get_by_label("Shared notes")
+    field.fill("Unsubmitted")
+    page.get_by_role("button", name="Instance actions").click()
+    migrate = page.get_by_role("button", name="Migrate player profiles")
+    expect(migrate).to_be_enabled()
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(migrate).to_be_disabled()
+    expect(field).to_have_value("Unsubmitted")
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_profile_migration_requires_fresh_review_and_conflict_consent(
+    workspace_preview: str,
+    page: Page,
+    width: int,
+) -> None:
+    from playwright.sync_api import expect
+    from apps._profile_models import ProfileMigrationExecution
+
+    page.set_viewport_size({"width": width, "height": 740})
+    page.goto(f"{workspace_preview}/?tab=properties")
+    page.get_by_role("button", name="Instance actions").click()
+    page.get_by_role("button", name="Migrate player profiles").click()
+    wizard = page.get_by_role("dialog", name="Migrate player profiles")
+    review = wizard.get_by_role("button", name="Review")
+    execute = wizard.get_by_role("button", name="Migrate", exact=True)
+    expect(wizard.get_by_label("Destination backend")).to_have_value("Steam")
+    expect(
+        wizard.get_by_role("checkbox", name="Switch server backend to Steam")
+    ).to_be_checked()
+    expect(execute).to_be_disabled()
+    target = wizard.get_by_label("Steam ID64").first
+    target.fill("invalid")
+    review.click()
+    expect(wizard.get_by_role("alert")).to_contain_text("Tester · World/Main")
+    expect(execute).to_be_disabled()
+    target.fill("76561198000000003")
+    wizard.get_by_text("World/Main (configured save)", exact=True).click()
+    expect(wizard.get_by_label("Steam ID64")).not_to_be_editable()
+    wizard.get_by_text("World/Secondary", exact=True).click()
+    expect(review).to_be_disabled()
+    wizard.get_by_text("World/Main (configured save)", exact=True).click()
+    expect(target).to_have_value("76561198000000003")
+    review.click()
+    replace = wizard.get_by_text("Replace existing profile (backed up)")
+    expect(replace).to_be_in_viewport()
+    expect(execute).to_be_disabled()
+    assert wizard.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.screenshot(path=f"/tmp/yukibot-migrate-{width}.png")
+    replace.click()
+    review.click()
+    expect(execute).to_be_enabled()
+    wizard.get_by_text("World/Main (configured save)", exact=True).click()
+    wizard.get_by_text("World/Main (configured save)", exact=True).click()
+    expect(execute).to_be_disabled()
+    review.click()
+    expect(execute).to_be_disabled()
+    replace.click()
+    review.click()
+    expect(execute).to_be_enabled()
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(wizard.get_by_role("alert")).to_contain_text("Stop the server")
+    assert page.request.post(f"{workspace_preview}/running?running=false").ok
+    expect(review).to_be_enabled()
+    expect(execute).to_be_disabled()
+    expect(replace).not_to_be_visible()
+    expect(target).to_have_value("76561198000000003")
+    target.fill("76561198000000004")
+    expect(execute).to_be_disabled()
+    expect(replace).not_to_be_visible()
+    review.click()
+    expect(execute).to_be_disabled()
+    replace.click()
+    review.click()
+    expect(execute).to_be_enabled()
+    with page.expect_request("**/profiles/migrate") as submitted:
+        execute.click()
+    payload = ProfileMigrationExecution.model_validate(submitted.value.post_data_json)
+    assert payload.revision == "a" * 64
+    assert payload.migration.profiles[0].replace_existing
+    expect(wizard.get_by_text("/backups/example")).to_be_visible()
+    expect(execute).to_have_count(0)
+
+
 def test_properties_deep_link_opens_drawer_over_default_tab(
     workspace_preview: str, page: Page
 ) -> None:
@@ -257,6 +520,40 @@ def test_properties_deep_link_opens_drawer_over_default_tab(
     expect(page.get_by_label("Draft", exact=True)).to_be_visible()
     expect(page).to_have_url(re.compile(r"[?&]tab=update(?:&|$)"))
     assert "dev_api=1" in page.url
+
+
+def test_information_strip_reserves_spare_width_for_version(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    facts = page.get_by_role("group", name="Instance information")
+    version = "Steam x86-64 build 12345678 (experimental)"
+    value = facts.get_by_title("Game version").locator("b")
+    expect(value).to_be_visible()
+    assert page.request.post(
+        f"{workspace_preview}/running", params={"version": version}
+    ).ok
+    expect(value).to_have_text(version)
+    expect(facts.locator(".cell em")).to_have_text(["cpu", "ram", "Relay"])
+    for width in (320, 390, 800, 801, 1120, 1680):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert facts.evaluate("el => el.scrollWidth <= el.clientWidth")
+        node, game, points, relay = facts.get_by_role("button").evaluate_all(
+            "buttons => buttons.map(b => b.clientWidth)"
+        )
+        assert game > max(node, points, relay)
+        assert facts.get_by_title("Chat relay").locator("b").evaluate(
+            "el => el.scrollWidth <= el.clientWidth"
+        )
+        if width >= 1120:
+            assert node <= facts.evaluate("el => el.clientWidth") * 0.11
+            assert value.evaluate("el => el.scrollWidth <= el.clientWidth")
+        facts.screenshot(path=f"/tmp/yukibot-info-{width}.png")
+    page.set_viewport_size({"width": 320, "height": 800})
+    value.click()
+    expect(facts.get_by_role("group", name="Game version")).to_contain_text(version)
 
 
 @pytest.mark.parametrize("width", [320, 390, 1280])
@@ -328,7 +625,7 @@ def test_workspace_scroll_and_details(
 
 def _serve_preview(port: int) -> None:
     import asyncio
-    from unittest.mock import Mock
+    from unittest.mock import AsyncMock, Mock
     from user_preferences import (
         ModWebAppearanceSettings,
         ModWebUserSettings,
@@ -340,10 +637,12 @@ def _serve_preview(port: int) -> None:
     from nicegui import app, ui
     from _security import Power_Level
     from apps._app import ChatRelaySupport
+    from apps._profile_models import ProfileMigrationRequest
     from mod_web_auth import ModWebUser
     from mod_web_theme import DEFAULT_MOD_WEB_THEME
     from node_api.app_state import (
         NodeAppActivityProviderEntry,
+        NodeAppEntry,
         NodeAppResourcePointSummary,
         NodeAppMutationAction,
         NodeAppMutationResult,
@@ -352,16 +651,16 @@ def _serve_preview(port: int) -> None:
     )
     from node_api.files import NodeConfigList
     from web_api.browser import BrowserIdentity, BrowserUtilityLink
+    from web_api.properties_routes import create_properties_router
     from web_api.chat_models import ChatConfiguration, ChatSnapshot
     from web_dash.nicegui_protocols import _cast_mod_web_route_ui
     from web_dash.service import ModWebService
-    from web_dash.types import ModWebOverviewPageModel
+    from web_dash.types import ModWebNodeLink, ModWebOverviewPageModel
 
     service = ModWebService()
     service._apply_theme_for_user = Mock()
     service._node_role_color_hex = Mock(return_value="#e67e22")
     service._app_page_node_badge_tone = Mock(return_value="black")
-    service._render_profile_migration_button = Mock()
     service._render_fake_chat_preview_control = Mock()
     service._render_user_header = Mock(
         side_effect=lambda *, ui, user: ui.label("Legacy header")
@@ -442,6 +741,90 @@ def _serve_preview(port: int) -> None:
         chat_url="/mod-web/nodes/erin/chat/example",
     )
 
+    app.include_router(create_properties_router(service))
+    service._require_http_user = Mock(return_value=user)
+    service._remote_node_link = Mock(
+        return_value=ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
+    )
+    service._remote_app_entry_async = AsyncMock(
+        return_value=NodeAppEntry(
+            name=model.app_name,
+            friendly=model.app_friendly,
+            node=model.node_name,
+            scope=model.app_scope,
+            enabled=True,
+            running=False,
+            supports_mods=False,
+            supports_configs=True,
+            relay_notice_player_session=True,
+            relay_notice_player_death=False,
+            activity_providers=model.activity_providers,
+            resource_points=NodeAppResourcePointSummary(2, 3, 6, 6, True),
+        )
+    )
+    service._remote_app_mutation_async = AsyncMock(
+        return_value=NodeAppMutationResult(
+            app_name=model.app_name,
+            app_friendly=model.app_friendly,
+            node=model.node_name,
+            action=NodeAppMutationAction.UPDATE_DETAILS,
+            message="Updated",
+            app_stats=None,
+        )
+    )
+
+    async def profiles(
+        *, path: str, json_payload: object, **kwargs: object
+    ) -> dict[str, object]:
+        if path.endswith("/preview"):
+            first = ProfileMigrationRequest.model_validate(json_payload).profiles[0]
+            return dict(
+                revision="a" * 64,
+                profile_count=1,
+                save_count=1,
+                changed_file_count=4,
+                backend_changed=True,
+                conflicts=[
+                    dict(
+                        save_id=first.save_id,
+                        target=first.target.model_dump(mode="json"),
+                        file_count=2,
+                        sample_files=["Player/old.ttp"],
+                        replacement_allowed=first.replace_existing,
+                    )
+                ],
+            )
+        if path.endswith("/migrate"):
+            return dict(
+                message="Migrated.",
+                backup_path="/backups/example",
+                profile_count=1,
+                save_count=1,
+                backend_changed=True,
+            )
+        saves = [
+            dict(id="World/Main", active=True),
+            dict(id="World/Secondary", active=False),
+        ]
+        return dict(
+            current_backend="EOS",
+            eos_available=True,
+            saves=saves,
+            profiles=[
+                dict(
+                    save_id=save["id"],
+                    identity=dict(backend="EOS", user_id="a" * 32),
+                    player_name="Tester",
+                    suggested_target=dict(backend="Steam", user_id="76561198000000001"),
+                    file_count=2,
+                    ul_repair_only=not save["active"],
+                )
+                for save in saves
+            ],
+        )
+
+    service._remote_json_async = AsyncMock(side_effect=profiles)
+
     async def load_tab(tab_id: str) -> ModWebOverviewPageModel:
         return model
 
@@ -456,11 +839,11 @@ def _serve_preview(port: int) -> None:
         return chat_streams
 
     @app.post("/running")
-    def running(extended: bool = False) -> None:
+    def running(extended: bool = False, version: str = "1.0", running: bool = True) -> None:
         stats = NodeAppRuntimeSummary(
-            running=True,
+            running=running,
             enabled=True,
-            version="1.0",
+            version=version,
             player_count=0,
             player_capacity=8,
             relay_support=ChatRelaySupport.BIDIRECTIONAL,

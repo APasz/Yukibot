@@ -12,7 +12,7 @@ from logging import Logger
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Annotated, Callable, Literal, Protocol, TypeGuard, cast
+from typing import Callable, Literal, Protocol, TypeGuard, cast
 from urllib.parse import SplitResult, parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import hikari
@@ -25,6 +25,7 @@ from pydantic_settings.sources import DotEnvSettingsSource
 from _authority import write_json_object
 from _json_data import decode_json, is_dict, is_mapping
 
+from apps._property_models import ResourcePointValue as ResourcePointValue
 from archive_safety import ZipArchiveLimits
 from bot_profiles import BotProfileName as BotProfileName
 from country import Country as Country
@@ -1663,8 +1664,6 @@ class ModWebAuthConfig:
 
 
 _RAM_POINT_BYTES: int = 500 * 1024 * 1024
-
-type ResourcePointValue = Annotated[int, Field(strict=True, ge=0)]
 
 
 class ResourcePointSet(BaseModel):

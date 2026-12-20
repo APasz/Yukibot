@@ -7,6 +7,9 @@
     busy = false,
     layout = 'modal',
     expandable = false,
+    flush = false,
+    closeLabel = 'Close dialog',
+    footer,
     closeOnBackdrop = false,
     headerActions,
     onclose,
@@ -16,6 +19,9 @@
     busy?: boolean;
     layout?: 'modal' | 'drawer';
     expandable?: boolean;
+    flush?: boolean;
+    closeLabel?: string;
+    footer?: Snippet;
     closeOnBackdrop?: boolean;
     headerActions?: Snippet;
     onclose: () => void;
@@ -26,7 +32,7 @@
   const titleId = $props.id();
 
   function isBackdrop(event: MouseEvent): boolean {
-    if (event.target !== dialog) return false;
+    if (event.composedPath()[0] !== dialog) return false;
     const bounds = dialog.getBoundingClientRect();
     return (
       event.clientX < bounds.left ||
@@ -37,7 +43,8 @@
   }
 
   onMount(() => {
-    const opener = document.activeElement;
+    const root = dialog.getRootNode();
+    const opener = root instanceof ShadowRoot ? root.activeElement : document.activeElement;
     dialog.showModal();
     return () => {
       dialog.close();
@@ -63,6 +70,7 @@
 <dialog
   bind:this={dialog}
   class:drawer={layout === 'drawer'}
+  class:flush
   class:expandable
   aria-labelledby={titleId}
   aria-busy={busy}
@@ -82,12 +90,13 @@
     <h2 id={titleId}>{title}</h2>
     <div class="dialog-actions action-group">
       {@render headerActions?.()}
-      <button type="button" aria-label="Close dialog" disabled={busy} onclick={() => dialog.close()}
-        ><Icon name="close" />{#if layout === 'modal'}Close{/if}</button
+      <button type="button" aria-label={closeLabel} disabled={busy} onclick={() => dialog.close()}
+        ><Icon name="close" />{#if layout === 'modal' && !flush}Close{/if}</button
       >
     </div>
   </div>
   <div class="dialog-body">{@render children()}</div>
+  {@render footer?.()}
 </dialog>
 
 <style>
@@ -138,7 +147,7 @@
     border-width: 0 0 0 1px;
   }
   .dialog-actions > :global(button) {
-    flex: 1;
+    flex: 1 1 auto;
   }
   .drawer {
     position: fixed;
@@ -181,5 +190,27 @@
       max-height: calc(100dvh - 16px);
       border-width: 1px;
     }
+  }
+  .drawer.flush {
+    inset: 0 0 0 auto;
+    width: min(var(--drawer-width, 716px), 100%);
+    height: 100dvh;
+    max-height: 100dvh;
+    border-width: 0 0 0 1px;
+  }
+  .flush .dialog-actions > button {
+    min-width: 44px;
+    white-space: nowrap;
+  }
+  .flush .dialog-body {
+    --mod-accent-wash: color-mix(in srgb, var(--mod-accent) 8%, var(--mod-card));
+    padding: 0;
+    scrollbar-gutter: auto;
+  }
+  .drawer.flush h2 {
+    font-size: 1.125rem;
+  }
+  .drawer.flush .dialog-actions > button {
+    height: 100%;
   }
 </style>

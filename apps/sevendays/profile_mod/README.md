@@ -64,11 +64,13 @@ Runtime initialization errors are surfaced as failed server readiness.
 ## Validate
 
 The Python checks cover file transactions, recovery, account matching,
-authorisation, maintenance exclusion and the NiceGUI review flow:
+authorisation and maintenance exclusion. The Chromium check exercises review and conflict consent in the Svelte drawer.
 
 ```sh
 BOT_PROFILE=yuki .venv/bin/pytest checks/sevendays_profiles_check.py \
-  checks/sevendays_profile_api_check.py checks/profile_migration_ui_check.py -q
+  checks/sevendays_profile_api_check.py checks/app_properties_ui_check.py -q
+pnpm --dir frontend build
+BOT_PROFILE=yuki YUKIBOT_BROWSER_CHECKS=1 .venv/bin/pytest checks/workspace_browser_check.py -k profile_migration -q
 ```
 
 The C# harness uses real Harmony in the supplied game's Unity Mono, with small

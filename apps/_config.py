@@ -23,6 +23,14 @@ from apps._install_types import FACTORIO_DEFAULT_SAVE_FILE, AppInstallProfile as
 from archive_safety import validated_archive_member_path
 from _resolator import Resolutator
 from _security import Access_Control, Power_Level
+from apps._property_models import (
+    APP_FRIENDLY_NAME_MAX_LENGTH as APP_FRIENDLY_NAME_MAX_LENGTH,
+    StartupPins,
+    startup_override,
+    normalise_optional_friendly_name as normalise_optional_friendly_name,
+    normalise_optional_text as normalise_optional_text,
+    validate_required_friendly_name as validate_required_friendly_name,
+)
 from apps._names import NameRevision, validate_name
 
 log = logging.getLogger(__name__)
@@ -189,13 +197,6 @@ def normalise_optional_port(raw: object) -> int | None:
     if port <= 0 or port > 65535:
         raise ValueError("port must be between 1 and 65535")
     return port
-
-
-def normalise_optional_text(raw: object) -> str | None:
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    return text or None
 
 
 def normalise_client_pack_changelog(raw: object, *, required: bool = False) -> str | None:
@@ -458,25 +459,6 @@ def normalise_optional_build(raw: object) -> int | None:
     if build < 0:
         raise ValueError("build must be non-negative")
     return build
-
-
-APP_FRIENDLY_NAME_MAX_LENGTH = 80
-
-
-def normalise_optional_friendly_name(raw: object) -> str | None:
-    text = normalise_optional_text(raw)
-    if text is None:
-        return None
-    if len(text) > APP_FRIENDLY_NAME_MAX_LENGTH:
-        raise ValueError(f"Friendly name must be {APP_FRIENDLY_NAME_MAX_LENGTH} characters or fewer.")
-    return text
-
-
-def validate_required_friendly_name(raw: object) -> str:
-    friendly_name = normalise_optional_friendly_name(raw)
-    if friendly_name is None:
-        raise ValueError("Friendly name must not be empty.")
-    return friendly_name
 
 
 def normalise_optional_power_level(raw: object) -> Power_Level | None:
@@ -2095,8 +2077,26 @@ def normalise_app_version(raw: object) -> AppVersion | None:
 class AppResourcePointProfile(BaseModel):
     running: config.ResourcePointSet = Field(default_factory=config.ResourcePointSet)
     startup: config.ResourcePointSet | None = None
+    # Preserve explicit overrides that would otherwise be indistinguishable from inheritance.
+    startup_pins: StartupPins = Field(default=frozenset(), exclude_if=lambda pins: not pins)
 
     model_config = ConfigDict(extra="forbid")
+
+    @property
+    def startup_cpu_override(self) -> int | None:
+        return startup_override(
+            self.running.cpu_points,
+            self.startup.cpu_points if self.startup else None,
+            explicit_zero="cpu" in self.startup_pins,
+        )
+
+    @property
+    def startup_ram_override(self) -> int | None:
+        return startup_override(
+            self.running.ram_points,
+            self.startup.ram_points if self.startup else None,
+            explicit_zero="ram" in self.startup_pins,
+        )
 
     @property
     def startup_points(self) -> config.ResourcePointSet:

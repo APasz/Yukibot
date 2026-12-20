@@ -5059,6 +5059,32 @@ class NodeApiTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_property_read_uses_current_settings_without_building_a_live_entry(self) -> None:
+        server = FastAPI()
+        service = NodeApiService()
+        app = _build_app(Mock(), app_type=_RelayApp)
+        app.set_activity_providers((_DayCounter(app),))
+        app.cfg.disabled_activity_provider_ids = ("day",)
+        with (
+            patch.object(service, "_resolve_app", return_value=app),
+            patch.object(service.request_auth, "require_access") as auth,
+            patch.object(service, "build_live_app_entry", new_callable=AsyncMock) as live,
+            patch.object(service._client_packs, "file_previews") as previews,
+        ):
+            service.register_routes(server)
+            app.cfg.notes = "Current settings"
+            response = asyncio.run(_asgi_request(
+                server, method="GET", path=f"/api/node/apps/{app.name}?properties_only=true", headers={},
+            ))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(auth.call_args.kwargs["scopes"], (NodeApiScope.APPS_READ,))
+            live.assert_not_awaited()
+            previews.assert_not_called()
+        values = NodeAppEntry.from_mapping(response.json()).property_values()
+        self.assertEqual(values, service.build_app_entry(app).property_values())
+        self.assertEqual(values.notes, "Current settings")
+        self.assertEqual(values.disabled_activity_provider_ids, ("day",))
+
     def test_build_app_entry_exposes_only_steam_game_server_login_token_status(self) -> None:
         app = _build_app(Mock(), app_type=_SteamGameServerLoginTokenApp)
         steam_app = cast(_SteamGameServerLoginTokenApp, app)
@@ -8272,6 +8298,7 @@ class NodeApiTests(unittest.TestCase):
                 service.mutate_app(
                     app=app,
                     mutation=NodeAppDetailsRequest(
+                        expected_revision=service.build_property_entry(app).property_values().revision,
                         friendly_name="Demo Alpha",
                         title_font_preset=AppTitleFont.MINECRAFT_TEN.value,
                         notes="Main shard",
@@ -8291,8 +8318,11 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        manager.update_app_details.assert_called_once()
         details = manager.update_app_details.call_args.args[1]
+        with self.assertRaises(HTTPException) as conflict:
+            asyncio.run(service.mutate_app(app=app, mutation=details, actor_user_id=42))
+        self.assertEqual(conflict.exception.status_code, 412)
+        manager.update_app_details.assert_called_once()
         self.assertEqual(details.title_font_preset, AppTitleFont.MINECRAFT_TEN.value)
         self.assertEqual(details.running_cpu_points, 3)
         self.assertEqual(details.running_ram_points, 7)

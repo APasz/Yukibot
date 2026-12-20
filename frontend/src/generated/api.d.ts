@@ -1063,6 +1063,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/properties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Properties */
+        get: operations["instance_properties"];
+        /** Save */
+        put: operations["save_instance_properties"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Action */
+        post: operations["instance_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Profiles */
+        get: operations["instance_profiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/profiles/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview */
+        post: operations["preview_profile_migration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/profiles/migrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Migrate */
+        post: operations["execute_profile_migration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1166,6 +1252,7 @@ export interface components {
             /** Minecraft Uuid */
             minecraft_uuid: string;
         };
+        AppFriendlyName: string;
         /**
          * AppInstallInput
          * @description A typed app-specific value requested by an installation recipe.
@@ -1177,6 +1264,41 @@ export interface components {
          * @enum {string}
          */
         AppInstallProfile: "standard" | "undead_legacy";
+        /**
+         * AppPropertyValues
+         * @description A complete property edit; optional capability fields retain current values.
+         */
+        AppPropertyValues: {
+            friendly_name: components["schemas"]["AppFriendlyName"];
+            /** Notes */
+            notes?: string | null;
+            /** Lifecycle Notice Started */
+            lifecycle_notice_started: boolean;
+            /** Lifecycle Notice Stopped */
+            lifecycle_notice_stopped: boolean;
+            /** Lifecycle Notice Crashed */
+            lifecycle_notice_crashed: boolean;
+            running_cpu_points: components["schemas"]["ResourcePointValue"];
+            running_ram_points: components["schemas"]["ResourcePointValue"];
+            startup_cpu_points?: components["schemas"]["ResourcePointValue"] | null;
+            startup_ram_points?: components["schemas"]["ResourcePointValue"] | null;
+            /** Relay Notice Player Session */
+            relay_notice_player_session?: boolean | null;
+            /** Relay Notice Player Death */
+            relay_notice_player_death?: boolean | null;
+            /** Relay Notice Progress */
+            relay_notice_progress?: boolean | null;
+            /** Relay Advancements Enabled */
+            relay_advancements_enabled?: boolean | null;
+            /** Factorio Chat Relay Use Shout */
+            factorio_chat_relay_use_shout?: boolean | null;
+            /** Rcon Requires Online Players */
+            rcon_requires_online_players?: boolean | null;
+            /** Disabled Activity Provider Ids */
+            disabled_activity_provider_ids?: string[] | null;
+            /** Title Font Preset */
+            title_font_preset?: string | null;
+        };
         /** BrowserDeployment */
         BrowserDeployment: {
             /** Revision */
@@ -1863,6 +1985,14 @@ export interface components {
             /** Color Hex */
             color_hex?: string | null;
         };
+        /** InstanceCommand */
+        InstanceCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "enable" | "disable" | "delete" | "clear_steam_game_server_login_token";
+        };
         LocalPath: string;
         /** MapAnnotation */
         MapAnnotation: {
@@ -2055,6 +2185,7 @@ export interface components {
             tone: components["schemas"]["NotificationTone"];
         };
         MessageText: string;
+        MigrationPath: string;
         /** MirrorAction */
         MirrorAction: {
             /**
@@ -3518,6 +3649,177 @@ export interface components {
             path: components["schemas"]["LocalPath"];
         };
         Percent: number;
+        /** PlayerProfile */
+        PlayerProfile: {
+            save_id: components["schemas"]["ProfileSaveId"];
+            identity: components["schemas"]["ProfileIdentity"];
+            /** Player Name */
+            player_name: string;
+            suggested_target: components["schemas"]["ProfileIdentity"] | null;
+            /** File Count */
+            file_count: number;
+            /**
+             * Ul Repair Only
+             * @default false
+             */
+            ul_repair_only: boolean;
+        };
+        /** @enum {string} */
+        ProfileBackend: "Steam" | "EOS";
+        /** ProfileConflict */
+        ProfileConflict: {
+            save_id: components["schemas"]["ProfileSaveId"];
+            target: components["schemas"]["ProfileIdentity"];
+            /** File Count */
+            file_count: number;
+            /** Sample Files */
+            sample_files: string[];
+            /** Replacement Allowed */
+            replacement_allowed: boolean;
+        };
+        /** ProfileIdentity */
+        ProfileIdentity: {
+            backend: components["schemas"]["ProfileBackend"];
+            /** User Id */
+            user_id: string;
+        };
+        /** ProfileInventory */
+        ProfileInventory: {
+            /** Saves */
+            saves: components["schemas"]["ProfileSave"][];
+            /** Profiles */
+            profiles: components["schemas"]["PlayerProfile"][];
+            current_backend: components["schemas"]["ProfileBackend"];
+            /** Eos Available */
+            eos_available: boolean;
+            /** Eos Unavailable Reason */
+            eos_unavailable_reason?: string | null;
+            /**
+             * Ownership Notice
+             * @default Ownership transfers as chunks and entities load. Keep Yukibot Profile Migration enabled. Custom mod ownership may need repair.
+             */
+            ownership_notice: string;
+        };
+        /** ProfileMigrationExecution */
+        ProfileMigrationExecution: {
+            migration: components["schemas"]["ProfileMigrationRequest"];
+            /** Revision */
+            revision: string;
+        };
+        /** ProfileMigrationPreview */
+        ProfileMigrationPreview: {
+            /** Revision */
+            revision: string;
+            /** Profile Count */
+            profile_count: number;
+            /** Save Count */
+            save_count: number;
+            /** Changed File Count */
+            changed_file_count: number;
+            /** Conflicts */
+            conflicts: components["schemas"]["ProfileConflict"][];
+            /** Backend Changed */
+            backend_changed: boolean;
+            /**
+             * Ownership Notice
+             * @default Ownership transfers as chunks and entities load. Keep Yukibot Profile Migration enabled. Custom mod ownership may need repair.
+             */
+            ownership_notice: string;
+        };
+        /** ProfileMigrationRequest */
+        ProfileMigrationRequest: {
+            target_backend: components["schemas"]["ProfileBackend"];
+            /** Profiles */
+            profiles: components["schemas"]["ProfileSelection"][];
+            /**
+             * Switch Backend
+             * @default true
+             */
+            switch_backend: boolean;
+        };
+        /** ProfileMigrationResult */
+        ProfileMigrationResult: {
+            /** Message */
+            message: string;
+            /** Backup Path */
+            backup_path: string;
+            /** Profile Count */
+            profile_count: number;
+            /** Save Count */
+            save_count: number;
+            /** Backend Changed */
+            backend_changed: boolean;
+        };
+        /** ProfileSave */
+        ProfileSave: {
+            id: components["schemas"]["ProfileSaveId"];
+            /** Active */
+            active: boolean;
+        };
+        ProfileSaveId: components["schemas"]["MigrationPath"];
+        /** ProfileSelection */
+        ProfileSelection: {
+            save_id: components["schemas"]["ProfileSaveId"];
+            source: components["schemas"]["ProfileIdentity"];
+            target: components["schemas"]["ProfileIdentity"];
+            /**
+             * Replace Existing
+             * @default false
+             */
+            replace_existing: boolean;
+        };
+        /** PropertyConfiguration */
+        PropertyConfiguration: {
+            values: components["schemas"]["AppPropertyValues"];
+            /** Revision */
+            revision: string;
+            /** Title Style */
+            title_style: string | null;
+            /** Fonts */
+            fonts: {
+                [key: string]: string;
+            };
+            /** Name Limit */
+            name_limit: number;
+            /** Providers */
+            providers: {
+                [key: string]: string;
+            };
+            /** Progress Label */
+            progress_label: string | null;
+            /** Advancement Label */
+            advancement_label: string | null;
+            token: components["schemas"]["SteamTokenStatus"] | null;
+            /** Enabled */
+            enabled: boolean;
+            /** Running */
+            running: boolean;
+            /** Can Delete */
+            can_delete: boolean;
+            /** Can Migrate */
+            can_migrate: boolean | null;
+            /** Node Url */
+            node_url: string;
+        };
+        /** PropertyEdit */
+        PropertyEdit: {
+            values: components["schemas"]["AppPropertyValues"];
+            /** Revision */
+            revision: string;
+        };
+        /** PropertyResult */
+        PropertyResult: {
+            /** Message */
+            message: string;
+        };
+        /** PropertySnapshot */
+        PropertySnapshot: {
+            values: components["schemas"]["AppPropertyValues"];
+            /** Revision */
+            revision: string;
+            /** Title Style */
+            title_style: string | null;
+        };
         /** RecordedContext */
         RecordedContext: {
             /** Offset Ms */
@@ -3526,6 +3828,7 @@ export interface components {
             /** Error */
             error?: "unavailable" | null;
         };
+        ResourcePointValue: number;
         /**
          * RestartKind
          * @enum {string}
@@ -3556,6 +3859,19 @@ export interface components {
              */
             action: "save" | "skip" | "disable";
             plan?: components["schemas"]["RestartPlan"] | null;
+        };
+        /** SetToken */
+        SetToken: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "set_steam_game_server_login_token";
+            /**
+             * Token
+             * Format: password
+             */
+            token: string;
         };
         /** SignInAdministrator */
         SignInAdministrator: {
@@ -3694,6 +4010,17 @@ export interface components {
             /** Ready */
             ready: boolean;
         };
+        /** SteamTokenStatus */
+        SteamTokenStatus: {
+            /** Configured */
+            configured: boolean;
+            /** Game App Id */
+            game_app_id: number;
+            /** Can Edit */
+            can_edit: boolean;
+            /** Management Url */
+            management_url: string;
+        };
         /** SuccessfulProbe */
         SuccessfulProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -3817,7 +4144,7 @@ export interface components {
          * WorkspaceAction
          * @enum {string}
          */
-        WorkspaceAction: "start_stop" | "kill" | "properties";
+        WorkspaceAction: "start_stop" | "kill";
         /** WorkspaceActivity */
         WorkspaceActivity: {
             /** Id */
@@ -3879,6 +4206,8 @@ export interface components {
         WorkspaceRuntime: {
             /** Status */
             status: string;
+            /** Enabled */
+            enabled: boolean | null;
             /** Running */
             running: boolean | null;
             /** Player Count */
@@ -3927,8 +4256,12 @@ export interface components {
             tabs: components["schemas"]["WorkspaceTab"][];
             /** Active Tab */
             active_tab: string | null;
+            /** App Name */
+            app_name: string;
             /** Properties */
             properties: boolean;
+            /** Open Properties */
+            open_properties: boolean;
             runtime: components["schemas"]["WorkspaceRuntime"];
         };
         /** WorkspaceTab */
@@ -5722,6 +6055,214 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MonitorOperations"];
+                };
+            };
+        };
+    };
+    instance_properties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PropertyConfiguration"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_instance_properties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PropertyEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PropertySnapshot"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    instance_action: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstanceCommand"] | components["schemas"]["SetToken"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PropertyResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    instance_profiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileInventory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_profile_migration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileMigrationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileMigrationPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_profile_migration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileMigrationExecution"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileMigrationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

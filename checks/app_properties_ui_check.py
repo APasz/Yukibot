@@ -1,465 +1,319 @@
-from __future__ import annotations
+"""Properties API boundaries shared by the editor and migration wizard."""
 
-import asyncio
-from dataclasses import replace
-from typing import Literal
-from unittest.mock import AsyncMock, Mock, patch
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from nicegui import Client, ui
-from nicegui.elements.button import Button
-from nicegui.elements.checkbox import Checkbox
-from nicegui.elements.dialog import Dialog
-from nicegui.elements.input import Input
-from nicegui.elements.select import Select
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from _security import Power_Level
+from apps._config import AppResourcePointProfile
+from apps._profile_models import ProfileInventory, NativePlatform
 from apps._steam import SteamGameServerLoginTokenStatus
-from checks.mod_page_helpers import (
-    app_mutation_result,
-    app_runtime_summary,
-    button_by_text,
-    native_ui_client,
-    page_context,
-    run_with_client,
-)
+from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
     NodeAppDetailsRequest,
+    NodeAppEntry,
     NodeAppMutationAction,
     NodeAppMutationResult,
     NodeAppResourcePointSummary,
+    NodeAppTokenRequest,
 )
-from web_dash.actions import ModWebActionsMixin
-from web_dash.app_properties import AppPropertiesSection
-from web_dash.links import mod_web_node_path
-from web_dash.nicegui_protocols import _cast_mod_web_route_ui
+from node_auth import NodeApiScope
+from web_api.properties_routes import create_properties_router
+from web_api.workspace_shell import PropertyConfiguration, PropertySnapshot
+from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
-from web_dash.types import ModWebBasePageModel
+from web_dash.types import ModWebNodeLink
 
-
-def _render(
-    *, model: ModWebBasePageModel | None = None, root: bool = False
-) -> tuple[AppPropertiesSection, AsyncMock, Mock]:
-    page = page_context(_cast_mod_web_route_ui(ui))
-    current_model = model if model is not None else replace(page.model, steam_update_supported=False)
-    mutate = AsyncMock(return_value=app_mutation_result(current_model))
-    reload = Mock()
-    section = AppPropertiesSection(
-        ui=page.ui,
-        model=current_model,
-        user=page.user,
-        mutate=mutate,
-        with_loading_button=ModWebActionsMixin._run_with_loading_button,
-        reload=reload,
-        can_edit_app_details=True,
-        can_manage_app_state=True,
-        can_delete_instance=root,
-        can_manage_steam_game_server_login_token=root,
-        card_classes="mod-card",
-    )
-    section.render()
-    return section, mutate, reload
-
-
-def _input(client: Client, label: str) -> Input:
-    return next(
-        element for element in client.elements.values() if isinstance(element, Input) and element.label == label
-    )
-
-
-def test_save_builds_typed_request_and_keeps_startup_inheritance() -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            model = replace(
-                page_context(_cast_mod_web_route_ui(ui)).model,
-                steam_update_supported=False,
-                relay_notice_player_session=False,
-                activity_providers=(
-                    NodeAppActivityProviderEntry(provider_id="day", label="Day Counter", enabled=False),
-                ),
-            )
-            section, mutate, reload = _render(model=model)
-            for label, value in (
-                ("Friendly name", "  Draft Alpha  "),
-                ("Shared instance notes", "  Draft notes  "),
-                ("Running CPU", "3"),
-                ("Running RAM", "5"),
-                ("Startup CPU", "0"),
-                ("Startup RAM", "8"),
-            ):
-                _input(client, label).set_value(value)
-            await section._handle_property_save()
-            mutation = mutate.call_args.kwargs["mutation"]
-            assert isinstance(mutation, NodeAppDetailsRequest)
-            assert mutation.friendly_name == "Draft Alpha"
-            assert mutation.notes == "Draft notes"
-            assert (mutation.running_cpu_points, mutation.running_ram_points) == (3, 5)
-            assert (mutation.startup_cpu_points, mutation.startup_ram_points) == (None, 8)
-            assert mutation.relay_notice_player_session is False
-            assert mutation.relay_notice_player_death is None
-            assert mutation.disabled_activity_provider_ids == ("day",)
-            assert mutation.steam_update_enabled is None
-            assert "loading" not in button_by_text(client, "Save")._props
-            notify.assert_called_once_with("Saved.", type="positive")
-            reload.assert_called_once_with()
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize(
-    ("label", "value", "message"),
-    (
-        ("Friendly name", "  ", "Friendly name must not be empty."),
-        ("Friendly name", "a" * 81, "Friendly name must be 80 characters or fewer."),
-        ("Running CPU", "", "Running CPU points must not be empty."),
-        ("Running RAM", "1.5", "Running RAM points must be a whole number."),
-        ("Startup CPU", "-1", "Startup CPU points must not be negative."),
-        ("Startup RAM", "bad", "Startup RAM points must be a whole number."),
+BASE = "/api/workspace/erin/example"
+PROPERTIES = BASE + "/properties"
+ACTIONS = BASE + "/actions"
+PROFILES = BASE + "/profiles"
+NODE = ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
+USER = ModWebUser(42, "Tester", None, None)
+ENTRY = NodeAppEntry(
+    name="example",
+    node="erin",
+    friendly="Example",
+    scope="sevendays",
+    running=False,
+    enabled=True,
+    supports_mods=False,
+    supports_configs=True,
+    resource_points=NodeAppResourcePointSummary(3, 3, 5, 8, True),
+    relay_notice_player_session=False,
+    save_write_level=Power_Level.sudo,
+    config_write_level=Power_Level.root,
+    activity_providers=(
+        NodeAppActivityProviderEntry("time", "Game time", True),
+        NodeAppActivityProviderEntry("day", "Day", False),
     ),
+    steam_game_server_login_token_status=SteamGameServerLoginTokenStatus(251570, True),
 )
-def test_invalid_drafts_never_submit_or_reload(label: str, value: str, message: str) -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            section, mutate, reload = _render()
-            _input(client, label).set_value(value)
-            await section._handle_property_save()
-            mutate.assert_not_awaited()
-            reload.assert_not_called()
-            notify.assert_called_once_with(message, type="negative")
-            assert _input(client, label).value == value
-            assert "loading" not in button_by_text(client, "Save")._props
-
-    asyncio.run(check())
 
 
-@pytest.mark.parametrize("error", (ValueError("Name conflict."), PermissionError("Insufficient access.")))
-def test_save_failures_preserve_draft_and_restore_loading(error: Exception) -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            section, mutate, reload = _render()
-            _input(client, "Friendly name").set_value("Draft Alpha")
-            mutate.side_effect = error
-            await section._handle_property_save()
-            assert _input(client, "Friendly name").value == "Draft Alpha"
-            assert "loading" not in button_by_text(client, "Save")._props
-            reload.assert_not_called()
-            notify.assert_called_once_with(f"App properties update failed: {error}", type="negative")
+@dataclass
+class Editor:
+    client: TestClient
+    read: AsyncMock
+    mutate: AsyncMock
+    profiles: AsyncMock
+    level: Power_Level = Power_Level.sudo
 
-    asyncio.run(check())
-
-
-def test_runtime_updates_preserve_draft_and_use_latest_instance_state() -> None:
-    async def check() -> None:
-        with native_ui_client() as client:
-            section, mutate, _reload = _render()
-            _input(client, "Friendly name").set_value("Unsaved Alpha")
-            _input(client, "Running CPU").set_value("7")
-            model = page_context(_cast_mod_web_route_ui(ui)).model
-            latest = replace(
-                model,
-                app_stats=app_runtime_summary(),
-                resource_points=NodeAppResourcePointSummary(
-                    cpu_points_running=99, cpu_points_startup=99, ram_points_running=99, ram_points_startup=99
-                ),
-            )
-            section.apply_runtime_model(latest)
-            assert _input(client, "Friendly name").value == "Unsaved Alpha"
-            assert _input(client, "Running CPU").value == "7"
-            assert button_by_text(client, "Disable")
-            await section._change_instance_state()
-            assert mutate.call_args.kwargs["model"] is latest
-            assert mutate.call_args.kwargs["mutation"].action is NodeAppMutationAction.DISABLE
-
-    asyncio.run(check())
+    def configuration(self) -> PropertyConfiguration:
+        response = self.client.get(PROPERTIES)
+        assert response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+        return PropertyConfiguration.model_validate_json(response.content)
 
 
-def test_token_failure_redacts_secret_and_preserves_input(caplog: pytest.LogCaptureFixture) -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            model = replace(
-                page_context(_cast_mod_web_route_ui(ui)).model,
-                steam_update_supported=False,
-                steam_game_server_login_token_status=SteamGameServerLoginTokenStatus(game_app_id=440, configured=True),
-            )
-            section, mutate, reload = _render(model=model, root=True)
-            secret = "sensitive-token"
-            _input(client, "Replace token").set_value(secret)
-            mutate.side_effect = ValueError(f"Cannot store {secret}.")
-            await section._handle_steam_game_server_login_token_save()
-            assert _input(client, "Replace token").value == secret
-            assert "loading" not in button_by_text(client, "Save Token")._props
-            assert secret not in caplog.text
-            notify.assert_called_once_with("Unable to update the Steam game server login token.", type="negative")
-            reload.assert_not_called()
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize("level", (Power_Level.visitor, Power_Level.user, Power_Level.sudo, Power_Level.root))
-def test_composition_applies_property_permissions(level: Power_Level) -> None:
-    async def check() -> None:
-        with native_ui_client() as client:
-            page = page_context(_cast_mod_web_route_ui(ui))
-            model = replace(
-                page.model,
-                steam_update_supported=False,
-                steam_game_server_login_token_status=SteamGameServerLoginTokenStatus(game_app_id=440, configured=True),
-            )
-            service = ModWebService()
-            with patch.object(service, "_user_has_level", side_effect=lambda _user, required: required <= level):
-                binding = service._render_app_properties_section(
-                    ui=page.ui, model=model, user=page.user, tab=service._app_properties_tab_definition()
-                )
-            buttons = {element.text for element in client.elements.values() if isinstance(element, Button)}
-            assert ("Save" in buttons) is (level >= Power_Level.sudo)
-            assert ("Delete Instance" in buttons) is (level >= Power_Level.root)
-            assert ("Save Token" in buttons) is (level >= Power_Level.root)
-            assert (binding is not None) is (level >= Power_Level.sudo)
-
-    asyncio.run(check())
-
-
-def test_steam_controls_follow_enabled_state_and_submit_selected_branch() -> None:
-    async def check() -> None:
-        with native_ui_client() as client:
-            model = replace(page_context(_cast_mod_web_route_ui(ui)).model, app_name="satisfactory_alpha")
-            section, mutate, _reload = _render(model=model)
-            checkbox = next(
-                element
-                for element in client.elements.values()
-                if isinstance(element, Checkbox) and element.text == "Enable Steam updates"
-            )
-            branch = next(
-                element
-                for element in client.elements.values()
-                if isinstance(element, Select) and element.label == "Configured target version / beta"
-            )
-            assert not branch.enabled
-            checkbox.set_value(True)
-            assert branch.enabled
-            await section._handle_property_save()
-            mutation = mutate.call_args.kwargs["mutation"]
-            assert mutation.steam_update_enabled is True
-            assert mutation.steam_update_selected_branch == "public"
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize(
-    "action", (NodeAppMutationAction.DELETE, NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN)
-)
-@pytest.mark.parametrize("succeeds", (True, False))
-def test_confirmed_actions_close_and_navigate_only_after_success(
-    action: Literal[NodeAppMutationAction.DELETE, NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN],
-    succeeds: bool,
-) -> None:
-    async def check() -> None:
-        with (
-            native_ui_client() as client,
-            patch.object(ui, "notify"),
-            patch.object(ui.navigate, "to") as navigate,
-        ):
-            model = replace(
-                page_context(_cast_mod_web_route_ui(ui)).model,
-                steam_update_supported=False,
-                steam_game_server_login_token_status=SteamGameServerLoginTokenStatus(game_app_id=440, configured=True),
-            )
-            section, mutate, reload = _render(model=model, root=True)
-            if not succeeds:
-                mutate.side_effect = ValueError("Cannot apply this change.")
-            if action is NodeAppMutationAction.DELETE:
-                open_dialog = section._open_instance_delete_dialog
-                confirm = section._handle_instance_delete
-            else:
-                open_dialog = section._open_steam_game_server_login_token_clear_dialog
-                confirm = section._handle_steam_game_server_login_token_clear
-            open_dialog()
-            open_dialog()
-            dialogs = [element for element in client.elements.values() if isinstance(element, Dialog)]
-            assert len(dialogs) == 1
-            assert dialogs[0].value
-            await confirm()
-            assert mutate.call_args.kwargs["mutation"].action is action
-            assert dialogs[0].value is not succeeds
-            if succeeds and action is NodeAppMutationAction.DELETE:
-                navigate.assert_called_once_with(mod_web_node_path(model.node_name))
-            else:
-                navigate.assert_not_called()
-            if succeeds and action is NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN:
-                reload.assert_called_once_with()
-            else:
-                reload.assert_not_called()
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize(
-    "action",
-    (
+@pytest.fixture
+def editor() -> Iterator[Editor]:
+    service = ModWebService()
+    app = FastAPI()
+    app.include_router(create_properties_router(service))
+    result = NodeAppMutationResult(
+        "example",
+        "Example",
+        "erin",
         NodeAppMutationAction.UPDATE_DETAILS,
-        NodeAppMutationAction.ENABLE,
-        NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN,
-        NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN,
-        NodeAppMutationAction.DELETE,
+        "Updated",
+        None,
+    )
+    with (
+        TestClient(app) as client,
+        patch.object(service, "_remote_node_link", return_value=NODE),
+        patch.object(service, "_remote_app_entry_async", new=AsyncMock(return_value=ENTRY)) as read,
+        patch.object(service, "_remote_app_mutation_async", new=AsyncMock(return_value=result)) as mutate,
+        patch.object(service, "_remote_json_async", new=AsyncMock()) as profiles,
+        patch.object(service, "_backend") as backend,
+        patch.object(service, "_user_has_level", side_effect=lambda user, level: level <= fixture.level),
+        patch.object(service, "_user_level", side_effect=lambda user: fixture.level),
+    ):
+        fixture = Editor(client, read, mutate, profiles)
+        auth, acl = backend.auth, backend.acl
+        auth.enabled = True
+        auth.current_user.return_value = USER
+        acl.can.side_effect = lambda user_id, level: level <= fixture.level
+        acl.level_of.side_effect = lambda user_id: fixture.level
+        yield fixture
+
+
+def test_save_normalises_values_and_preserves_capabilities(editor: Editor) -> None:
+    config = editor.configuration()
+    editor.read.assert_awaited_once_with(NODE, "example", USER, properties_only=True)
+    assert config.values.startup_cpu_points is None
+    assert config.values.startup_ram_points == 8
+    assert config.token and config.token.configured and not config.token.can_edit
+    assert not config.can_delete and not config.can_migrate
+    values = config.values.model_dump() | {
+        "friendly_name": "  Draft  ",
+        "notes": "  Details  ",
+        "startup_cpu_points": 0,
+        "startup_ram_points": 5,
+    }
+    response = editor.client.put(PROPERTIES, json={"revision": config.revision, "values": values})
+    assert response.status_code == 200
+    saved = PropertySnapshot.model_validate_json(response.content)
+    assert saved.revision == saved.values.revision != config.revision
+    mutation = editor.mutate.await_args.args[2]
+    assert isinstance(mutation, NodeAppDetailsRequest)
+    assert mutation.to_request_payload()["expected_revision"] == config.revision
+    assert mutation.revision == saved.revision
+    assert mutation.friendly_name == "Draft" and mutation.notes == "Details"
+    assert mutation.startup_cpu_points == saved.values.startup_cpu_points == 0
+    assert mutation.startup_ram_points is saved.values.startup_ram_points is None
+    assert mutation.steam_update_enabled is None
+    assert mutation.steam_update_selected_branch is None
+    assert mutation.relay_notice_player_session is False
+    assert mutation.relay_notice_player_death is None
+    assert mutation.disabled_activity_provider_ids == ("day",)
+
+
+@pytest.mark.parametrize("cpu,ram", [(0, None), (None, 0), (0, 0), (None, None)])
+def test_zero_overrides_round_trip_when_running_points_are_zero(
+    editor: Editor, cpu: int | None, ram: int | None
+) -> None:
+    config = editor.configuration()
+    values = config.values.model_dump() | {
+        "running_cpu_points": 0,
+        "running_ram_points": 0,
+        "startup_cpu_points": cpu,
+        "startup_ram_points": ram,
+    }
+    response = editor.client.put(PROPERTIES, json={"revision": config.revision, "values": values})
+    assert response.status_code == 200
+    saved = PropertySnapshot.model_validate_json(response.content)
+    mutation = editor.mutate.await_args.args[2]
+    assert isinstance(mutation, NodeAppDetailsRequest)
+    stored = mutation.resource_points().model_dump_json(exclude_none=True)
+    profile = AppResourcePointProfile.model_validate_json(stored)
+    assert (profile.startup_cpu_override, profile.startup_ram_override) == (cpu, ram)
+    points = NodeAppResourcePointSummary.from_profile(profile)
+    editor.read.return_value = replace(
+        ENTRY, resource_points=NodeAppResourcePointSummary.from_mapping(points.to_mapping())
+    )
+    reopened = editor.configuration()
+    assert reopened.revision == saved.revision
+    assert (reopened.values.startup_cpu_points, reopened.values.startup_ram_points) == (cpu, ram)
+
+
+def test_saving_unrelated_fields_preserves_explicit_zero_startup_points(editor: Editor) -> None:
+    editor.read.return_value = replace(ENTRY, resource_points=NodeAppResourcePointSummary(3, 0, 5, 0, True))
+    config = editor.configuration()
+    assert config.values.startup_cpu_points == config.values.startup_ram_points == 0
+    edit = {"revision": config.revision, "values": config.values.model_dump() | {"notes": "New notes"}}
+    with patch("web_dash.app_properties.title_fonts") as fonts:
+        response = editor.client.put(PROPERTIES, json=edit)
+    fonts.assert_not_called()
+    assert response.status_code == 200
+    mutation = editor.mutate.await_args.args[2]
+    assert isinstance(mutation, NodeAppDetailsRequest)
+    assert mutation.startup_cpu_points == mutation.startup_ram_points == 0
+
+
+@pytest.mark.parametrize(
+    "field,invalid",
+    (
+        ("steam_update_enabled", True),
+        ("steam_update_selected_branch", "public"),
+        ("friendly_name", "   "),
+        ("friendly_name", "a" * 81),
+        ("running_cpu_points", ""),
+        ("running_ram_points", 1.5),
+        ("startup_cpu_points", -1),
+        ("startup_ram_points", "bad"),
+        ("relay_notice_player_death", False),
+        ("relay_notice_player_session", None),
+        ("title_font_preset", "unknown"),
+        ("disabled_activity_provider_ids", ["unknown"]),
     ),
 )
-def test_queued_duplicate_property_actions_are_ignored(action: NodeAppMutationAction) -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify"), patch.object(ui.navigate, "to"):
-            model = replace(
-                page_context(_cast_mod_web_route_ui(ui)).model,
-                steam_update_supported=False,
-                steam_game_server_login_token_status=SteamGameServerLoginTokenStatus(game_app_id=440, configured=True),
-            )
-            section, mutate, _reload = _render(model=model, root=True)
-            match action:
-                case NodeAppMutationAction.UPDATE_DETAILS:
-                    click = section._handle_property_save
-                case NodeAppMutationAction.ENABLE:
-                    click = section._change_instance_state
-                case NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN:
-                    _input(client, "Replace token").set_value("token-value")
-                    click = section._handle_steam_game_server_login_token_save
-                case NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN:
-                    section._open_steam_game_server_login_token_clear_dialog()
-                    click = section._handle_steam_game_server_login_token_clear
-                case NodeAppMutationAction.DELETE:
-                    section._open_instance_delete_dialog()
-                    click = section._handle_instance_delete
-                case _:
-                    raise AssertionError(f"Unsupported test action: {action}")
-            entered = asyncio.Event()
-            release = asyncio.Event()
-
-            async def blocked_mutation(**_kwargs: object) -> NodeAppMutationResult:
-                entered.set()
-                await release.wait()
-                return app_mutation_result(model, action=action)
-
-            mutate.side_effect = blocked_mutation
-            first = asyncio.create_task(run_with_client(client, click))
-            second: asyncio.Task[None] | None = None
-            try:
-                await asyncio.wait_for(entered.wait(), timeout=1)
-                second = asyncio.create_task(run_with_client(client, click))
-                await asyncio.sleep(0)
-                assert mutate.await_count == 1
-                if action is NodeAppMutationAction.UPDATE_DETAILS:
-                    assert button_by_text(client, "Save")._props.get("loading") is True
-            finally:
-                release.set()
-                await first
-                if second is not None:
-                    await second
-
-    asyncio.run(check())
+def test_reject_invalid_or_unsupported_fields(editor: Editor, field: str, invalid: object) -> None:
+    config = editor.configuration()
+    response = editor.client.put(
+        PROPERTIES,
+        json={
+            "revision": config.revision,
+            "values": config.values.model_dump() | {field: invalid},
+        },
+    )
+    assert response.status_code == 422
+    editor.mutate.assert_not_awaited()
 
 
-@pytest.mark.parametrize("new_value", ("Newer Alpha", " "))
-def test_successful_save_preserves_edits_made_while_waiting(new_value: str) -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            section, mutate, reload = _render()
-            _input(client, "Friendly name").set_value("Submitted Alpha")
-            entered = asyncio.Event()
-            release = asyncio.Event()
-
-            async def blocked_mutation(**_kwargs: object) -> NodeAppMutationResult:
-                entered.set()
-                await release.wait()
-                return app_mutation_result(page_context(_cast_mod_web_route_ui(ui)).model)
-
-            mutate.side_effect = blocked_mutation
-            task = asyncio.create_task(run_with_client(client, section._handle_property_save))
-            try:
-                await asyncio.wait_for(entered.wait(), timeout=1)
-                _input(client, "Friendly name").set_value(new_value)
-            finally:
-                release.set()
-                await task
-            assert mutate.call_args.kwargs["mutation"].friendly_name == "Submitted Alpha"
-            assert _input(client, "Friendly name").value == new_value
-            reload.assert_not_called()
-            notify.assert_called_once_with("Saved. Newer edits remain unsaved.", type="info")
-
-    asyncio.run(check())
+@pytest.mark.parametrize("field", ["notes", "startup_cpu_points", "startup_ram_points"])
+def test_incomplete_edit_cannot_silently_clear_a_value(editor: Editor, field: str) -> None:
+    editor.read.return_value = replace(
+        ENTRY, notes="Keep", resource_points=NodeAppResourcePointSummary(3, 0, 5, 8, True)
+    )
+    config = editor.configuration()
+    values = config.values.model_dump(exclude={field})
+    edit = {"revision": config.revision, "values": values}
+    assert editor.client.put(PROPERTIES, json=edit).status_code == 422
+    editor.mutate.assert_not_awaited()
+    values[field] = None
+    assert editor.client.put(PROPERTIES, json=edit).status_code == 200
+    assert getattr(editor.mutate.await_args.args[2], field) is None
 
 
-def test_successful_token_save_preserves_a_newer_token_draft() -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            model = replace(
-                page_context(_cast_mod_web_route_ui(ui)).model,
-                steam_update_supported=False,
-                steam_game_server_login_token_status=SteamGameServerLoginTokenStatus(game_app_id=440, configured=True),
-            )
-            section, mutate, reload = _render(model=model, root=True)
-            _input(client, "Replace token").set_value("submitted-token")
-            entered = asyncio.Event()
-            release = asyncio.Event()
-
-            async def blocked_mutation(**_kwargs: object) -> NodeAppMutationResult:
-                entered.set()
-                await release.wait()
-                return app_mutation_result(model)
-
-            mutate.side_effect = blocked_mutation
-            task = asyncio.create_task(run_with_client(client, section._handle_steam_game_server_login_token_save))
-            try:
-                await asyncio.wait_for(entered.wait(), timeout=1)
-                _input(client, "Replace token").set_value("newer-token")
-            finally:
-                release.set()
-                await task
-            assert _input(client, "Replace token").value == "newer-token"
-            reload.assert_not_called()
-            notify.assert_called_once_with("Saved. Newer edits remain unsaved.", type="info")
-
-    asyncio.run(check())
+def test_stale_and_cross_origin_edits_do_not_write(editor: Editor) -> None:
+    config = editor.configuration()
+    edit = {"values": config.values.model_dump(), "revision": config.revision}
+    assert editor.client.put(PROPERTIES, json=edit, headers={"origin": "https://example.org"}).status_code == 403
+    editor.read.return_value = replace(ENTRY, notes="Changed elsewhere")
+    assert editor.client.put(PROPERTIES, json=edit).status_code == 412
+    editor.mutate.assert_not_awaited()
 
 
-def test_identical_property_state_does_not_write_controls_again() -> None:
-    async def check() -> None:
-        with native_ui_client() as client:
-            model = replace(
-                page_context(_cast_mod_web_route_ui(ui)).model,
-                steam_update_supported=False,
-                app_stats=app_runtime_summary(),
-            )
-            section, _mutate, _reload = _render(model=model)
-            button = button_by_text(client, "Disable")
-            with patch.object(button, "set_text", wraps=button.set_text) as set_text:
-                section.apply_runtime_model(replace(model, app_notes="Changed elsewhere."))
-                set_text.assert_not_called()
+@pytest.mark.parametrize(
+    "action", ["delete", "clear_steam_game_server_login_token", "set_steam_game_server_login_token"]
+)
+def test_permissions_are_checked_on_every_action(editor: Editor, action: str) -> None:
+    body = {"action": action}
+    if action == "set_steam_game_server_login_token":
+        body["token"] = "test-value"
+    assert editor.client.post(ACTIONS, json=body).status_code == 403
+    editor.mutate.assert_not_awaited()
+    editor.level = Power_Level.root
+    assert editor.client.post(ACTIONS, json=body).status_code == 200
+    assert editor.mutate.await_args.args[2].action.value == action
+    editor.level = Power_Level.user
+    assert editor.client.get(PROPERTIES).status_code == 403
 
-    asyncio.run(check())
+
+@pytest.mark.parametrize("action", ["invalid", "delete", "set_steam_game_server_login_token"])
+def test_invalid_action_never_echoes_token(editor: Editor, action: str) -> None:
+    editor.level = Power_Level.root
+    token = "private-value"
+    response = editor.client.post(ACTIONS, json={"action": action, "token": [token]})
+    assert response.status_code == 422
+    assert "no-store" in response.headers["cache-control"]
+    assert token not in response.text
+    editor.mutate.assert_not_awaited()
 
 
-def test_cancelled_save_releases_its_guard_and_allows_retry() -> None:
-    async def check() -> None:
-        with native_ui_client() as client, patch.object(ui, "notify") as notify:
-            section, mutate, reload = _render()
-            entered = asyncio.Event()
+def test_token_failure_never_echoes_secret(editor: Editor, caplog: pytest.LogCaptureFixture) -> None:
+    editor.level = Power_Level.root
+    token = "test-secret"
+    editor.mutate.side_effect = NodeHttpError(url="/mutate", status_code=409, detail=token)
+    response = editor.client.post(ACTIONS, json={"action": "set_steam_game_server_login_token", "token": token})
+    assert response.status_code == 409
+    mutation = editor.mutate.await_args.args[2]
+    assert isinstance(mutation, NodeAppTokenRequest)
+    assert mutation.steam_game_server_login_token == token
+    assert token not in response.text + caplog.text + repr(mutation)
 
-            async def blocked_mutation(**_kwargs: object) -> NodeAppMutationResult:
-                entered.set()
-                await asyncio.Event().wait()
-                raise AssertionError("The pending request must be cancelled.")
 
-            mutate.side_effect = blocked_mutation
-            task = asyncio.create_task(run_with_client(client, section._handle_property_save))
-            try:
-                await asyncio.wait_for(entered.wait(), timeout=1)
-            finally:
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-            assert "loading" not in button_by_text(client, "Save")._props
-            mutate.side_effect = None
-            await section._handle_property_save()
-            assert mutate.await_count == 2
-            notify.assert_called_once_with("Saved.", type="positive")
-            reload.assert_called_once_with()
+def test_node_failures_are_distinct_from_invalid_input(editor: Editor) -> None:
+    editor.level = Power_Level.root
+    editor.profiles.return_value = {"unexpected": "invalid profile inventory"}
+    assert editor.client.get(PROFILES).status_code == 502
+    editor.read.side_effect = RuntimeError("Private transport details")
+    response = editor.client.get(PROPERTIES)
+    assert response.status_code == 502
+    assert "Private transport details" not in response.text
+    assert "no-store" in response.headers["cache-control"]
 
-    asyncio.run(check())
+
+def test_migration_requires_both_write_levels_and_matching_game(editor: Editor) -> None:
+    assert editor.client.get(PROFILES).status_code == 403
+    editor.profiles.assert_not_awaited()
+    editor.level = Power_Level.root
+    editor.read.return_value = replace(ENTRY, scope="minecraft")
+    assert editor.configuration().can_migrate is None
+    assert editor.client.get(PROFILES).status_code == 404
+    editor.profiles.assert_not_awaited()
+    editor.read.return_value = ENTRY
+    editor.profiles.return_value = ProfileInventory(
+        saves=(),
+        profiles=(),
+        current_backend=NativePlatform.EOS,
+        eos_available=True,
+    ).model_dump(mode="json")
+    assert editor.client.get(PROFILES).status_code == 200
+    call = editor.profiles.await_args.kwargs
+    assert call["path"] == "/apps/example/sevendays/profiles"
+    assert call["scopes"] == (NodeApiScope.SAVES_WRITE, NodeApiScope.CONFIGS_WRITE)
+    assert call["user"] == USER
+
+
+def test_bad_target_or_missing_revision_never_reaches_node(editor: Editor) -> None:
+    editor.level = Power_Level.root
+    request = {
+        "target_backend": "Steam",
+        "profiles": [
+            {
+                "save_id": "World/Save",
+                "source": {"backend": "EOS", "user_id": "a" * 32},
+                "target": {"backend": "Steam", "user_id": "bad"},
+            }
+        ],
+    }
+    assert editor.client.post(PROFILES + "/preview", json=request).status_code == 422
+    assert editor.client.post(PROFILES + "/migrate", json={"migration": request}).status_code == 422
+    editor.profiles.assert_not_awaited()

@@ -1,11 +1,13 @@
 """Shared contracts and page responses for standalone browser pages."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from pathlib import Path
 from posixpath import normpath
 from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -28,6 +30,30 @@ USER_SETTINGS_PATH = "/mod-web/settings"
 _AUTH_ACTION_PATHS = frozenset({
     SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/logout", "/auth/error", "/auth/discord/callback",
 })
+
+
+class BrowserFormRoute(APIRoute):
+    """Keep submitted values out of validation responses, including malformed secrets."""
+
+    def validation_detail(self, error: RequestValidationError) -> object:
+        return [
+            {"loc": issue["loc"], "type": issue["type"], "msg": issue["msg"]}
+            for issue in error.errors()
+        ]
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[object, object, Response]]:
+        handler = super().get_route_handler()
+
+        async def safe_handler(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as error:
+                raise HTTPException(422, self.validation_detail(error), headers=BROWSER_NO_STORE_HEADERS) from None
+            except HTTPException as error:
+                error.headers = {**(error.headers or {}), **BROWSER_NO_STORE_HEADERS}
+                raise
+
+        return safe_handler
 
 
 def safe_next_path(next_path: str | None) -> str:
@@ -78,7 +104,7 @@ class BrowserBodyLimitMiddleware:
             (scope["method"] == "POST" and scope["path"] == "/api/network/reports")
             or (scope["method"] == "PUT" and scope["path"].startswith("/api/aliases/users/"))
             or (scope["method"] == "PUT" and scope["path"] == "/api/user-settings")
-            or (scope["method"] in {"PUT", "POST"} and scope["path"].startswith("/api/monitor/"))
+            or (scope["method"] in {"PUT", "POST"} and scope["path"].startswith(("/api/monitor/", "/api/workspace/")))
             or (scope["method"] == "POST" and scope["path"].startswith("/api/app-installer/"))
             or (scope["method"] == "POST" and scope["path"].startswith("/api/chat/"))
             or (scope["method"] in {"POST", "PUT"} and scope["path"].startswith("/api/mirrors/") and scope["path"] != "/api/mirrors/upload")

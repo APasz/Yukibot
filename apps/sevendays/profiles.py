@@ -9,7 +9,7 @@ import hashlib
 from itertools import chain
 import logging
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
 import stat
@@ -18,10 +18,27 @@ from typing import Literal, Self
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from _file import InsufficientDiskSpaceError, atomic_write_files, require_free_disk_space
 from apps._config import AppVersion
+from apps._profile_models import (
+    EOS_ID_PATTERN, PROFILE_IDENTIFIER, STEAM_ID_PATTERN, ProfileModel, migration_relative_path,
+    PROFILE_OWNERSHIP_NOTICE as PROFILE_OWNERSHIP_NOTICE,
+    ProfileBackend as ProfileBackend,
+    ProfileIdentity as ProfileIdentity,
+    ProfileSave as ProfileSave,
+    MigrationPath,
+    ProfileSaveId,
+    PlayerProfile as PlayerProfile,
+    ProfileInventory as ProfileInventory,
+    ProfileSelection as ProfileSelection,
+    ProfileMigrationRequest as ProfileMigrationRequest,
+    ProfileConflict as ProfileConflict,
+    ProfileMigrationPreview as ProfileMigrationPreview,
+    ProfileMigrationExecution as ProfileMigrationExecution,
+    ProfileMigrationResult as ProfileMigrationResult,
+)
 from apps.sevendays.managed_mods import ManagedModDefinition, require_harmony, write_managed_mod_files
 from apps.sevendays.platform_config import (
     CrossPlatform, EOS_RETIREMENT_NOTICE, NativePlatform, UnknownSevenDaysVersion,
@@ -33,17 +50,10 @@ from apps.sevendays.undead_legacy_profiles import (
 
 
 log = logging.getLogger(__name__)
-type ProfileBackend = Literal[NativePlatform.STEAM, NativePlatform.EOS]
-_STEAM_ID_PATTERN = r"[0-9]{17}"
-_EOS_ID_PATTERN = r"[0-9a-fA-F]{32}"
-_USER_ID_PATTERNS: Mapping[ProfileBackend, re.Pattern[str]] = {
-    NativePlatform.STEAM: re.compile(_STEAM_ID_PATTERN), NativePlatform.EOS: re.compile(_EOS_ID_PATTERN),
-}
-_IDENTIFIER = re.compile(rf"(?P<platform>Steam|EOS)_(?P<user>{_STEAM_ID_PATTERN}|{_EOS_ID_PATTERN})")
 _AUTH_PAIR = re.compile(
     r"^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d+(?:\.\d+)?\s+)?"
     r"(?:INF\s+)?\[Auth\] [^\r\n:]+ authorization successful: [^\r\n]*?"
-    rf"PltfmId='(Steam_{_STEAM_ID_PATTERN})', CrossId='(EOS_{_EOS_ID_PATTERN})'", re.MULTILINE,
+    rf"PltfmId='(Steam_{STEAM_ID_PATTERN})', CrossId='(EOS_{EOS_ID_PATTERN})'", re.MULTILINE,
 )
 _PROFILE_DATA_LIMIT = 16 * 1024 * 1024
 _UL_PLAYER_FILES = ("ulmPlayer.dat", "ulmPlayer.dat.bak")
@@ -58,45 +68,9 @@ PROFILE_MIGRATION_MOD = ManagedModDefinition(
     "Managed in Yukibot Properties. Preserves ownership after EOS/Steam profile migration.",
     max_configuration_bytes=_PROFILE_DATA_LIMIT,
 )
-PROFILE_OWNERSHIP_NOTICE = (
-    "Ownership transfers as chunks and entities load. Keep Yukibot Profile Migration enabled. "
-    "Custom mod ownership may need repair."
-)
 
 
-class _ProfileModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-
-
-class ProfileIdentity(_ProfileModel):
-    backend: ProfileBackend
-    user_id: str
-
-    @model_validator(mode="after")
-    def validate_user_id(self) -> Self:
-        if _USER_ID_PATTERNS[self.backend].fullmatch(self.user_id) is None:
-            raise ValueError(f"Invalid {self.backend} player ID.")
-        return self
-
-    @field_validator("user_id", mode="before")
-    @classmethod
-    def normalise_user_id(cls, value: object) -> object:
-        return value.strip().lower() if isinstance(value, str) else value
-
-    @property
-    def combined(self) -> str:
-        return f"{self.backend}_{self.user_id}"
-
-    @classmethod
-    def parse(cls, value: str) -> Self:
-        match = _IDENTIFIER.fullmatch(value)
-        if match is None:
-            raise ValueError(f"Invalid player identity: {value!r}.")
-        backend = NativePlatform.STEAM if match["platform"] == NativePlatform.STEAM else NativePlatform.EOS
-        return cls(backend=backend, user_id=match["user"])
-
-
-class ProfileIdentityPair(_ProfileModel):
+class ProfileIdentityPair(ProfileModel):
     steam: ProfileIdentity
     eos: ProfileIdentity
     active_backend: ProfileBackend
@@ -116,7 +90,7 @@ class ProfileIdentityPair(_ProfileModel):
         return self.eos if self.active_backend is NativePlatform.STEAM else self.steam
 
 
-class ProfileIdentityHistory(_ProfileModel):
+class ProfileIdentityHistory(ProfileModel):
     version: Literal[1] = 1
     identities: tuple[ProfileIdentityPair, ...]
 
@@ -131,16 +105,10 @@ class ProfileIdentityHistory(_ProfileModel):
 
 
 class ProfileSaveMappings(ProfileIdentityHistory):
-    save_id: str
-
-    @field_validator("save_id")
-    @classmethod
-    def validate_save_id(cls, value: str) -> str:
-        _relative_path(value, save=True)
-        return value
+    save_id: ProfileSaveId
 
 
-class ProfileCatalog(_ProfileModel):
+class ProfileCatalog(ProfileModel):
     version: Literal[1] = 1
     saves: tuple[ProfileSaveMappings, ...] = ()
 
@@ -151,110 +119,16 @@ class ProfileCatalog(_ProfileModel):
         return self
 
 
-class ProfileSave(_ProfileModel):
-    id: str
-    active: bool
-
-
-class PlayerProfile(_ProfileModel):
-    save_id: str
-    identity: ProfileIdentity
-    player_name: str
-    suggested_target: ProfileIdentity | None
-    file_count: int = Field(ge=1)
-    ul_repair_only: bool = False
-
-
-class ProfileInventory(_ProfileModel):
-    saves: tuple[ProfileSave, ...]
-    profiles: tuple[PlayerProfile, ...]
-    current_backend: ProfileBackend
-    eos_available: bool
-    eos_unavailable_reason: str | None = None
-    ownership_notice: str = PROFILE_OWNERSHIP_NOTICE
-
-
-class ProfileSelection(_ProfileModel):
-    save_id: str
-    source: ProfileIdentity
-    target: ProfileIdentity
-    replace_existing: StrictBool = False
-
-    @field_validator("save_id")
-    @classmethod
-    def validate_save_id(cls, value: str) -> str:
-        return ProfileSaveMappings.validate_save_id(value)
-
-
-class ProfileMigrationRequest(_ProfileModel):
-    target_backend: ProfileBackend
-    profiles: tuple[ProfileSelection, ...] = Field(min_length=1, max_length=4096)
-    switch_backend: StrictBool = True
-
-    @model_validator(mode="after")
-    def validate_selections(self) -> Self:
-        sources: set[tuple[str, str]] = set()
-        targets: set[tuple[str, str]] = set()
-        pairs: dict[str, str] = {}
-        for profile in self.profiles:
-            if profile.source.backend is self.target_backend or profile.target.backend is not self.target_backend:
-                raise ValueError("Every selected profile must migrate to the selected backend.")
-            source_key = profile.save_id, profile.source.combined
-            target_key = profile.save_id, profile.target.combined
-            if source_key in sources or target_key in targets:
-                raise ValueError("Each source and destination profile must be unique within its save.")
-            if pairs.setdefault(profile.source.combined, profile.target.combined) != profile.target.combined:
-                raise ValueError("The same player must have the same destination identity across saves.")
-            sources.add(source_key)
-            targets.add(target_key)
-        return self
-
-
-class ProfileConflict(_ProfileModel):
-    save_id: str
-    target: ProfileIdentity
-    file_count: int = Field(ge=1)
-    sample_files: tuple[str, ...]
-    replacement_allowed: bool
-
-
-class ProfileMigrationPreview(_ProfileModel):
-    revision: str
-    profile_count: int
-    save_count: int
-    changed_file_count: int
-    conflicts: tuple[ProfileConflict, ...]
-    backend_changed: bool
-    ownership_notice: str = PROFILE_OWNERSHIP_NOTICE
-
-    @property
-    def ready(self) -> bool:
-        return all(conflict.replacement_allowed for conflict in self.conflicts)
-
-
-class ProfileMigrationExecution(_ProfileModel):
-    migration: ProfileMigrationRequest
-    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
-class ProfileMigrationResult(_ProfileModel):
-    message: str
-    backup_path: str
-    profile_count: int
-    save_count: int
-    backend_changed: bool
-
-
-class _BackupFile(_ProfileModel):
+class _BackupFile(ProfileModel):
     root: Literal["app", "saves"]
-    path: str
+    path: MigrationPath
     existed: bool
     sha256: str | None = None
 
     @field_validator("path")
     @classmethod
     def validate_path(cls, value: str) -> str:
-        _relative_path(value)
+        migration_relative_path(value)
         return value
 
     @model_validator(mode="after")
@@ -266,7 +140,7 @@ class _BackupFile(_ProfileModel):
         return self
 
 
-class _BackupManifest(_ProfileModel):
+class _BackupManifest(ProfileModel):
     version: Literal[1] = 1
     state: Literal["applying", "completed", "rolled_back"]
     saves_root: Path
@@ -274,17 +148,8 @@ class _BackupManifest(_ProfileModel):
     request: ProfileMigrationRequest
 
 
-def _relative_path(value: str, *, save: bool = False) -> Path:
-    path = PurePosixPath(value)
-    if not value or "\\" in value or path.is_absolute() or any(part in {"", ".", ".."} for part in value.split("/")):
-        raise ValueError(f"Invalid migration path: {value!r}.")
-    if save and len(path.parts) != 2:
-        raise ValueError("A save ID must contain its world and save names.")
-    return Path(*path.parts)
-
-
 def _safe_path(root: Path, relative: str) -> Path:
-    pointer = root / _relative_path(relative)
+    pointer = root / migration_relative_path(relative)
     for part in (pointer, *pointer.parents):
         if part == root:
             break
@@ -430,7 +295,7 @@ def profile_inventory(
     profiles: list[PlayerProfile] = []
     for save_path in save_paths:
         relative = save_path.absolute().relative_to(original_saves_root).as_posix()
-        _relative_path(relative, save=True)
+        migration_relative_path(relative, save=True)
         save = _safe_path(saves_root, relative)
         if not save.is_dir():
             continue
@@ -616,7 +481,7 @@ def _updated_catalog(catalog: ProfileCatalog, selections_by_save: Mapping[str, S
 def _ul_player_key(key: str) -> tuple[ProfileIdentity, str] | None:
     """UL retains older account_name keys alongside its current account keys."""
     parts = key.split("_", 2)
-    identifier = _IDENTIFIER.fullmatch("_".join(parts[:2]))
+    identifier = PROFILE_IDENTIFIER.fullmatch("_".join(parts[:2]))
     if identifier is None:
         return None
     suffix = "_" + parts[2] if len(parts) == 3 else ""

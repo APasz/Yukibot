@@ -798,8 +798,6 @@ class App_Manager(metaclass=config.Singleton):
             next_steam_update=next_steam_update,
         )
         resource_points = details.resource_points()
-        running_points = resource_points.running
-        startup_points = resource_points.startup
         if (
             previous_friendly_name == next_friendly_name
             and app.cfg.title_font_preset == next_title_font_preset
@@ -817,8 +815,7 @@ class App_Manager(metaclass=config.Singleton):
                 app.cfg.lifecycle_notice_started is details.lifecycle_notice_started
                 and app.cfg.lifecycle_notice_stopped is details.lifecycle_notice_stopped
                 and app.cfg.lifecycle_notice_crashed is details.lifecycle_notice_crashed
-                and app.cfg.resource_points.running == running_points
-                and app.cfg.resource_points.startup == startup_points
+                and app.cfg.resource_points == resource_points
             ):
                 return app.friendly
         lookup_conflict = self._friendly_lookup_conflict(app=app, friendly_name=next_friendly_name)
@@ -1066,12 +1063,8 @@ class App_Manager(metaclass=config.Singleton):
                 lifecycle_notice_crashed=app.cfg.lifecycle_notice_crashed,
                 running_cpu_points=app.cfg.resource_points.running.cpu_points,
                 running_ram_points=app.cfg.resource_points.running.ram_points,
-                startup_cpu_points=(
-                    None if app.cfg.resource_points.startup is None else app.cfg.resource_points.startup.cpu_points
-                ),
-                startup_ram_points=(
-                    None if app.cfg.resource_points.startup is None else app.cfg.resource_points.startup.ram_points
-                ),
+                startup_cpu_points=app.cfg.resource_points.startup_cpu_override,
+                startup_ram_points=app.cfg.resource_points.startup_ram_override,
             ),
         )
 

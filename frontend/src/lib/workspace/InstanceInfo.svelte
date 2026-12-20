@@ -19,10 +19,9 @@
 >
   <Detail title="Node details">
     {#snippet trigger()}
-      <span class="cell node-cell"
-        ><Icon name="server" /><em>Node</em><b class="node" class:down={nodeDown}>{config.node}</b
-        ></span
-      >
+      <span class="cell node-cell">
+        <Icon name="server" /><b class="node" class:down={nodeDown}>{config.node}</b>
+      </span>
     {/snippet}
     <dl>
       <dt>Node</dt>
@@ -39,8 +38,7 @@
   </Detail>
   <Detail title="Game version">
     {#snippet trigger()}
-      <span class="cell"><Icon name="branch" /><em>Version</em><b>{runtime.version ?? '—'}</b></span
-      >
+      <span class="cell"><Icon name="branch" /><b>{runtime.version ?? '—'}</b></span>
     {/snippet}
     <dl>
       <dt>Game</dt>
@@ -56,7 +54,7 @@
       {#each resources as key}
         {@const points = runtime[key]}
         <span class="cell"
-          ><Icon name={key === 'cpu' ? 'cpu' : 'memory'} /><em>{key} <i>pts</i></em>
+          ><Icon name={key === 'cpu' ? 'cpu' : 'memory'} /><em>{key}</em>
           <b
             >{points?.running ?? '—'}{#if points && points.startup !== points.running}<span
                 class="startup"
@@ -110,7 +108,9 @@
   .facts {
     width: 100%;
     display: grid;
-    grid-template-columns: 1fr 1.18fr 1.92fr 1.36fr;
+    grid-template-columns:
+      clamp(76px, 9.5%, 120px) minmax(0, 1fr)
+      clamp(192px, 21%, 264px) clamp(168px, 18%, 224px);
     background: linear-gradient(
       90deg,
       color-mix(in srgb, var(--node-color, var(--mod-card-2)) 7%, var(--mod-card-2)),
@@ -122,22 +122,19 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: clamp(5px, 0.7vw, 8px);
     min-width: 0;
     max-width: 100%;
     padding-inline: 4px;
   }
   .cell + .cell {
-    margin-left: clamp(8px, 2vw, 24px);
+    margin-left: clamp(8px, 1.5vw, 20px);
   }
   em {
     color: var(--mod-muted);
     font-size: 10px;
     text-transform: uppercase;
     letter-spacing: 0.075em;
-    font-style: normal;
-  }
-  i {
     font-style: normal;
   }
   b {
@@ -192,18 +189,14 @@
     margin-top: 12px;
     color: var(--mod-muted);
   }
-  @media (max-width: 1000px) {
-    .cell :global(.icon),
-    i {
-      display: none;
-    }
-    .cell {
-      gap: 6px;
-    }
-  }
   @media (max-width: 800px) {
     .facts {
-      grid-template-columns: 0.88fr 1.06fr 1.57fr 1.34fr;
+      grid-template-columns:
+        clamp(42px, 14%, 80px) minmax(0, 1fr)
+        clamp(72px, 25%, 160px) clamp(72px, 26%, 144px);
+    }
+    .cell :global(.icon) {
+      display: none;
     }
     .cell {
       flex-direction: column;

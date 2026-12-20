@@ -11,6 +11,7 @@ from web_api.signin_routes import SignInConfiguration, SignInNode
 from web_api.status_models import StatusRecoveryState
 
 from mirror_service import MirrorService
+from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult
 from node_api.app_install_models import NodeAppInstallStatus
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
@@ -804,6 +805,11 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_subscribe_local_app_console_stdout"]
     ) -> Callable[..., Callable[[], None]]: ...
+
+    @overload
+    def __getattr__(
+        self, name: Literal["_remote_app_mutation_async"]
+    ) -> Callable[[ModWebNodeLink, str, NodeAppMutationRequest, ModWebUser], Awaitable[NodeAppMutationResult]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_remote_app_entry_async"]) -> Callable[..., Awaitable[NodeAppEntry]]: ...

@@ -66,14 +66,13 @@ from apps._config import (
     ModPlatformMetadata,
     ModrinthModMetadata,
     ModType,
-    SteamUpdateBranch,
 )
 from apps._console import ConsoleResponseSource
 from apps._mod_catalog import (
     ModAction,
     ModSourceKind,
 )
-from apps._steam import SteamGameServerLoginTokenStatus
+from apps._steam import steam_update_preset_for_scope
 from apps._updater import (
     AppUpdateBranchState,
     AppUpdateInfo,
@@ -231,7 +230,7 @@ from web_dash.app_page_factorio import (
     _ENEMY_EXPANSION_SETTINGS,
     ModWebAppPageFactorioMixin,
 )
-from web_dash.app_properties import AppPropertiesSection
+from web_dash.app_properties import title_font_style, title_fonts
 from web_dash.app_runtime import AppRuntimeToolbar
 from web_dash.app_update_options import update_branch_options
 from web_dash.assets import (
@@ -4210,48 +4209,12 @@ class ModWebTests(unittest.TestCase):
                 self.assertTrue(view_state.show_log)
 
     def test_details_steam_update_preset_resolves_scope_default(self) -> None:
-        preset = AppPropertiesSection._details_steam_update_preset("sevendays_alpha")
+        preset = steam_update_preset_for_scope("sevendays")
 
         self.assertIsNotNone(preset)
         assert preset is not None
         self.assertEqual(preset.app_id, 294420)
         self.assertEqual(preset.default_selected_branch, "public")
-
-    def test_details_steam_update_branch_options_fall_back_to_scope_preset(
-        self,
-    ) -> None:
-        options = AppPropertiesSection._details_steam_update_branch_options(
-            app_name="satisfactory_alpha",
-            update_info=None,
-        )
-
-        self.assertEqual(
-            options,
-            {
-                "public": "public",
-            },
-        )
-
-    def test_details_steam_update_branch_options_include_cached_metadata(self) -> None:
-        with patch(
-            "web_dash.app_properties.cached_steam_update_branches",
-            return_value=(
-                SteamUpdateBranch(branch_id="public", label="Stable"),
-                SteamUpdateBranch(branch_id="experimental", label="Experimental"),
-            ),
-        ):
-            options = AppPropertiesSection._details_steam_update_branch_options(
-                app_name="satisfactory_alpha",
-                update_info=None,
-            )
-
-        self.assertEqual(
-            options,
-            {
-                "public": "Stable (public)",
-                "experimental": "Experimental",
-            },
-        )
 
     def test_update_section_view_state_treats_idle_status_as_no_activity(self) -> None:
         update_info = AppUpdateInfo(
@@ -5717,7 +5680,6 @@ class ModWebTests(unittest.TestCase):
                     map_url="https://example.invalid/map",
                     supports_chat=True,
                     supports_updates=False,
-                    steam_update_supported=False,
                     update_info=None,
                     update_status=None,
                     color_hex="#22C55E",
@@ -5748,7 +5710,6 @@ class ModWebTests(unittest.TestCase):
         )
 
         self.assertEqual(model.map_api_url, "/api/node/apps/minecraft%20alpha/map")
-        self.assertFalse(model.steam_update_supported)
         self.assertEqual(model.join_address, "play.example.test:25565")
         self.assertEqual(model.join_direct_ip_address, "203.0.113.10:25565")
         self.assertEqual(
@@ -15923,11 +15884,11 @@ class ModWebTests(unittest.TestCase):
         )
 
     def test_app_title_font_style_resolves_auto_preset_from_app_scope(self) -> None:
-        minecraft_style = ModWebService._app_title_font_style(
+        minecraft_style = title_font_style(
             app_name="minecraft_alpha",
             title_font_preset=AppTitleFont.AUTO.value,
         )
-        default_style = ModWebService._app_title_font_style(
+        default_style = title_font_style(
             app_name="custom_alpha",
             title_font_preset=AppTitleFont.AUTO.value,
         )
@@ -15938,7 +15899,7 @@ class ModWebTests(unittest.TestCase):
         self.assertIsNone(default_style)
 
     def test_app_title_font_style_for_custom_font_forces_normal_weight(self) -> None:
-        custom_style = ModWebService._app_title_font_style(
+        custom_style = title_font_style(
             app_name="minecraft_alpha",
             title_font_preset="Black Ops One",
         )
@@ -15974,7 +15935,7 @@ class ModWebTests(unittest.TestCase):
                     woff2_path=Path("resources/fonts/factorio/header.woff2"),
                 ),
             )
-            options = AppPropertiesSection._app_title_font_options(app_name="minecraft_alpha")
+            options = title_fonts("minecraft")
         finally:
             font_assets._entries = original_entries
 
@@ -18202,24 +18163,6 @@ class ModWebTests(unittest.TestCase):
             (_ModWebBadgeSpec(text="1 addons", tone="grey"),),
         )
 
-    def test_page_tabs_for_user_include_properties_only_when_authorised(self) -> None:
-        service = ModWebService()
-        model = self._overview_model_with_config_and_chat()
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-
-        with patch.object(service, "_user_has_level", return_value=True):
-            authorised_tabs = service._page_tabs_for_user(model=model, user=user)
-        with patch.object(service, "_user_has_level", return_value=False):
-            unauthorised_tabs = service._page_tabs_for_user(model=model, user=user)
-
-        self.assertEqual([tab.tab_id for tab in authorised_tabs], ["configs", "chat", "properties"])
-        properties_tab = authorised_tabs[-1]
-        self.assertEqual(properties_tab.label, "Properties")
-        self.assertEqual(properties_tab.icon, "tune")
-        self.assertFalse(properties_tab.show_on_app_card)
-        self.assertEqual(properties_tab.render_handler_name, "_render_app_properties_section")
-        self.assertEqual([tab.tab_id for tab in unauthorised_tabs], ["configs", "chat"])
-
     def test_page_tabs_omit_minecraft_recipes_without_enabled_kubejs(self) -> None:
         service = ModWebService()
         model = ModWebPageModel(
@@ -19179,7 +19122,6 @@ class ModWebTests(unittest.TestCase):
             model = cast(ModWebPageModel, render_page.call_args.kwargs["model"])
             self.assertEqual(model.minecraft_recipes, recipe_summary)
             self.assertEqual(model.minecraft_item_registry, item_registry_summary)
-            self.assertIs(model.rcon_requires_online_players, False)
             self.assertEqual(model.client_pack_file_previews, app_entry.client_pack_file_previews)
             self.assertEqual(model.client_pack_automated_changelog, "Added example mod.")
 
@@ -19896,13 +19838,14 @@ class ModWebTests(unittest.TestCase):
         ui = _FakeTabbedSectionUi()
         tabs = service._page_tabs(model)
         load_tab = AsyncMock(return_value=model)
+        apply_runtime = Mock()
 
         with (
             patch.object(ModWebService, "_badge_link") as render_badge_link,
             patch.object(ModWebService, "_action_link") as render_action_link,
             patch.object(ModWebService, "_user_has_level", return_value=True),
             patch.object(ModWebService, "_render_fake_chat_preview_control") as render_fake_chat_preview_control,
-            patch.object(ModWebService, "_render_page_section", return_value=None) as render_page_section,
+            patch.object(ModWebService, "_render_page_section", side_effect=[None, apply_runtime]) as render_page_section,
         ):
             result = service._render_tabbed_page_sections(
                 ui=cast(ModWebUi, cast(object, ui)),
@@ -19917,7 +19860,9 @@ class ModWebTests(unittest.TestCase):
             assert ui.tab_change_handler is not None
             asyncio.run(cast(Any, ui.tab_change_handler)(SimpleNamespace(value="configs")))
 
-        self.assertIsNone(result)
+        assert result is not None
+        result(model)
+        apply_runtime.assert_called_once_with(model)
         render_badge_link.assert_called_once_with(
             ui=ui,
             text="Map",
@@ -20011,38 +19956,6 @@ class ModWebTests(unittest.TestCase):
         for scenario in ("unchanged", "saved", "saved_during_load"):
             with self.subTest(scenario=scenario):
                 asyncio.run(exercise(scenario))
-
-    def test_render_tabbed_page_sections_renders_properties_without_remote_load(
-        self,
-    ) -> None:
-        service = ModWebService()
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        model = self._overview_model_with_config_and_chat()
-        ui = _FakeTabbedSectionUi()
-        tabs = (*service._page_tabs(model), service._app_properties_tab_definition())
-        load_tab = AsyncMock(return_value=model)
-
-        with (
-            patch.object(ModWebService, "_page_section_badges", return_value=()),
-            patch.object(ModWebService, "_page_tab_actions", return_value=()),
-            patch.object(ModWebService, "_render_page_section", return_value=None) as render_page_section,
-        ):
-            service._render_tabbed_page_sections(
-                ui=cast(ModWebUi, cast(object, ui)),
-                model=model,
-                user=user,
-                current_url="/mod-web/apps/minecraft_alpha?tab=configs",
-                tabs=tabs,
-                load_tab=load_tab,
-            )
-
-            self.assertIsNotNone(ui.tab_change_handler)
-            assert ui.tab_change_handler is not None
-            asyncio.run(cast(Any, ui.tab_change_handler)(SimpleNamespace(value="properties")))
-
-        load_tab.assert_not_awaited()
-        self.assertEqual(render_page_section.call_count, 2)
-        ui.navigate.to.assert_not_called()
 
     def test_render_tabbed_page_sections_skips_failed_lazy_tab_fallback_after_client_delete(
         self,
@@ -20699,353 +20612,6 @@ class ModWebTests(unittest.TestCase):
             ),
             "Minecraft Alpha started.",
         )
-
-    def test_render_app_properties_section_for_sudo_users(self) -> None:
-        class FakeContainer:
-            def classes(
-                self,
-                value: str | None = None,
-                *,
-                add: str | None = None,
-                remove: str | None = None,
-                replace: str | None = None,
-            ) -> "FakeContainer":
-                del value, add, remove, replace
-                return self
-
-            def style(self, value: str) -> "FakeContainer":
-                del value
-                return self
-
-            def props(self, value: str) -> "FakeContainer":
-                del value
-                return self
-
-            def __enter__(self) -> "FakeContainer":
-                return self
-
-            def __exit__(
-                self,
-                exc_type: type[BaseException] | None,
-                exc: BaseException | None,
-                traceback: object | None,
-            ) -> bool:
-                del exc_type, exc, traceback
-                return False
-
-        class FakeDialog(FakeContainer):
-            def __init__(self) -> None:
-                self.opened = False
-
-            def open(self) -> None:
-                self.opened = True
-
-            def close(self) -> None:
-                self.opened = False
-
-        class FakeButton:
-            def __init__(self, text: str, on_click: Callable[[], object] | None = None) -> None:
-                self.text = text
-                self.on_click = on_click
-                self.class_value: str | None = None
-
-            def classes(self, value: str | None = None, *, replace: str | None = None) -> "FakeButton":
-                self.class_value = replace if replace is not None else value
-                return self
-
-            def props(self, value: str | None = None, *, remove: str | None = None) -> "FakeButton":
-                del value, remove
-                return self
-
-            def set_text(self, text: str) -> None:
-                self.text = text
-
-            def disable(self) -> None:
-                return None
-
-            def enable(self) -> None:
-                return None
-
-        class FakeInput:
-            def __init__(self, value: object) -> None:
-                self.value = value
-                self.class_value: str | None = None
-                self.props_value: str | None = None
-
-            def props(self, value: str) -> "FakeInput":
-                self.props_value = value
-                return self
-
-            def classes(self, value: str | None = None, *, replace: str | None = None) -> "FakeInput":
-                self.class_value = replace if replace is not None else value
-                return self
-
-            def set_value(self, value: object) -> None:
-                self.value = value
-
-        class FakeSelect(FakeInput):
-            def __init__(self, options: object, value: object, label: str) -> None:
-                super().__init__(value)
-                self.options = options
-                self.label = label
-
-        class FakeCheckbox:
-            def __init__(self, label: str, value: object) -> None:
-                self.label = label
-                self.value = value
-                self.class_value: str | None = None
-
-            def props(self, value: str) -> "FakeCheckbox":
-                del value
-                return self
-
-            def classes(self, value: str | None = None, *, replace: str | None = None) -> "FakeCheckbox":
-                self.class_value = replace if replace is not None else value
-                return self
-
-        class FakeUi:
-            def __init__(self) -> None:
-                self.buttons: list[FakeButton] = []
-                self.inputs: list[FakeInput] = []
-                self.selects: list[FakeSelect] = []
-                self.checkboxes: list[FakeCheckbox] = []
-                self.labels: list[str] = []
-                self.links: list[tuple[str, str]] = []
-                self.dialogs: list[FakeDialog] = []
-                self.navigate = SimpleNamespace(reload=lambda: None, to=lambda _target: None)
-
-            def column(self) -> FakeContainer:
-                return FakeContainer()
-
-            def row(self) -> FakeContainer:
-                return FakeContainer()
-
-            def card(self) -> FakeContainer:
-                return FakeContainer()
-
-            def button(self, text: str = "", **kwargs: object) -> FakeButton:
-                button = FakeButton(text, cast(Callable[[], object] | None, kwargs.get("on_click")))
-                self.buttons.append(button)
-                return button
-
-            def input(self, *args: object, **kwargs: object) -> FakeInput:
-                del args
-                control = FakeInput(kwargs.get("value"))
-                self.inputs.append(control)
-                return control
-
-            def select(self, options: object, *, value: object, label: str, **kwargs: object) -> FakeSelect:
-                del kwargs
-                control = FakeSelect(options, value, label)
-                self.selects.append(control)
-                return control
-
-            def checkbox(self, label: str, *, value: object = False, **kwargs: object) -> FakeCheckbox:
-                del kwargs
-                control = FakeCheckbox(label, value)
-                self.checkboxes.append(control)
-                return control
-
-            def label(self, text: str) -> FakeContainer:
-                self.labels.append(text)
-                return FakeContainer()
-
-            def link(self, text: str, target: str) -> FakeContainer:
-                self.links.append((text, target))
-                return FakeContainer()
-
-            def dialog(self) -> FakeDialog:
-                dialog = FakeDialog()
-                self.dialogs.append(dialog)
-                return dialog
-
-            def notify(self, message: str, *, type: str | None = None) -> None:
-                del message, type
-                return None
-
-        service = ModWebService()
-        ui = FakeUi()
-        model = ModWebBasePageModel(
-            node_name="erin",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=False,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
-            configs=NodeConfigList(
-                app_name="minecraft_alpha",
-                app_friendly="Minecraft Alpha",
-                node="erin",
-                configs=(),
-            ),
-            saves=None,
-            app_stats=NodeAppRuntimeSummary(
-                running=False,
-                enabled=True,
-                version=None,
-                player_count=None,
-                player_capacity=None,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            ),
-            app_start_blocked=False,
-            settings=None,
-            app_notes="Main shard",
-            lifecycle_notice_started=False,
-            lifecycle_notice_stopped=True,
-            lifecycle_notice_crashed=False,
-            relay_notice_player_session=False,
-            relay_notice_player_death=False,
-            relay_notice_progress=False,
-            relay_notice_progress_label="Research",
-            relay_advancements_enabled=False,
-            relay_advancement_term="Advancement",
-            activity_providers=(NodeAppActivityProviderEntry(provider_id="day", label="Day Counter", enabled=False),),
-        )
-        user = ModWebUser(discord_id=42, username="sudo", global_name=None, avatar_hash=None)
-        token_model = replace(
-            model,
-            steam_game_server_login_token_status=SteamGameServerLoginTokenStatus(
-                game_app_id=440,
-                configured=True,
-            ),
-        )
-
-        with patch.object(
-            service,
-            "_user_has_level",
-            side_effect=lambda _user, required_level: required_level <= Power_Level.sudo,
-        ):
-            service._render_app_properties_section(
-                ui=cast(ModWebUi, cast(object, ui)),
-                model=token_model,
-                user=user,
-                tab=service._app_properties_tab_definition(),
-            )
-
-        self.assertIn("Disable", [button.text for button in ui.buttons])
-        self.assertNotIn("Delete Instance", [button.text for button in ui.buttons])
-        self.assertEqual(
-            [control.value for control in ui.inputs],
-            ["Minecraft Alpha", "Main shard", "0", "0", "", ""],
-        )
-        self.assertEqual(
-            [(control.label, control.value) for control in ui.selects],
-            [("Title font [Minecraft Ten]", AppTitleFont.AUTO.value)],
-        )
-        title_font_options = ui.selects[0].options
-        assert isinstance(title_font_options, dict)
-        self.assertEqual(len(title_font_options), len(AppTitleFont))
-        self.assertEqual(title_font_options["auto"], "Auto (by game)")
-        self.assertEqual(title_font_options["arial"], "Arial")
-        self.assertEqual(title_font_options["helvetica_neue"], "Helvetica Neue")
-        self.assertEqual(title_font_options["minecraft_ten"], "Minecraft Ten")
-        self.assertEqual(title_font_options["roboto"], "Roboto")
-        self.assertEqual(title_font_options["source_sans_3"], "Source Sans 3")
-        self.assertEqual(ui.inputs[0].class_value, "mod-app-details-field")
-        self.assertIsNotNone(ui.inputs[0].props_value)
-        props_value = ui.inputs[0].props_value
-        assert props_value is not None
-        self.assertIn("maxlength=80", props_value)
-        self.assertEqual(
-            ui.selects[0].props_value,
-            "filled square dense hide-bottom-space color=accent options-dark",
-        )
-        self.assertEqual(ui.inputs[1].class_value, "mod-app-details-field mod-app-details-notes")
-        self.assertEqual(
-            [(control.label, control.value) for control in ui.checkboxes],
-            [
-                ("Started", False),
-                ("Stopped", True),
-                ("Crash / Unexpected Stop", False),
-                ("Player Join/Leave", False),
-                ("Death", False),
-                ("Research", False),
-                ("Advancement", False),
-                ("Day Counter", False),
-            ],
-        )
-        self.assertEqual(
-            [control.class_value for control in ui.checkboxes],
-            [
-                "mod-app-details-toggle",
-                "mod-app-details-toggle",
-                "mod-app-details-toggle",
-                "mod-app-details-toggle",
-                "mod-app-details-toggle",
-                "mod-app-details-toggle",
-                "mod-app-details-toggle",
-                "mod-app-details-toggle",
-            ],
-        )
-        self.assertIn("Steam Game Server Login Token", ui.labels)
-        self.assertIn("Status: Configured", ui.labels)
-        self.assertIn("Game App ID: 440", ui.labels)
-        self.assertIn("Root access is required to change this token.", ui.labels)
-        self.assertEqual(ui.links[0][0], "Manage tokens on Steam")
-        self.assertNotIn("Save Token", [button.text for button in ui.buttons])
-        self.assertNotIn("Remove Token", [button.text for button in ui.buttons])
-
-        root_ui = FakeUi()
-        mutate_app = AsyncMock(return_value=SimpleNamespace(message="Updated token."))
-        with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(service, "_mutate_app", new=mutate_app),
-        ):
-            service._render_app_properties_section(
-                ui=cast(ModWebUi, cast(object, root_ui)),
-                model=token_model,
-                user=user,
-                tab=service._app_properties_tab_definition(),
-            )
-
-        token_input = next(
-            control
-            for control in root_ui.inputs
-            if control.props_value is not None and "type=password" in control.props_value
-        )
-        self.assertEqual(token_input.value, "")
-        self.assertIn("Save Token", [button.text for button in root_ui.buttons])
-        self.assertIn("Remove Token", [button.text for button in root_ui.buttons])
-        token_input.value = "token-value"
-        save_token_button = next(button for button in root_ui.buttons if button.text == "Save Token")
-
-        async def _save_token() -> None:
-            assert save_token_button.on_click is not None
-            await cast(Awaitable[None], save_token_button.on_click())
-
-        asyncio.run(_save_token())
-
-        self.assertEqual(token_input.value, "")
-        mutate_app.assert_awaited_once_with(
-            model=token_model,
-            mutation=NodeAppTokenRequest(steam_game_server_login_token="token-value"),
-            user=user,
-        )
-        delete_instance_button = next(button for button in root_ui.buttons if button.text == "Delete Instance")
-        self.assertIsNotNone(delete_instance_button.on_click)
-        assert delete_instance_button.on_click is not None
-        delete_instance_button.on_click()
-        self.assertEqual(len(root_ui.dialogs), 1)
-        self.assertTrue(root_ui.dialogs[0].opened)
-        self.assertTrue(any("Back up saves and mods first." in label for label in root_ui.labels))
-
-        overhaul_ui = FakeUi()
-        with patch.object(service, "_user_has_level", return_value=True):
-            service._render_app_properties_section(
-                ui=cast(ModWebUi, cast(object, overhaul_ui)),
-                model=replace(model, app_name="sevendays_alpha", steam_update_supported=False),
-                user=user,
-                tab=service._app_properties_tab_definition(),
-            )
-        self.assertNotIn("Update Configuration", overhaul_ui.labels)
-        self.assertNotIn("Enable Steam updates", [control.label for control in overhaul_ui.checkboxes])
 
     def test_render_user_header_omits_discord_settings_for_sudo_users(
         self,
@@ -22052,37 +21618,6 @@ class ModWebTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "pending name mutations remain queued"):
                 ModWebService._sync_name_cache_with_authority_if_remote(name_cache=cast(Any, cache))
-
-    def test_app_enable_disable_label_reflects_enabled_state(self) -> None:
-        enabled_model = ModWebBasePageModel(
-            node_name="erin",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=True,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
-            configs=cast(Any, SimpleNamespace(configs=())),
-            saves=None,
-            app_stats=NodeAppRuntimeSummary(
-                running=False,
-                enabled=True,
-                version=None,
-                player_count=None,
-                player_capacity=None,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            ),
-            app_start_blocked=False,
-            settings=None,
-        )
-
-        self.assertEqual(AppPropertiesSection._app_enable_disable_label(enabled_model), "Disable")
 
     def test_read_config_content_uses_entry_read_level(self) -> None:
         service = ModWebService()

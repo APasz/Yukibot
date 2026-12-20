@@ -795,27 +795,13 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     can_write_map_annotations=entry.supports_map and can_write_map_annotations,
                     supports_chat=entry.supports_chat,
                     supports_updates=entry.supports_updates,
-                    steam_update_supported=entry.steam_update_supported,
                     client_pack_changelog=shared_changelog_draft,
                     chat_url=chat_url,
                     update_info=entry.update_info,
                     update_status=entry.update_status,
                     resource_points=entry.resource_points,
-                    app_notes=entry.notes,
                     join_address=entry.join_address,
                     join_direct_ip_address=entry.join_direct_ip_address,
-                    lifecycle_notice_started=entry.lifecycle_notice_started,
-                    lifecycle_notice_stopped=entry.lifecycle_notice_stopped,
-                    lifecycle_notice_crashed=entry.lifecycle_notice_crashed,
-                    relay_notice_player_session=entry.relay_notice_player_session,
-                    relay_notice_player_death=entry.relay_notice_player_death,
-                    relay_notice_progress=entry.relay_notice_progress,
-                    relay_notice_progress_label=entry.relay_notice_progress_label,
-                    relay_advancements_enabled=entry.relay_advancements_enabled,
-                    relay_advancement_term=entry.relay_advancement_term,
-                    factorio_chat_relay_use_shout=entry.factorio_chat_relay_use_shout,
-                    rcon_requires_online_players=entry.rcon_requires_online_players,
-                    steam_game_server_login_token_status=entry.steam_game_server_login_token_status,
                     activity_providers=entry.activity_providers,
                     load_warnings=page_data.load_warnings,
                     minecraft_recipes=page_data.minecraft_recipes,
@@ -877,26 +863,12 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     can_write_map_annotations=entry.supports_map and can_write_map_annotations,
                     supports_chat=entry.supports_chat,
                     supports_updates=entry.supports_updates,
-                    steam_update_supported=entry.steam_update_supported,
                     chat_url=chat_url,
                     update_info=entry.update_info,
                     update_status=entry.update_status,
                     resource_points=entry.resource_points,
-                    app_notes=entry.notes,
                     join_address=entry.join_address,
                     join_direct_ip_address=entry.join_direct_ip_address,
-                    lifecycle_notice_started=entry.lifecycle_notice_started,
-                    lifecycle_notice_stopped=entry.lifecycle_notice_stopped,
-                    lifecycle_notice_crashed=entry.lifecycle_notice_crashed,
-                    relay_notice_player_session=entry.relay_notice_player_session,
-                    relay_notice_player_death=entry.relay_notice_player_death,
-                    relay_notice_progress=entry.relay_notice_progress,
-                    relay_notice_progress_label=entry.relay_notice_progress_label,
-                    relay_advancements_enabled=entry.relay_advancements_enabled,
-                    relay_advancement_term=entry.relay_advancement_term,
-                    factorio_chat_relay_use_shout=entry.factorio_chat_relay_use_shout,
-                    rcon_requires_online_players=entry.rcon_requires_online_players,
-                    steam_game_server_login_token_status=entry.steam_game_server_login_token_status,
                     activity_providers=entry.activity_providers,
                     load_warnings=page_data.load_warnings,
                     factorio_generation=page_data.factorio_generation,
@@ -1048,8 +1020,11 @@ class ModWebModelsMixin(ModWebServiceSupport):
     def _remote_apps_from_payload(payload: Mapping[str, object]) -> tuple[NodeAppEntry, ...]:
         return tuple(ModWebModelsMixin._resolved_remote_app_entry(entry) for entry in node_app_entries(payload))
 
-    async def _remote_app_entry_async(self, node: ModWebNodeLink, app_name: str, user: ModWebUser) -> NodeAppEntry:
-        return self._resolved_remote_app_entry(await self._http_app_access(node, app_name, user).entry())
+    async def _remote_app_entry_async(
+        self, node: ModWebNodeLink, app_name: str, user: ModWebUser, *, properties_only: bool = False
+    ) -> NodeAppEntry:
+        entry = await self._http_app_access(node, app_name, user).entry(properties_only=properties_only)
+        return entry if properties_only else self._resolved_remote_app_entry(entry)
 
     async def _remote_mod_list_async(
         self,

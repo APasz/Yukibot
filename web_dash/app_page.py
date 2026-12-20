@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Protocol
 
 from apps._config import (
     mod_capabilities_for_scope,
-    resolve_app_title_font,
 )
 from apps._mod_catalog import (
     ModSourceKind,
@@ -42,7 +41,7 @@ from .app_page_minecraft import (
     _MinecraftRecipeEditorState,
 )
 from .app_page_names import ModWebAppPageNamesMixin
-from .app_properties import AppPropertiesSection
+from .app_properties import title_font_style
 from .app_runtime import AppRuntimeToolbar
 from .app_page_sevendays import ModWebAppPageSevenDaysMixin
 from .app_page_updates import ModWebAppPageUpdateMixin
@@ -138,7 +137,6 @@ from .utils import _app_display_name, _format_player_capacity, _resolve_app_scop
 
 if TYPE_CHECKING:
     from nicegui.element import Element
-    from nicegui.elements.dialog import Dialog
     from nicegui.elements.tabs import Tab
 
 
@@ -226,6 +224,7 @@ class ModWebAppPageMixin(
         else:
             kill = None
         return WorkspaceRuntime(
+            enabled=stats.enabled if stats else None,
             status=details.status_text,
             running=stats.running if stats else None,
             player_count=stats.player_count if stats and stats.running else None,
@@ -296,11 +295,13 @@ class ModWebAppPageMixin(
             game=_app_display_name(scope, model.install_profile),
             install_profile=model.install_profile,
             node_color=self._node_role_color_hex(node_name=model.node_name),
+            app_name=model.app_name,
             properties=properties,
+            open_properties=properties and self._requested_tab(current_url) == "properties",
             title=model.app_friendly,
             node=model.node_name,
             color=model.app_color_hex,
-            title_style=self._app_title_font_style(
+            title_style=title_font_style(
                 app_name=model.app_name, app_scope=scope, title_font_preset=model.app_title_font_preset
             ),
             address=model.join_address,
@@ -495,24 +496,16 @@ class ModWebAppPageMixin(
         ModWebUiHelpersMixin._render_skip_link(ui=ui)
         current_model: ModWebBasePageModel = model
         last_system_summary: NodeSystemSummary | None = initial_system_summary
-        tabs = self._page_tabs_for_user(model=model, user=user)
-        sections = tuple(tab for tab in tabs if not self._is_local_app_properties_tab(tab))
-        has_properties = len(sections) != len(tabs)
-        apply_properties: Callable[[ModWebBasePageModel], None] | None = None
+        tabs = self._page_tabs(model)
+        has_properties = self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.UPDATE_DETAILS))
         with (
             ui.column()
             .classes(self._app_page_classes())
             .props("id=mod-main-content role=main tabindex=-1")
         ):
             last_runtime = self._render_workspace_shell(
-                ui=ui, model=model, user=user, current_url=current_url, tabs=sections, properties=has_properties
+                ui=ui, model=model, user=user, current_url=current_url, tabs=tabs, properties=has_properties
             )
-            if last_runtime is not None and has_properties:
-                requested_properties = self._initial_page_tab_id(current_url=current_url, tabs=tabs) == "properties"
-                tabs = sections
-                apply_properties = self._render_properties_drawer(
-                    ui=ui, model=model, user=user, initially_open=requested_properties
-                )
             with ui.element("div").classes("workspace-legacy-header w-full"):
                 self._render_user_header(ui=ui, user=user)
             hero_card: Card = (
@@ -632,8 +625,6 @@ class ModWebAppPageMixin(
                         dispatch_workspace_runtime(current_model)
                     if apply_section_runtime_model is not None:
                         apply_section_runtime_model(current_model)
-                    if apply_properties is not None:
-                        apply_properties(current_model)
 
                 def _handle_update(event: NodeAppStateStreamEvent) -> None:
                     loop.call_soon_threadsafe(lambda: _apply_update(event))
@@ -898,43 +889,6 @@ class ModWebAppPageMixin(
             return classes
         return f"{classes} {runtime_state_class}"
 
-    def _page_tabs_for_user(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-    ) -> tuple[ModWebAppTabDefinition, ...]:
-        tabs: tuple[ModWebAppTabDefinition, ...] = self._page_tabs(model)
-        if not self._can_open_app_properties(user=user):
-            return tabs
-        if any(tab.tab_id == "properties" for tab in tabs):
-            raise ValueError("App properties tab conflicts with an existing tab.")
-        return (*tabs, self._app_properties_tab_definition())
-
-    def _can_open_app_properties(self, *, user: ModWebUser) -> bool:
-        return self._user_has_level(
-            user, required_app_mutation_level(NodeAppMutationAction.ENABLE)
-        ) or self._user_has_level(
-            user, required_app_mutation_level(NodeAppMutationAction.UPDATE_DETAILS)
-        )
-
-    @staticmethod
-    def _app_properties_tab_definition() -> ModWebAppTabDefinition:
-        return ModWebAppTabDefinition.custom(
-            tab_id="properties",
-            label="Properties",
-            page_order=700,
-            app_card_order=700,
-            app_card_tone="grey",
-            icon="tune",
-            show_on_app_card=False,
-            render_handler_name="_render_app_properties_section",
-        )
-
-    @staticmethod
-    def _is_local_app_properties_tab(tab: ModWebAppTabDefinition) -> bool:
-        return tab.render_handler_name == "_render_app_properties_section"
-
     def _render_app_hero_corner_badges(
         self,
         *,
@@ -1071,27 +1025,6 @@ class ModWebAppPageMixin(
             show_latency=False,
         )
 
-    @staticmethod
-    def _app_title_font_style(
-        *,
-        app_name: str,
-        title_font_preset: str,
-        app_scope: str | None = None,
-    ) -> str | None:
-        resolved_font = resolve_app_title_font(
-            value=title_font_preset,
-            scope=_resolve_app_scope(app_name=app_name, app_scope=app_scope),
-        )
-        if resolved_font.css_font_family is None:
-            return None
-        if resolved_font.is_builtin:
-            return f"font-family: {resolved_font.css_font_family} !important;"
-        return (
-            f"font-family: {resolved_font.css_font_family} !important;"
-            "font-weight: 400 !important;"
-            "font-style: normal !important;"
-        )
-
     def _render_live_app_hero_runtime(
         self,
         *,
@@ -1112,7 +1045,7 @@ class ModWebAppPageMixin(
             with ui.row().classes("w-full items-start justify-between gap-3 flex-wrap"):
                 with ui.column().classes(self._hero_header_main_classes()):
                     title_label = ui.label(title).classes(self._hero_title_classes())
-                    title_style = self._app_title_font_style(
+                    title_style = title_font_style(
                         app_name=app_name,
                         app_scope=app_scope,
                         title_font_preset=title_font_preset,
@@ -1746,6 +1679,11 @@ class ModWebAppPageMixin(
             })();
             """.replace("__CONFIG__", json.dumps(config_payload))
 
+    @staticmethod
+    def _requested_tab(current_url: str) -> str:
+        query = dict(parse_qsl(urlsplit(current_url).query, keep_blank_values=True))
+        return query.get(_APP_SECTION_QUERY_PARAM, "").strip().casefold()
+
     @classmethod
     def _initial_page_tab_id(
         cls,
@@ -1756,16 +1694,8 @@ class ModWebAppPageMixin(
         if not tabs:
             raise ValueError("Page sections are required to resolve an initial app tab.")
 
-        query_by_key: dict[str, str] = {
-            key: value for key, value in parse_qsl(urlsplit(current_url).query, keep_blank_values=True)
-        }
-        raw_tab_id: str | None = query_by_key.get(_APP_SECTION_QUERY_PARAM)
-        if raw_tab_id is not None:
-            requested_tab_id: str = raw_tab_id.strip().casefold()
-            for tab in tabs:
-                if tab.tab_id.casefold() == requested_tab_id:
-                    return tab.tab_id
-        return tabs[0].tab_id
+        requested = cls._requested_tab(current_url)
+        return next((tab.tab_id for tab in tabs if tab.tab_id.casefold() == requested), tabs[0].tab_id)
 
     @staticmethod
     def _initial_page_search_query(current_url: str) -> str:
@@ -1859,7 +1789,6 @@ class ModWebAppPageMixin(
         if not tabs:
             return None
 
-        has_local_app_properties_tab: bool = any(self._is_local_app_properties_tab(tab) for tab in tabs)
         initial_tab_id: str = self._initial_page_tab_id(current_url=current_url, tabs=tabs)
         current_section_url: str = self._page_tab_url(current_url, tab_id=initial_tab_id)
         section_model: ModWebBasePageModel = replace(
@@ -1870,7 +1799,7 @@ class ModWebAppPageMixin(
         tab_by_id: dict[str, Tab] = {}
         section_chrome_by_tab_id: dict[str, "Element"] = {}
         section_panel_by_tab_id: dict[str, "Element"] = {}
-        section_runtime_appliers: list[Callable[[ModWebBasePageModel], None]] = []
+        section_runtime_appliers: dict[str, Callable[[ModWebBasePageModel], None]] = {}
         loaded_tab_ids: set[str] = {initial_tab_id}
         loading_tab_ids: set[str] = set()
         names_revision = 0
@@ -1929,6 +1858,7 @@ class ModWebAppPageMixin(
                 mod_update_check_badge = render_section_chrome(tab=tab, tab_model=tab_model)
 
             panel = section_panel_by_tab_id[tab.tab_id]
+            section_runtime_appliers.pop(tab.tab_id, None)
             panel.clear()
             with panel:
                 section_runtime_model = self._render_page_section(
@@ -1941,7 +1871,7 @@ class ModWebAppPageMixin(
                     on_names_saved=names_saved,
                 )
             if section_runtime_model is not None:
-                section_runtime_appliers.append(section_runtime_model)
+                section_runtime_appliers[tab.tab_id] = section_runtime_model
 
         async def sync_section(event: ModWebValueContainer) -> None:
             nonlocal current_section_url
@@ -1957,11 +1887,6 @@ class ModWebAppPageMixin(
             self._replace_browser_url(ui=ui, target_url=current_section_url)
             set_section_chrome_visibility(next_tab_id)
             if next_tab_id in loaded_tab_ids or next_tab_id in loading_tab_ids:
-                return
-            next_tab = next(tab for tab in tabs if tab.tab_id == next_tab_id)
-            if self._is_local_app_properties_tab(next_tab):
-                render_section(tab=next_tab, tab_model=section_model)
-                loaded_tab_ids.add(next_tab_id)
                 return
             if load_tab is None:
                 ui.navigate.to(current_section_url)
@@ -1982,6 +1907,7 @@ class ModWebAppPageMixin(
                         return
                     if next_tab_id != "mods" or loading_names_revision == names_revision:
                         break
+                next_tab = next(tab for tab in tabs if tab.tab_id == next_tab_id)
                 render_section(tab=next_tab, tab_model=loaded)
                 loaded_tab_ids.add(next_tab_id)
             except Exception as xcp:
@@ -2043,13 +1969,11 @@ class ModWebAppPageMixin(
             set_section_chrome_visibility(initial_tab_id)
         if current_url != current_section_url:
             self._replace_browser_url(ui=ui, target_url=current_section_url)
-        if not section_runtime_appliers and not has_local_app_properties_tab:
+        if not section_runtime_appliers and (load_tab is None or len(tabs) == 1):
             return None
 
         def apply_section_runtime_model(runtime_model: ModWebBasePageModel) -> None:
-            nonlocal section_model
-            section_model = runtime_model
-            for apply_runtime_model in section_runtime_appliers:
+            for apply_runtime_model in section_runtime_appliers.values():
                 apply_runtime_model(runtime_model)
 
         return apply_section_runtime_model
@@ -2642,89 +2566,6 @@ class ModWebAppPageMixin(
             }})();
             """
         )
-
-    def _render_properties_drawer(
-        self, *, ui: ModWebUi, model: ModWebBasePageModel, user: ModWebUser, initially_open: bool
-    ) -> Callable[[ModWebBasePageModel], None]:
-        """Create the existing permission-checked form once, on first open."""
-        drawer: Dialog | None = None
-        update: Callable[[ModWebBasePageModel], None] | None = None
-
-        def open_drawer() -> None:
-            nonlocal drawer, update
-            if drawer is None:
-                with ui.dialog().props('position=right aria-label="Properties"') as dialog:
-                    update = self._render_app_properties_section(
-                        ui=ui, model=model, user=user, tab=self._app_properties_tab_definition(), close=dialog.close
-                    )
-                drawer = dialog
-            drawer.open()
-
-        def apply(runtime_model: ModWebBasePageModel) -> None:
-            nonlocal model
-            model = runtime_model
-            if update is not None:
-                update(model)
-
-        # Keep the launcher usable if the browser cannot load the Svelte bundle.
-        ui.button("Properties", on_click=open_drawer).classes("workspace-legacy-header mod-list-button").props(
-            f"data-workspace-action={WorkspaceAction.PROPERTIES.value}"
-        )
-        if initially_open:
-            open_drawer()
-        return apply
-
-    def _render_app_properties_section(
-        self,
-        *,
-        ui: ModWebUi,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-        tab: ModWebAppTabDefinition,
-        close: Callable[[], object] | None = None,
-    ) -> Callable[[ModWebBasePageModel], None] | None:
-        del tab
-        can_manage_app_state: bool = self._user_has_level(
-            user, required_app_mutation_level(NodeAppMutationAction.ENABLE)
-        )
-        can_edit_app_details: bool = self._user_has_level(
-            user, required_app_mutation_level(NodeAppMutationAction.UPDATE_DETAILS)
-        )
-        can_delete_instance: bool = self._user_has_level(
-            user, required_app_mutation_level(NodeAppMutationAction.DELETE)
-        )
-        steam_game_server_login_token_status = model.steam_game_server_login_token_status
-        can_manage_steam_game_server_login_token: bool = (
-            steam_game_server_login_token_status is not None
-            and self._user_has_level(
-                user,
-                required_app_mutation_level(NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN),
-            )
-        )
-        if not can_manage_app_state and not can_edit_app_details:
-            self._render_flat_tab_empty_state(
-                ui=ui,
-                title="Properties",
-                description="App properties are unavailable for this user.",
-            )
-            return None
-
-        section = AppPropertiesSection(
-            ui=ui,
-            model=model,
-            user=user,
-            mutate=self._mutate_app,
-            with_loading_button=self._run_with_loading_button,
-            reload=lambda: self._guarded_reload(ui=ui),
-            can_edit_app_details=can_edit_app_details,
-            can_manage_app_state=can_manage_app_state,
-            can_delete_instance=can_delete_instance,
-            can_manage_steam_game_server_login_token=can_manage_steam_game_server_login_token,
-            card_classes="mod-card workspace-properties" if close else self._flat_tab_card_classes(),
-            render_utilities=lambda: self._render_profile_migration_button(ui=ui, model=model, user=user),
-        )
-        section.render(close=close)
-        return section.apply_runtime_model if can_manage_app_state else None
 
     def _render_global_app_toolbar(
         self,

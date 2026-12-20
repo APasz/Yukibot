@@ -119,6 +119,12 @@ def migrate(
     )
 
 
+def required_element(root: ET.Element, path: str) -> ET.Element:
+    element = root.find(path)
+    assert element is not None, f"Missing {path} in {root.tag}"
+    return element
+
+
 def test_migration_preserves_characters_maps_claims_permissions_and_reversible_identity_history(environment) -> None:
     directory, saves_root, saves = environment
     current = inventory(environment)
@@ -133,18 +139,18 @@ def test_migration_preserves_characters_maps_claims_permissions_and_reversible_i
         assert (save / "Player" / STEAM.combined / "map-tile.png").read_bytes() == b"explored map data"
         assert (save / PROFILE_SAVE_MAPPING_NAME).is_file()
         root = ET.parse(save / "players.xml").getroot()
-        player = root.find("player")
-        assert player is not None and player.get("platform") == "Steam" and player.get("userid") == STEAM.user_id
+        player = required_element(root, "player")
+        assert player.get("platform") == "Steam" and player.get("userid") == STEAM.user_id
         assert player.get("nativeuserid") == STEAM.user_id
-        assert player.find("lpblock").get("pos") == "1,2,3"
-        assert player.find("bedroll").get("pos") == "3,2,1"
-        assert player.find("acl").get("userid") == STEAM.user_id
+        assert required_element(player, "lpblock").get("pos") == "1,2,3"
+        assert required_element(player, "bedroll").get("pos") == "3,2,1"
+        assert required_element(player, "acl").get("userid") == STEAM.user_id
     assert "crossplatform=NONE" in (directory / "platform.cfg").read_text()
     admin = ET.parse(saves_root / "serveradmin.xml").getroot()
     assert all(node.get("userid") == STEAM.user_id for node in admin.iter("user"))
     runtime = directory / PROFILE_MIGRATION_MOD.relative_directory
     assert (runtime / "Yukibot.Profiles.dll").read_bytes().startswith(b"MZ")
-    assert ET.parse(runtime / "Profiles.xml").getroot().find("save/identity").get("active") == STEAM.combined
+    assert required_element(ET.parse(runtime / "Profiles.xml").getroot(), "save/identity").get("active") == STEAM.combined
     assert all(profile.suggested_target == EOS for profile in inventory(environment).profiles)
     migrate(environment, request_for(environment, reverse=True))
     for save in saves:
@@ -551,6 +557,26 @@ def test_selected_save_migrates_without_changing_other_save_or_backend(environme
     assert "crossplatform=EOS" in (directory / "platform.cfg").read_text()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows trims trailing spaces from directory names")
+def test_migration_keeps_distinct_save_names_with_trailing_spaces(
+    environment: tuple[Path, Path, tuple[Path, ...]],
+) -> None:
+    directory, saves_root, (first, second) = environment
+    second = second.rename(first.with_name(first.name + " "))
+    environment = directory, saves_root, (first, second)
+    current = inventory(environment)
+    assert [save.id for save in current.saves] == ["World/Main", "World/Main "]
+    request = ProfileMigrationRequest(
+        target_backend=NativePlatform.STEAM,
+        profiles=(ProfileSelection(save_id=current.profiles[1].save_id, source=EOS, target=STEAM),),
+        switch_backend=False,
+    )
+    migrate(environment, request)
+    assert (first / "Player" / f"{EOS.combined}.ttp").is_file()
+    assert (second / "Player" / f"{STEAM.combined}.ttp").is_file()
+    assert load_profile_catalog(saves_root).saves[0].save_id == "World/Main "
+
+
 def test_destination_conflicts_require_explicit_replacement_and_are_backed_up(environment) -> None:
     directory, saves_root, saves = environment
     destination = saves[0] / "Player" / f"{STEAM.combined}.ttp"
@@ -757,7 +783,7 @@ def test_conflicting_admin_permissions_block_migration(environment) -> None:
     _directory, saves_root, _saves = environment
     pointer = saves_root / "serveradmin.xml"
     root = ET.parse(pointer).getroot()
-    ET.SubElement(root.find("admins"), "user", platform="Steam", userid=STEAM.user_id, permission_level="1000")
+    ET.SubElement(required_element(root, "admins"), "user", platform="Steam", userid=STEAM.user_id, permission_level="1000")
     pointer.write_bytes(ET.tostring(root))
     with pytest.raises(ValueError, match="manual reconciliation"):
         migrate(environment, request_for(environment))
@@ -767,7 +793,7 @@ def test_matching_admin_entries_merge_without_changing_access(environment) -> No
     _directory, saves_root, _saves = environment
     pointer = saves_root / "serveradmin.xml"
     root = ET.parse(pointer).getroot()
-    ET.SubElement(root.find("admins"), "user", platform="Steam", userid=STEAM.user_id, permission_level="0")
+    ET.SubElement(required_element(root, "admins"), "user", platform="Steam", userid=STEAM.user_id, permission_level="0")
     pointer.write_bytes(ET.tostring(root))
     migrate(environment, request_for(environment))
     admins = ET.parse(pointer).getroot().findall("admins/user")
@@ -910,7 +936,7 @@ def test_cancelled_migration_holds_maintenance_and_storage_guards_until_worker_s
         app.invalidate_client_pack_content = Mock()
         started, release = Event(), Event()
 
-        def blocked(_request: ProfileMigrationExecution) -> profiles.ProfileMigrationResult:
+        def blocked(request: ProfileMigrationExecution) -> profiles.ProfileMigrationResult:
             started.set()
             if not release.wait(3):
                 raise TimeoutError("Worker was not released")

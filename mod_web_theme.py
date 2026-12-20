@@ -4741,37 +4741,6 @@ class ModWebTheme:
                 .mod-app-details-layout {{
                     gap: 1rem;
                 }}
-                .mod-app-properties-card {{
-                    max-width: min(56rem, 100%);
-                }}
-                .q-dialog__inner:has(> .workspace-properties) {{
-                    padding: 0;
-                }}
-                .q-dialog__inner > .workspace-properties {{
-                    width: min(34rem, 100vw);
-                    max-width: 100vw !important;
-                    height: 100dvh;
-                    max-height: 100dvh !important;
-                    border-radius: 0;
-                    padding: 0 1rem;
-                    overscroll-behavior: contain;
-                    overflow: auto;
-                }}
-                .workspace-properties .workspace-properties-heading,
-                .workspace-properties .mod-app-details-actions {{
-                    position: sticky;
-                    z-index: 2;
-                    padding-block: 0.75rem;
-                    background: var(--mod-card);
-                }}
-                .workspace-properties .workspace-properties-heading {{
-                    top: 0;
-                    border-bottom: 1px solid var(--mod-border);
-                }}
-                .workspace-properties .mod-app-details-actions {{
-                    bottom: 0;
-                    border-top: 1px solid var(--mod-border);
-                }}
                 .mod-app-details-section {{
                     width: 100%;
                     display: flex;
@@ -4791,91 +4760,6 @@ class ModWebTheme:
                 }}
                 .mod-app-details-field {{
                     width: 100%;
-                }}
-                .q-dialog__inner:has(> .mod-profile-dialog) {{
-                    padding: 1rem;
-                }}
-                .mod-profile-dialog {{
-                    width: 62rem;
-                    max-width: calc(100vw - 2rem) !important;
-                    max-height: calc(100dvh - 2rem) !important;
-                    padding: 0;
-                    gap: 0;
-                    overflow: hidden !important;
-                }}
-                .mod-profile-header,
-                .mod-profile-footer {{
-                    flex: 0 0 auto;
-                    width: 100%;
-                    padding: 0.85rem 1rem;
-                    gap: 0.45rem;
-                }}
-                .mod-profile-footer {{
-                    border-top: 1px solid var(--mod-border);
-                    flex-direction: row;
-                    flex-wrap: wrap;
-                    align-items: center;
-                }}
-                .mod-profile-feedback {{
-                    flex: 1 1 18rem;
-                    min-width: 0;
-                }}
-                .mod-profile-body {{
-                    width: 100%;
-                    min-height: 0;
-                    padding: 0 1rem 1rem;
-                    gap: 0.75rem;
-                    overflow: auto;
-                    overscroll-behavior: contain;
-                }}
-                .mod-profile-filters,
-                .mod-profile-row {{
-                    width: 100%;
-                    display: grid;
-                    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-                    align-items: center;
-                    gap: 0.65rem;
-                }}
-                .mod-profile-filters .mod-config-select {{
-                    min-width: 0;
-                }}
-                .mod-profile-row {{
-                    padding: 0.7rem;
-                    border: 1px solid var(--mod-border);
-                    background: var(--mod-bg);
-                }}
-                .mod-profile-row-wide {{
-                    grid-column: 1 / -1;
-                }}
-                .mod-profile-row .q-checkbox__label {{
-                    min-width: 0;
-                    overflow-wrap: anywhere;
-                }}
-                .mod-profile-warning {{
-                    color: var(--mod-warning-text);
-                }}
-                .mod-profile-empty {{
-                    width: 100%;
-                    padding: 0.75rem 0;
-                }}
-                .mod-profile-actions {{
-                    max-width: 100%;
-                    margin-left: auto;
-                    justify-content: flex-end;
-                    gap: 0.5rem;
-                }}
-                @media (max-width: 640px) {{
-                    .mod-profile-filters,
-                    .mod-profile-row {{
-                        grid-template-columns: minmax(0, 1fr);
-                    }}
-                    .mod-profile-actions .mod-list-button {{
-                        flex: 1 1 auto;
-                        min-width: 0;
-                    }}
-                    .mod-profile-actions {{
-                        width: 100%;
-                    }}
                 }}
                 .mod-update-log-details {{
                     width: 100%;
@@ -5080,10 +4964,6 @@ class ModWebTheme:
                     background: var(--mod-accent-surface) !important;
                     border-color: var(--mod-accent) !important;
                     box-shadow: inset 0 -2px 0 var(--mod-accent-text) !important;
-                }}
-                .mod-app-details-point-field {{
-                    flex: 0 1 11.5rem;
-                    max-width: 11.5rem;
                 }}
                 .mod-app-details-field .q-field__control {{
                     min-height: 2.9rem;
@@ -5304,38 +5184,6 @@ class ModWebTheme:
                     cursor: pointer;
                     opacity: 0.95;
                 }}
-                .mod-app-details-point-field .q-field__control {{
-                    min-height: 2.55rem;
-                    padding: 0 0.45rem !important;
-                }}
-                .mod-app-details-point-field .q-field__native,
-                .mod-app-details-point-field .q-field__input {{
-                    font-size: 0.82rem !important;
-                }}
-                .mod-app-details-point-field input[type=number] {{
-                    appearance: textfield;
-                    -moz-appearance: textfield;
-                    padding-right: 0.2rem !important;
-                }}
-                .mod-app-details-point-field input[type=number]::-webkit-outer-spin-button,
-                .mod-app-details-point-field input[type=number]::-webkit-inner-spin-button {{
-                    opacity: 1;
-                    margin: 0;
-                    min-height: 2rem;
-                    filter: invert(0.82) sepia(0.16) saturate(0.75) hue-rotate(196deg) brightness(0.92);
-                }}
-                .mod-app-details-notes .q-field__control {{
-                    min-height: 11.5rem !important;
-                    align-items: stretch;
-                    padding-top: 0.65rem !important;
-                    padding-bottom: 0.65rem !important;
-                }}
-                .mod-app-details-notes textarea,
-                .mod-app-details-notes .q-field__native {{
-                    min-height: 9.5rem !important;
-                    line-height: 1.45 !important;
-                    resize: vertical;
-                }}
                 .mod-app-details-toggle {{
                     color: var(--mod-text) !important;
                 }}
@@ -5350,16 +5198,6 @@ class ModWebTheme:
                 }}
                 .mod-app-details-toggle .q-checkbox__bg {{
                     border-radius: 0 !important;
-                }}
-                .mod-app-details-state-button {{
-                    flex: 0 1 auto !important;
-                    width: auto !important;
-                    min-width: 11rem !important;
-                    max-width: 15rem !important;
-                    min-height: 2.7rem !important;
-                    height: 2.7rem !important;
-                    justify-content: center;
-                    align-self: flex-start;
                 }}
                 .mod-app-details-actions {{
                     margin-top: 0.15rem;
@@ -6399,15 +6237,6 @@ class ModWebTheme:
                     .mod-app-details-dialog-card {{ width: calc(100vw - 1rem) !important; }}
                     .mod-app-details-section {{ padding: 0.85rem 0.85rem; }}
                     .mod-user-appearance-section {{ padding: 0.75rem 0.75rem; }}
-                    .mod-app-details-point-field {{
-                        flex-basis: calc(50% - 0.25rem);
-                        max-width: none;
-                        min-width: 0;
-                    }}
-                    .mod-app-details-state-button {{
-                        width: 100% !important;
-                        max-width: none !important;
-                    }}
                     .mod-tab-toolbar-actions {{ width: 100%; margin-left: 0; }}
                     .mod-inline-toolbar-actions {{ width: auto; margin-left: auto; }}
                     .mod-save-card-button {{ flex-basis: 100%; min-width: 0; }}

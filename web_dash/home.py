@@ -1394,6 +1394,9 @@ class ModWebHomeMixin(ModWebServiceSupport):
             replace(
                 model,
                 app_stats=app_stats,
+                activity_providers=app_stats.activity_providers
+                if app_stats and app_stats.activity_providers
+                else model.activity_providers,
                 app_start_blocked=app_start_blocked,
                 update_info=next_update_info,
                 update_status=next_update_status,

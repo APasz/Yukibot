@@ -39,12 +39,14 @@ from apps._app import App, AppRuntimeFault, AppVersionSource, ChatRelaySupport
 from apps._app_details import AppDetailsUpdate, AppFriendlyName
 from apps._config import (
     AppInstallProfile,
+    AppResourcePointProfile,
     AppTitleFont,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackRelease,
     normalise_app_title_font,
 )
+from apps._property_models import PROPERTY_CONFLICT, AppPropertyValues, StartupPins, startup_override
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._node_api import (
     optional_int,
@@ -218,6 +220,7 @@ class NodeAppRenameRequest(_NodeAppMutationModel):
 
 
 class NodeAppDetailsRequest(AppDetailsUpdate, _NodeAppMutationModel):
+    expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     action: Literal[NodeAppMutationAction.UPDATE_DETAILS] = NodeAppMutationAction.UPDATE_DETAILS
 
 
@@ -251,6 +254,9 @@ type NodeAppMutationRequest = Annotated[
 NODE_APP_MUTATION_ADAPTER = TypeAdapter(NodeAppMutationRequest, config=ConfigDict(hide_input_in_errors=True))
 
 
+_STARTUP_PINS = TypeAdapter(StartupPins)
+
+
 @dataclass(frozen=True, slots=True)
 class NodeAppResourcePointSummary:
     cpu_points_running: int
@@ -258,6 +264,19 @@ class NodeAppResourcePointSummary:
     ram_points_running: int
     ram_points_startup: int
     startup_defined: bool = False
+    startup_pins: StartupPins = frozenset()
+
+    @classmethod
+    def from_profile(cls, profile: AppResourcePointProfile) -> NodeAppResourcePointSummary:
+        startup = profile.startup_points
+        return cls(
+            cpu_points_running=profile.running.cpu_points,
+            cpu_points_startup=startup.cpu_points,
+            ram_points_running=profile.running.ram_points,
+            ram_points_startup=startup.ram_points,
+            startup_defined=profile.startup is not None,
+            startup_pins=profile.startup_pins,
+        )
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeAppResourcePointSummary":
@@ -267,6 +286,9 @@ class NodeAppResourcePointSummary:
             ram_points_running=required_int(payload, "ram_points_running"),
             ram_points_startup=required_int(payload, "ram_points_startup"),
             startup_defined=required_bool(payload, "startup_defined") if "startup_defined" in payload else False,
+            startup_pins=_STARTUP_PINS.validate_python(payload["startup_pins"])
+            if "startup_pins" in payload
+            else frozenset(),
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -276,6 +298,7 @@ class NodeAppResourcePointSummary:
             "ram_points_running": self.ram_points_running,
             "ram_points_startup": self.ram_points_startup,
             "startup_defined": self.startup_defined,
+            **({"startup_pins": sorted(self.startup_pins)} if self.startup_pins else {}),
         }
 
 
@@ -432,6 +455,39 @@ class NodeAppEntry:
         self.install_profile.validate_scope(self.scope)
         if self.map_url is not None:
             object.__setattr__(self, "supports_map", True)
+
+    def property_values(self) -> AppPropertyValues:
+        points = self.resource_points
+        cpu = points.cpu_points_running if points else 0
+        ram = points.ram_points_running if points else 0
+        startup = points if points and points.startup_defined else None
+        return AppPropertyValues(
+            friendly_name=self.friendly,
+            title_font_preset=self.title_font_preset,
+            notes=self.notes,
+            running_cpu_points=cpu,
+            running_ram_points=ram,
+            startup_cpu_points=startup_override(
+                cpu, startup.cpu_points_startup, explicit_zero="cpu" in startup.startup_pins
+            )
+            if startup
+            else None,
+            startup_ram_points=startup_override(
+                ram, startup.ram_points_startup, explicit_zero="ram" in startup.startup_pins
+            )
+            if startup
+            else None,
+            lifecycle_notice_started=self.lifecycle_notice_started,
+            lifecycle_notice_stopped=self.lifecycle_notice_stopped,
+            lifecycle_notice_crashed=self.lifecycle_notice_crashed,
+            relay_notice_player_session=self.relay_notice_player_session,
+            relay_notice_player_death=self.relay_notice_player_death,
+            relay_notice_progress=self.relay_notice_progress,
+            relay_advancements_enabled=self.relay_advancements_enabled,
+            factorio_chat_relay_use_shout=self.factorio_chat_relay_use_shout,
+            rcon_requires_online_players=self.rcon_requires_online_players,
+            disabled_activity_provider_ids=tuple(p.provider_id for p in self.activity_providers if not p.enabled),
+        )
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeAppEntry:
@@ -677,6 +733,7 @@ class NodeAppMutationService:
         http_exception: HttpExceptionFactory,
         invalidate_state_caches: Callable[[str], None],
         invalidate_mod_inventory: Callable[[str], None],
+        build_property_entry: Callable[[App], NodeAppEntry],
         build_runtime_summary: Callable[[App], Awaitable[NodeAppRuntimeSummary]],
         build_live_runtime_summary: Callable[[App], Awaitable[NodeAppRuntimeSummary]],
         transition_ttl_seconds: float,
@@ -690,6 +747,7 @@ class NodeAppMutationService:
         self._http_exception = http_exception
         self._invalidate_state_caches = invalidate_state_caches
         self._invalidate_mod_inventory = invalidate_mod_inventory
+        self._build_property_entry = build_property_entry
         self._build_runtime_summary = build_runtime_summary
         self._build_live_runtime_summary = build_live_runtime_summary
         self._transition_ttl_seconds = transition_ttl_seconds
@@ -817,6 +875,10 @@ class NodeAppMutationService:
             )
         elif isinstance(mutation, NodeAppDetailsRequest):
             details = mutation
+            if details.expected_revision is not None:
+                current = self._build_property_entry(app).property_values()
+                if current.revision != details.expected_revision:
+                    raise http_exception(412, PROPERTY_CONFLICT)
             if (
                 details.steam_update_enabled is not None
                 and self._app_update_operations.has_active_update_operation(app)

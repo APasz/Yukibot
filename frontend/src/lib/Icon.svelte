@@ -3,6 +3,8 @@
   const eyePath =
     'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0';
   const paths = {
+    link: 'M9 7H7a5 5 0 0 0 0 10h2 M15 7h2a5 5 0 0 1 0 10h-2 M8 12h8',
+    unlink: 'M5 7.4A5 5 0 0 0 7 17h2 M15 7h2a5 5 0 0 1 2 9.6 M3 3l18 18',
     grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
     document: 'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4',
     layout: 'M3 4h18v16H3z M3 12h8 M11 4v16 M11 15h10',

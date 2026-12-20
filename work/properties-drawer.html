@@ -1,0 +1,510 @@
+<style>
+  #yk-properties .stage {
+    display:grid; grid-template-columns:minmax(0,1fr); align-items:center; justify-items:center;
+    padding:12px 0;
+  }
+  #yk-properties .editor {
+    --surface:light-dark(#ffffff,#08080a);
+    --heading:light-dark(#f3f3f6,#101014);
+    --edge:light-dark(#d9d9e0,#27272a);
+    --hot:light-dark(#bdbdc8,#3f3f46);
+    --ink:light-dark(#19191f,#f4f4f5);
+    --muted:light-dark(#5d5d6d,#a1a1aa);
+    --accent:#8b5cf6;
+    --tint:color-mix(in srgb,var(--accent) 8%,var(--surface));
+    --primary:color-mix(in srgb,var(--accent) 22%,var(--surface));
+    --accent-edge:color-mix(in srgb,var(--accent) 58%,var(--edge));
+    --emphasis:color-mix(in srgb,var(--accent) 40%,var(--ink));
+    --error:light-dark(#a02929,#fca5a5);
+    --hit:40px;
+    --pad:12px;
+    container:drawer / inline-size;
+    width:min(100%,716px);
+    border:1px solid var(--edge);
+    background:var(--edge);
+    color:var(--ink);
+    font:500 13px/1.5 Inter,ui-sans-serif,system-ui,"Segoe UI",sans-serif;
+    text-align:left;
+    overflow-wrap:anywhere;
+  }
+  #yk-properties .editor, #yk-properties .editor * {box-sizing:border-box; min-width:0}
+  #yk-properties .editor [hidden] {display:none!important}
+  #yk-properties .editor :is(button,select,input,textarea) {
+    appearance:auto; color:inherit; font:inherit; background:transparent; border:0;
+    border-radius:0; margin:0; box-shadow:none; min-height:var(--hit); line-height:20px;
+  }
+  #yk-properties .editor button {
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+    padding:6px var(--pad); border-left:1px solid var(--edge);
+    font-size:12px; font-weight:700; letter-spacing:0; text-transform:none;
+  }
+  #yk-properties .editor button:disabled {opacity:.45; cursor:default}
+  #yk-properties .editor button:enabled:hover {background:var(--tint); box-shadow:inset 0 2px var(--accent)}
+  #yk-properties .editor button:focus-visible {outline-offset:-3px}
+  #yk-properties .editor :is(.bar,.section,.tools,.save-group,.status,.field-heading,.line,.selection) {
+    display:flex; align-items:stretch;
+  }
+  #yk-properties .editor :is(.bar,.section) {background:var(--heading); min-height:44px}
+  #yk-properties .editor .bar {min-height:48px}
+  #yk-properties .editor :is(h2,h3) {
+    flex:1; display:flex; align-items:center; color:var(--ink); font-size:16px;
+    font-weight:750; letter-spacing:-.015em; line-height:24px; margin:0; padding:10px var(--pad);
+  }
+  #yk-properties .editor h2 {font-size:18px}
+  #yk-properties .editor .meta {
+    font-size:12px; font-weight:400; color:var(--muted); align-self:center;
+    padding:5px var(--pad); font-variant-numeric:tabular-nums;
+  }
+  #yk-properties .editor svg {width:16px; height:16px; flex:none; display:block}
+  #yk-properties .editor .close {width:46px; padding:0}
+  #yk-properties .editor .close svg {height:19px; width:19px}
+  #yk-properties .editor [aria-expanded="true"] svg.caret {transform:rotate(180deg)}
+  #yk-properties .editor :is(.stack,.info,.groups,.costs,.choices,.management,.review) {
+    display:grid; gap:1px; grid-template-columns:minmax(0,1fr); background:var(--edge); align-content:start;
+  }
+  #yk-properties .editor .info, #yk-properties .editor .groups, #yk-properties .editor .costs {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  #yk-properties .editor .groups {align-items:stretch}
+  #yk-properties .editor .relay {grid-template-rows:auto minmax(0,1fr); align-content:stretch}
+  #yk-properties .editor .choices {grid-auto-rows:1fr; align-content:stretch}
+  #yk-properties .editor .cell {
+    display:flex; flex-direction:column; justify-content:stretch; background:var(--surface); position:relative;
+  }
+  #yk-properties .editor .cell-label {
+    font-size:12px; line-height:18px; font-weight:600; color:var(--muted);
+    display:flex; align-items:center; gap:6px; padding:8px var(--pad) 0;
+  }
+  #yk-properties .editor .field-heading {align-items:center; min-height:30px}
+  #yk-properties .editor .field-heading .cell-label {flex:1; padding-block:6px}
+  #yk-properties .editor .field-heading button {
+    min-height:30px; width:38px; border:0; padding:0; color:var(--muted);
+  }
+  #yk-properties .editor .field-heading button[aria-pressed=true] {
+    color:var(--emphasis); background:var(--tint);
+  }
+  #yk-properties .editor [data-act=notices] {min-width:84px}
+  #yk-properties .editor .cell :is(input,select,textarea) {
+    width:100%; flex:1; display:block; padding:5px var(--pad) 8px; font-size:14px; font-weight:600;
+    font-variant-numeric:tabular-nums;
+  }
+  #yk-properties .editor .cell select {padding-right:4px}
+  #yk-properties .editor select option {background:var(--surface); color:var(--ink)}
+  #yk-properties .editor .cell textarea {
+    field-sizing:content; resize:vertical; min-height:46px; font-weight:500;
+  }
+  #yk-properties .editor .cell textarea::placeholder {color:var(--muted); font-weight:400; opacity:.85}
+  #yk-properties .editor .notes {grid-column:1/-1}
+  #yk-properties .editor .cell:is(:hover,:focus-within) {background:var(--heading)}
+  #yk-properties .editor :is(.cell,.selection):has(:focus-visible) {outline:2px solid var(--accent); outline-offset:-2px; z-index:1}
+  #yk-properties .editor .cell :is(input,textarea,select):focus-visible {outline:none}
+  #yk-properties .editor .cell:has(:invalid) {box-shadow:inset 0 -2px var(--error)}
+  #yk-properties .editor .costs input {min-height:calc(var(--hit) - 4px); padding-top:2px}
+  #yk-properties .editor .costs input:read-only {color:var(--emphasis)}
+  #yk-properties .editor .selection {
+    position:relative; align-items:center; gap:8px; padding:6px 10px;
+    background:var(--surface); font-size:12px; font-weight:500; min-height:var(--hit); line-height:1.35;
+  }
+  #yk-properties .editor .selection input {
+    position:absolute; width:1px; height:1px; min-height:0; padding:0; overflow:hidden; clip-path:inset(50%);
+  }
+  #yk-properties .editor .selection:has(input:checked) {font-weight:700; background:var(--tint)}
+  #yk-properties .editor .selection:has(input:not(:checked)) .tick {visibility:hidden}
+  #yk-properties .editor .selection:hover {background:var(--heading)}
+  #yk-properties .editor .selection .tick {margin-left:auto}
+  #yk-properties .editor .save-group {flex:1; background:var(--surface)}
+  #yk-properties .editor .save-group button {border-color:var(--edge)}
+  #yk-properties .editor .status {
+    gap:8px; justify-content:flex-start; align-items:center; border:0;
+    color:var(--muted); margin-right:auto; font-weight:400; font-size:12px; padding:8px var(--pad);
+  }
+  #yk-properties .editor .status:disabled {opacity:1}
+  #yk-properties .editor .status::before {content:""; width:6px; height:6px; flex:none; background:var(--muted)}
+  #yk-properties .editor .status:enabled::before {background:var(--accent)}
+  #yk-properties .editor .status:enabled {color:var(--emphasis)}
+  #yk-properties .editor .status:disabled svg {display:none}
+  #yk-properties .editor .save-group .primary {box-shadow:inset 0 0 0 1px var(--accent-edge); background:var(--primary); border:0}
+  #yk-properties .editor .save-group .primary:hover:enabled {background:var(--accent-edge); box-shadow:inset 0 0 0 1px var(--accent)}
+  #yk-properties .editor .save-group .discard {border-left-color:var(--hot)}
+  #yk-properties .editor .dirty::after {content:""; width:5px; height:5px; background:var(--accent); flex:none}
+  #yk-properties .editor .line {background:var(--surface); align-items:stretch}
+  #yk-properties .editor .line > div {padding:9px var(--pad); flex:1; align-content:center}
+  #yk-properties .editor .line button {flex:none}
+  #yk-properties .editor .line :is(small,del) {font-size:12px; color:var(--muted); font-weight:400}
+  #yk-properties .editor .line small {display:block; margin-top:2px}
+  #yk-properties .editor .line strong {font-weight:650}
+  #yk-properties .editor .danger, #yk-properties .editor .error {color:var(--error)}
+  #yk-properties .editor .error {background:var(--surface); font-size:12px; padding:9px var(--pad)}
+  #yk-properties .editor .action-strip {background:var(--surface); border:0; width:100%; min-height:42px}
+  #yk-properties .editor .reopen {border:0; width:100%; background:var(--heading)}
+  #yk-properties .editor .ask {display:grid; gap:1px; background:var(--edge)}
+  #yk-properties .editor .ask > div:first-child {padding:var(--pad); background:var(--surface)}
+  #yk-properties .editor .ask .tools {background:var(--surface); justify-content:flex-end}
+  #yk-properties .editor .ask p {font-size:12px; color:var(--muted); margin:5px 0 0}
+  @container drawer (max-width:590px) {
+    #yk-properties .editor .stack {--pad:10px}
+    #yk-properties .editor .groups {grid-template-columns:1fr}
+    #yk-properties .editor .relay .choices {grid-template-columns:repeat(2,minmax(0,1fr))}
+    #yk-properties .editor .relay .choices .selection {grid-column:span 1}
+    #yk-properties .editor .relay .choices .selection:nth-child(3) {grid-column:1/-1}
+    #yk-properties .editor .line > div {padding-block:8px}
+  }
+  @container drawer (max-width:450px) {
+    #yk-properties .editor .info {grid-template-columns:1fr}
+    #yk-properties .editor .bar h2 {font-size:16px}
+    #yk-properties .editor .section h3 {font-size:14px}
+    #yk-properties .editor .bar button {padding-inline:6px}
+    #yk-properties .editor .meta {padding-inline:7px}
+    #yk-properties .editor .line button {max-width:43%}
+    #yk-properties .editor .bar .close {width:42px}
+    #yk-properties .editor .status {gap:5px}
+    #yk-properties .editor .status .caret {display:none}
+    #yk-properties .editor .status {padding-inline:8px}
+    #yk-properties .editor .section button {padding-inline:10px}
+    #yk-properties .editor .cell input[type=number] {appearance:textfield}
+    #yk-properties .editor .cell input::-webkit-inner-spin-button {appearance:none}
+  }
+  @media (pointer:coarse) {
+    #yk-properties .editor .stack {--hit:44px}
+    #yk-properties .editor .cell :is(input,select,textarea) {font-size:16px}
+    #yk-properties .editor .stack .field-heading button, #yk-properties .editor .stack .bar button {min-width:44px; min-height:44px}
+    #yk-properties .editor .costs input {min-height:44px}
+  }
+</style>
+<div id="yk-properties" class="viz-dotted-background">
+  <div class="stage">
+  <section class="editor" aria-label="Properties drawer">
+  <div class="stack body">
+    <div class="bar">
+      <h2>Properties</h2>
+      <button class="close" data-act="close" aria-label="Close properties"><i data-icon="close"></i></button>
+    </div>
+    <div class="stack form">
+      <div class="info">
+        <label class="cell">
+          <span class="cell-label">Friendly name</span>
+          <input name="name" maxlength="80" required autocomplete="off" value="7 Days to Undead Legacy">
+        </label>
+        <label class="cell">
+          <span class="cell-label">Title font</span>
+          <select name="font">
+            <option>Auto · Bebas Neue</option><option>Default</option><option>Arial</option>
+            <option>Courier New</option><option>Georgia</option><option>Inter</option>
+          </select>
+        </label>
+        <label class="cell notes">
+          <span class="cell-label">Shared notes</span>
+          <textarea name="notes" rows="1" placeholder="No notes"></textarea>
+        </label>
+      </div>
+      <div class="groups">
+        <div class="stack resources">
+          <div class="section">
+            <h3>Resource points</h3>
+          </div>
+          <div class="costs"></div>
+          <div class="stack providers">
+            <div class="section"><h3>Activity providers</h3></div>
+          </div>
+        </div>
+        <div class="stack relay">
+          <div class="section">
+            <h3>Relay notices</h3><span class="meta" data-count></span>
+            <button data-act="notices">Select all</button>
+          </div>
+          <div class="choices"></div>
+        </div>
+      </div>
+    </div>
+    <div role="alert" class="error" hidden></div>
+    <button class="action-strip" data-act="manage" aria-expanded="false" aria-controls="yk-instance-actions">Instance actions <i data-icon="chevron-down"></i></button>
+    <div id="yk-instance-actions" class="management" hidden>
+      <div class="stack actions">
+        <div class="line"><div><strong>Instance state</strong><small data-state></small></div><button data-act="toggle"></button></div>
+        <div class="line"><div><strong>Player profiles</strong><small>Stop the server before migration.</small></div><button disabled>Migrate profiles</button></div>
+        <div class="line"><div><strong>Installation</strong><small data-target></small></div><button class="danger" data-act="delete">Delete instance…</button></div>
+      </div>
+      <div class="ask" hidden>
+        <div><strong data-question></strong><p data-warning></p></div>
+        <div class="tools"><button data-act="cancel">Cancel</button><button data-act="confirm"></button></div>
+      </div>
+    </div>
+    <div class="review" hidden></div>
+    <div class="save-group">
+      <button class="status" data-act="review" aria-expanded="false"><span class="summary" aria-live="polite"></span><i data-icon="chevron-down"></i></button>
+      <button class="discard" data-act="discard"><i data-icon="undo"></i>Discard</button>
+      <button class="primary" data-act="save"><i data-icon="save"></i>Save</button>
+    </div>
+  </div>
+  <button class="reopen" data-act="open" hidden></button>
+  </section>
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById("yk-properties");
+  const paths = {
+    "power":"M12 3v9 M6.3 5.8a9 9 0 1 0 11.4 0",
+    "stop":"M5 5h14v14H5z",
+    "alert":"M12 3 2 21h20L12 3 M12 9v5 M12 17v1",
+    "players":"M3 21v-2a6 6 0 0 1 12 0v2 M12 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M16 4a3 3 0 0 1 0 6 M19 21v-2a6 6 0 0 0-3-5",
+    "check":"m5 12 4 4L19 6",
+    "undo":"M9 4 3 10l6 6 M3 10h10a7 7 0 0 1 7 7v3",
+    "save":"M3 3h14l4 4v14H3z M7 3v6h10V3 M7 21v-8h10v8",
+    "close":"m6 6 12 12 M6 18 18 6",
+    "chevron-down":"m6 9 6 6 6-6",
+    "schedule":"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 6v6l4 2",
+    chain:"M9 7H7a5 5 0 0 0 0 10h2M15 7h2a5 5 0 0 1 0 10h-2M8 12h8",
+    broken:"M6 7a5 5 0 0 0 1 10h2M14 7h3a5 5 0 0 1 2 9.6M4 4l16 16",
+    skull:"M8 20v-3a8 8 0 1 1 8 0v3H8zM10 18v2M14 18v2M10 11a1 1 0 1 0-2 0 1 1 0 1 0 2 0M16 11a1 1 0 1 0-2 0 1 1 0 1 0 2 0M12 14v.3"
+  };
+  function icon(name) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns,"svg");
+    const path = document.createElementNS(ns,"path");
+    if (!paths[name]) throw new Error("Unknown icon " + name);
+    path.setAttribute("d",paths[name]);
+    svg.setAttribute("viewBox","0 0 24 24");
+    svg.setAttribute("fill","none");
+    svg.setAttribute("stroke","currentColor");
+    svg.setAttribute("stroke-width","1.7");
+    svg.setAttribute("stroke-linecap","square");
+    svg.setAttribute("aria-hidden","true");
+    if (name === "chevron-down") svg.classList.add("caret");
+    svg.append(path);
+    return svg;
+  }
+  const create = (type, text = "", style = "") => {
+    const element = document.createElement(type);
+    element.textContent = text;
+    element.className = style;
+    return element;
+  };
+  const events = [
+    ["started","Server started","power"],
+    ["stopped","Server stopped","stop"],
+    ["crash","Unexpected stop","alert"],
+    ["players","Join / leave","players"],
+    ["death","Player death","skull"]
+  ];
+  const resources = ["CPU","RAM"];
+  function init(editor) {
+    const one = selector => editor.querySelector(selector);
+    const all = selector => editor.querySelectorAll(selector);
+    const action = id => one("[data-act="+id+"]");
+    const costs = one(".costs");
+    const labels = {};
+    for (const label of all(".info label")) {
+      labels[label.querySelector("[name]").name] = label.querySelector(".cell-label").textContent;
+    }
+    for (const item of all("[data-icon]")) item.replaceWith(icon(item.dataset.icon));
+    for (const phase of ["Running","Startup"]) {
+      for (const resource of resources) {
+        const key = phase+resource;
+        const cell = create("div","","cell");
+        labels[key] = phase+" "+resource;
+        const label = create("label",labels[key],"cell-label");
+        const heading = create("div","","field-heading");
+        const input = create("input");
+        input.type = "number";
+        input.inputMode = "numeric";
+        input.min = "0";
+        input.required = phase === "Running";
+        input.value = input.required ? "6" : "7";
+        input.name = key;
+        input.id = "yk-points-"+key;
+        label.htmlFor = input.id;
+        heading.append(label);
+        if (!input.required) {
+          const button = create("button");
+          button.dataset.link = resource;
+          button.setAttribute("aria-label","Use running "+resource+" points at startup");
+          button.setAttribute("aria-controls",input.id);
+          heading.append(button);
+        }
+        cell.append(heading,input);
+        costs.append(cell);
+      }
+    }
+    for (const [key,label,symbol] of [...events,["clock","Game time","schedule"]]) {
+      const item = create("label","","selection cursor-interaction");
+      const input = create("input");
+      input.type = "checkbox";
+      input.name = key;
+      input.checked = key !== "death";
+      labels[key] = label;
+      const tick = icon("check");
+      tick.classList.add("tick");
+      item.append(input,icon(symbol),create("span",label),tick);
+      one(key === "clock" ? ".providers" : ".choices").append(item);
+    }
+    for (const target of all("button,select")) target.classList.add("cursor-interaction");
+    const controls = Object.fromEntries(Array.from(all("[name]"),field => [field.name,field]));
+    const noticeInputs = events.map(([key]) => controls[key]);
+    const selectedNotices = () => noticeInputs.filter(input => input.checked).length;
+    const linkButton = resource => one("[data-link="+resource+"]");
+    const value = input => input.type === "checkbox" ? input.checked : input.readOnly ? null : input.value.trim();
+    const snapshot = () => Object.fromEntries(Object.entries(controls).map(([key,input]) => [key,value(input)]));
+    const changed = () => Object.keys(controls).filter(key => value(controls[key]) !== saved[key]);
+    const pretty = x => x === null ? "Linked" : typeof x === "boolean" ? x ? "On" : "Off" : x || "Empty";
+    let saved = snapshot(), status = "Saved", expanded = false;
+    let pending = "", enabled = true, removed = false;
+    function setLink(resource, linked) {
+      const button = linkButton(resource);
+      const field = controls["Startup"+resource];
+      const running = controls["Running"+resource];
+      if (linked && !field.readOnly && field.validity.valid && field.valueAsNumber > 0) button.dataset.override = field.value;
+      field.readOnly = linked;
+      if (linked) field.value = running.value;
+      else if (button.getAttribute("aria-pressed") === "true") field.value = button.dataset.override || running.value;
+      button.setAttribute("aria-pressed",String(linked));
+      button.dataset.tooltip = linked ? "Edit startup "+resource+" separately" : "Use running "+resource+" at startup";
+      button.replaceChildren(icon(linked ? "chain" : "broken"));
+    }
+    function restore(key) {
+      const input = controls[key];
+      const original = saved[key];
+      if (key.startsWith("Startup")) setLink(key.slice(7),original === null);
+      if (input.type === "checkbox") input.checked = original;
+      else if (original !== null) input.value = original;
+    }
+    function review(keys) {
+      const panel = one(".review");
+      panel.hidden = !expanded;
+      panel.replaceChildren();
+      if (!expanded) return;
+      for (const key of keys) {
+        const row = create("div","","line");
+        const detail = create("div");
+        detail.append(create("small",labels[key]),create("del",pretty(saved[key]))," → ",create("strong",pretty(value(controls[key]))));
+        const undo = create("button","Undo","cursor-interaction");
+        undo.dataset.undo = key;
+        undo.setAttribute("aria-label","Undo "+labels[key]);
+        row.append(detail,undo);
+        panel.append(row);
+      }
+    }
+    function refresh() {
+      for (const resource of resources) {
+        const startup = controls["Startup"+resource];
+        if (startup.readOnly) startup.value = controls["Running"+resource].value;
+      }
+      const keys = changed();
+      const count = selectedNotices();
+      one("[data-count]").textContent = count+" of "+noticeInputs.length;
+      action("notices").textContent = count === noticeInputs.length ? "Clear all" : "Select all";
+      for (const [key,input] of Object.entries(controls)) {
+        const label = input.closest(".cell")?.querySelector(".cell-label");
+        label?.classList.toggle("dirty",keys.includes(key));
+      }
+      controls.name.setCustomValidity(controls.name.value.trim() ? "" : "Enter a name.");
+      const invalid = Object.keys(controls).find(key => !controls[key].validity.valid);
+      const error = one(".error");
+      error.hidden = !invalid;
+      error.textContent = !invalid ? "" : invalid === "name" ? "Enter a friendly name." : labels[invalid]+" must be an integer ≥ 0.";
+      action("save").disabled = !keys.length || Boolean(invalid);
+      action("discard").disabled = !keys.length;
+      if (!keys.length) expanded = false;
+      action("review").disabled = !keys.length;
+      action("review").setAttribute("aria-expanded",String(expanded));
+      const summary = keys.length ? "Unsaved ("+keys.length+")" : status;
+      one(".status .summary").textContent = summary;
+      action("review").setAttribute("aria-label",keys.length ? "Review changes. "+summary : status);
+      one("[data-target]").textContent = saved.name;
+      review(keys);
+    }
+    function actions(open, command = "") {
+      pending = command;
+      action("manage").setAttribute("aria-expanded",String(open));
+      one(".management").hidden = !open;
+      one(".actions").hidden = Boolean(command);
+      one(".ask").hidden = !command;
+      one("[data-state]").textContent = enabled ? "Enabled" : "Disabled";
+      const verb = enabled ? "Disable" : "Enable";
+      action("toggle").textContent = verb;
+      if (!command) return;
+      const deleting = command === "delete";
+      one("[data-question]").textContent = (deleting ? "Delete " : verb+" ")+saved.name+"?";
+      one("[data-warning]").textContent = deleting ? "Back up saves and mods first. Deletion removes the install directory and instance configuration. External saves can remain." : "Applies immediately. Unsaved properties remain in the draft.";
+      action("confirm").textContent = deleting ? "Delete instance" : verb;
+      action("confirm").classList.toggle("danger",deleting);
+    }
+    function close() {
+      actions(false);
+      one(".body").hidden = true;
+      action("open").hidden = false;
+      action("open").textContent = removed ? "Restore preview" : changed().length ? "Properties · Unsaved" : "Properties";
+      action("open").focus({preventScroll:true});
+    }
+    function handleClick(event) {
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+      const {link,undo,act} = button.dataset;
+      if (link) setLink(link,!controls["Startup"+link].readOnly);
+      if (undo) restore(undo);
+      switch(act) {
+        case "close": return close();
+        case "open":
+          removed = false;
+          one(".body").hidden = false;
+          action("open").hidden = true;
+          action("close").focus({preventScroll:true});
+          break;
+        case "review": expanded = !expanded; break;
+        case "notices": {
+          const select = selectedNotices() < noticeInputs.length;
+          for (const input of noticeInputs) input.checked = select;
+          break;
+        }
+        case "discard": Object.keys(controls).forEach(restore); status = "Discarded"; break;
+        case "save":
+          controls.name.value = controls.name.value.trim();
+          for (const r of resources) {
+            if (controls["Startup"+r].valueAsNumber === controls["Running"+r].valueAsNumber) setLink(r,true);
+          }
+          saved = snapshot();
+          status = "Saved";
+          break;
+        case "manage": actions(one(".management").hidden); break;
+        case "toggle": case "delete": actions(true,act); break;
+        case "cancel": actions(true); break;
+        case "confirm":
+          if (pending === "delete") {removed = true; return close()}
+          enabled = !enabled;
+          actions(true);
+          break;
+      }
+      refresh();
+    }
+    editor.addEventListener("input",() => {status = "Saved"; refresh()});
+    editor.addEventListener("change",event => {
+      const input = event.target;
+      if (input.name.startsWith("Startup") && !input.readOnly && input.validity.valid && !input.valueAsNumber) setLink(input.name.slice(7),true);
+      refresh();
+    });
+    editor.addEventListener("click",handleClick);
+    editor.addEventListener("keydown",event => {
+      if (event.key !== "Escape" || one(".body").hidden) return;
+      if (pending) actions(true);
+      else if (!one(".management").hidden) actions(false);
+      else if (expanded) {expanded=false; refresh()}
+      else close();
+    });
+    resources.forEach(resource => setLink(resource,false));
+    refresh();
+    const settings = {width:716, height:40, accent:"#8b5cf6"};
+    const apply = () => {
+      editor.style.maxWidth = settings.width+"px";
+      editor.style.setProperty("--hit",settings.height+"px");
+      editor.style.setProperty("--accent",settings.accent);
+    };
+    if (globalThis.Tweak) {
+      const tweak = new Tweak({container:editor,onChange:apply});
+      tweak.addSlider(settings,"width",{label:"Drawer width",min:480,max:716,step:4,unit:"px"});
+      tweak.addSlider(settings,"height",{label:"Row height",min:36,max:48,step:2,unit:"px"});
+      tweak.addColorPicker(settings,"accent",{label:"Accent",reference:"--accent"});
+    }
+  }
+  init(root.querySelector(".editor"));
+})();
+</script>

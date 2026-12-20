@@ -1,13 +1,11 @@
 """Standalone installer page and session-authenticated Portal API."""
 
-from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Protocol
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from apps._install_types import FactorioCredentialKind
@@ -23,6 +21,7 @@ from node_api.app_install_models import (
 from .browser import (
     FRONTEND_ROOT,
     BrowserDeployment,
+    BrowserFormRoute,
     BrowserIdentity,
     frontend_page,
     no_browser_cache,
@@ -111,27 +110,9 @@ class AppInstallerBackend(Protocol):
     ) -> InstallJob: ...
 
 
-class _InstallerRoute(APIRoute):
-    def get_route_handler(
-        self,
-    ) -> Callable[[Request], Coroutine[object, object, Response]]:
-        handler = super().get_route_handler()
-
-        async def safe_handler(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError:
-                # FastAPI's default validation details include submitted secrets.
-                raise HTTPException(
-                    422,
-                    "App install request is invalid. Check the server setup.",
-                    headers={"Cache-Control": "no-store"},
-                ) from None
-            except HTTPException as error:
-                error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
-                raise
-
-        return safe_handler
+class _InstallerRoute(BrowserFormRoute):
+    def validation_detail(self, error: RequestValidationError) -> str:
+        return "App install request is invalid. Check the server setup."
 
 
 def create_app_installer_router(

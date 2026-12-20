@@ -2461,6 +2461,368 @@
           }
         }
       }
+    },
+    "/api/workspace/{node_name}/{app_name}/properties": {
+      "get": {
+        "tags": [
+          "properties"
+        ],
+        "summary": "Properties",
+        "operationId": "instance_properties",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PropertyConfiguration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "properties"
+        ],
+        "summary": "Save",
+        "operationId": "save_instance_properties",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PropertySnapshot"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/actions": {
+      "post": {
+        "tags": [
+          "properties"
+        ],
+        "summary": "Action",
+        "operationId": "instance_action",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/InstanceCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetToken"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "action",
+                  "mapping": {
+                    "enable": "#/components/schemas/InstanceCommand",
+                    "disable": "#/components/schemas/InstanceCommand",
+                    "delete": "#/components/schemas/InstanceCommand",
+                    "clear_steam_game_server_login_token": "#/components/schemas/InstanceCommand",
+                    "set_steam_game_server_login_token": "#/components/schemas/SetToken"
+                  }
+                },
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PropertyResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/profiles": {
+      "get": {
+        "tags": [
+          "properties"
+        ],
+        "summary": "Profiles",
+        "operationId": "instance_profiles",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileInventory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/profiles/preview": {
+      "post": {
+        "tags": [
+          "properties"
+        ],
+        "summary": "Preview",
+        "operationId": "preview_profile_migration",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileMigrationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileMigrationPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/profiles/migrate": {
+      "post": {
+        "tags": [
+          "properties"
+        ],
+        "summary": "Migrate",
+        "operationId": "execute_profile_migration",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileMigrationExecution"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileMigrationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2767,6 +3129,9 @@
         ],
         "title": "AliasValues"
       },
+      "AppFriendlyName": {
+        "type": "string"
+      },
       "AppInstallInput": {
         "type": "string",
         "enum": [
@@ -2786,6 +3151,165 @@
           "undead_legacy"
         ],
         "title": "AppInstallProfile"
+      },
+      "AppPropertyValues": {
+        "properties": {
+          "friendly_name": {
+            "$ref": "#/components/schemas/AppFriendlyName"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "lifecycle_notice_started": {
+            "type": "boolean",
+            "title": "Lifecycle Notice Started"
+          },
+          "lifecycle_notice_stopped": {
+            "type": "boolean",
+            "title": "Lifecycle Notice Stopped"
+          },
+          "lifecycle_notice_crashed": {
+            "type": "boolean",
+            "title": "Lifecycle Notice Crashed"
+          },
+          "running_cpu_points": {
+            "$ref": "#/components/schemas/ResourcePointValue"
+          },
+          "running_ram_points": {
+            "$ref": "#/components/schemas/ResourcePointValue"
+          },
+          "startup_cpu_points": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourcePointValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startup_ram_points": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourcePointValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relay_notice_player_session": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Notice Player Session"
+          },
+          "relay_notice_player_death": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Notice Player Death"
+          },
+          "relay_notice_progress": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Notice Progress"
+          },
+          "relay_advancements_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Advancements Enabled"
+          },
+          "factorio_chat_relay_use_shout": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Factorio Chat Relay Use Shout"
+          },
+          "rcon_requires_online_players": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rcon Requires Online Players"
+          },
+          "disabled_activity_provider_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disabled Activity Provider Ids"
+          },
+          "title_font_preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Font Preset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "friendly_name",
+          "lifecycle_notice_started",
+          "lifecycle_notice_stopped",
+          "lifecycle_notice_crashed",
+          "running_cpu_points",
+          "running_ram_points"
+        ],
+        "title": "AppPropertyValues",
+        "description": "A complete property edit; optional capability fields retain current values."
       },
       "BrowserDeployment": {
         "properties": {
@@ -4830,6 +5354,26 @@
         ],
         "title": "InstallerNode"
       },
+      "InstanceCommand": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "enable",
+              "disable",
+              "delete",
+              "clear_steam_game_server_login_token"
+            ],
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "InstanceCommand"
+      },
       "LocalPath": {
         "type": "string",
         "maxLength": 2048,
@@ -5375,6 +5919,9 @@
         "maxLength": 4096,
         "minLength": 1,
         "pattern": "\\S"
+      },
+      "MigrationPath": {
+        "type": "string"
       },
       "MirrorAction": {
         "properties": {
@@ -9692,6 +10239,516 @@
         "maximum": 100.0,
         "minimum": 0.0
       },
+      "PlayerProfile": {
+        "properties": {
+          "save_id": {
+            "$ref": "#/components/schemas/ProfileSaveId"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/ProfileIdentity"
+          },
+          "player_name": {
+            "type": "string",
+            "title": "Player Name"
+          },
+          "suggested_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "File Count"
+          },
+          "ul_repair_only": {
+            "type": "boolean",
+            "title": "Ul Repair Only",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "save_id",
+          "identity",
+          "player_name",
+          "suggested_target",
+          "file_count"
+        ],
+        "title": "PlayerProfile"
+      },
+      "ProfileBackend": {
+        "type": "string",
+        "enum": [
+          "Steam",
+          "EOS"
+        ]
+      },
+      "ProfileConflict": {
+        "properties": {
+          "save_id": {
+            "$ref": "#/components/schemas/ProfileSaveId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ProfileIdentity"
+          },
+          "file_count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "File Count"
+          },
+          "sample_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sample Files"
+          },
+          "replacement_allowed": {
+            "type": "boolean",
+            "title": "Replacement Allowed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "save_id",
+          "target",
+          "file_count",
+          "sample_files",
+          "replacement_allowed"
+        ],
+        "title": "ProfileConflict"
+      },
+      "ProfileIdentity": {
+        "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/ProfileBackend"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "backend",
+          "user_id"
+        ],
+        "title": "ProfileIdentity"
+      },
+      "ProfileInventory": {
+        "properties": {
+          "saves": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileSave"
+            },
+            "type": "array",
+            "title": "Saves"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/PlayerProfile"
+            },
+            "type": "array",
+            "title": "Profiles"
+          },
+          "current_backend": {
+            "$ref": "#/components/schemas/ProfileBackend"
+          },
+          "eos_available": {
+            "type": "boolean",
+            "title": "Eos Available"
+          },
+          "eos_unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eos Unavailable Reason"
+          },
+          "ownership_notice": {
+            "type": "string",
+            "title": "Ownership Notice",
+            "default": "Ownership transfers as chunks and entities load. Keep Yukibot Profile Migration enabled. Custom mod ownership may need repair."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "saves",
+          "profiles",
+          "current_backend",
+          "eos_available"
+        ],
+        "title": "ProfileInventory"
+      },
+      "ProfileMigrationExecution": {
+        "properties": {
+          "migration": {
+            "$ref": "#/components/schemas/ProfileMigrationRequest"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "migration",
+          "revision"
+        ],
+        "title": "ProfileMigrationExecution"
+      },
+      "ProfileMigrationPreview": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "profile_count": {
+            "type": "integer",
+            "title": "Profile Count"
+          },
+          "save_count": {
+            "type": "integer",
+            "title": "Save Count"
+          },
+          "changed_file_count": {
+            "type": "integer",
+            "title": "Changed File Count"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileConflict"
+            },
+            "type": "array",
+            "title": "Conflicts"
+          },
+          "backend_changed": {
+            "type": "boolean",
+            "title": "Backend Changed"
+          },
+          "ownership_notice": {
+            "type": "string",
+            "title": "Ownership Notice",
+            "default": "Ownership transfers as chunks and entities load. Keep Yukibot Profile Migration enabled. Custom mod ownership may need repair."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "profile_count",
+          "save_count",
+          "changed_file_count",
+          "conflicts",
+          "backend_changed"
+        ],
+        "title": "ProfileMigrationPreview"
+      },
+      "ProfileMigrationRequest": {
+        "properties": {
+          "target_backend": {
+            "$ref": "#/components/schemas/ProfileBackend"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileSelection"
+            },
+            "type": "array",
+            "maxItems": 4096,
+            "minItems": 1,
+            "title": "Profiles"
+          },
+          "switch_backend": {
+            "type": "boolean",
+            "title": "Switch Backend",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_backend",
+          "profiles"
+        ],
+        "title": "ProfileMigrationRequest"
+      },
+      "ProfileMigrationResult": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "backup_path": {
+            "type": "string",
+            "title": "Backup Path"
+          },
+          "profile_count": {
+            "type": "integer",
+            "title": "Profile Count"
+          },
+          "save_count": {
+            "type": "integer",
+            "title": "Save Count"
+          },
+          "backend_changed": {
+            "type": "boolean",
+            "title": "Backend Changed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message",
+          "backup_path",
+          "profile_count",
+          "save_count",
+          "backend_changed"
+        ],
+        "title": "ProfileMigrationResult"
+      },
+      "ProfileSave": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ProfileSaveId"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "active"
+        ],
+        "title": "ProfileSave"
+      },
+      "ProfileSaveId": {
+        "$ref": "#/components/schemas/MigrationPath"
+      },
+      "ProfileSelection": {
+        "properties": {
+          "save_id": {
+            "$ref": "#/components/schemas/ProfileSaveId"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProfileIdentity"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ProfileIdentity"
+          },
+          "replace_existing": {
+            "type": "boolean",
+            "title": "Replace Existing",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "save_id",
+          "source",
+          "target"
+        ],
+        "title": "ProfileSelection"
+      },
+      "PropertyConfiguration": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/AppPropertyValues"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "title_style": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Style"
+          },
+          "fonts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Fonts"
+          },
+          "name_limit": {
+            "type": "integer",
+            "title": "Name Limit"
+          },
+          "providers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Providers"
+          },
+          "progress_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Label"
+          },
+          "advancement_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advancement Label"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SteamTokenStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "can_delete": {
+            "type": "boolean",
+            "title": "Can Delete"
+          },
+          "can_migrate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Migrate"
+          },
+          "node_url": {
+            "type": "string",
+            "title": "Node Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "revision",
+          "title_style",
+          "fonts",
+          "name_limit",
+          "providers",
+          "progress_label",
+          "advancement_label",
+          "token",
+          "enabled",
+          "running",
+          "can_delete",
+          "can_migrate",
+          "node_url"
+        ],
+        "title": "PropertyConfiguration"
+      },
+      "PropertyEdit": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/AppPropertyValues"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "revision"
+        ],
+        "title": "PropertyEdit"
+      },
+      "PropertyResult": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "PropertyResult"
+      },
+      "PropertySnapshot": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/AppPropertyValues"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "title_style": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Style"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "revision",
+          "title_style"
+        ],
+        "title": "PropertySnapshot"
+      },
       "RecordedContext": {
         "properties": {
           "offset_ms": {
@@ -9730,6 +10787,10 @@
           "snapshot"
         ],
         "title": "RecordedContext"
+      },
+      "ResourcePointValue": {
+        "type": "integer",
+        "minimum": 0.0
       },
       "RestartKind": {
         "type": "string",
@@ -9822,6 +10883,28 @@
           "action"
         ],
         "title": "ScheduleChange"
+      },
+      "SetToken": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "set_steam_game_server_login_token",
+            "title": "Action"
+          },
+          "token": {
+            "type": "string",
+            "format": "password",
+            "title": "Token",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "token"
+        ],
+        "title": "SetToken"
       },
       "SignInAdministrator": {
         "properties": {
@@ -10222,6 +11305,35 @@
         ],
         "title": "StatusRecoveryState"
       },
+      "SteamTokenStatus": {
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "game_app_id": {
+            "type": "integer",
+            "title": "Game App Id"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "title": "Can Edit"
+          },
+          "management_url": {
+            "type": "string",
+            "title": "Management Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "configured",
+          "game_app_id",
+          "can_edit",
+          "management_url"
+        ],
+        "title": "SteamTokenStatus"
+      },
       "SuccessfulProbe": {
         "properties": {
           "target_id": {
@@ -10584,8 +11696,7 @@
         "type": "string",
         "enum": [
           "start_stop",
-          "kill",
-          "properties"
+          "kill"
         ],
         "title": "WorkspaceAction"
       },
@@ -10747,6 +11858,17 @@
             "type": "string",
             "title": "Status"
           },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
           "running": {
             "anyOf": [
               {
@@ -10864,6 +11986,7 @@
         "type": "object",
         "required": [
           "status",
+          "enabled",
           "running",
           "player_count",
           "tone",
@@ -10978,9 +12101,17 @@
             ],
             "title": "Active Tab"
           },
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
           "properties": {
             "type": "boolean",
             "title": "Properties"
+          },
+          "open_properties": {
+            "type": "boolean",
+            "title": "Open Properties"
           },
           "runtime": {
             "$ref": "#/components/schemas/WorkspaceRuntime"
@@ -11003,7 +12134,9 @@
           "direct_address",
           "tabs",
           "active_tab",
+          "app_name",
           "properties",
+          "open_properties",
           "runtime"
         ],
         "title": "WorkspaceShell"

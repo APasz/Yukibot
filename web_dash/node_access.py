@@ -27,7 +27,7 @@ from .types import ModWebNodeLink
 class NodeAppAccess(Protocol):
     """Read one app; callers retain capability and user-level policy."""
 
-    async def entry(self) -> NodeAppEntry: ...
+    async def entry(self, *, properties_only: bool = False) -> NodeAppEntry: ...
     async def mods(self) -> NodeModList: ...
     async def runtime(self) -> NodeAppRuntimeSummary: ...
     async def configs(self) -> NodeConfigList: ...
@@ -58,7 +58,9 @@ class LocalNodeAppAccess:
         self._app = app
         self._actor_user_id = actor_user_id
 
-    async def entry(self) -> NodeAppEntry:
+    async def entry(self, *, properties_only: bool = False) -> NodeAppEntry:
+        if properties_only:
+            return self._api.build_property_entry(self._app)
         return self._api.build_app_entry(self._app)
 
     async def names(self) -> tuple[NameGroup, ...] | None:
@@ -124,9 +126,9 @@ class HttpNodeAppAccess:
             user=self._user,
         )
 
-    async def entry(self) -> NodeAppEntry:
+    async def entry(self, *, properties_only: bool = False) -> NodeAppEntry:
         try:
-            payload = await self._read("", NodeApiScope.APPS_READ)
+            payload = await self._read("?properties_only=true" if properties_only else "", NodeApiScope.APPS_READ)
         except NodeHttpError as error:
             if error.status_code != 404:
                 raise

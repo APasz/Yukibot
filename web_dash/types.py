@@ -36,7 +36,6 @@ from .runtime_imports import (
     NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
     NodeAppTransitionState,
-    SteamGameServerLoginTokenStatus,
     NodeBlueprintList,
     NodeChatRoomSnapshot,
     NodeConfigList,
@@ -736,7 +735,6 @@ class ModWebBasePageModel:
     can_write_map_annotations: bool = field(default=False, kw_only=True)
     supports_chat: bool = field(default=False, kw_only=True)
     supports_updates: bool = field(default=False, kw_only=True)
-    steam_update_supported: bool = field(default=True, kw_only=True)
     client_pack_content_dirty: bool = field(default=False, kw_only=True)
     client_pack_published_version: str | None = field(default=None, kw_only=True)
     client_pack_next_version: str | None = field(default=None, kw_only=True)
@@ -751,24 +749,8 @@ class ModWebBasePageModel:
     update_info: AppUpdateInfo | None = field(default=None, kw_only=True)
     update_status: AppUpdateStatus | None = field(default=None, kw_only=True)
     resource_points: NodeAppResourcePointSummary | None = field(default=None, kw_only=True)
-    app_notes: str | None = field(default=None, kw_only=True)
     join_address: str | None = field(default=None, kw_only=True)
     join_direct_ip_address: str | None = field(default=None, kw_only=True)
-    lifecycle_notice_started: bool = field(default=True, kw_only=True)
-    lifecycle_notice_stopped: bool = field(default=True, kw_only=True)
-    lifecycle_notice_crashed: bool = field(default=True, kw_only=True)
-    relay_notice_player_session: bool | None = field(default=None, kw_only=True)
-    relay_notice_player_death: bool | None = field(default=None, kw_only=True)
-    relay_notice_progress: bool | None = field(default=None, kw_only=True)
-    relay_notice_progress_label: str | None = field(default=None, kw_only=True)
-    relay_advancements_enabled: bool | None = field(default=None, kw_only=True)
-    relay_advancement_term: str | None = field(default=None, kw_only=True)
-    factorio_chat_relay_use_shout: bool | None = field(default=None, kw_only=True)
-    rcon_requires_online_players: bool | None = field(default=None, kw_only=True)
-    steam_game_server_login_token_status: SteamGameServerLoginTokenStatus | None = field(
-        default=None,
-        kw_only=True,
-    )
     activity_providers: tuple[NodeAppActivityProviderEntry, ...] = field(default=(), kw_only=True)
     load_warnings: tuple["ModWebPageLoadWarning", ...] = field(default=(), kw_only=True)
     app_scope: str | None = field(default=None, kw_only=True)

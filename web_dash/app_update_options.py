@@ -1,4 +1,4 @@
-"""Branch labels shared by app properties and update controls."""
+"""Branch labels for the Update tab."""
 
 from apps._updater import AppUpdateInfo
 

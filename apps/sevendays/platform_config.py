@@ -13,6 +13,7 @@ from typing import Final
 
 from _async_utils import run_blocking, run_blocking_cancellable, wait_with_deferred_cancellation
 from _file import atomic_write_files
+from apps._profile_models import NativePlatform as NativePlatform
 from apps._config import AppVersion, SteamUpdateBranch
 from apps._config_files import MAX_CONFIG_FILE_BYTES
 from apps._installation_models import AppInstanceCreateRequest
@@ -45,14 +46,6 @@ class UnknownSevenDaysVersion(ValueError):
 class CrossPlatform(StrEnum):
     NONE = "NONE"
     EOS = "EOS"
-
-
-class NativePlatform(StrEnum):
-    STEAM = "Steam"
-    EOS = "EOS"
-    LAN = "LAN"
-    XBL = "XBL"
-    PSN = "PSN"
 
 
 @dataclass(frozen=True, slots=True)

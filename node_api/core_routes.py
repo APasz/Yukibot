@@ -22,6 +22,7 @@ def register_core_routes(
     list_apps: Callable[[], Awaitable[Sequence[MappingResponse]]],
     resolve_app: Callable[[str], App],
     build_live_app_entry: Callable[[App], Awaitable[MappingResponse]],
+    build_property_entry: Callable[[App], MappingResponse],
     node_ping_headers: Callable[[], Mapping[str, str]],
     realtime: NodeRealtimeService,
     relay_tts: NodeRelayTTSService,
@@ -41,10 +42,13 @@ def register_core_routes(
         app_name: str,
         request: Request,
         access_token: str | None = None,
+        properties_only: bool = False,
     ) -> dict[str, object]:
         traffic_log.info("Node API app summary request: node=%s app=%s", auth.node_name, app_name)
         auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.APPS_READ,))
-        return (await build_live_app_entry(resolve_app(app_name))).to_mapping()
+        app = resolve_app(app_name)
+        entry = build_property_entry(app) if properties_only else await build_live_app_entry(app)
+        return entry.to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/ping")
     async def _ping() -> Response:
