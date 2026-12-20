@@ -9,6 +9,7 @@ from web_api.browser import BrowserIdentity
 from web_api.preview_routes import DevPreviewConfiguration
 from web_api.signin_routes import SignInConfiguration, SignInNode
 from web_api.status_models import StatusRecoveryState
+from web_api.workspace_shell import WorkspaceRuntime
 
 from mirror_service import MirrorService
 from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult
@@ -272,6 +273,7 @@ class ModWebServiceSupport:
         scopes: tuple[NodeApiScope, ...],
         user: ModWebUser,
         query: Mapping[str, object] | None = None,
+        json_payload: Mapping[str, object] | None = None,
         timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
         request: Request | None = None,
         passthrough_errors: bool = False,
@@ -283,6 +285,7 @@ class ModWebServiceSupport:
             scopes=scopes,
             user=user,
             query=query,
+            json_payload=json_payload,
             timeout=timeout,
             request=request,
             passthrough_errors=passthrough_errors,
@@ -514,6 +517,9 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_console_action_count_badge_text"]) -> Callable[..., str]: ...
+
+    @overload
+    def __getattr__(self, name: Literal["_workspace_runtime"]) -> Callable[..., WorkspaceRuntime]: ...
 
     @overload
     def __getattr__(self, name: Literal["_create_remote_app_state_subscription"]) -> Callable[..., Callable[[], None]]: ...

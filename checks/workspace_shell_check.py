@@ -1,22 +1,49 @@
 """The Svelte app shell projects the existing permission and runtime rules."""
 
+import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
+
+import aiohttp
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 
 from _security import Power_Level
 from apps._app import ChatRelaySupport
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
+    NodeAppEntry,
     NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
     NodeAppTransitionState,
 )
-from web_api.workspace_shell import WorkspaceClock, WorkspacePoints, WorkspaceRelay
+from node_api.console import NodeConsoleStdoutSnapshot
 from node_api.files import NodeConfigList
+from node_auth import NodeApiScope
+from user_preferences import ModWebUserSettings
+from web_api.browser_contracts import BrowserIdentity
+from web_api.workspace_routes import create_workspace_router
+from web_api.workspace_shell import (
+    ConsoleConnection,
+    ConsoleOutput,
+    WorkspaceClock,
+    WorkspaceRelay,
+    WorkspaceShell,
+)
+from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
-from web_dash.types import ModWebOverviewPageModel
+from web_dash.types import (
+    ModWebConsoleStdoutUpdate,
+    ModWebNodeLink,
+    ModWebOverviewPageModel,
+)
+
+USER = ModWebUser(42, "Tester", None, None)
+NODE = ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
+BASE = "/api/workspace/erin/example"
 
 
 def model() -> ModWebOverviewPageModel:
@@ -42,9 +69,7 @@ def model() -> ModWebOverviewPageModel:
         supports_save_uploads=False,
         supports_save_rename=False,
         save_write_level=Power_Level.user,
-        configs=NodeConfigList(
-            app_name="example", app_friendly="Example", node="erin", configs=()
-        ),
+        configs=NodeConfigList(app_name="example", app_friendly="Example", node="erin", configs=()),
         saves=None,
         app_stats=stats,
         app_start_blocked=False,
@@ -54,25 +79,24 @@ def model() -> ModWebOverviewPageModel:
 
 def test_controls_respect_permissions_and_runtime_state() -> None:
     service = ModWebService()
-    user = ModWebUser(42, "Tester", None, None)
     stopped = model()
     with patch.object(
         service,
         "_user_has_level",
         side_effect=lambda user, level: level <= Power_Level.visitor,
     ):
-        state = service._workspace_runtime(model=stopped, user=user)
+        state = service._workspace_runtime(model=stopped, user=USER)
         assert state.start_stop is None and state.kill is None
     with patch.object(
         service,
         "_user_has_level",
         side_effect=lambda user, level: level <= Power_Level.user,
     ):
-        state = service._workspace_runtime(model=stopped, user=user)
+        state = service._workspace_runtime(model=stopped, user=USER)
         assert state.start_stop is not None and state.start_stop.label == "Start"
         assert not state.start_stop.disabled and state.kill is None
         blocked = service._workspace_runtime(
-            model=replace(stopped, app_start_blocked=True), user=user
+            model=replace(stopped, app_start_blocked=True), user=USER
         )
         assert blocked.start_stop is not None and blocked.start_stop.label == "Blocked"
         assert blocked.start_stop.disabled
@@ -80,26 +104,23 @@ def test_controls_respect_permissions_and_runtime_state() -> None:
     running = replace(stopped, app_stats=replace(stopped.app_stats, running=True))
     starting = replace(
         stopped,
-        app_stats=replace(
-            stopped.app_stats, transition_state=NodeAppTransitionState.STARTING
-        ),
+        app_stats=replace(stopped.app_stats, transition_state=NodeAppTransitionState.STARTING),
     )
     with patch.object(service, "_user_has_level", return_value=True):
-        state = service._workspace_runtime(model=running, user=user)
+        state = service._workspace_runtime(model=running, user=USER)
         assert (
             state.start_stop is not None
             and state.start_stop.label == "Stop"
             and not state.start_stop.disabled
         )
         assert state.kill is not None and not state.kill.disabled
-        state = service._workspace_runtime(model=starting, user=user)
+        state = service._workspace_runtime(model=starting, user=USER)
         assert state.start_stop is not None and state.start_stop.disabled
         assert state.kill is not None and not state.kill.disabled
 
 
 def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
     service = ModWebService()
-    user = ModWebUser(42, "Tester", None, None)
     stopped = model()
     assert stopped.app_stats is not None
     providers = (
@@ -109,10 +130,7 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
     )
     running = replace(
         stopped,
-        app_stats=replace(
-            stopped.app_stats, running=True, activity_providers=providers
-        ),
-        resource_points=NodeAppResourcePointSummary(0, 3, 6, 6),
+        app_stats=replace(stopped.app_stats, running=True, activity_providers=providers),
         activity_providers=(
             providers[0],
             replace(providers[1], enabled=False),
@@ -120,20 +138,14 @@ def test_workspace_distinguishes_absent_stopped_and_empty_runtime() -> None:
         ),
     )
     with patch.object(service, "_user_has_level", return_value=False):
-        missing = service._workspace_runtime(
-            model=replace(stopped, app_stats=None), user=user
-        )
-        idle = service._workspace_runtime(model=stopped, user=user)
-        live = service._workspace_runtime(model=running, user=user)
+        missing = service._workspace_runtime(model=replace(stopped, app_stats=None), user=USER)
+        idle = service._workspace_runtime(model=stopped, user=USER)
+        live = service._workspace_runtime(model=running, user=USER)
     assert missing.running is None and missing.relay is None
     assert missing.player_count is None and not missing.activity
     assert idle.running is False and idle.player_count is None and not idle.activity
     assert live.running is True and live.player_count == 0
-    assert live.cpu == WorkspacePoints(running=0, startup=3)
-    assert live.ram == WorkspacePoints(running=6, startup=6)
-    assert live.relay == WorkspaceRelay(
-        label="Game ↔ Chat", inbound=True, outbound=True
-    )
+    assert live.relay == WorkspaceRelay(label="Game ↔ Chat", inbound=True, outbound=True)
     assert [item.id for item in live.activity] == ["players", "time"]
     players, clock = live.activity
     assert players.value == "0 / 8"
@@ -157,3 +169,189 @@ def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
         last_system_summary=None,
     )
     assert updated.activity_providers == stats.activity_providers
+
+
+def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
+    service = ModWebService()
+    app = FastAPI()
+    app.include_router(create_workspace_router(service))
+    entry = NodeAppEntry(
+        name="example",
+        friendly="Example",
+        node="erin",
+        scope="sevendays",
+        running=False,
+        enabled=True,
+        supports_mods=True,
+        supports_configs=True,
+        supports_console_actions=True,
+        supports_chat=True,
+        resource_points=NodeAppResourcePointSummary(0, 3, 6, 6),
+    )
+    identity = BrowserIdentity(user_id="42", display_name="Tester", is_admin=False)
+    command = {"action_key": "text", "value": "status"}
+    with (
+        TestClient(app) as client,
+        patch.object(service, "_backend") as backend,
+        patch.object(service, "_remote_node_link", return_value=NODE),
+        patch.object(service, "_remote_app_entry_async", new=AsyncMock(return_value=entry)) as read,
+        patch.object(service, "_remote_console_action_list_async", new=AsyncMock()) as listing,
+        patch.object(service, "_remote_execute_console_action_async", new=AsyncMock()) as execute,
+        patch.object(service, "browser_identity_for", return_value=identity),
+        patch.object(service, "_node_role_color_hex", return_value=None),
+    ):
+        backend.user_settings_for.return_value = ModWebUserSettings()
+        backend.auth.enabled = True
+        backend.auth.current_user.return_value = None
+        for suffix in ("/config", "/events", "/console", "/console/events", "/logs"):
+            assert client.get(BASE + suffix).status_code == 401
+        backend.auth.current_user.return_value = USER
+        backend.user_level.return_value = Power_Level.visitor
+        backend.acl.can.side_effect = lambda uid, level: level <= backend.user_level.return_value
+        backend.acl.level_of.side_effect = lambda uid: backend.user_level.return_value
+        backend.user_has_level.side_effect = lambda user_id, required_level: (
+            required_level <= backend.user_level.return_value
+        )
+        assert client.get(BASE + "/console").status_code == 403
+        assert client.get(BASE + "/console/events").status_code == 403
+        assert client.post(BASE + "/console", json=command).status_code == 403
+        read.assert_not_awaited()
+
+        def config() -> WorkspaceShell:
+            response = client.get(BASE + "/config")
+            assert response.status_code == 200
+            assert "no-store" in response.headers["cache-control"]
+            return WorkspaceShell.model_validate_json(response.content)
+
+        visitor = config()
+        read.assert_awaited_once_with(NODE, "example", USER, properties_only=True)
+        assert [tab.id for tab in visitor.tabs] == ["chat"]
+        assert visitor.chat_url == "/mod-web/nodes/erin/chat/example"
+        assert not visitor.properties and not visitor.logs
+        backend.user_level.return_value = Power_Level.admin
+        log_id = "a" * 24
+        for suffix in ("", "/archive", f"/{log_id}/preview", f"/{log_id}/download"):
+            assert client.get(BASE + "/logs" + suffix).status_code == 403
+        assert client.post(BASE + "/logs/archive", data={"ids": log_id}).status_code == 403
+        backend.user_level.return_value = Power_Level.sudo
+        operator = config()
+        assert [tab.id for tab in operator.tabs] == ["console", "chat"]
+        assert operator.properties and operator.logs
+        assert operator.cpu and operator.cpu.running == 0 and operator.cpu.startup == 3
+        assert operator.ram and operator.ram.running == operator.ram.startup == 6
+        response = client.post(BASE + "/console", json=command, headers={"Origin": "https://other.test"})
+        assert response.status_code == 403
+        read.return_value = replace(entry, supports_chat=False, supports_console_actions=False)
+        unsupported = config()
+        assert not unsupported.tabs and unsupported.chat_url is None and unsupported.logs
+        assert client.get(BASE + "/console").status_code == 404
+        assert client.get(BASE + "/console/events").status_code == 404
+        assert client.post(BASE + "/console", json=command).status_code == 404
+        listing.assert_not_awaited()
+        execute.assert_not_awaited()
+
+
+def test_missing_instance_stops_workspace_retries_after_legacy_lookup() -> None:
+    service = ModWebService()
+    app = FastAPI()
+    app.include_router(create_workspace_router(service))
+    missing = NodeHttpError(url="http://node/apps/example", status_code=404, detail="Not found")
+    with (
+        TestClient(app) as client,
+        patch.object(service, "_require_http_user", return_value=USER),
+        patch.object(service, "_remote_node_link", return_value=NODE),
+        patch.object(service, "_remote_json_async", AsyncMock(side_effect=[missing, {"apps": []}])) as read,
+    ):
+        response = client.get(BASE + "/config")
+        assert response.status_code == 404
+        assert read.await_args_list[-1].kwargs["path"] == "/apps"
+
+
+def test_log_archive_streams_the_selection_to_the_instance() -> None:
+    service = ModWebService()
+    app = FastAPI()
+    app.include_router(create_workspace_router(service))
+    ids = ["a" * 24, "b" * 24]
+
+    async def chunks(size: int) -> AsyncIterator[bytes]:
+        yield b"first"
+        yield b"second"
+
+    session = Mock(spec=aiohttp.ClientSession)
+    context = AsyncMock()
+    context.__aenter__.return_value = Mock(
+        status=200,
+        headers={"Content-Type": "application/zip", "Content-Disposition": "attachment", "Cache-Control": "no-store"},
+        content_length=None,
+        content=Mock(iter_chunked=chunks),
+    )
+    session.post.return_value = context
+    with (
+        TestClient(app) as client,
+        patch.object(service, "_require_http_user", return_value=USER),
+        patch.object(service, "_remote_node_link", return_value=NODE),
+        patch.object(service, "_remote_http_client", AsyncMock(return_value=session)),
+        patch.object(service, "_absolute_node_api_base_url", return_value="http://node/api/node"),
+        patch.object(service, "_remote_token", return_value="test") as token,
+    ):
+        endpoint = BASE + "/logs/archive"
+        assert client.post(endpoint, data={"ids": ids}, headers={"Origin": "https://other.test"}).status_code == 403
+        assert client.post(endpoint, data={"ids": "invalid"}).status_code == 422
+        session.post.assert_not_called()
+        response = client.post(endpoint, data={"ids": ids})
+        assert response.status_code == 200
+        assert response.content == b"firstsecond"
+        assert response.headers["content-disposition"] == "attachment"
+        assert "no-store" in response.headers["cache-control"]
+        assert session.post.call_args.args == ("http://node/api/node/apps/example/logs/archive",)
+        assert session.post.call_args.kwargs["json"] == {"ids": ids}
+        assert token.call_args.kwargs["scopes"] == (NodeApiScope.LOGS_READ,)
+        context.__aexit__.assert_awaited_once()
+
+
+def test_console_stream_replaces_reset_logs_and_releases_subscription_on_role_change() -> None:
+    service = ModWebService()
+    unsubscribe = Mock()
+    request = Request({"type": "http", "headers": []})
+
+    async def exercise() -> None:
+        events = service.console_events(request, USER, NODE, "example")
+        initial = asyncio.create_task(anext(events))
+        await asyncio.sleep(0)
+        publish = subscribe.call_args.kwargs["on_update"]
+
+        def update(*lines: str) -> None:
+            snapshot = NodeConsoleStdoutSnapshot("example", "Example", "erin", lines, False, True)
+            publish(ModWebConsoleStdoutUpdate(ConsoleConnection.LIVE, snapshot))
+
+        def parse(event: str) -> ConsoleOutput:
+            assert event.startswith("event: snapshot\n")
+            return ConsoleOutput.model_validate_json(event.split("data: ", 1)[1])
+
+        async with asyncio.timeout(3):
+            update("first", "second")
+            frame = parse(await initial)
+            assert not frame.append and frame.lines == ("first", "second")
+            update("first", "second", "second")
+            frame = parse(await anext(events))
+            assert frame.append and frame.lines == ("second",)
+            update("second")
+            frame = parse(await anext(events))
+            assert not frame.append and frame.lines == ("second",)
+            update("restart")
+            frame = parse(await anext(events))
+            assert not frame.append and frame.lines == ("restart",)
+            level.return_value = Power_Level.visitor
+            update("private")
+            assert await anext(events) == "event: forbidden\ndata: {}\n\n"
+            assert await anext(events, None) is None
+
+    with (
+        patch.object(service, "_user_level", return_value=Power_Level.user) as level,
+        patch.object(service, "_require_http_user", return_value=USER),
+        patch.object(
+            service, "_create_remote_console_stdout_subscription", return_value=unsubscribe
+        ) as subscribe,
+    ):
+        asyncio.run(exercise())
+    unsubscribe.assert_called_once_with()

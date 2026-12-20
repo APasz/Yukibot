@@ -5,7 +5,7 @@
   import Dialog from '../Dialog.svelte';
   import SelectionLabel from '../SelectionLabel.svelte';
   import type { components } from '../../generated/api';
-  import { workspacePath, validationMessages, type InstancePath } from './properties';
+  import { workspacePath, validationMessages, type InstancePath } from './api';
 
   type Schema = components['schemas'];
   type Backend = Schema['ProfileBackend'];
@@ -215,7 +215,7 @@
       <p>{inventory.ownership_notice}</p>
       {#if switching && visible.length}
         <label class="selection-row">
-          <input type="checkbox" class="sr-only" bind:checked={switchBackend} />
+          <input type="checkbox" bind:checked={switchBackend} />
           <SelectionLabel text="Switch server backend to {destination}" />
         </label>
         {#if switchBackend}<p>Unselected profiles may appear reset after switching.</p>{/if}
@@ -225,7 +225,6 @@
         <label class="selection-row">
           <input
             type="checkbox"
-            class="sr-only"
             checked={saves.has(save.id)}
             onchange={(e) => selectSave(save.id, e.currentTarget.checked)}
           />
@@ -242,7 +241,6 @@
             <label class="selection-row">
               <input
                 type="checkbox"
-                class="sr-only"
                 bind:checked={row.selected}
                 onchange={() => clearConflict(row)}
               />
@@ -280,7 +278,7 @@
             class="selection-row"
             data-unresolved={row.conflict.replacement_allowed ? undefined : ''}
           >
-            <input type="checkbox" class="sr-only" bind:checked={row.replace} />
+            <input type="checkbox" bind:checked={row.replace} />
             <SelectionLabel
               text={profile.ul_repair_only
                 ? 'Replace existing UL progression (backed up)'

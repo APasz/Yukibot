@@ -825,7 +825,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/contracts/workspace/shell": {
+    "/api/workspace/{node_name}/{app_name}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["workspace_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Logs */
+        get: operations["workspace_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/logs/{log_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview */
+        get: operations["workspace_log_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/console": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Console */
+        get: operations["workspace_console"];
+        put?: never;
+        /** Execute */
+        post: operations["workspace_console_execute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/workspace/snapshot": {
         parameters: {
             query?: never;
             header?: never;
@@ -833,7 +902,24 @@ export interface paths {
             cookie?: never;
         };
         /** Contract Only */
-        get: operations["contract_only_contracts_workspace_shell_get"];
+        get: operations["contract_only_contracts_workspace_snapshot_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/workspace/output": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Contract Only */
+        get: operations["contract_only_contracts_workspace_output_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1503,6 +1589,123 @@ export interface components {
         };
         /** @enum {string} */
         ChatSourceKind: "system" | "game" | "discord" | "web" | "unknown";
+        /** ConsoleAction */
+        ConsoleAction: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /** Power Level Label */
+            power_level_label: string;
+            /** Requires Running */
+            requires_running: boolean;
+            /** Can Run */
+            can_run: boolean;
+            hints: components["schemas"]["ConsoleHints"];
+            parameter: components["schemas"]["ConsoleParameter"] | null;
+        };
+        /** ConsoleChoice */
+        ConsoleChoice: {
+            /** Label */
+            label: string;
+            /** Raw Value */
+            raw_value: string;
+        };
+        /** ConsoleCommand */
+        ConsoleCommand: {
+            /** Value */
+            value?: string | null;
+            /** Action Key */
+            action_key: string;
+        };
+        /** ConsoleConfiguration */
+        ConsoleConfiguration: {
+            /** User Id */
+            user_id: string;
+            /** Actions */
+            actions: components["schemas"]["ConsoleAction"][];
+            /** Max Lines */
+            max_lines: number;
+            /** Heartbeat Seconds */
+            heartbeat_seconds: number;
+        };
+        /**
+         * ConsoleConnection
+         * @enum {string}
+         */
+        ConsoleConnection: "Connecting" | "Live" | "Reconnecting" | "Disconnected";
+        /** ConsoleHints */
+        ConsoleHints: {
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "Server" | "World" | "Players" | "Messages" | "Advanced";
+            /**
+             * Icon
+             * @enum {string}
+             */
+            icon: "server" | "save" | "chat" | "players" | "shield-check" | "power" | "terminal" | "schedule" | "settings" | "info";
+            /**
+             * Pinned
+             * @default false
+             */
+            pinned: boolean;
+            /**
+             * Confirm
+             * @default false
+             */
+            confirm: boolean;
+            /**
+             * Save History
+             * @default true
+             */
+            save_history: boolean;
+            /** Player Suffix */
+            player_suffix: string | null;
+        };
+        /** ConsoleOutput */
+        ConsoleOutput: {
+            connection: components["schemas"]["ConsoleConnection"];
+            /** Append */
+            append: boolean;
+            /** Truncated */
+            truncated: boolean;
+            /** Lines */
+            lines: string[];
+            /** Running */
+            running: boolean | null;
+        };
+        /** ConsoleParameter */
+        ConsoleParameter: {
+            /** Label */
+            label: string;
+            /** Description */
+            description: string | null;
+            /** Max Length */
+            max_length: number;
+            /** Multiline */
+            multiline: boolean;
+            /** Allows Text Input */
+            allows_text_input: boolean;
+            /** Choices */
+            choices: components["schemas"]["ConsoleChoice"][];
+            /** Value Type Name */
+            value_type_name: string;
+        };
+        /** ConsoleResult */
+        ConsoleResult: {
+            /** Summary */
+            summary: string;
+            /** Success */
+            success: boolean;
+            /** Text */
+            text: string | null;
+            /** Source Label */
+            source_label: string | null;
+        };
         /**
          * Country
          * @enum {string}
@@ -1991,9 +2194,42 @@ export interface components {
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            action: "enable" | "disable" | "delete" | "clear_steam_game_server_login_token";
+            action: "start" | "stop" | "kill" | "enable" | "disable" | "delete" | "clear_steam_game_server_login_token";
         };
         LocalPath: string;
+        /** LogInfo */
+        LogInfo: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            source: components["schemas"]["LogSource"];
+            /** Size */
+            size: number;
+            /** Modified */
+            modified: number;
+            /** Active */
+            active: boolean;
+            /** Historical */
+            historical: boolean;
+        };
+        /** LogListing */
+        LogListing: {
+            /** Files */
+            files: components["schemas"]["LogInfo"][];
+        };
+        /** LogPreview */
+        LogPreview: {
+            /** Lines */
+            lines: string[];
+            /** Truncated */
+            truncated: boolean;
+        };
+        /**
+         * LogSource
+         * @enum {string}
+         */
+        LogSource: "Yukibot" | "Game" | "Mods" | "Crash reports" | "Updates";
         /** MapAnnotation */
         MapAnnotation: {
             /** Annotation Id */
@@ -4140,11 +4376,8 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
-        /**
-         * WorkspaceAction
-         * @enum {string}
-         */
-        WorkspaceAction: "start_stop" | "kill";
+        /** @enum {string} */
+        WorkspaceAction: "start" | "stop" | "kill";
         /** WorkspaceActivity */
         WorkspaceActivity: {
             /** Id */
@@ -4170,7 +4403,7 @@ export interface components {
         };
         /** WorkspaceControl */
         WorkspaceControl: {
-            action: components["schemas"]["WorkspaceAction"];
+            action: components["schemas"]["WorkspaceAction"] | null;
             /** Label */
             label: string;
             /** Disabled */
@@ -4186,6 +4419,15 @@ export interface components {
          * @enum {string}
          */
         WorkspaceMode: "auto" | "library" | "compact";
+        /** WorkspaceOperation */
+        WorkspaceOperation: {
+            /** Label */
+            label: string;
+            /** Summary */
+            summary: string;
+            /** Href */
+            href: string;
+        };
         /** WorkspacePoints */
         WorkspacePoints: {
             /** Running */
@@ -4221,14 +4463,21 @@ export interface components {
             version: string | null;
             /** Version Source */
             version_source: string | null;
-            cpu: components["schemas"]["WorkspacePoints"] | null;
-            ram: components["schemas"]["WorkspacePoints"] | null;
+            /** Console Ready */
+            console_ready: boolean;
+            /** Players */
+            players: string[];
             relay: components["schemas"]["WorkspaceRelay"] | null;
             /** Activity */
             activity: components["schemas"]["WorkspaceActivity"][];
             start_stop: components["schemas"]["WorkspaceControl"] | null;
             kill: components["schemas"]["WorkspaceControl"] | null;
         };
+        /**
+         * WorkspaceSection
+         * @enum {string}
+         */
+        WorkspaceSection: "console" | "chat";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];
@@ -4254,20 +4503,30 @@ export interface components {
             direct_address: string | null;
             /** Tabs */
             tabs: components["schemas"]["WorkspaceTab"][];
-            /** Active Tab */
-            active_tab: string | null;
             /** App Name */
             app_name: string;
             /** Properties */
             properties: boolean;
-            /** Open Properties */
-            open_properties: boolean;
+            /** Logs */
+            logs: boolean;
+            /** Chat Url */
+            chat_url: string | null;
+            cpu: components["schemas"]["WorkspacePoints"] | null;
+            ram: components["schemas"]["WorkspacePoints"] | null;
+            /** Heartbeat Seconds */
+            heartbeat_seconds: number;
+        };
+        /** WorkspaceSnapshot */
+        WorkspaceSnapshot: {
             runtime: components["schemas"]["WorkspaceRuntime"];
+            /** Node Down */
+            node_down: boolean;
+            /** Operations */
+            operations: components["schemas"]["WorkspaceOperation"][];
         };
         /** WorkspaceTab */
         WorkspaceTab: {
-            /** Id */
-            id: string;
+            id: components["schemas"]["WorkspaceSection"];
             /** Label */
             label: string;
         };
@@ -5630,7 +5889,174 @@ export interface operations {
             };
         };
     };
-    contract_only_contracts_workspace_shell_get: {
+    workspace_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceShell"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_logs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogListing"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_log_preview: {
+        parameters: {
+            query?: {
+                expanded?: boolean;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                log_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_console: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleConfiguration"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_console_execute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsoleCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_workspace_snapshot_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -5645,7 +6071,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkspaceShell"];
+                    "application/json": components["schemas"]["WorkspaceSnapshot"];
+                };
+            };
+        };
+    };
+    contract_only_contracts_workspace_output_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleOutput"];
                 };
             };
         };

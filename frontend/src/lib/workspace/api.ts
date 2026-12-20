@@ -1,0 +1,22 @@
+import type { paths } from '../../generated/api';
+
+export const workspacePath = '/api/workspace/{node_name}/{app_name}';
+export const propertiesPath = `${workspacePath}/properties` as const;
+export const logsPath = `${workspacePath}/logs` as const;
+export const consolePath = `${workspacePath}/console` as const;
+export type InstancePath = paths[typeof propertiesPath]['get']['parameters']['path'];
+
+export function workspaceUrl(path: InstancePath) {
+  return workspacePath
+    .replace('{node_name}', () => encodeURIComponent(path.node_name))
+    .replace('{app_name}', () => encodeURIComponent(path.app_name));
+}
+
+export function workspaceEvents(path: InstancePath, section: '' | '/console' = '') {
+  return new URL(`${workspaceUrl(path)}${section}/events`, location.origin);
+}
+
+export const validationMessages = {
+  413: 'Request too large.',
+  422: 'Invalid input.',
+};

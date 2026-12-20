@@ -1,4 +1,4 @@
-"""Opt-in browser integration checks for the mixed app workspace."""
+"""Opt-in browser integration checks for the standalone app workspace."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,7 +18,7 @@ import pytest
 from fastapi import Request
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, Page
+    from playwright.sync_api import Browser, FloatRect, Page, Route
 
 
 pytestmark = pytest.mark.skipif(
@@ -102,16 +103,17 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("request", lambda request: requests.append(request.url))
 
-    def wait_streams(expected: int) -> None:
+    def wait_streams(*, chat: int, console: int) -> None:
         deadline = time.monotonic() + 5
-        while page.request.get(f"{workspace_preview}/chat-streams").json() != expected:
+        expected = {"chat": chat, "console": console}
+        while page.request.get(f"{workspace_preview}/streams").json() != expected:
             if time.monotonic() >= deadline:
-                pytest.fail(f"Expected {expected} active chat streams.")
+                pytest.fail(f"Expected active streams {expected}.")
             time.sleep(0.05)
 
     page.goto(workspace_preview)
     expect(page.get_by_role("heading", name="Example server")).to_be_visible()
-    tabs = page.get_by_role("navigation", name="App sections")
+    tabs = page.get_by_role("tablist", name="App sections")
     expect(tabs).to_be_visible()
     page.get_by_label("Utilities", exact=True).click()
     expect(page.get_by_role("link", name="Settings")).to_be_visible()
@@ -119,14 +121,30 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     page.get_by_label("Notification history").click()
     expect(page.get_by_role("dialog", name="Notification history")).to_be_visible()
     page.keyboard.press("Escape")
-    expect(page.locator(".node.down")).to_have_count(0)
-    page.locator(".mod-app-node-badge").evaluate(
-        "element => element.classList.add('red')"
-    )
+    expect(tabs.get_by_role("tab")).to_have_text(["Console", "Chat"])
+    expect(page.get_by_label("Command", exact=True)).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
     expect(page.locator(".node.down")).to_have_text("erin")
+    assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
+    expect(page.locator(".node.down")).to_have_count(0)
+    controls: list[FloatRect] = []
+    icon_positions: set[float] = set()
+    for label in ("All actions", "Run", "Input history"):
+        button = page.get_by_role("button", name=label, exact=True)
+        expect(button).to_be_in_viewport(ratio=1)
+        bounds = button.bounding_box()
+        icon = button.locator(".icon").bounding_box()
+        assert bounds is not None and icon is not None
+        controls.append(bounds)
+        icon_positions.add(icon["x"])
+    assert len(icon_positions) == 1
+    for above, below in pairwise(controls):
+        assert below["x"] == above["x"]
+        assert below["width"] == above["width"]
+        assert below["y"] == pytest.approx(above["y"] + above["height"] + 1)
     if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
         page.screenshot(path=f"/tmp/yukibot-workspace-{width}.png")
-    draft = page.get_by_label("Draft", exact=True)
+    draft = page.get_by_label("Command", exact=True)
     expect(draft).to_be_visible()
     draft.fill("unsaved change")
     expect(tabs.get_by_role("button", name="Properties")).to_have_count(0)
@@ -140,26 +158,25 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     expect(name).to_have_value("Edited draft")
     page.keyboard.press("Escape")
     expect(name).not_to_be_visible()
-    tabs.get_by_role("button", name="Configs").click()
-    expect(page.get_by_text("Configs panel")).to_be_visible()
-    tabs.get_by_role("button", name="Update").click()
+    assert not any("/api/chat/" in url for url in requests)
+    tabs.get_by_role("tab", name="Chat").click()
+    message = page.get_by_label("Message", exact=True)
+    message.fill("chat draft")
+    expect(page.get_by_role("link", name="Pop Out")).to_have_attribute(
+        "href", "/mod-web/nodes/erin/chat/example"
+    )
+    wait_streams(chat=1, console=0)
+    assert not any("nicegui" in url or "socket.io" in url for url in requests)
+    assert not page.locator("iframe").count()
+    tabs.get_by_role("tab", name="Console").click()
     expect(draft).to_have_value("unsaved change")
-    assert not any("/embedded-chat-" in url for url in requests)
-    tabs.get_by_role("button", name="Chat").click()
-    expect(page.get_by_role("heading", name="Example server Chat")).to_be_visible()
-    expect(page.get_by_label("Message", exact=True)).to_be_visible()
-    wait_streams(1)
-    assert page.locator("iframe:visible").count() == 0
-    tabs.get_by_role("button", name="Update").click()
+    wait_streams(chat=0, console=1)
+    page.go_back()
+    expect(message).to_have_value("chat draft")
+    wait_streams(chat=1, console=0)
+    page.go_forward()
     expect(draft).to_have_value("unsaved change")
-    wait_streams(0)
-    tabs.get_by_role("button", name="Chat").click()
-    expect(page.get_by_label("Message", exact=True)).to_be_visible()
-    wait_streams(1)
-    tabs.get_by_role("button", name="Update").click()
-    expect(draft).to_have_value("unsaved change")
-    wait_streams(0)
-    assert any("/embedded-chat-" in url for url in requests)
+    wait_streams(chat=0, console=1)
     initial_count = page.request.get(f"{workspace_preview}/clicked").json()
     page.get_by_role("button", name="Start", exact=True).click()
     deadline = time.monotonic() + 5
@@ -170,19 +187,44 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     assert not errors
 
 
-def test_missing_workspace_bundle_keeps_existing_page_usable(
-    workspace_preview: str,
-    page: Page,
+def test_chat_rechecks_the_viewer_before_sending_a_resumed_draft(
+    workspace_preview: str, page: Page
 ) -> None:
     from playwright.sync_api import expect
 
-    page.route("**/assets/workspace-*.js", lambda route: route.abort())
-    page.goto(workspace_preview)
-    expect(page.get_by_text("Legacy header")).to_be_visible()
-    expect(page.get_by_role("heading", name="Example server")).not_to_be_visible()
-    page.get_by_role("tab", name="Configs").click()
-    expect(page.get_by_text("Configs panel")).to_be_visible()
-    expect(page.get_by_role("button", name="Properties", exact=True)).to_have_count(0)
+    page.goto(f"{workspace_preview}/?tab=chat")
+    chat = page.get_by_role("tab", name="Chat")
+    console = page.get_by_role("tab", name="Console")
+    draft = page.get_by_label("Message", exact=True)
+    send = page.get_by_role("button", name="Send")
+    draft.fill("keep this draft")
+    expect(send).to_be_enabled()
+    console.click()
+    endpoint = "**/api/chat/*/*/config"
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}),
+        times=1,
+    )
+    chat.click()
+    retry = page.get_by_role("button", name="Retry")
+    expect(retry).to_be_visible()
+    expect(send).to_be_disabled()
+    expect(draft).to_have_value("keep this draft")
+    retry.click()
+    expect(send).to_be_enabled()
+    console.click()
+
+    def other_account(route: Route) -> None:
+        response = route.fetch()
+        data = response.json()
+        data["identity"]["user_id"] = "another-user"
+        route.fulfill(response=response, json=data)
+
+    page.route(endpoint, other_account)
+    chat.click()
+    expect(page.get_by_text("Account changed. Reload this page.")).to_be_visible()
+    expect(draft).to_have_count(0)
 
 
 def test_workspace_preserves_app_tab_deep_links(
@@ -190,16 +232,296 @@ def test_workspace_preserves_app_tab_deep_links(
 ) -> None:
     from playwright.sync_api import expect
 
-    page.goto(f"{workspace_preview}/?tab=configs&dev_api=1")
-    tabs = page.get_by_role("navigation", name="App sections")
-    expect(tabs.get_by_role("button", name="Configs")).to_have_attribute(
-        "aria-current", "page"
-    )
-    expect(page.get_by_text("Configs panel")).to_be_visible()
-    tabs.get_by_role("button", name="Update").click()
-    expect(page.get_by_label("Draft", exact=True)).to_be_visible()
-    expect(page).to_have_url(re.compile(r"[?&]tab=update(?:&|$)"))
+    page.goto(f"{workspace_preview}/apps/example?tab=chat&dev_api=1")
+    tabs = page.get_by_role("tablist", name="App sections")
+    chat = tabs.get_by_role("tab", name="Chat")
+    expect(chat).to_have_attribute("aria-selected", "true")
+    chat.press("ArrowLeft")
+    expect(page.get_by_label("Command", exact=True)).to_be_visible()
+    expect(page).to_have_url(re.compile(r"[?&]tab=console(?:&|$)"))
     assert "dev_api=1" in page.url
+    page.goto(f"{workspace_preview}/?tab=configs")
+    expect(tabs.get_by_role("tab", name="Console")).to_have_attribute(
+        "aria-selected", "true"
+    )
+
+
+def test_workspace_without_available_tabs(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    def no_tabs(route: Route) -> None:
+        response = route.fetch()
+        route.fulfill(
+            response=response, json={**response.json(), "tabs": [], "chat_url": None}
+        )
+
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    page.route("**/api/workspace/*/*/config", no_tabs)
+    page.goto(f"{workspace_preview}/?tab=mods&dev_api=1")
+    expect(page.get_by_text("No sections are available for this app.")).to_be_visible()
+    expect(page.get_by_role("tablist", name="App sections")).to_have_count(0)
+    expect(page.get_by_role("button", name="Properties", exact=True)).to_be_enabled()
+    page.get_by_role("button", name="Logs", exact=True).click()
+    expect(page.get_by_role("dialog", name="Server logs")).to_contain_text("stdout.log")
+    assert "tab=" not in page.url and "dev_api=1" in page.url
+    assert not any("/api/chat/" in url or "/console" in url for url in requests)
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_workspace_log_drawer(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(workspace_preview)
+    page.get_by_role("button", name="Logs", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Server logs")
+    expect(dialog.get_by_text("stdout.log", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("output_log__", exact=False)).not_to_be_visible()
+    assert dialog.evaluate("e => e.scrollWidth === e.clientWidth")
+    checkbox = page.get_by_role("checkbox", name="Select stdout.log", exact=True)
+    row = dialog.locator(".selection-row").filter(has=checkbox)
+    mark = row.locator(".selection-check")
+    expect(mark).to_be_hidden()
+    expect(checkbox).to_have_css("position", "absolute")
+    initial = row.bounding_box()
+    dialog.get_by_text("stdout.log", exact=True).click()
+    expect(checkbox).to_be_checked()
+    expect(mark).to_be_visible()
+    assert row.bounding_box() == initial
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-logs-{width}.png")
+    checkbox.press("Space")
+    expect(checkbox).to_be_focused()
+    expect(mark).to_be_hidden()
+    checkbox.press("Space")
+    expect(mark).to_be_visible()
+    search = dialog.get_by_label("Search logs")
+    search.fill("output_log")
+    dialog.get_by_text("output_log__", exact=False).click()
+    assert dialog.evaluate("e => e.scrollWidth === e.clientWidth")
+    with page.expect_download() as selected:
+        dialog.get_by_role("button", name="Download selected").click()
+    assert selected.value.path().read_text() == "a" * 24 + "," + "c" * 24
+    search.clear()
+    dialog.get_by_label("Preview stdout.log").click()
+    preview = page.get_by_role("dialog", name="stdout.log", exact=True)
+    expect(preview).to_contain_text("Newest")
+    preview.get_by_text("Show more").click()
+    expect(preview).to_contain_text("Older")
+    page.keyboard.press("Escape")
+    with page.expect_download() as single:
+        dialog.get_by_label("Download stdout.log").click()
+    assert single.value.path().read_text() == "full file"
+    with page.expect_download() as archive:
+        dialog.get_by_role("link", name="Download all").click()
+    assert archive.value.url.endswith("/logs/archive")
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+
+
+def test_console_actions_and_output(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    command = page.get_by_label("Command", exact=True)
+    command.fill("unfinished")
+    command.press("ArrowUp")
+    expect(command).to_have_value("unfinished")
+    run = page.get_by_role("button", name="Run", exact=True)
+    expect(run).to_be_disabled()
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(run).to_be_enabled()
+    command.fill("status")
+    command.press("Enter")
+    output = page.get_by_label("Console output", exact=True)
+    expect(output).to_contain_text("Ran status")
+    command.fill("draft")
+    command.press("ArrowUp")
+    expect(command).to_have_value("status")
+    command.press("ArrowDown")
+    expect(command).to_have_value("draft")
+    page.get_by_role("button", name="Save world", exact=True).click()
+    expect(output).to_contain_text("Ran save")
+    expect(command).to_have_value("draft")
+    page.get_by_role("button", name="Pause", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="Paused")).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/append").ok
+    expect(page.get_by_role("button", name="Resume · 1 new")).to_be_visible()
+    expect(output).not_to_contain_text("Next line")
+    page.get_by_role("button", name="Resume", exact=True).click()
+    expect(output).to_contain_text(
+        re.compile("First line.*Ran status.*Ran save.*Next line", re.S)
+    )
+    page.get_by_role("button", name="Output", exact=True).click()
+    expect(output).to_contain_text("Next line")
+    expect(output).not_to_contain_text("Ran status")
+    page.get_by_role("button", name="Actions", exact=True).click()
+    expect(output).not_to_contain_text("Next line")
+    expect(output).to_contain_text("RCON")
+    search = page.get_by_label("Filter console")
+    search.fill("STATUS")
+    expect(output.locator("mark")).to_have_count(2)
+    expect(output).not_to_contain_text("Ran save")
+    page.get_by_role("button", name="Clear search").click()
+    expect(search).to_be_focused()
+    expect(output).to_contain_text("Ran save")
+    search.fill("no such line")
+    output.get_by_role("button", name="Clear filters").click()
+    expect(search).to_have_value("")
+    expect(page.get_by_role("button", name="All", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(output).to_contain_text("Next line")
+    page.get_by_role("button", name="Set time", exact=True).click()
+    expect(page.get_by_label("Time", exact=True)).to_be_focused()
+    page.get_by_label("Time", exact=True).select_option("day")
+    run.click()
+    expect(output).to_contain_text("Ran day")
+    page.get_by_role("button", name="Say", exact=True).click()
+    expect(command).to_have_value("draft")
+    page.get_by_role("button", name="Output options").click()
+    page.get_by_label("Scrollback").select_option("500")
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download visible lines").click()
+    assert "Ran day" in download.value.path().read_text()
+    page.get_by_role("button", name="Output options").click()
+    page.get_by_role("button", name="Clear local feed").click()
+    expect(output).not_to_contain_text("Ran day")
+    expect(command).to_have_value("draft")
+
+
+def test_console_follows_across_resizes(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    command = page.get_by_label("Command", exact=True)
+    command.fill("Long message " * 14)
+    assert page.request.post(f"{workspace_preview}/running").ok
+    page.get_by_role("button", name="Run", exact=True).click()
+    output = page.get_by_label("Console output", exact=True)
+    expect(output).to_contain_text("Ran Long message")
+    console = page.get_by_role("region", name="Console", exact=True)
+    for width in (320, 768, 390):
+        page.set_viewport_size({"width": width, "height": 844})
+        expect(console.get_by_role("button", name="Input history")).to_be_in_viewport(
+            ratio=1
+        )
+        page.wait_for_function(
+            "(e) => e.scrollHeight - e.clientHeight - e.scrollTop <= 1",
+            arg=output.element_handle(),
+        )
+        assert console.evaluate(
+            "e => e.scrollWidth === e.clientWidth && e.scrollHeight === e.clientHeight"
+        )
+
+    output.press("Home")
+    jump = page.get_by_role("button", name="Jump to latest")
+    expect(jump).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/append").ok
+    expect(jump).to_contain_text("1 new")
+    jump.click()
+    expect(jump).not_to_be_visible()
+    expect(output.get_by_text("Next line")).to_be_in_viewport()
+
+
+def test_console_confirmation_and_private_history(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    browse = page.get_by_role("button", name="All actions")
+    expect(browse).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/running?players=true").ok
+    submitted: list[str] = []
+    page.on(
+        "request",
+        lambda req: (
+            submitted.append(req.post_data or "")
+            if req.method == "POST" and req.url.endswith("/console")
+            else None
+        ),
+    )
+    browse.click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_label("Search actions")).to_be_focused()
+    expect(dialog.get_by_role("button", name="Say", exact=True)).to_have_attribute(
+        "aria-current", "true"
+    )
+    expect(dialog.get_by_role("button", name="Restricted", exact=True)).to_be_disabled()
+    dialog.get_by_label("Search actions").fill("kick")
+    dialog.get_by_role("button", name="Kick player", exact=True).click()
+    expect(page.locator("datalist option")).to_have_attribute("value", "Alex")
+    player = page.get_by_label("Player", exact=True)
+    player.fill("Alex")
+    player.press("Enter")
+    expect(dialog).to_contain_text("Alex")
+    dialog.get_by_text("Cancel").click()
+    assert not submitted
+    browse.click()
+    dialog.get_by_role("button", name="Pin Shutdown").click()
+    dialog.get_by_role("button", name="Run command", exact=True).click()
+    command = page.get_by_label("Raw command", exact=True)
+    expect(command).to_be_focused()
+    page.get_by_role("button", name="Input history").click()
+    expect(dialog.get_by_role("checkbox")).not_to_be_checked()
+    expect(dialog).to_contain_text("plain text")
+    page.keyboard.press("Escape")
+    command.fill("private test")
+    command.press("Enter")
+    expect(dialog).to_have_count(0)
+    command.press("Control+Enter")
+    expect(dialog).to_contain_text("private test")
+    assert not submitted
+    dialog.get_by_role("button", name="Confirm Run command").click()
+    expect(page.get_by_label("Console output")).to_contain_text("Ran private test")
+    assert len(submitted) == 1
+    command.press("Control+Enter")
+    dialog.get_by_text("Cancel").click()
+    assert len(submitted) == 1
+    page.get_by_role("button", name="Shutdown", exact=True).click()
+    expect(dialog).to_contain_text("Shutdown?")
+    dialog.get_by_text("Cancel").click()
+    assert len(submitted) == 1
+    assert "private test" not in page.evaluate("JSON.stringify(localStorage)")
+    page.reload()
+    expect(page.get_by_role("button", name="Shutdown", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Input history").click()
+    expect(dialog).to_contain_text("No saved inputs")
+
+
+def test_console_popout_and_persistent_favourite(
+    workspace_preview: str, page: Page
+) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(workspace_preview)
+    command = page.get_by_label("Command", exact=True)
+    command.fill("saved message")
+    assert page.request.post(f"{workspace_preview}/running").ok
+    expect(page.get_by_role("button", name="Run", exact=True)).to_be_enabled()
+    command.press("Enter")
+    expect(page.get_by_label("Console output")).to_contain_text("Ran saved message")
+    page.get_by_role("button", name="Input history").click()
+    favourite = page.get_by_role("button", name="Favourite input")
+    favourite.click()
+    expect(favourite).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
+    with page.expect_popup() as result:
+        page.get_by_role("link", name="Pop out").click()
+    popup = result.value
+    expect(popup.get_by_role("link", name="Open app")).to_be_visible()
+    expect(popup.get_by_role("tablist", name="App sections")).to_have_count(0)
+    popup.get_by_role("button", name="Input history").click()
+    expect(popup.get_by_role("button", name="Favourite input")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    popup.get_by_text("saved message").click()
+    expect(popup.get_by_label("Command", exact=True)).to_have_value("saved message")
+    popup.get_by_role("button", name="Fullscreen", exact=True).click()
+    expect(popup.get_by_role("button", name="Exit fullscreen")).to_be_visible()
+    popup.close()
 
 
 def test_workspace_follows_runtime_updates(workspace_preview: str, page: Page) -> None:
@@ -255,7 +577,7 @@ def test_properties_edit_without_reloading_the_workspace(
 
     page.set_viewport_size({"width": width, "height": 740})
     page.goto(workspace_preview)
-    draft = page.get_by_label("Draft", exact=True)
+    draft = page.get_by_label("Command", exact=True)
     draft.fill("Pending update")
     page.get_by_role("button", name="Properties", exact=True).click()
     drawer = page.get_by_role("dialog", name="Properties", exact=True)
@@ -336,7 +658,9 @@ def test_startup_zero_is_independent_until_linked_or_cleared(
     expect(ram).to_have_value("9")
 
 
-def test_clear_then_click_link_keeps_startup_linked(workspace_preview: str, page: Page) -> None:
+def test_clear_then_click_link_keeps_startup_linked(
+    workspace_preview: str, page: Page
+) -> None:
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?tab=properties")
@@ -352,7 +676,7 @@ def test_clear_then_click_link_keeps_startup_linked(workspace_preview: str, page
 def test_runtime_change_during_properties_load_blocks_migration(
     workspace_preview: str, page: Page
 ) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     pending: list[Route] = []
     page.route("**/api/workspace/*/*/properties", lambda route: pending.append(route))
@@ -389,7 +713,7 @@ def test_saved_points_survive_runtime_updates_and_activity_can_return(
 def test_properties_stale_draft_and_independent_actions(
     workspace_preview: str, page: Page
 ) -> None:
-    from playwright.sync_api import Route, expect
+    from playwright.sync_api import expect
 
     def reject_save(route: Route) -> None:
         if route.request.method == "PUT":
@@ -442,6 +766,7 @@ def test_profile_migration_requires_fresh_review_and_conflict_consent(
     width: int,
 ) -> None:
     from playwright.sync_api import expect
+
     from apps._profile_models import ProfileMigrationExecution
 
     page.set_viewport_size({"width": width, "height": 740})
@@ -517,8 +842,8 @@ def test_properties_deep_link_opens_drawer_over_default_tab(
     page.goto(f"{workspace_preview}/?tab=properties&dev_api=1")
     expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
     page.get_by_label("Close properties").click()
-    expect(page.get_by_label("Draft", exact=True)).to_be_visible()
-    expect(page).to_have_url(re.compile(r"[?&]tab=update(?:&|$)"))
+    expect(page.get_by_label("Command", exact=True)).to_be_visible()
+    expect(page).to_have_url(re.compile(r"[?&]tab=console(?:&|$)"))
     assert "dev_api=1" in page.url
 
 
@@ -544,8 +869,10 @@ def test_information_strip_reserves_spare_width_for_version(
             "buttons => buttons.map(b => b.clientWidth)"
         )
         assert game > max(node, points, relay)
-        assert facts.get_by_title("Chat relay").locator("b").evaluate(
-            "el => el.scrollWidth <= el.clientWidth"
+        assert (
+            facts.get_by_title("Chat relay")
+            .locator("b")
+            .evaluate("el => el.scrollWidth <= el.clientWidth")
         )
         if width >= 1120:
             assert node <= facts.evaluate("el => el.clientWidth") * 0.11
@@ -567,7 +894,7 @@ def test_workspace_scroll_and_details(
     page.goto(f"{workspace_preview}/?mode={mode}")
     hero = page.get_by_role("region", name="App status")
     facts = page.get_by_role("group", name="Instance information")
-    tabs = page.get_by_role("navigation", name="App sections")
+    tabs = page.get_by_role("tablist", name="App sections")
     expect(hero).to_be_visible()
     expect(hero.get_by_role("heading")).to_have_css(
         "font-family", re.compile("Bebas Neue")
@@ -602,6 +929,7 @@ def test_workspace_scroll_and_details(
     expect(hero).to_have_css(
         "height", f"{short_height if mode == 'compact' else full_height}px"
     )
+    page.get_by_role("tabpanel").evaluate("el => el.style.minHeight = '1600px'")
     page.evaluate("window.scrollTo(0,580)")
     expect(facts.locator(":popover-open")).to_have_count(0)
     expect(facts).not_to_be_in_viewport()
@@ -625,50 +953,63 @@ def test_workspace_scroll_and_details(
 
 def _serve_preview(port: int) -> None:
     import asyncio
+    from dataclasses import replace
+    from functools import partial
     from unittest.mock import AsyncMock, Mock
+
+    import uvicorn
+    from fastapi import FastAPI
+    from fastapi.responses import RedirectResponse, StreamingResponse
+    from fastapi.staticfiles import StaticFiles
+
+    from _security import Power_Level
+    from apps import _console_hints as hints
+    from apps._app import ChatRelaySupport
+    from apps._console import ConsoleResponseSource
+    from apps._profile_models import ProfileMigrationRequest
+    from mod_web_auth import ModWebUser
+    from node_api.app_state import (
+        NodeAppActivityProviderEntry,
+        NodeAppEntry,
+        NodeAppMutationAction,
+        NodeAppMutationRequest,
+        NodeAppMutationResult,
+        NodeAppResourcePointSummary,
+        NodeAppRuntimeSummary,
+        NodeAppStateStreamEvent,
+    )
+    from node_api.console import (
+        NodeConsoleActionEntry,
+        NodeConsoleActionExecutionResult,
+        NodeConsoleActionList,
+        NodeConsoleActionParameter,
+        NodeConsoleStdoutSnapshot,
+    )
+    from node_api.settings import NodeSettingChoice
     from user_preferences import (
         ModWebAppearanceSettings,
         ModWebUserSettings,
         WorkspaceMode,
     )
-
-    from fastapi.responses import StreamingResponse
-    from fastapi.staticfiles import StaticFiles
-    from nicegui import app, ui
-    from _security import Power_Level
-    from apps._app import ChatRelaySupport
-    from apps._profile_models import ProfileMigrationRequest
-    from mod_web_auth import ModWebUser
-    from mod_web_theme import DEFAULT_MOD_WEB_THEME
-    from node_api.app_state import (
-        NodeAppActivityProviderEntry,
-        NodeAppEntry,
-        NodeAppResourcePointSummary,
-        NodeAppMutationAction,
-        NodeAppMutationResult,
-        NodeAppRuntimeSummary,
-        NodeAppStateStreamEvent,
-    )
-    from node_api.files import NodeConfigList
     from web_api.browser import BrowserIdentity, BrowserUtilityLink
-    from web_api.properties_routes import create_properties_router
     from web_api.chat_models import ChatConfiguration, ChatSnapshot
-    from web_dash.nicegui_protocols import _cast_mod_web_route_ui
-    from web_dash.service import ModWebService
-    from web_dash.types import ModWebNodeLink, ModWebOverviewPageModel
-
-    service = ModWebService()
-    service._apply_theme_for_user = Mock()
-    service._node_role_color_hex = Mock(return_value="#e67e22")
-    service._app_page_node_badge_tone = Mock(return_value="black")
-    service._render_fake_chat_preview_control = Mock()
-    service._render_user_header = Mock(
-        side_effect=lambda *, ui, user: ui.label("Legacy header")
+    from web_api.properties_routes import create_properties_router
+    from web_api.workspace_routes import create_workspace_router
+    from web_api.workspace_shell import ConsoleConnection
+    from web_dash.constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
+    from web_dash.remote_node_monitor import (
+        RemoteNodeAvailability,
+        RemoteNodeMonitorSnapshot,
     )
-    service._render_app_active_operation_summary = Mock()
-    service._page_section_badges = Mock(return_value=())
-    service._page_tab_actions = Mock(return_value=())
+    from web_dash.service import ModWebService
+    from web_dash.types import ModWebConsoleStdoutUpdate, ModWebNodeLink
+
+    app = FastAPI()
+    service = ModWebService()
+    service._node_role_color_hex = Mock(return_value="#e67e22")
     service._user_has_level = Mock(return_value=True)
+    service._user_level = Mock(return_value=Power_Level.root)
+    service._default_mod_web_node_name = Mock(return_value="erin")
     browser_identity = BrowserIdentity(
         user_id="42",
         display_name="Tester",
@@ -680,102 +1021,258 @@ def _serve_preview(port: int) -> None:
         ),
     )
     service.browser_identity_for = Mock(return_value=browser_identity)
-    service._guarded_reload = Mock()
     count = 0
     chat_streams = 0
-    runtime_callbacks = []
-
-    async def mutate(**kwargs):
-        nonlocal count
-        count += 1
-        return NodeAppMutationResult(
-            app_name="example",
-            app_friendly="Example server",
-            node="erin",
-            action=NodeAppMutationAction.START,
-            message="Started",
-            app_stats=None,
-        )
-
-    service._mutate_app = mutate
-
-    def render_section(*, ui, tab, model, **kwargs):
-        if tab.tab_id == "update":
-            ui.input("Draft")
-            ui.element("div").style("height: 2000px")
-        elif tab.tab_id == "chat":
-            service._render_chat_section(ui=ui, model=model)
-        else:
-            ui.label(f"{tab.label} panel")
-        return None
-
-    service._render_page_section = render_section
+    runtime_callbacks: list[Callable[[NodeAppStateStreamEvent], None]] = []
+    monitor_callbacks: list[Callable[[RemoteNodeMonitorSnapshot], None]] = []
+    output_callbacks: list[Callable[[ModWebConsoleStdoutUpdate], None]] = []
     user = ModWebUser(42, "Tester", None, None)
-    model = ModWebOverviewPageModel(
-        node_name="erin",
-        app_name="example",
-        app_friendly="Example server",
-        app_color_hex="#8b5cf6",
-        app_scope="sevendays",
+    node = ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
+    entry = NodeAppEntry(
+        name="example",
+        friendly="Example server",
+        node=node.node_name,
+        color_hex="#8b5cf6",
+        scope="sevendays",
         join_address="example.test:26900",
-        resource_points=NodeAppResourcePointSummary(2, 3, 6, 6),
+        enabled=True,
+        running=False,
+        supports_mods=True,
+        supports_configs=True,
+        supports_chat=True,
+        supports_console_actions=True,
+        relay_notice_player_session=True,
+        relay_notice_player_death=False,
         activity_providers=(
             NodeAppActivityProviderEntry("world", "World", True),
             NodeAppActivityProviderEntry("time", "Game time", True),
         ),
-        supports_configs=True,
-        config_read_level=Power_Level.user,
-        config_write_level=Power_Level.sudo,
-        supports_save_uploads=False,
-        supports_save_rename=False,
-        save_write_level=Power_Level.user,
-        configs=NodeConfigList(
-            app_name="example", app_friendly="Example server", node="erin", configs=()
-        ),
-        saves=None,
-        app_stats=None,
-        app_start_blocked=False,
-        settings=None,
-        supports_updates=True,
-        supports_chat=True,
-        chat_url="/mod-web/nodes/erin/chat/example",
+        resource_points=NodeAppResourcePointSummary(2, 3, 6, 6, True),
     )
-
+    app.include_router(create_workspace_router(service))
     app.include_router(create_properties_router(service))
     service._require_http_user = Mock(return_value=user)
-    service._remote_node_link = Mock(
-        return_value=ModWebNodeLink("erin", "Erin", "/", "/", "/", False)
-    )
-    service._remote_app_entry_async = AsyncMock(
-        return_value=NodeAppEntry(
-            name=model.app_name,
-            friendly=model.app_friendly,
-            node=model.node_name,
-            scope=model.app_scope,
-            enabled=True,
-            running=False,
-            supports_mods=False,
-            supports_configs=True,
-            relay_notice_player_session=True,
-            relay_notice_player_death=False,
-            activity_providers=model.activity_providers,
-            resource_points=NodeAppResourcePointSummary(2, 3, 6, 6, True),
-        )
-    )
-    service._remote_app_mutation_async = AsyncMock(
-        return_value=NodeAppMutationResult(
-            app_name=model.app_name,
-            app_friendly=model.app_friendly,
-            node=model.node_name,
-            action=NodeAppMutationAction.UPDATE_DETAILS,
-            message="Updated",
-            app_stats=None,
+    service._remote_node_link = Mock(return_value=node)
+    service._remote_app_entry_async = AsyncMock(return_value=entry)
+    service._remote_node_system_summary_or_none_async = AsyncMock(return_value=None)
+    service._remote_app_runtime_summary_async = AsyncMock(
+        return_value=NodeAppRuntimeSummary(
+            False, True, "1.0", 0, 8, ChatRelaySupport.BIDIRECTIONAL, None, None, None
         )
     )
 
-    async def profiles(
+    async def mutate(
+        node: ModWebNodeLink,
+        app_name: str,
+        mutation: NodeAppMutationRequest,
+        user: ModWebUser,
+        timeout_seconds: float = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
+    ) -> NodeAppMutationResult:
+        nonlocal count
+        if mutation.action == NodeAppMutationAction.START:
+            count += 1
+        return NodeAppMutationResult(
+            app_name, entry.friendly, node.node_name, mutation.action, "Updated", None
+        )
+
+    service._remote_app_mutation_async = mutate
+
+    command = NodeConsoleActionParameter(
+        "command",
+        "Command",
+        "str",
+        None,
+        200,
+        False,
+        False,
+        True,
+        (),
+        ("players", "help"),
+    )
+    action = NodeConsoleActionEntry(
+        "text",
+        "Say",
+        "Broadcast a message to all players.",
+        "user",
+        "User",
+        True,
+        True,
+        command,
+        hints=hints.BROADCAST,
+    )
+    choice = replace(
+        command,
+        label="Time",
+        allows_text_input=False,
+        strict_choice=True,
+        recent_inputs=(),
+        choices=(NodeSettingChoice("Daytime", "day"),),
+    )
+    service._remote_console_action_list_async = AsyncMock(
+        return_value=NodeConsoleActionList(
+            entry.name,
+            entry.friendly,
+            entry.node,
+            (
+                action,
+                replace(
+                    action,
+                    key="restricted",
+                    label="Restricted",
+                    can_run=False,
+                    power_level_label="Root",
+                    parameter=None,
+                ),
+                replace(
+                    action,
+                    key="choice",
+                    label="Set time",
+                    parameter=choice,
+                    hints=hints.TIME,
+                ),
+                replace(
+                    action,
+                    key="save",
+                    label="Save world",
+                    parameter=None,
+                    hints=hints.SAVE,
+                ),
+                replace(
+                    action,
+                    key="shutdown",
+                    label="Shutdown",
+                    parameter=None,
+                    hints=hints.SHUTDOWN,
+                ),
+                replace(
+                    action,
+                    key="kick",
+                    label="Kick player",
+                    parameter=replace(command, label="Player"),
+                    hints=hints.PLAYER,
+                ),
+                replace(
+                    action,
+                    key="raw",
+                    label="Run command",
+                    parameter=replace(command, label="Raw command", multiline=True),
+                    hints=hints.COMMAND,
+                ),
+            ),
+        )
+    )
+
+    async def execute(
+        node: ModWebNodeLink,
+        app_name: str,
+        action_key: str,
+        raw_value: str | None,
+        user: ModWebUser,
+    ) -> NodeConsoleActionExecutionResult:
+        return NodeConsoleActionExecutionResult(
+            app_name,
+            entry.friendly,
+            node.node_name,
+            action_key,
+            "Success",
+            True,
+            f"Ran {raw_value or action_key}",
+            ConsoleResponseSource.RCON,
+        )
+
+    service._remote_execute_console_action_async = execute
+    output = NodeConsoleStdoutSnapshot(
+        entry.name, entry.friendly, entry.node, ("First line",), False, True
+    )
+
+    def subscription[T](
+        callbacks: list[Callable[[T], None]],
+        *,
+        on_update: Callable[[T], None],
+        **kwargs: object,
+    ) -> Callable[[], None]:
+        callbacks.append(on_update)
+        return lambda: callbacks.remove(on_update)
+
+    def subscribe_output(
+        *, on_update: Callable[[ModWebConsoleStdoutUpdate], None], **kwargs: object
+    ) -> Callable[[], None]:
+        on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.LIVE, output))
+        return subscription(output_callbacks, on_update=on_update)
+
+    service._create_remote_console_stdout_subscription = subscribe_output
+    service._create_remote_app_state_subscription = partial(
+        subscription, runtime_callbacks
+    )
+    service._subscribe_remote_node_monitor = partial(subscription, monitor_callbacks)
+    service._create_remote_operation_subscription = partial(subscription, [])
+
+    @app.post("/append")
+    def append() -> None:
+        for callback in tuple(output_callbacks):
+            callback(
+                ModWebConsoleStdoutUpdate(
+                    ConsoleConnection.LIVE,
+                    replace(output, lines=(*output.lines, "Next line")),
+                )
+            )
+
+    @app.post("/availability")
+    def availability(offline: bool) -> None:
+        for callback in tuple(monitor_callbacks):
+            callback(
+                RemoteNodeMonitorSnapshot(
+                    node,
+                    RemoteNodeAvailability.OFFLINE
+                    if offline
+                    else RemoteNodeAvailability.ONLINE,
+                )
+            )
+
+    files = [
+        dict(
+            id=key * 24,
+            name=name,
+            size=12400,
+            modified=1755555512,
+            source=source,
+            historical=history,
+            active=not history,
+        )
+        for key, name, source, history in (
+            ("a", "stdout.log", "Yukibot", False),
+            ("b", "server_stdout.log", "Game", False),
+            ("c", "output_log__2026-11-05_13-41-20.txt", "Game", True),
+        )
+    ]
+
+    async def stream_logs(
         *, path: str, json_payload: object, **kwargs: object
+    ) -> StreamingResponse:
+        from node_api.logs import LogArchive
+
+        data = "full file"
+        if path.endswith("/archive"):
+            ids = LogArchive.model_validate(json_payload).ids
+            data = ",".join(ids) if ids else "all"
+        return StreamingResponse(
+            iter([data]),
+            headers={"Content-Disposition": "attachment; filename=logs.zip"},
+        )
+
+    service._remote_stream_response_async = AsyncMock(side_effect=stream_logs)
+
+    async def profiles(
+        *, path: str, json_payload: object = None, **kwargs: object
     ) -> dict[str, object]:
+        if path.endswith("/logs"):
+            return {"files": files}
+        if "/logs/" in path:
+            more = "expanded=true" in path
+            return {
+                "lines": ["Older", "Newest"] if more else ["Newest"],
+                "truncated": not more,
+            }
         if path.endswith("/preview"):
             first = ProfileMigrationRequest.model_validate(json_payload).profiles[0]
             return dict(
@@ -825,26 +1322,29 @@ def _serve_preview(port: int) -> None:
 
     service._remote_json_async = AsyncMock(side_effect=profiles)
 
-    async def load_tab(tab_id: str) -> ModWebOverviewPageModel:
-        return model
-
     app.mount("/mod-web/frontend/assets", StaticFiles(directory="frontend/dist/assets"))
 
     @app.get("/clicked")
     def clicked() -> int:
         return count
 
-    @app.get("/chat-streams")
-    def current_chat_streams() -> int:
-        return chat_streams
+    @app.get("/streams")
+    def current_streams() -> dict[str, int]:
+        return {"chat": chat_streams, "console": len(output_callbacks)}
 
     @app.post("/running")
-    def running(extended: bool = False, version: str = "1.0", running: bool = True) -> None:
+    def running(
+        extended: bool = False,
+        version: str = "1.0",
+        running: bool = True,
+        players: bool = False,
+    ) -> None:
         stats = NodeAppRuntimeSummary(
             running=running,
             enabled=True,
             version=version,
-            player_count=0,
+            player_count=int(players),
+            connected_player_names=("Alex",) if players else (),
             player_capacity=8,
             relay_support=ChatRelaySupport.BIDIRECTIONAL,
             activity_providers=(
@@ -863,10 +1363,6 @@ def _serve_preview(port: int) -> None:
             callback(
                 NodeAppStateStreamEvent.runtime(app_name="example", app_stats=stats)
             )
-
-    def subscribe_runtime(callback):
-        runtime_callbacks.append(callback)
-        return lambda: runtime_callbacks.remove(callback)
 
     @app.get("/api/chat/erin/example/config", response_model=None)
     def chat_config() -> ChatConfiguration:
@@ -892,7 +1388,7 @@ def _serve_preview(port: int) -> None:
 
     @app.get("/api/chat/erin/example/events", response_model=None)
     def chat_events() -> StreamingResponse:
-        async def stream():
+        async def stream() -> AsyncIterator[str]:
             nonlocal chat_streams
             chat_streams += 1
             try:
@@ -904,8 +1400,8 @@ def _serve_preview(port: int) -> None:
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    @ui.page("/")
-    def preview(request: Request) -> None:
+    @app.get("/")
+    def preview(request: Request) -> RedirectResponse:
         service._backend.user_settings_for = Mock(
             return_value=ModWebUserSettings(
                 appearance=ModWebAppearanceSettings(
@@ -915,19 +1411,11 @@ def _serve_preview(port: int) -> None:
                 )
             )
         )
-        ui.add_head_html(DEFAULT_MOD_WEB_THEME.css())
-        service._render_app_workspace(
-            ui=_cast_mod_web_route_ui(ui),
-            model=model,
-            user=user,
-            current_url=f"{request.url.path}?{request.url.query}"
-            if request.url.query
-            else request.url.path,
-            load_tab=load_tab,
-            subscribe_app_state_updates=subscribe_runtime,
+        return RedirectResponse(
+            service.workspace_path("example") + "?" + request.url.query
         )
 
-    ui.run(host="127.0.0.1", port=port, reload=False, show=False)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
 
 
 if __name__ == "__main__":

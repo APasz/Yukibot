@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "ConsoleConnection": {
+      "enum": [
+        "Connecting",
+        "Live",
+        "Reconnecting",
+        "Disconnected"
+      ],
+      "title": "ConsoleConnection",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "connection": {
+      "$ref": "#/$defs/ConsoleConnection"
+    },
+    "append": {
+      "title": "Append",
+      "type": "boolean"
+    },
+    "truncated": {
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "lines": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Lines",
+      "type": "array"
+    },
+    "running": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Running"
+    }
+  },
+  "required": [
+    "connection",
+    "append",
+    "truncated",
+    "lines",
+    "running"
+  ],
+  "title": "ConsoleOutput",
+  "type": "object"
+}

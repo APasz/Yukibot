@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Recording } from './types';
   import { contextAt, observationIsStale } from './context';
-  import { duration } from './metrics';
+  import { bytes, duration } from './metrics';
 
   let { recording, offset }: { recording: Recording; offset: number | null } = $props();
   const position = $derived(offset ?? recording.duration_ms);
@@ -9,13 +9,6 @@
   const app = $derived(context?.snapshot?.app);
   const sample = $derived(app?.process);
   const stale = $derived(!context || observationIsStale(sample?.captured_at_ms, context, position));
-
-  function bytes(value: number | null | undefined): string {
-    if (value == null) return '—';
-    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-    const unit = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, value)) / 10));
-    return `${(value / 1024 ** unit).toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
-  }
 
   function rate(value: number | null | undefined): string {
     return value == null ? '—' : `${bytes(value)}/s`;

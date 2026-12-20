@@ -1813,10 +1813,33 @@
         }
       }
     },
-    "/contracts/workspace/shell": {
+    "/api/workspace/{node_name}/{app_name}/config": {
       "get": {
-        "summary": "Contract Only",
-        "operationId": "contract_only_contracts_workspace_shell_get",
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Configuration",
+        "operationId": "workspace_configuration",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1824,6 +1847,284 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkspaceShell"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/logs": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Logs",
+        "operationId": "workspace_logs",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogListing"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/logs/{log_id}/preview": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Preview",
+        "operationId": "workspace_log_preview",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "log_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{24}$",
+              "title": "Log Id"
+            }
+          },
+          {
+            "name": "expanded",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Expanded"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/console": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Console",
+        "operationId": "workspace_console",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleConfiguration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Execute",
+        "operationId": "workspace_console_execute",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsoleCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/workspace/snapshot": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_workspace_snapshot_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSnapshot"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/workspace/output": {
+      "get": {
+        "summary": "Contract Only",
+        "operationId": "contract_only_contracts_workspace_output_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleOutput"
                 }
               }
             }
@@ -2615,6 +2916,9 @@
                 "discriminator": {
                   "propertyName": "action",
                   "mapping": {
+                    "start": "#/components/schemas/InstanceCommand",
+                    "stop": "#/components/schemas/InstanceCommand",
+                    "kill": "#/components/schemas/InstanceCommand",
                     "enable": "#/components/schemas/InstanceCommand",
                     "disable": "#/components/schemas/InstanceCommand",
                     "delete": "#/components/schemas/InstanceCommand",
@@ -3907,6 +4211,355 @@
           "web",
           "unknown"
         ]
+      },
+      "ConsoleAction": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "power_level_label": {
+            "type": "string",
+            "title": "Power Level Label"
+          },
+          "requires_running": {
+            "type": "boolean",
+            "title": "Requires Running"
+          },
+          "can_run": {
+            "type": "boolean",
+            "title": "Can Run"
+          },
+          "hints": {
+            "$ref": "#/components/schemas/ConsoleHints"
+          },
+          "parameter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsoleParameter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "description",
+          "power_level_label",
+          "requires_running",
+          "can_run",
+          "hints",
+          "parameter"
+        ],
+        "title": "ConsoleAction"
+      },
+      "ConsoleChoice": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "raw_value": {
+            "type": "string",
+            "title": "Raw Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "raw_value"
+        ],
+        "title": "ConsoleChoice"
+      },
+      "ConsoleCommand": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Action Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action_key"
+        ],
+        "title": "ConsoleCommand"
+      },
+      "ConsoleConfiguration": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ConsoleAction"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "max_lines": {
+            "type": "integer",
+            "title": "Max Lines"
+          },
+          "heartbeat_seconds": {
+            "type": "number",
+            "title": "Heartbeat Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "actions",
+          "max_lines",
+          "heartbeat_seconds"
+        ],
+        "title": "ConsoleConfiguration"
+      },
+      "ConsoleConnection": {
+        "type": "string",
+        "enum": [
+          "Connecting",
+          "Live",
+          "Reconnecting",
+          "Disconnected"
+        ],
+        "title": "ConsoleConnection"
+      },
+      "ConsoleHints": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "Server",
+              "World",
+              "Players",
+              "Messages",
+              "Advanced"
+            ],
+            "title": "Category"
+          },
+          "icon": {
+            "type": "string",
+            "enum": [
+              "server",
+              "save",
+              "chat",
+              "players",
+              "shield-check",
+              "power",
+              "terminal",
+              "schedule",
+              "settings",
+              "info"
+            ],
+            "title": "Icon"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned",
+            "default": false
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "default": false
+          },
+          "save_history": {
+            "type": "boolean",
+            "title": "Save History",
+            "default": true
+          },
+          "player_suffix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Player Suffix"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "category",
+          "icon",
+          "pinned",
+          "confirm",
+          "save_history",
+          "player_suffix"
+        ],
+        "title": "ConsoleHints"
+      },
+      "ConsoleOutput": {
+        "properties": {
+          "connection": {
+            "$ref": "#/components/schemas/ConsoleConnection"
+          },
+          "append": {
+            "type": "boolean",
+            "title": "Append"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "connection",
+          "append",
+          "truncated",
+          "lines",
+          "running"
+        ],
+        "title": "ConsoleOutput"
+      },
+      "ConsoleParameter": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "max_length": {
+            "type": "integer",
+            "title": "Max Length"
+          },
+          "multiline": {
+            "type": "boolean",
+            "title": "Multiline"
+          },
+          "allows_text_input": {
+            "type": "boolean",
+            "title": "Allows Text Input"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/ConsoleChoice"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "value_type_name": {
+            "type": "string",
+            "title": "Value Type Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "description",
+          "max_length",
+          "multiline",
+          "allows_text_input",
+          "choices",
+          "value_type_name"
+        ],
+        "title": "ConsoleParameter"
+      },
+      "ConsoleResult": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "success",
+          "text",
+          "source_label"
+        ],
+        "title": "ConsoleResult"
       },
       "Country": {
         "type": "string",
@@ -5359,6 +6012,9 @@
           "action": {
             "type": "string",
             "enum": [
+              "start",
+              "stop",
+              "kill",
               "enable",
               "disable",
               "delete",
@@ -5378,6 +6034,97 @@
         "type": "string",
         "maxLength": 2048,
         "pattern": "(?:^/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?$)(?![\\s\\S])"
+      },
+      "LogInfo": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "source": {
+            "$ref": "#/components/schemas/LogSource"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "modified": {
+            "type": "number",
+            "title": "Modified"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "historical": {
+            "type": "boolean",
+            "title": "Historical"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "source",
+          "size",
+          "modified",
+          "active",
+          "historical"
+        ],
+        "title": "LogInfo"
+      },
+      "LogListing": {
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LogInfo"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "title": "LogListing"
+      },
+      "LogPreview": {
+        "properties": {
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "lines",
+          "truncated"
+        ],
+        "title": "LogPreview"
+      },
+      "LogSource": {
+        "type": "string",
+        "enum": [
+          "Yukibot",
+          "Game",
+          "Mods",
+          "Crash reports",
+          "Updates"
+        ],
+        "title": "LogSource"
       },
       "MapAnnotation": {
         "properties": {
@@ -11695,10 +12442,10 @@
       "WorkspaceAction": {
         "type": "string",
         "enum": [
-          "start_stop",
+          "start",
+          "stop",
           "kill"
-        ],
-        "title": "WorkspaceAction"
+        ]
       },
       "WorkspaceActivity": {
         "properties": {
@@ -11769,7 +12516,14 @@
       "WorkspaceControl": {
         "properties": {
           "action": {
-            "$ref": "#/components/schemas/WorkspaceAction"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "label": {
             "type": "string",
@@ -11806,6 +12560,30 @@
           "compact"
         ],
         "title": "WorkspaceMode"
+      },
+      "WorkspaceOperation": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "summary",
+          "href"
+        ],
+        "title": "WorkspaceOperation"
       },
       "WorkspacePoints": {
         "properties": {
@@ -11924,25 +12702,16 @@
             ],
             "title": "Version Source"
           },
-          "cpu": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WorkspacePoints"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "console_ready": {
+            "type": "boolean",
+            "title": "Console Ready"
           },
-          "ram": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WorkspacePoints"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "players": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Players"
           },
           "relay": {
             "anyOf": [
@@ -11992,14 +12761,22 @@
           "tone",
           "version",
           "version_source",
-          "cpu",
-          "ram",
+          "console_ready",
+          "players",
           "relay",
           "activity",
           "start_stop",
           "kill"
         ],
         "title": "WorkspaceRuntime"
+      },
+      "WorkspaceSection": {
+        "type": "string",
+        "enum": [
+          "console",
+          "chat"
+        ],
+        "title": "WorkspaceSection"
       },
       "WorkspaceShell": {
         "properties": {
@@ -12090,17 +12867,6 @@
             "type": "array",
             "title": "Tabs"
           },
-          "active_tab": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active Tab"
-          },
           "app_name": {
             "type": "string",
             "title": "App Name"
@@ -12109,12 +12875,44 @@
             "type": "boolean",
             "title": "Properties"
           },
-          "open_properties": {
+          "logs": {
             "type": "boolean",
-            "title": "Open Properties"
+            "title": "Logs"
           },
-          "runtime": {
-            "$ref": "#/components/schemas/WorkspaceRuntime"
+          "chat_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Url"
+          },
+          "cpu": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspacePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ram": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspacePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "heartbeat_seconds": {
+            "type": "number",
+            "title": "Heartbeat Seconds"
           }
         },
         "additionalProperties": false,
@@ -12133,19 +12931,46 @@
           "address",
           "direct_address",
           "tabs",
-          "active_tab",
           "app_name",
           "properties",
-          "open_properties",
-          "runtime"
+          "logs",
+          "chat_url",
+          "cpu",
+          "ram",
+          "heartbeat_seconds"
         ],
         "title": "WorkspaceShell"
+      },
+      "WorkspaceSnapshot": {
+        "properties": {
+          "runtime": {
+            "$ref": "#/components/schemas/WorkspaceRuntime"
+          },
+          "node_down": {
+            "type": "boolean",
+            "title": "Node Down"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceOperation"
+            },
+            "type": "array",
+            "title": "Operations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "runtime",
+          "node_down",
+          "operations"
+        ],
+        "title": "WorkspaceSnapshot"
       },
       "WorkspaceTab": {
         "properties": {
           "id": {
-            "type": "string",
-            "title": "Id"
+            "$ref": "#/components/schemas/WorkspaceSection"
           },
           "label": {
             "type": "string",

@@ -26,6 +26,7 @@ from _discord import (
 )
 from _file import atomic_write_files
 from _security import Power_Level
+from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, NetworkProtocol, tcp_udp_port_claims
 from apps._config import App_Config, AppVersion, Mod_Config, ModPageLink
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot
@@ -411,7 +412,14 @@ class BeamMP_Settings(App_Settings):
         return data
 
 
+_BEAMMP_LOG = "Server.log"
+
+
 class BeamMP(App[App_Config]):
+    game_log_patterns = (
+        LogPattern(_BEAMMP_LOG),
+        LogPattern("Server.old.log", historical=True),
+    )
     _instance: None = None
     chat_relay_outbound = True
     relay_notice_player_session_supported = True
@@ -654,7 +662,7 @@ APP_REGISTRATION = AppRegistration(
         mods_dir="{WD}/Resources/Client",
         client_mods_dir="{WD}/Resources/Client",
         client_overrides_dir="{WD}/client-overrides",
-        server_log_file="{WD}/Server.log",
+        server_log_file="{WD}/" + _BEAMMP_LOG,
         join_port=30814,
     ),
 )

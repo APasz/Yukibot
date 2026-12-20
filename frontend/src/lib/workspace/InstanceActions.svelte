@@ -4,13 +4,8 @@
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
   import ProfileMigration from './ProfileMigration.svelte';
-  import {
-    workspacePath,
-    validationMessages,
-    type Command,
-    type InstancePath,
-    type Properties,
-  } from './properties';
+  import { workspacePath, validationMessages, type InstancePath } from './api';
+  import { type Command, type Properties } from './properties';
 
   let {
     config = $bindable(),

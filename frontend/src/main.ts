@@ -8,6 +8,7 @@ import './style.css';
 const pageLoaders = {
   monitor: () => import('./Monitor.svelte'),
   chat: () => import('./Chat.svelte'),
+  workspace: () => import('./Workspace.svelte'),
   home: () => import('./Home.svelte'),
   previews: () => import('./NoticePreviews.svelte'),
   'dev-previews': () => import('./DevPreviews.svelte'),

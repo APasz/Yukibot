@@ -35,7 +35,8 @@ from web_api.home_routes import create_home_router  # noqa: E402
 from web_api.monitor_routes import create_monitor_router  # noqa: E402
 from web_api.monitor_models import MonitorOperations, MonitorSnapshot  # noqa: E402
 from web_api.home_models import HomeSnapshot  # noqa: E402
-from web_api.workspace_shell import WorkspaceShell  # noqa: E402
+from web_api.workspace_routes import create_workspace_router  # noqa: E402
+from web_api.workspace_shell import WorkspaceSnapshot, ConsoleOutput  # noqa: E402
 from web_api.notification_models import (  # noqa: E402
     NotificationCatalog,
     NotificationCenterSettings,
@@ -82,7 +83,9 @@ def main() -> None:
     ):
         application.add_api_route(f"/contracts/notifications/{name}", contract_only, response_model=model)
     application.add_api_route("/contracts/status/document", contract_only, response_model=StatusPageDocument)
-    application.add_api_route("/contracts/workspace/shell", contract_only, response_model=WorkspaceShell)
+    application.include_router(create_workspace_router())
+    application.add_api_route("/contracts/workspace/snapshot", contract_only, response_model=WorkspaceSnapshot)
+    application.add_api_route("/contracts/workspace/output", contract_only, response_model=ConsoleOutput)
     application.include_router(create_monitor_router())
     application.add_api_route("/contracts/monitor/operations", contract_only, response_model=MonitorOperations)
     application.include_router(create_properties_router())
@@ -94,6 +97,8 @@ def main() -> None:
         ("monitor-operations.schema.json", MonitorOperations.model_json_schema()),
         ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
         ("chat-snapshot.schema.json", ChatSnapshot.model_json_schema()),
+        ("workspace-snapshot.schema.json", WorkspaceSnapshot.model_json_schema()),
+        ("console-output.schema.json", ConsoleOutput.model_json_schema()),
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),
         ("alias-profile.schema.json", AliasProfile.model_json_schema()),

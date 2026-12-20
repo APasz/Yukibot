@@ -41,6 +41,7 @@ from _discord import (
 )
 from _file import File_Utils, atomic_write_files
 from _security import Power_Level, _owner_group
+from apps._logs import LogPattern
 from apps._app import (
     AM_Receiver,
     App,
@@ -62,6 +63,7 @@ from apps._config import (
     known_mod_page_provider_for_url,
 )
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot, prepare_instance_config_update
+from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleExecutor, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
 from apps._install_types import AppInstallInput, FACTORIO_DEFAULT_SAVE_FILE
@@ -1698,6 +1700,7 @@ _FACTORIO_LUA_COMMAND_PARAMETER = ConsoleActionParameter[str](
 _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ConsoleAction(
         key="admins",
+        hints=console_hints.ConsoleHints(category="Players", icon="players", pinned=True),
         label="List Admins",
         description="List the current game admins.",
         power_level=Power_Level.user,
@@ -1706,6 +1709,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="seed",
+        hints=console_hints.WORLD,
         label="Seed",
         description="Print the starting map seed.",
         power_level=Power_Level.user,
@@ -1714,6 +1718,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="time",
+        hints=console_hints.TIME,
         label="Map Time",
         description="Print how old the map is.",
         power_level=Power_Level.user,
@@ -1722,6 +1727,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="perf_avg_frames",
+        hints=console_hints.ConsoleHints(category="Server", icon="settings"),
         label="Perf Avg Frames",
         description="Set the averaging window for performance counters.",
         power_level=Power_Level.user,
@@ -1734,6 +1740,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="shout",
+        hints=console_hints.BROADCAST,
         label="Shout",
         description="Send a message to all players, including other forces.",
         power_level=Power_Level.user,
@@ -1746,6 +1753,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="raw_command",
+        hints=console_hints.COMMAND,
         label="Run Command",
         description="Send a raw command to the Factorio console.",
         power_level=Power_Level.sudo,
@@ -1755,6 +1763,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="server_save",
+        hints=console_hints.SAVE,
         label="Server Save",
         description="Save the game on the server.",
         power_level=Power_Level.sudo,
@@ -1763,6 +1772,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="promote",
+        hints=console_hints.ACCESS,
         label="Promote Player",
         description="Grant admin access to a player.",
         power_level=Power_Level.sudo,
@@ -1772,6 +1782,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="demote",
+        hints=console_hints.ACCESS,
         label="Demote Player",
         description="Remove admin access from a player.",
         power_level=Power_Level.sudo,
@@ -1781,6 +1792,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="kick",
+        hints=console_hints.ConsoleHints(category="Players", icon="players", confirm=True, player_suffix=" "),
         label="Kick Player",
         description="Kick a player with a reason.",
         power_level=Power_Level.sudo,
@@ -1797,6 +1809,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="cheat",
+        hints=console_hints.ConsoleHints(category="Advanced", icon="settings", confirm=True),
         label="Cheat",
         description="Enable cheat mode/research or disable cheat mode.",
         power_level=Power_Level.sudo,
@@ -1809,6 +1822,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="command",
+        hints=console_hints.COMMAND,
         label="Lua Command",
         description="Execute a Lua command.",
         power_level=Power_Level.sudo,
@@ -1821,6 +1835,7 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="silent_command",
+        hints=console_hints.COMMAND,
         label="Silent Lua Command",
         description="Execute a Lua command without printing it to the console.",
         power_level=Power_Level.sudo,
@@ -1834,7 +1849,14 @@ _FACTORIO_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
 )
 
 
+_FACTORIO_LOG = "factorio-current.log"
+
+
 class Factorio(App[App_Config]):
+    game_log_patterns = (
+        LogPattern(_FACTORIO_LOG),
+        LogPattern("factorio-previous.log", historical=True),
+    )
     supported_platforms: ClassVar[frozenset[AppPlatform]] = frozenset(_FACTORIO_PLATFORM_BUILDS)
     _instance = None
     chat_relay_outbound = True
@@ -2499,7 +2521,7 @@ class Factorio_Updater(Update_Manager):
         if self.version:
             log.info(f"Factorio local version: {self.stringise(self.version)}")
         else:
-            log.warning(f"Could not determine Factorio version: {app.directory / 'factorio-current.log'}")
+            log.warning(f"Could not determine Factorio version: {app.directory / _FACTORIO_LOG}")
         self._state_lock = threading.Lock()
         self._status: AppUpdateStatus = AppUpdateStatus(
             state=AppUpdateState.IDLE,
@@ -3615,7 +3637,7 @@ APP_REGISTRATION = AppRegistration(
         mods_dir="{WD}/mods",
         client_mods_dir="{WD}/mods",
         client_overrides_dir="{WD}/client-overrides",
-        server_log_file="{WD}/factorio-current.log",
+        server_log_file="{WD}/" + _FACTORIO_LOG,
         join_port=_FACTORIO_DEFAULT_GAME_PORT,
         factorio_update=FactorioUpdateConfig(),
         install_inputs=(AppInstallInput.FACTORIO_USERNAME, AppInstallInput.FACTORIO_TOKEN, AppInstallInput.FACTORIO_PASSWORD),

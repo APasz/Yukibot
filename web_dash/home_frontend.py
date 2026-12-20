@@ -14,6 +14,7 @@ from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppTransitionState
 from node_api.route_contracts import high_node_latency
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
+from web_api.workspace_shell import WorkspaceSection
 from web_api.home_models import (
     HOME_HEARTBEAT_SECONDS,
     HomeApp,
@@ -40,9 +41,10 @@ from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 from .utils import _app_display_name, _format_uptime_seconds
+from .workspace import workspace_tabs
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
-_FEATURE_ORDER = {name: index for index, name in enumerate(("mods", "chat", "map"))}
+_FEATURE_ORDER = {WorkspaceSection.CHAT: 0}
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,26 +184,35 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         )
 
     def _home_app_view(
-        self, entry: NodeAppEntry, user: ModWebUser, *, node_name: str, api: bool
+        self, entry: NodeAppEntry, user: ModWebUser, *, level: Power_Level, node_name: str, api: bool
     ) -> HomeApp:
-        link = self._app_link_from_entry(entry=entry, user=user, node_name=node_name)
-        href = self._app_list_view_url(link.url, show_api_actions=api)
+        href = self._app_list_view_url(
+            self.node_app_path(node_name, entry.name), show_api_actions=api
+        )
+        api_links: tuple[HomeCapability, ...] = ()
+        if api:
+            link = self._app_link_from_entry(entry=entry, user=user, node_name=node_name)
+            api_links = tuple(
+                HomeCapability(id=action.label, label=action.label, href=action.url)
+                for action in ModWebHomeMixin._app_card_api_actions(link)
+            )
         capabilities = tuple(
             HomeCapability(
-                id=badge.tab_id,
-                label=badge.text,
+                id=tab.id,
+                label=tab.label,
                 href=self._request_url_with_query_values(
-                    href, param_name=_APP_SECTION_QUERY_PARAM, values=(badge.tab_id,)
+                    href, param_name=_APP_SECTION_QUERY_PARAM, values=(tab.id,)
                 ),
                 popout_href=(
-                    self._app_list_view_url(link.chat_url, show_api_actions=api)
-                    if badge.tab_id == "chat" and link.chat_url is not None
+                    self._app_list_view_url(
+                        self.node_app_chat_path(node_name, entry.name), show_api_actions=api
+                    )
+                    if tab.id is WorkspaceSection.CHAT
                     else None
                 ),
-                feature_order=_FEATURE_ORDER.get(badge.tab_id),
+                feature_order=_FEATURE_ORDER.get(tab.id),
             )
-            for badge in self._app_card_badges(link)
-            if badge.tab_id is not None
+            for tab in workspace_tabs(entry, level)
         )
         state = _app_state(entry)
         fault = entry.runtime_fault
@@ -214,7 +225,9 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             name=entry.name,
             title=entry.friendly,
             href=href,
-            color=link.color_hex,
+            color=self._resolved_app_color_hex(
+                app_name=entry.name, scope=entry.scope, color_hex=entry.color_hex
+            ),
             state=state,
             state_label=fault.status_label
             if state == "crashed" and fault is not None
@@ -232,12 +245,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
             player_label=player_label,
             players=entry.connected_player_names,
             capabilities=capabilities,
-            api_links=tuple(
-                HomeCapability(id=action.label, label=action.label, href=action.url)
-                for action in ModWebHomeMixin._app_card_api_actions(link)
-            )
-            if api
-            else (),
+            api_links=api_links,
         )
 
     def _home_nodes(self) -> tuple[tuple[_NodeHeader, ...], HomeNode | None]:
@@ -300,7 +308,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     level,
                     tuple(
                         self._home_app_view(
-                            entry, user, node_name=node.node_name, api=api
+                            entry, user, level=level, node_name=node.node_name, api=api
                         )
                         for entry in entries
                     ),

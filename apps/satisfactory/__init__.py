@@ -37,6 +37,7 @@ from _discord import DC_Bound, DC_Relay
 from _file import File_Utils, atomic_write_files
 from _json_data import decode_json, is_dict, is_mapping
 from _security import Power_Level
+from apps._logs import LogPattern
 from apps._app import (
     App,
     AppActivityProvider,
@@ -63,6 +64,7 @@ from apps._blueprint_files import (
 )
 from apps._config import App_Config, AppVersion, SteamUpdatePreset, normalise_optional_port, resolve_config_field_path
 from apps._config_files import prepare_instance_config_update
+from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstallInput, AppInstanceTemplate
 from apps._registry import AppRegistration
@@ -249,15 +251,13 @@ def _validated_blueprint_session_name_or_none(raw: str | None) -> str | None:
         return None
 
 
+_FACTORY_LOG = LogPattern("FactoryGame/Saved/Logs/FactoryGame.log")
+_FACTORY_BACKUPS = LogPattern("FactoryGame/Saved/Logs/FactoryGame-backup-*.log", historical=True)
+
+
 def _candidate_satisfactory_logs(*, directory: Path, server_log: Path | None) -> tuple[Path, ...]:
-    candidates: list[Path | None] = [
-        server_log,
-        directory / "FactoryGame" / "Saved" / "Logs" / "FactoryGame.log",
-    ]
-    log_dir: Path = directory / "FactoryGame" / "Saved" / "Logs"
-    if log_dir.is_dir():
-        backups: list[Path] = sorted(log_dir.glob("FactoryGame-backup-*.log"), reverse=True)
-        candidates.extend(backups[:3])
+    backups = sorted(directory.glob(_FACTORY_BACKUPS.pattern), reverse=True)
+    candidates = [server_log, directory / _FACTORY_LOG.pattern, *backups[:3]]
 
     existing: list[Path] = []
     seen: set[Path] = set[Path]()
@@ -1605,6 +1605,7 @@ async def _console_shutdown(app_obj: object, value: object | None) -> ConsoleAct
 _SATISFACTORY_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ConsoleAction(
         key="save_game",
+        hints=console_hints.SAVE,
         label="Save Game",
         description="Create a timestamped save through the Satisfactory HTTPS API.",
         power_level=Power_Level.user,
@@ -1612,6 +1613,7 @@ _SATISFACTORY_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="run_command",
+        hints=console_hints.COMMAND,
         label="Run Command",
         description="Send a raw command through the Satisfactory HTTPS API.",
         power_level=Power_Level.sudo,
@@ -1620,6 +1622,7 @@ _SATISFACTORY_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="shutdown",
+        hints=console_hints.SHUTDOWN,
         label="Shutdown",
         description="Create a stop save, then gracefully stop the Satisfactory server through the HTTPS API.",
         power_level=Power_Level.sudo,
@@ -1839,6 +1842,7 @@ class SatisfactoryPlayerSessionMatcher:
 
 
 class Satisfactory(App[Satisfactory_Config]):
+    game_log_patterns = (_FACTORY_LOG, _FACTORY_BACKUPS)
     cfg_cls: type[Satisfactory_Config] = Satisfactory_Config
     relay_notice_player_session_supported = True
     name_platforms: tuple[str, ...] = ("steam", "egs")

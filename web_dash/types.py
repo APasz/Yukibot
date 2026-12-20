@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from mod_web_theme import BadgeTone
 from node_api.route_contracts import DiscordServiceState
+from web_api.workspace_shell import ConsoleConnection
 from web_api.status_models import (
     StatusPageConfiguration as _ModWebStatusPageConfig,
     StatusPageLink as _ModWebLinkSpec,
@@ -55,19 +56,14 @@ from .runtime_imports import (
 )
 
 
+ModWebConsoleConnectionState = ConsoleConnection
+
 
 class RemoteNodeCircuitOpenError(RuntimeError):
     def __init__(self, *, node_name: str, retry_after_seconds: float) -> None:
         self.node_name = node_name
         self.retry_after_seconds = retry_after_seconds
         super().__init__(f"Remote node {node_name!r} is temporarily unavailable; retry shortly.")
-
-
-class ModWebConsoleConnectionState(Enum):
-    CONNECTING = "Connecting"
-    LIVE = "Live"
-    RECONNECTING = "Reconnecting"
-    DISCONNECTED = "Disconnected"
 
 
 @dataclass(frozen=True, slots=True)

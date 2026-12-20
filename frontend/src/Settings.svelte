@@ -231,7 +231,6 @@
               <label class="selection-row">
                 <input
                   type="checkbox"
-                  class="sr-only"
                   bind:checked={draft.appearance.tooltip_above_on_touch_device}
                 />
                 <SelectionLabel text="Touch tooltips above controls" />
@@ -272,7 +271,6 @@
                   <label class="selection-row action-choice">
                     <input
                       type="checkbox"
-                      class="sr-only"
                       value={option.value}
                       bind:group={draft.user_plate.visible_actions}
                     />

@@ -83,12 +83,14 @@ from apps._config_files import (
     AppConfigFileKind,
     AppConfigFileRoot,
 )
+from apps import _console_hints as console_hints
 from apps._console import (
     ConsoleAction,
     ConsoleActionParameter,
     ConsoleActionResult,
     ConsoleResponseSource,
 )
+from apps._logs import LOG_PREVIEW_BYTES
 from apps._mod import Mod
 from apps._name_files import load_name_groups
 from apps._names import NameGroup
@@ -1091,7 +1093,7 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertTrue(result.actions[0].runtime_running)
 
-    def test_build_console_action_list_includes_recent_inputs_for_authorised_users(
+    def test_build_console_action_list_never_exposes_discord_inputs(
         self,
     ) -> None:
         parameter = ConsoleActionParameter[str](
@@ -1107,6 +1109,7 @@ class NodeApiTests(unittest.TestCase):
             power_level=Power_Level.user,
             execute=AsyncMock(return_value=ConsoleActionResult(summary="ok")),
             parameter=parameter,
+            hints=console_hints.BROADCAST,
         )
         app = _build_console_action_app(actions=(action,))
         acl = Mock()
@@ -1117,7 +1120,15 @@ class NodeApiTests(unittest.TestCase):
         result: NodeConsoleActionList = service.build_console_action_list(app=app, actor_user_id=42)
 
         assert result.actions[0].parameter is not None
-        self.assertEqual(result.actions[0].parameter.recent_inputs, ("Hello world",))
+        self.assertEqual(result.actions[0].parameter.recent_inputs, ())
+        self.assertEqual(NodeConsoleActionList.from_mapping(result.to_mapping()), result)
+        current = result.actions[0]
+        self.assertEqual(current.hints, console_hints.BROADCAST)
+        legacy = current.to_mapping()
+        legacy.pop("hints")
+        old_action = type(current).from_mapping(legacy)
+        self.assertTrue(old_action.hints.confirm)
+        self.assertFalse(old_action.hints.save_history)
 
     def test_build_console_action_list_omits_actions_outside_current_app_version(
         self,
@@ -1230,7 +1241,7 @@ class NodeApiTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_execute_console_action_returns_structured_result_and_tracks_recent_inputs(
+    def test_execute_console_action_keeps_web_inputs_out_of_discord_history(
         self,
     ) -> None:
         parameter = ConsoleActionParameter[str](
@@ -1265,7 +1276,7 @@ class NodeApiTests(unittest.TestCase):
 
         acl.perm_check.assert_awaited_once_with(42, Power_Level.user)
         execute.assert_awaited_once_with(app, "Hello")
-        self.assertEqual(parameter.recent_inputs, ("Hello",))
+        self.assertEqual(parameter.recent_inputs, ())
         self.assertEqual(result.action_key, "say")
         self.assertEqual(result.summary, "Minecraft Alpha: broadcast sent.")
         self.assertEqual(result.text, "[Server] hi")
@@ -1420,6 +1431,16 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.lines, ("two", "three"))
         self.assertTrue(result.truncated)
         self.assertTrue(result.running)
+
+    def test_unterminated_console_lines_have_a_byte_budget(self) -> None:
+        with TemporaryDirectory() as tmp:
+            app = _build_console_action_app(actions=(), running=True)
+            app.file_stdout = Path(tmp) / "stdout.log"
+            app.file_stdout.write_bytes(b"before" + b"x" * LOG_PREVIEW_BYTES)
+            tail = NodeApiService().build_console_stdout_snapshot(app=app)
+            self.assertTrue(tail.truncated)
+            self.assertEqual(tail.lines, ("x" * LOG_PREVIEW_BYTES,))
+            self.assertFalse(app.read_stdout_tail().truncated)
 
     def test_list_apps_marks_console_action_support(self) -> None:
         action = ConsoleAction(
@@ -2253,9 +2274,16 @@ class NodeApiTests(unittest.TestCase):
         )
         updated = replace(previous, lines=("second", "third", "fourth"), truncated=True)
 
-        appended = NodeRealtimeService.console_stdout_appended_lines(previous, updated)
-
-        self.assertEqual(appended, ("fourth",))
+        delta = NodeRealtimeService.console_stdout_appended_lines
+        self.assertEqual(delta(previous, updated, max_lines=3), ("fourth",))
+        self.assertIsNone(delta(previous, updated, max_lines=4))
+        # A fresh file can have exactly the requested number of lines.
+        self.assertIsNone(delta(previous, replace(updated, truncated=False), max_lines=3))
+        self.assertIsNone(delta(updated, replace(updated, truncated=False), max_lines=3))
+        truncated = replace(previous, lines=("third",))
+        self.assertIsNone(delta(previous, truncated, max_lines=3))
+        grown = replace(previous, lines=(*previous.lines, "fourth"))
+        self.assertEqual(delta(previous, grown, max_lines=5), ("fourth",))
 
     def test_app_state_stream_event_round_trips_mapping(self) -> None:
         app_stats = NodeAppRuntimeSummary(
@@ -5080,8 +5108,15 @@ class NodeApiTests(unittest.TestCase):
             self.assertEqual(auth.call_args.kwargs["scopes"], (NodeApiScope.APPS_READ,))
             live.assert_not_awaited()
             previews.assert_not_called()
-        values = NodeAppEntry.from_mapping(response.json()).property_values()
-        self.assertEqual(values, service.build_app_entry(app).property_values())
+        entry = NodeAppEntry.from_mapping(response.json())
+        live_entry = service.build_app_entry(app)
+        self.assertEqual(entry.supports_chat, live_entry.supports_chat)
+        self.assertEqual(entry.supports_console_actions, live_entry.supports_console_actions)
+        self.assertEqual(entry.color_hex, live_entry.color_hex)
+        self.assertEqual(entry.join_address, live_entry.join_address)
+        self.assertEqual(entry.join_direct_ip_address, live_entry.join_direct_ip_address)
+        values = entry.property_values()
+        self.assertEqual(values, live_entry.property_values())
         self.assertEqual(values.notes, "Current settings")
         self.assertEqual(values.disabled_activity_provider_ids, ("day",))
 

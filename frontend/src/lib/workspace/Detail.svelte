@@ -23,8 +23,7 @@
     const rect = button.getBoundingClientRect();
     const { width, height } = panel.getBoundingClientRect();
     const gutter = 8;
-    const root = button.getRootNode() as ShadowRoot;
-    const header = root.querySelector<HTMLElement>('[data-pinned-header]');
+    const header = document.querySelector<HTMLElement>('[data-pinned-header]');
     const top = activity ? 0 : Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
     if (rect.top < top - 1 || rect.bottom < 0 || rect.top >= innerHeight) {
       panel.hidePopover();

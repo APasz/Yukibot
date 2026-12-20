@@ -13,9 +13,10 @@ from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps._settings import SettingStateValue, is_signed_int_text
 from apps.sevendays import SevenDaysSaveArchiveInspection, inspect_sevendays_save_archive
 from node_api.console import NodeConsoleActionExecuteRequest
-from node_api.realtime_service import NodeRealtimeService
+from node_api.console import console_tail_delta
 
 from .constants import (
+    CONSOLE_MAX_LINES,
     _CONFIG_EDITOR_DOCKERFILE_LANGUAGE,
     _CONFIG_EDITOR_LANGUAGE_BY_SUFFIX,
     _CONFIG_EDITOR_THEME,
@@ -150,7 +151,6 @@ _SEVENDAYS_TRADER_BIOME_SETTING_KEYS: frozenset[str] = frozenset(
         "TraderJoelBiome",
     }
 )
-_CONSOLE_STDOUT_MAX_LINES = 200
 _CONSOLE_STDOUT_HEIGHT_OPTIONS: tuple[tuple[str, str], ...] = (
     ("18rem", "Compact"),
     ("26rem", "Default"),
@@ -420,7 +420,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 next_text = _console_stdout_text(stdout_snapshot)
                 if reset or next_text != previous_text:
                     appended = (
-                        NodeRealtimeService.console_stdout_appended_lines(previous_snapshot, stdout_snapshot)
+                        console_tail_delta(previous_snapshot.lines, stdout_snapshot.lines)
                         if not reset and previous_snapshot is not None and previous_snapshot.lines else None
                     )
                     if not appended:
@@ -850,7 +850,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                                     ui=ui, text=ModWebConsoleConnectionState.CONNECTING.value,
                                     tone="grey", tooltip_text="Connection to server output",
                                 ).props("role=status aria-live=polite")
-                            ui.label(f"Latest {_CONSOLE_STDOUT_MAX_LINES} lines.").classes(
+                            ui.label(f"Latest {CONSOLE_MAX_LINES} lines.").classes(
                                 "mod-subtitle text-xs"
                             )
                         (
@@ -886,7 +886,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             unsubscribe_stdout = self._create_remote_console_stdout_subscription(
                 node=node,
                 app_name=model.app_name,
-                max_lines=_CONSOLE_STDOUT_MAX_LINES,
+                max_lines=CONSOLE_MAX_LINES,
                 user=user,
                 on_update=_queue_stdout_update,
             )

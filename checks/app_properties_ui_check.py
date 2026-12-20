@@ -317,3 +317,16 @@ def test_bad_target_or_missing_revision_never_reaches_node(editor: Editor) -> No
     assert editor.client.post(PROFILES + "/preview", json=request).status_code == 422
     assert editor.client.post(PROFILES + "/migrate", json={"migration": request}).status_code == 422
     editor.profiles.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "kill"])
+def test_power_actions_use_their_own_permission_and_explicit_intent(editor: Editor, action: str) -> None:
+    editor.level = Power_Level.user if action == "kill" else Power_Level.visitor
+    assert editor.client.post(ACTIONS, json={"action": action}).status_code == 403
+    editor.read.assert_not_awaited()
+    editor.mutate.assert_not_awaited()
+
+    editor.level = Power_Level.sudo if action == "kill" else Power_Level.user
+    assert editor.client.post(ACTIONS, json={"action": action}).status_code == 200
+    editor.mutate.assert_awaited_once()
+    assert editor.mutate.await_args.args[2].action == NodeAppMutationAction(action)

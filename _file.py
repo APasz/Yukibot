@@ -48,16 +48,19 @@ class LogTail:
     truncated: bool
 
 
-def read_log_tail(path: Path, *, max_lines: int) -> LogTail:
+def read_log_tail(path: Path, *, max_lines: int, max_bytes: int | None = None) -> LogTail:
     """Read backwards in chunks, decoding only after joining split UTF-8 sequences."""
     if max_lines < 1:
         raise ValueError("Log tail line limit must be at least 1.")
+    if max_bytes is not None and max_bytes < 1:
+        raise ValueError("Log tail byte limit must be at least 1.")
     with path.open("rb") as handle:
         position = handle.seek(0, os.SEEK_END)
+        start = max(0, position - max_bytes) if max_bytes is not None else 0
         chunks: list[bytes] = []
         newline_count = 0
-        while position > 0 and newline_count <= max_lines:
-            read_size = min(8192, position)
+        while position > start and newline_count <= max_lines:
+            read_size = min(8192, position - start)
             position -= read_size
             handle.seek(position)
             chunk = handle.read(read_size)

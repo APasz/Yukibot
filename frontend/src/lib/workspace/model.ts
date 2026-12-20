@@ -4,6 +4,8 @@ import type { IconName } from '../Icon.svelte';
 type Schemas = components['schemas'];
 export type Configuration = Schemas['WorkspaceShell'];
 export type Runtime = Schemas['WorkspaceRuntime'];
+export type Section = Schemas['WorkspaceSection'];
+export type WorkspaceSnapshot = Schemas['WorkspaceSnapshot'];
 export type Action = Schemas['WorkspaceAction'];
 
 const icons: Readonly<Record<string, IconName>> = {

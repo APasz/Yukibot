@@ -8,6 +8,7 @@ from typing import cast
 from pydantic import BaseModel
 
 from apps._console import ConsoleResponseSource
+from apps._console_hints import UNSPECIFIED, ConsoleHints
 from apps._node_api import (
     optional_string as _optional_string,
     required_bool as _required_bool,
@@ -86,6 +87,7 @@ class NodeConsoleActionEntry:
     can_run: bool
     parameter: NodeConsoleActionParameter | None
     runtime_running: bool | None = None
+    hints: ConsoleHints = UNSPECIFIED
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeConsoleActionEntry":
@@ -109,6 +111,7 @@ class NodeConsoleActionEntry:
                 else None
             ),
             runtime_running=raw_runtime_running,
+            hints=ConsoleHints.model_validate(payload["hints"]) if "hints" in payload else UNSPECIFIED,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -122,6 +125,7 @@ class NodeConsoleActionEntry:
             "can_run": self.can_run,
             "parameter": self.parameter.to_mapping() if self.parameter is not None else None,
             "runtime_running": self.runtime_running,
+            "hints": self.hints.model_dump(mode="json"),
         }
 
 
@@ -195,6 +199,14 @@ class NodeConsoleStdoutSnapshot:
             "truncated": self.truncated,
             "running": self.running,
         }
+
+
+def console_tail_delta(previous: tuple[str, ...], updated: tuple[str, ...]) -> tuple[str, ...] | None:
+    """Return the suffix needed by a viewer that trims to the new tail length."""
+    for overlap in range(min(len(previous), len(updated)), 0, -1):
+        if previous[-overlap] == updated[0] and previous[-overlap:] == updated[:overlap]:
+            return updated[overlap:]
+    return None
 
 
 class NodeConsoleStdoutStreamEventKind(StrEnum):

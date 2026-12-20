@@ -24,6 +24,7 @@ import config
 from _async_utils import run_blocking
 from _file import atomic_write_files
 from _security import Power_Level
+from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdatePreset
 from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfigFileRoot
@@ -887,6 +888,10 @@ async def prepare_gmod_server_installation(
 
 
 class Gmod(App[App_Config]):
+    game_log_patterns = (
+        LogPattern("garrysmod/console.log"),
+        LogPattern("garrysmod/logs/L*.log", historical=True),
+    )
     """A Linux Garry's Mod dedicated server managed through SteamCMD."""
 
     uses_process_group_termination = True

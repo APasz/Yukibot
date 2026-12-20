@@ -44,14 +44,11 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    manifest: true,
     rollupOptions: {
       preserveEntrySignatures: 'exports-only',
       input: {
         index: resolve(import.meta.dirname, 'index.html'),
         map: resolve(import.meta.dirname, 'src/map/client.ts'),
-        workspace: resolve(import.meta.dirname, 'src/workspace.ts'),
-        'embedded-chat': resolve(import.meta.dirname, 'src/embedded-chat.ts'),
       },
       output: {
         entryFileNames: (chunk) => (chunk.name === 'map' ? 'map.js' : 'assets/[name]-[hash].js'),

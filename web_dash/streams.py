@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from _async_utils import run_blocking
+
 from .constants import (
     _APP_RUNTIME_REFRESH_INTERVAL_SECONDS,
     _REMOTE_CHAT_STREAM_HEARTBEAT_SECONDS,
@@ -340,7 +342,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         on_update: Callable[[ModWebConsoleStdoutUpdate], None],
     ) -> None:
         async def read_snapshot() -> NodeConsoleStdoutSnapshot:
-            return self._node_api.build_console_stdout_snapshot(app=app, max_lines=max_lines)
+            return await run_blocking(self._node_api.build_console_stdout_snapshot, app=app, max_lines=max_lines)
 
         await self._console_stdout_polling_listener(
             read_snapshot=read_snapshot,

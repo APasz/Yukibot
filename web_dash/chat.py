@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass, field, replace
-import json
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from fastapi import HTTPException
@@ -108,7 +107,6 @@ from .types import (
     _ModWebChatPanelSignal,
 )
 from .ui_helpers import copy_text_to_clipboard
-from .workspace_assets import workspace_assets
 
 if TYPE_CHECKING:
     from nicegui.elements.link import Link
@@ -643,37 +641,7 @@ class ModWebChatMixin(ModWebServiceSupport):
         if not model.supports_chat:
             raise ValueError("The Chat section requires a chat relay.")
         chat_url = mod_web_node_chat_path(model.node_name, model.app_name)
-        host = ui.element("div").classes("w-full").props("data-yukibot-chat-host")
-        try:
-            assets = workspace_assets(entry_name="src/embedded-chat.ts")
-        except (OSError, ValueError) as error:
-            log.warning("Svelte chat component unavailable; retaining chat frame: %s", error)
-            assets = None
-        fallback_url = f"{chat_url}?embedded=1"
-        fallback = (
-            ui.element("iframe")
-            .props(f'src="{escape(fallback_url if assets is None else "about:blank", quote=True)}" title="Chat"')
-            .classes("w-full min-h-0")
-            .style(
-                f"display:{'block' if assets is None else 'none'};height:min(75vh, 54rem);min-height:32rem;border:0"
-            )
-        )
-        if assets is not None:
-            ui.run_javascript(
-                f"""(async () => {{
-                    const host = getHtmlElement({host.id});
-                    const fallback = getHtmlElement({fallback.id});
-                    if (!host || !fallback) throw new Error('Chat component host is missing.');
-                    const module = await import({json.dumps(assets.script)});
-                    await module.mountChat(host, {json.dumps(model.node_name)},
-                        {json.dumps(model.app_name)}, {json.dumps(assets.styles)},
-                        () => Boolean(getElement({host.id})));
-                }})().catch(error => {{
-                    const fallback = getHtmlElement({fallback.id});
-                    if (fallback) {{ fallback.src = {json.dumps(fallback_url)}; fallback.style.display = 'block'; }}
-                    console.error('Chat component could not start:', error);
-                }});"""
-            )
+        ui.link("Open chat", chat_url, new_tab=True)
 
     @classmethod
     def _can_group_chat_events(cls, previous: ChatEvent, current: ChatEvent) -> bool:

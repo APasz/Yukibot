@@ -33,6 +33,7 @@ class NodeApiScope(StrEnum):
     FILES_READ = "files:read"
     FILES_DOWNLOAD = "files:download"
     FILES_UPLOAD = "files:upload"
+    LOGS_READ = "logs:read"
     APP_CONTROL = "app:control"
     APP_MANAGE = "app:manage"
     NODE_OPERATE = "node:operate"

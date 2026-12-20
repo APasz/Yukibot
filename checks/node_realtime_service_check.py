@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import unittest
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
@@ -376,9 +377,11 @@ class NodeRealtimeServiceTests(unittest.TestCase):
         async def exercise() -> None:
             snapshots = (_stdout_snapshot(("one",)), _stdout_snapshot(("one", "two")))
             snapshot_index = 0
+            event_thread = threading.get_ident()
 
             def build_snapshot(_: App, _max_lines: int) -> NodeConsoleStdoutSnapshot:
                 nonlocal snapshot_index
+                self.assertNotEqual(threading.get_ident(), event_thread)
                 snapshot = snapshots[min(snapshot_index, len(snapshots) - 1)]
                 snapshot_index += 1
                 return snapshot

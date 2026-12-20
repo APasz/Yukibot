@@ -40,6 +40,7 @@ from _discord import (
 from _file import File_Utils, atomic_write_files
 from _minecraft_heads import minecraft_avatar_uri
 from _security import Power_Level
+from apps._logs import LogPattern, LogSource
 from apps._app import (
     AM_Receiver,
     App,
@@ -60,6 +61,7 @@ from apps._config import (
     normalise_app_version,
 )
 from apps._config_files import AppConfigFileKind, AppConfigFileRoot
+from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
@@ -1620,11 +1622,14 @@ def _detect_vanilla_runtime(directory: Path) -> MinecraftRuntimeInfo | None:
     return None
 
 
+_MINECRAFT_LOG = "logs/latest.log"
+
+
 def _candidate_runtime_logs(*, directory: Path, server_log: Path | None) -> tuple[Path, ...]:
     candidates: list[Path] = []
     if server_log is not None:
         candidates.append(server_log)
-    candidates.append(directory / "logs" / "latest.log")
+    candidates.append(directory / _MINECRAFT_LOG)
     unique: list[Path] = []
     seen: set[Path] = set()
     for pointer in candidates:
@@ -2708,6 +2713,7 @@ _RAW_COMMAND_PARAMETER: ConsoleActionParameter[str] = ConsoleActionParameter[str
 _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ConsoleAction(
         key="save_all",
+        hints=console_hints.SAVE,
         label="Save All",
         description="Flush world state to disk.",
         power_level=Power_Level.user,
@@ -2716,6 +2722,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="say",
+        hints=console_hints.BROADCAST,
         label="Say",
         description="Broadcast a message to all players.",
         power_level=Power_Level.user,
@@ -2725,6 +2732,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="weather",
+        hints=console_hints.WORLD,
         label="Weather",
         description="Set the server weather.",
         power_level=Power_Level.user,
@@ -2734,6 +2742,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="time_set",
+        hints=console_hints.TIME,
         label="Time Set",
         description="Set the world time to a preset.",
         power_level=Power_Level.user,
@@ -2743,6 +2752,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="raw_command",
+        hints=console_hints.COMMAND,
         label="Run Command",
         description="Send a raw command to the Minecraft console.",
         power_level=Power_Level.sudo,
@@ -2752,6 +2762,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="op",
+        hints=console_hints.ACCESS,
         label="Op Player",
         description="Grant operator access to a player.",
         power_level=Power_Level.sudo,
@@ -2761,6 +2772,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="deop",
+        hints=console_hints.ACCESS,
         label="Deop Player",
         description="Remove operator access from a player.",
         power_level=Power_Level.sudo,
@@ -2770,6 +2782,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="whitelist_add",
+        hints=console_hints.ACCESS,
         label="Whitelist Add",
         description="Add a player to the whitelist.",
         power_level=Power_Level.sudo,
@@ -2779,6 +2792,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="whitelist_remove",
+        hints=console_hints.ACCESS,
         label="Whitelist Remove",
         description="Remove a player from the whitelist.",
         power_level=Power_Level.sudo,
@@ -2788,6 +2802,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="kick",
+        hints=console_hints.PLAYER,
         label="Kick Player",
         description="Disconnect a player from the server.",
         power_level=Power_Level.sudo,
@@ -2797,6 +2812,7 @@ _MINECRAFT_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="stop_server",
+        hints=console_hints.SHUTDOWN,
         label="Stop Server",
         description="Save the world, then stop the server process through RCON.",
         power_level=Power_Level.sudo,
@@ -3423,6 +3439,13 @@ class Minecraft_Config(App_Config):
 
 
 class Minecraft(App[Minecraft_Config]):
+    game_log_patterns = (
+        LogPattern(_MINECRAFT_LOG),
+        LogPattern("logs/debug.log"),
+        LogPattern("logs/*.log.gz", historical=True),
+        LogPattern("crash-reports/crash-*.txt", LogSource.CRASH, historical=True),
+        LogPattern("logs/kubejs/server.log", LogSource.MOD),
+    )
     cfg_cls: type[Minecraft_Config] = Minecraft_Config
     chat_relay_outbound = True
     relay_advancement_terms = RelayAdvancementTerms("Advancement", "Advancements")

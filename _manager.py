@@ -306,7 +306,13 @@ class App_Manager(metaclass=config.Singleton):
         return app.lifecycle_started_at is not None or app.process is not None or app.is_started
 
     async def monitor_apps(self):
+        next_log_maintenance = 0.0
         while True:
+            now = time.monotonic()
+            if now >= next_log_maintenance:
+                for app in self.apps.values():
+                    app.schedule_log_maintenance()
+                next_log_maintenance = now + timedelta(hours=1).total_seconds()
             for app in tuple(self.apps.values()):
                 if not self._should_monitor_app(app):
                     continue

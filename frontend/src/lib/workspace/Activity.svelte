@@ -2,10 +2,12 @@
   import Detail from './Detail.svelte';
   import Icon from '../Icon.svelte';
   import { visibleReadings, workspaceIcon, type Runtime } from './model';
-  let { items }: { items: Runtime['activity'] } = $props();
+  let { runtime }: { runtime: Runtime } = $props();
   let readings = $derived(
-    items.map((item) => ({
+    runtime.activity.map((item) => ({
       ...item,
+      detail:
+        item.id === 'players' && runtime.players.length ? runtime.players.join('\n') : item.detail,
       text:
         typeof item.value === 'string'
           ? item.value

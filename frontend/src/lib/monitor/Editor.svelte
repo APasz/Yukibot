@@ -203,7 +203,7 @@
         >
           <legend class="sr-only">Allowed apps</legend>
           <label class="selection-row">
-            <input class="sr-only" type="checkbox" bind:checked={edit.enabled} />
+            <input type="checkbox" bind:checked={edit.enabled} />
             <Icon name="package" />
             <SelectionLabel text="Enable app installs" />
           </label>
@@ -214,7 +214,6 @@
             {#each Object.entries(choices) as [scope, label]}
               <label class="selection-row">
                 <input
-                  class="sr-only"
                   type="checkbox"
                   aria-invalid={!!scopes.error}
                   disabled={!edit.enabled}
@@ -250,7 +249,7 @@
               <input bind:value={disk.label} placeholder={choices[disk.mount]} /></label
             >
             <label class="selection-row">
-              <input class="sr-only" type="checkbox" bind:checked={disk.activity} />
+              <input type="checkbox" bind:checked={disk.activity} />
               <Icon name="disk" />
               <SelectionLabel text={'Show ' + disk.mount + ' in activity'} />
             </label>

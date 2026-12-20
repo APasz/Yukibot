@@ -7,8 +7,13 @@ from collections.abc import Callable
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketException, status
 
+from fastapi.responses import StreamingResponse
+
+from _async_utils import run_blocking
 from _audit import audit_log
 from apps._app import App
+from apps._logs import InstanceLog, LogListing, LogPreview
+from .logs import LogArchive, LogId, download_archive, download_log, preview_log, select_logs
 from .app_operations import NodeAppOperationsService
 from .console import NodeConsoleActionExecuteRequest, NodeConsoleActionExecutionResult
 from .realtime_service import NodeRealtimeService
@@ -28,6 +33,40 @@ def register_console_routes(
     traffic_log: logging.Logger,
 ) -> None:
     """Register per-app console action and stdout endpoints."""
+    log_path = f"{api_prefix}/apps/{{app_name}}/logs"
+
+    async def logs(request: Request, app_name: str) -> tuple[int, tuple[InstanceLog, ...]]:
+        context = auth.require_access(request, None, app_name=app_name, scopes=(NodeApiScope.LOGS_READ,))
+        actor = auth.require_actor(context).require_actor_user_id()
+        return actor, await operations.list_logs(resolve_app(app_name), actor)
+
+    @nicegui_app.get(log_path)
+    async def list_logs(request: Request, app_name: str) -> LogListing:
+        _, files = await logs(request, app_name)
+        return LogListing(files=tuple(item.info for item in files))
+
+    @nicegui_app.get(log_path + "/{log_id}/preview")
+    async def preview(request: Request, app_name: str, log_id: LogId, expanded: bool = False) -> LogPreview:
+        _, files = await logs(request, app_name)
+        item = select_logs(files, [log_id])[0]
+        return await run_blocking(preview_log, item, 500 if expanded else 100)
+
+    @nicegui_app.get(log_path + "/{log_id}/download")
+    async def download(request: Request, app_name: str, log_id: LogId) -> StreamingResponse:
+        actor, files = await logs(request, app_name)
+        item = select_logs(files, [log_id])[0]
+        audit_log("app.log_download", actor_user_id=actor, node_name=auth.node_name, app_name=app_name, log_id=log_id)
+        return await run_blocking(download_log, item)
+
+    @nicegui_app.post(log_path + "/archive")
+    async def archive(request: Request, app_name: str, payload: LogArchive) -> StreamingResponse:
+        actor, files = await logs(request, app_name)
+        selected = select_logs(files, payload.ids)
+        audit_log(
+            "app.logs_archive", actor_user_id=actor, node_name=auth.node_name, app_name=app_name, count=len(selected)
+        )
+        return download_archive(app_name, selected)
+
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/console-actions")
     async def _list_console_actions(
         app_name: str,

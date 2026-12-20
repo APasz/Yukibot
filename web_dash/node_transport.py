@@ -350,6 +350,7 @@ class NodeHttpTransport:
         scopes: tuple[NodeApiScope, ...],
         user: ModWebUser,
         query: Mapping[str, object] | None = None,
+        json_payload: Mapping[str, object] | None = None,
         timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
         request: Request | None = None,
         passthrough_errors: bool = False,
@@ -399,12 +400,15 @@ class NodeHttpTransport:
                 ):
                     if (value := request.headers.get(header)) is not None:
                         upstream_headers[header] = value
-            response_context = session.get(
-                url,
-                headers=upstream_headers,
-                timeout=self.client_timeout(timeout, streaming=True),
-                auto_decompress=False,
-            )
+            timeout_config = self.client_timeout(timeout, streaming=True)
+            if json_payload is None:
+                response_context = session.get(
+                    url, headers=upstream_headers, timeout=timeout_config, auto_decompress=False
+                )
+            else:
+                response_context = session.post(
+                    url, json=json_payload, headers=upstream_headers, timeout=timeout_config, auto_decompress=False
+                )
             request_started_at = time.perf_counter()
             try:
                 response: aiohttp.ClientResponse = await response_context.__aenter__()
@@ -441,15 +445,15 @@ class NodeHttpTransport:
                     and response.status != 416
                     and not passthrough_errors
                 ):
-                    detail = await self.response_detail(response)
-                    raise RuntimeError(
-                        f"Remote node rejected the request: url={url} status={response.status} detail={detail}"
+                    raise NodeHttpError(
+                        url=url, status_code=response.status, detail=await self.response_detail(response)
                     )
                 forwarded_headers = {
                     header_name: header_value
                     for header_name in (
                         "Cache-Control",
                         "Content-Disposition",
+                        "X-Content-Type-Options",
                         "Content-Length",
                         "Content-Encoding",
                         "ETag",

@@ -61,7 +61,6 @@
     <div class="option">
       <label class="selection-row">
         <input
-          class="sr-only"
           type="checkbox"
           aria-label={label}
           aria-describedby={hint}

@@ -27,6 +27,7 @@ from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
 from web_api.properties_routes import create_properties_router
+from web_api.workspace_routes import create_workspace_router
 from web_api.chat_routes import create_chat_router
 from web_api.monitor_routes import create_monitor_router
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
@@ -43,10 +44,9 @@ from web_api.user_settings_routes import create_user_settings_router
 from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .app_properties import ModWebPropertiesMixin
+from .workspace import ModWebWorkspaceMixin
 from .chat import ModWebChatMixin
 from .constants import (
-    _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
-    _MOD_WEB_PAGE_PATH,
     _PORTAL_HEALTH_PATH,
     _PORTAL_CONNECTION_REPORT_PATH,
     _PORTAL_NODE_LATENCIES_PATH,
@@ -154,15 +154,8 @@ class ModWebRoutesMixin(
     ModWebMonitoringMixin,
     ModWebChatMixin,
     ModWebPropertiesMixin,
+    ModWebWorkspaceMixin,
 ):
-    @staticmethod
-    def _app_page_route(
-        *,
-        ui: ModWebRouteUi,
-        path: str,
-    ) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]:
-        return ui.page(path, response_timeout=_MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS)
-
     @staticmethod
     def _mod_download_required_level(pack_purpose: PackPurpose | None) -> Power_Level:
         if pack_purpose in {PackPurpose.SERVER, PackPurpose.ADMIN}:
@@ -233,15 +226,16 @@ class ModWebRoutesMixin(
     def _register_routes(self, *, nicegui_app: ModWebFastApiApp, ui: ModWebRouteUi) -> None:
         protected_pages: list[Pattern[str]] = []
 
-        def protected_page(path: str, *, app_page: bool = False) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]:
+        def protected_page(path: str) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]:
             protected_pages.append(compile_path(path)[0])
-            return self._app_page_route(ui=ui, path=path) if app_page else ui.page(path)
+            return ui.page(path)
 
         nicegui_app.add_middleware(_ModWebGZipMiddleware, minimum_size=500, compresslevel=6)
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
         nicegui_app.include_router(create_home_router(self))
         nicegui_app.include_router(create_chat_router(self))
+        nicegui_app.include_router(create_workspace_router(self))
         nicegui_app.include_router(create_properties_router(self))
         nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
@@ -1131,33 +1125,3 @@ class ModWebRoutesMixin(
                     request=request,
                     show_api_actions=self._app_list_api_actions_enabled(request),
                 )
-
-        @protected_page(app_page=True, path="/apps/{app_name}")
-        async def _app_alias_page(app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering app alias page: app=%s", app_name)
-            await self._render_mods_page(ui=ui, app_name=app_name, request=request)
-
-        @protected_page(app_page=True, path="/app/{app_name}")
-        async def _single_app_alias_page(app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering app alias page: app=%s", app_name)
-            await self._render_mods_page(ui=ui, app_name=app_name, request=request)
-
-        @protected_page(app_page=True, path="/mods/{app_name}")
-        async def _mods_alias_page(app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering mods alias page: app=%s", app_name)
-            await self._render_mods_page(ui=ui, app_name=app_name, request=request)
-
-        @protected_page(app_page=True, path="/mod-web/apps/{app_name}")
-        async def _mod_web_apps_alias_page(app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering mod web apps alias page: app=%s", app_name)
-            await self._render_mods_page(ui=ui, app_name=app_name, request=request)
-
-        @protected_page(app_page=True, path=_MOD_WEB_PAGE_PATH)
-        async def _mods_page(app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering mod web mods page: app=%s", app_name)
-            await self._render_mods_page(ui=ui, app_name=app_name, request=request)
-
-        @protected_page(app_page=True, path="/mod-web/nodes/{node_name}/mods/{app_name}")
-        async def _node_mods_page(node_name: str, app_name: str, request: Request) -> None:
-            traffic_log.info("Rendering mod web node mods page: node=%s app=%s", node_name, app_name)
-            await self._render_node_mods_page(ui=ui, node_name=node_name, app_name=app_name, request=request)

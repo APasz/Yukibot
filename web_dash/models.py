@@ -176,6 +176,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         LEGACY_UTILITIES_PATH,
         "/api/home/",
         "/api/chat/",
+        "/api/workspace/",
         "/api/monitor/",
         "/auth/",
         "/mod-web/assets/",

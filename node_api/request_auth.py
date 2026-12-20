@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from fastapi import HTTPException, Request, WebSocket, WebSocketException, status
 
 import config
-from _security import Access_Control, Power_Level
+from _security import LOG_ACCESS, Access_Control, Power_Level
 from mod_web_auth import ModWebAuthService, ModWebUser
 from node_auth import (
     NodeAccessGrant,
@@ -420,6 +420,7 @@ _NODE_API_SCOPE_WEB_LEVELS: dict[NodeApiScope, Power_Level] = {
     NodeApiScope.FILES_READ: Power_Level.user,
     NodeApiScope.FILES_DOWNLOAD: Power_Level.user,
     NodeApiScope.FILES_UPLOAD: Power_Level.user,
+    NodeApiScope.LOGS_READ: LOG_ACCESS,
     NodeApiScope.APP_CONTROL: Power_Level.user,
     NodeApiScope.APP_MANAGE: Power_Level.sudo,
     NodeApiScope.NODE_OPERATE: Power_Level.sudo,

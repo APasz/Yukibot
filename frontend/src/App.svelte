@@ -613,7 +613,6 @@
                 {#each configuration.targets as target (target.id)}<label class="selection-row"
                     ><input
                       type="checkbox"
-                      class="sr-only"
                       bind:group={selectedIds}
                       value={target.id}
                       disabled={running || pending !== null}
@@ -624,7 +623,6 @@
             <label class="selection-row bandwidth-opt-in"
               ><input
                 type="checkbox"
-                class="sr-only"
                 bind:checked={includeBandwidth}
                 disabled={running ||
                   bandwidthProgress !== null ||

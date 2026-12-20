@@ -1,0 +1,142 @@
+"""Standalone app pages, live runtime and per-instance console routes."""
+
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
+
+from fastapi import APIRouter, Depends, Form, Request, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
+
+from apps._logs import LogListing, LogPreview
+from node_api.logs import LogArchive, LogId
+
+from .browser import (
+    BROWSER_NO_STORE_HEADERS,
+    FRONTEND_ROOT,
+    BrowserFormRoute,
+    frontend_access_error,
+    frontend_page,
+    no_browser_cache,
+    require_same_origin,
+)
+from .workspace_shell import (
+    ConsoleCommand,
+    ConsoleConfiguration,
+    ConsoleResult,
+    WorkspaceShell,
+)
+
+if TYPE_CHECKING:
+    from web_dash.workspace import ModWebWorkspaceMixin
+
+
+def _stream(events: AsyncGenerator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
+    )
+
+
+def create_workspace_router(
+    backend: "ModWebWorkspaceMixin | None" = None,
+    *,
+    frontend_root: Path = FRONTEND_ROOT,
+) -> APIRouter:
+    router = APIRouter(
+        tags=["workspace"], route_class=BrowserFormRoute, dependencies=[Depends(no_browser_cache)]
+    )
+
+    def service() -> "ModWebWorkspaceMixin":
+        if backend is None:
+            raise RuntimeError("Workspace backend is not configured.")
+        return backend
+
+    @router.get("/apps/{app_name}", include_in_schema=False, response_model=None)
+    @router.get("/app/{app_name}", include_in_schema=False, response_model=None)
+    @router.get("/mods/{app_name}", include_in_schema=False, response_model=None)
+    @router.get("/mod-web/apps/{app_name}", include_in_schema=False, response_model=None)
+    @router.get("/mod-web/mods/{app_name}", include_in_schema=False, response_model=None)
+    def legacy_page(request: Request, app_name: str) -> HTMLResponse | RedirectResponse:
+        workspace = service()
+        denied = frontend_access_error(
+            request, authorize=workspace.authorize_workspace, frontend_root=frontend_root
+        )
+        if denied is not None:
+            return denied
+        destination = workspace.workspace_path(app_name)
+        if request.url.query:
+            destination += f"?{request.url.query}"
+        return RedirectResponse(destination, status_code=303, headers=BROWSER_NO_STORE_HEADERS)
+
+    @router.get(
+        "/mod-web/nodes/{node_name}/mods/{app_name}", include_in_schema=False, response_model=None
+    )
+    def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
+        return frontend_page(
+            request,
+            authorize=service().authorize_workspace,
+            title="App",
+            frontend_root=frontend_root,
+        )
+
+    prefix = "/api/workspace/{node_name}/{app_name}"
+
+    @router.get(prefix + "/config", operation_id="workspace_configuration")
+    async def configuration(request: Request, node_name: str, app_name: str) -> WorkspaceShell:
+        return await service().workspace_configuration(request, node_name, app_name)
+
+    @router.get(prefix + "/events", include_in_schema=False)
+    async def events(request: Request, node_name: str, app_name: str) -> StreamingResponse:
+        user, node = await service().workspace_access(request, node_name)
+        return _stream(service().workspace_events(request, user, node, app_name))
+
+    @router.get(prefix + "/logs", operation_id="workspace_logs")
+    async def logs(request: Request, node_name: str, app_name: str) -> LogListing:
+        return await service().log_files(request, node_name, app_name)
+
+    @router.get(prefix + "/logs/{log_id}/preview", operation_id="workspace_log_preview")
+    async def preview(
+        request: Request, node_name: str, app_name: str, log_id: LogId, expanded: bool = False
+    ) -> LogPreview:
+        return await service().preview_log(request, node_name, app_name, log_id, expanded=expanded)
+
+    @router.get(prefix + "/logs/{log_id}/download", include_in_schema=False)
+    async def download(request: Request, node_name: str, app_name: str, log_id: LogId) -> Response:
+        return await service().download_logs(request, node_name, app_name, log_id)
+
+    @router.get(prefix + "/logs/archive", include_in_schema=False)
+    async def all_logs(request: Request, node_name: str, app_name: str) -> Response:
+        return await service().download_logs(request, node_name, app_name, LogArchive(ids=None))
+
+    @router.post(prefix + "/logs/archive", include_in_schema=False, dependencies=[Depends(require_same_origin)])
+    async def selected_logs(
+        request: Request, node_name: str, app_name: str, ids: Annotated[list[LogId], Form(min_length=1)]
+    ) -> Response:
+        return await service().download_logs(request, node_name, app_name, LogArchive(ids=ids))
+
+    @router.get(prefix + "/console", operation_id="workspace_console")
+    async def console(request: Request, node_name: str, app_name: str) -> ConsoleConfiguration:
+        return await service().console_configuration(request, node_name, app_name)
+
+    @router.post(
+        prefix + "/console",
+        operation_id="workspace_console_execute",
+        dependencies=[Depends(require_same_origin)],
+    )
+    async def execute(
+        request: Request, node_name: str, app_name: str, payload: ConsoleCommand
+    ) -> ConsoleResult:
+        return await service().console_execute(request, node_name, app_name, payload)
+
+    @router.get(prefix + "/console/events", include_in_schema=False)
+    async def output(request: Request, node_name: str, app_name: str) -> StreamingResponse:
+        user, node, name = await service().console_access(request, node_name, app_name)
+        return _stream(service().console_events(request, user, node, name))
+
+    return router

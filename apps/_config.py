@@ -31,6 +31,7 @@ from apps._property_models import (
     normalise_optional_text as normalise_optional_text,
     validate_required_friendly_name as validate_required_friendly_name,
 )
+from apps._logs import InstanceLogs
 from apps._names import NameRevision, validate_name
 
 log = logging.getLogger(__name__)
@@ -2127,6 +2128,7 @@ class App_Config(BaseModel):
     client_pack_metadata: ClientPackMetadataConfig | None = None
     settings_pointer: Path | None = None
     server_log_file: Path | None = None
+    logs: InstanceLogs = Field(default_factory=InstanceLogs)
     join_host: str = config.PUBLIC_ADDR
     join_port: int | None = None
     api_host: str | None = None

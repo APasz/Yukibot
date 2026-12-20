@@ -6,14 +6,12 @@
   import PropertyFields from './PropertyFields.svelte';
   import InstanceActions from './InstanceActions.svelte';
   import type { Runtime } from './model';
+  import { propertiesPath, validationMessages, type InstancePath } from './api';
   import {
     changes,
     controls,
     mergeSaved,
-    propertiesPath,
-    validationMessages,
     type Properties,
-    type InstancePath,
     type Snapshot,
     type Values,
   } from './properties';

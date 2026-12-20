@@ -902,6 +902,13 @@ class NodeApiService:
             enabled=app.cfg.enabled,
             supports_mods=getattr(app, "mod_catalog", None) is not None,
             supports_configs=app.supports_config_files,
+            supports_console_actions=bool(
+                getattr(app, "supports_console_actions", False)
+            ),
+            supports_chat=app.supports_chat_relay,
+            color_hex=self.app_color_hex(app.manage_embed_color),
+            join_address=app.cfg.join_address,
+            join_direct_ip_address=app.cfg.join_direct_ip_address,
             scope=app_scope
             if isinstance(app_scope, str)
             else app_scope_from_name(app.name),
@@ -967,10 +974,6 @@ class NodeApiService:
             supports_save_rename=app.supports_save_rename,
             supports_blueprints=bool(getattr(app, "supports_blueprints", False)),
             supports_settings=app.supports_settings,
-            supports_console_actions=bool(
-                getattr(app, "supports_console_actions", False)
-            ),
-            supports_chat=app.supports_chat_relay,
             supports_updates=update_info is not None,
             steam_update_supported=app.steam_update_supported,
             supports_sevendays_sandbox_options=bool(
@@ -989,11 +992,8 @@ class NodeApiService:
             runtime_fault=getattr(app, "runtime_fault", None),
             update_info=update_info,
             update_status=update_status,
-            color_hex=self.app_color_hex(app.manage_embed_color),
             map_url=app.public_map_url,
             supports_map=app.supports_map,
-            join_address=app.cfg.join_address,
-            join_direct_ip_address=app.cfg.join_direct_ip_address,
         )
 
     @staticmethod

@@ -5,7 +5,10 @@
   let { text, children }: { text: string; children?: Snippet } = $props();
 </script>
 
-<span class="selection-text" data-text={text}><span>{text}{@render children?.()}</span></span>
+<span class="selection-text" data-text={text}>
+  <span>{text}</span>
+  {@render children?.()}
+</span>
 <span class="selection-check" aria-hidden="true"><Icon name="check" /></span>
 
 <style>
@@ -13,7 +16,7 @@
     display: inline-grid;
     min-width: 0;
   }
-  .selection-text > span,
+  .selection-text > span:first-child,
   .selection-text::after {
     grid-area: 1 / 1;
   }

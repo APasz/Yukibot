@@ -1,0 +1,428 @@
+"""Portal projections and subscriptions for standalone app workspaces."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator, Callable
+from contextlib import ExitStack
+from urllib.parse import quote
+
+from fastapi import HTTPException, Request, Response
+
+from _async_utils import run_blocking
+from _security import LOG_ACCESS, Power_Level
+from apps._console import ConsoleResponseSource
+from apps._logs import LogListing, LogPreview
+from node_auth import NodeApiScope
+from node_api.logs import LogArchive, LogId
+from mod_web_auth import ModWebUser
+from node_api.app_state import (
+    NodeAppEntry,
+    NodeAppMutationAction,
+    NodeAppRuntimeSummary,
+    NodeAppStateStreamEvent,
+    required_app_mutation_level,
+)
+from node_api.realtime_service import NodeRealtimeService
+from node_api.system import NodeSystemSummary
+from web_api.home_models import HomeAvailability
+from web_api.workspace_shell import (
+    ConsoleAction,
+    ConsoleCommand,
+    ConsoleConfiguration,
+    ConsoleOutput,
+    ConsoleResult,
+    WorkspaceOperation,
+    WorkspacePoints,
+    WorkspaceSection,
+    WorkspaceShell,
+    WorkspaceSnapshot,
+    WorkspaceTab,
+)
+
+from .app_control_contracts import RuntimeState
+from .app_properties import node_request, title_font_style
+from .constants import CONSOLE_MAX_LINES, _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
+from .links import mod_web_node_app_path, mod_web_node_chat_path
+from .operation_stream import ModWebNodeOperationSnapshot
+from .operations_ui import operation_detail_path
+from .remote_node_monitor import RemoteNodeMonitorSnapshot
+from .service_base import ModWebServiceSupport
+from .types import ModWebConsoleStdoutUpdate, ModWebNodeLink
+from .utils import _app_display_name, _resolve_app_scope
+
+_HEARTBEAT_SECONDS = 15.0
+_CONSOLE_LEVEL = Power_Level.user
+_CONSOLE = WorkspaceTab(id=WorkspaceSection.CONSOLE, label="Console")
+_CHAT = WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat")
+
+
+def _logs_path(app_name: str) -> str:
+    return f"/apps/{quote(app_name, safe='')}/logs"
+
+
+def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTab, ...]:
+    """Only advertise sections with a native workspace panel, including on Home."""
+    tabs: list[WorkspaceTab] = []
+    if entry.supports_console_actions and level >= _CONSOLE_LEVEL:
+        tabs.append(_CONSOLE)
+    if entry.supports_chat:
+        tabs.append(_CHAT)
+    return tuple(tabs)
+
+
+def _on_loop[T](callback: Callable[[T], None]) -> Callable[[T], None]:
+    """Deliver broker callbacks on the event loop that owns the stream."""
+    loop = asyncio.get_running_loop()
+
+    def dispatch(value: T) -> None:
+        loop.call_soon_threadsafe(callback, value)
+
+    return dispatch
+
+
+def _console_output(
+    previous: ModWebConsoleStdoutUpdate | None, current: ModWebConsoleStdoutUpdate
+) -> ConsoleOutput:
+    snapshot = current.snapshot
+    last = previous.snapshot if previous else None
+    appended = None
+    if last is not None and snapshot is not None:
+        appended = NodeRealtimeService.console_stdout_appended_lines(
+            last, snapshot, max_lines=CONSOLE_MAX_LINES
+        )
+    lines = snapshot.lines if snapshot else ()
+    return ConsoleOutput(
+        connection=current.connection,
+        append=appended is not None,
+        truncated=snapshot.truncated if snapshot else False,
+        lines=appended if appended is not None else lines,
+        running=snapshot.running if snapshot else None,
+    )
+
+
+class ModWebWorkspaceMixin(ModWebServiceSupport):
+    def authorize_workspace(self, request: Request) -> ModWebUser:
+        return self._require_http_user(request=request, required_level=Power_Level.visitor)
+
+    def workspace_path(self, app_name: str) -> str:
+        return mod_web_node_app_path(self._default_mod_web_node_name(), app_name)
+
+    async def workspace_access(
+        self, request: Request, node_name: str, *, level: Power_Level = Power_Level.visitor
+    ) -> tuple[ModWebUser, ModWebNodeLink]:
+        def resolve() -> tuple[ModWebUser, ModWebNodeLink]:
+            user = self._require_http_user(request=request, required_level=level)
+            return user, self._remote_node_link(node_name)
+
+        return await run_blocking(resolve)
+
+    async def workspace_configuration(
+        self, request: Request, node_name: str, app_name: str
+    ) -> WorkspaceShell:
+        user, node = await self.workspace_access(request, node_name)
+        with node_request():
+            entry = await self._remote_app_entry_async(node, app_name, user, properties_only=True)
+        return await run_blocking(self._workspace_shell, entry, user)
+
+    def _workspace_shell(self, entry: NodeAppEntry, user: ModWebUser) -> WorkspaceShell:
+        entry = self._resolved_remote_app_entry(entry)
+        settings = self._backend.user_settings_for(user_id=user.discord_id)
+        scope = _resolve_app_scope(app_name=entry.name, app_scope=entry.scope)
+        points = entry.resource_points
+        return WorkspaceShell(
+            identity=self.browser_identity_for(user, settings=settings),
+            mode=settings.appearance.workspace_mode,
+            scope=scope,
+            game=_app_display_name(scope, entry.install_profile),
+            install_profile=entry.install_profile,
+            node_color=self._node_role_color_hex(node_name=entry.node),
+            app_name=entry.name,
+            logs=self._user_has_level(user, LOG_ACCESS),
+            properties=self._user_has_level(
+                user, required_app_mutation_level(NodeAppMutationAction.UPDATE_DETAILS)
+            ),
+            title=entry.friendly,
+            node=entry.node,
+            color=entry.color_hex,
+            title_style=title_font_style(
+                app_name=entry.name, app_scope=scope, title_font_preset=entry.title_font_preset
+            ),
+            address=entry.join_address,
+            direct_address=entry.join_direct_ip_address,
+            tabs=workspace_tabs(entry, self._user_level(user)),
+            chat_url=mod_web_node_chat_path(entry.node, entry.name)
+            if entry.supports_chat
+            else None,
+            cpu=WorkspacePoints(
+                running=points.cpu_points_running, startup=points.cpu_points_startup
+            )
+            if points
+            else None,
+            ram=WorkspacePoints(
+                running=points.ram_points_running, startup=points.ram_points_startup
+            )
+            if points
+            else None,
+            heartbeat_seconds=_HEARTBEAT_SECONDS,
+        )
+
+    async def _live_events(
+        self,
+        request: Request,
+        user: ModWebUser,
+        changed: asyncio.Event,
+        render: Callable[[], WorkspaceSnapshot | ConsoleOutput | None],
+        *,
+        level: Power_Level,
+    ) -> AsyncGenerator[str]:
+        """Coalesce updates and check the session before delivering any data."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _HEARTBEAT_SECONDS
+        while True:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await changed.wait()
+            except TimeoutError:
+                pass
+            try:
+                current = await run_blocking(
+                    self._require_http_user, request=request, required_level=level
+                )
+            except HTTPException as error:
+                if error.status_code not in {401, 403}:
+                    raise
+                yield f"event: {'signed-out' if error.status_code == 401 else 'forbidden'}\ndata: {{}}\n\n"
+                return
+            if current.discord_id != user.discord_id or self._user_level(current) != level:
+                yield "event: forbidden\ndata: {}\n\n"
+                return
+            payload = None
+            if changed.is_set():
+                changed.clear()
+                payload = render()
+            if payload is None and loop.time() < deadline:
+                continue
+            deadline = loop.time() + _HEARTBEAT_SECONDS
+            if payload is None:
+                yield "event: heartbeat\ndata: {}\n\n"
+            else:
+                yield f"event: snapshot\ndata: {payload.model_dump_json()}\n\n"
+
+    async def workspace_events(
+        self, request: Request, user: ModWebUser, node: ModWebNodeLink, app_name: str
+    ) -> AsyncGenerator[str]:
+        level = max(Power_Level.visitor, self._user_level(user))
+        changed = asyncio.Event()
+        stats: NodeAppRuntimeSummary | None = None
+        system: NodeSystemSummary | None = None
+        offline = False
+        operations: tuple[WorkspaceOperation, ...] = ()
+        previous: WorkspaceSnapshot | None = None
+        app_key = app_name.casefold()
+
+        def app_changed(event: NodeAppStateStreamEvent) -> None:
+            nonlocal stats, system
+            if event.app_stats is not None and event.app_stats != stats:
+                stats = event.app_stats
+                changed.set()
+            if event.system_summary is not None and (
+                system is None
+                or event.system_summary.start_blocked_app_ids != system.start_blocked_app_ids
+            ):
+                system = event.system_summary
+                changed.set()
+
+        def node_changed(snapshot: RemoteNodeMonitorSnapshot) -> None:
+            nonlocal offline
+            down = snapshot.availability is HomeAvailability.OFFLINE
+            if down != offline:
+                offline = down
+                changed.set()
+
+        def operations_changed(snapshot: ModWebNodeOperationSnapshot) -> None:
+            nonlocal operations
+            active = tuple(
+                WorkspaceOperation(
+                    label=item.kind_label,
+                    summary=item.record.summary,
+                    href=operation_detail_path(
+                        node_name=node.node_name, operation_id=item.record.operation_id
+                    ),
+                )
+                for item in snapshot.operations
+                if item.record.state.active
+                and (item.record.app_name or "").casefold() == app_key
+            )
+            if active != operations:
+                operations = active
+                changed.set()
+
+        def render() -> WorkspaceSnapshot | None:
+            nonlocal previous
+            if stats is None:
+                return None
+            blocked = self._app_start_blocked_remote(
+                app_name=app_name,
+                app_stats=stats,
+                start_blocked_app_ids=system.start_blocked_app_ids if system else (),
+            )
+            value = WorkspaceSnapshot(
+                runtime=self._workspace_runtime(model=RuntimeState(stats, blocked), user=user),
+                node_down=offline,
+                operations=operations,
+            )
+            if value == previous:
+                return None
+            previous = value
+            return value
+
+        with ExitStack() as subscriptions:
+            subscriptions.callback(
+                self._create_remote_app_state_subscription(
+                    node=node,
+                    app_name=app_name,
+                    user=user,
+                    on_update=_on_loop(app_changed),
+                )
+            )
+            subscriptions.callback(
+                self._subscribe_remote_node_monitor(
+                    node=node,
+                    on_update=_on_loop(node_changed),
+                )
+            )
+            if level >= Power_Level.sudo:
+                subscriptions.callback(
+                    self._create_remote_operation_subscription(
+                        node=node,
+                        user=user,
+                        on_update=_on_loop(operations_changed),
+                    )
+                )
+            # A shared app stream may already be running. Subscribe before the initial reads.
+            initial_stats, initial_system = await asyncio.gather(
+                self._remote_app_runtime_summary_async(node, app_name, user),
+                self._remote_node_system_summary_or_none_async(
+                    node, user, error_context="Workspace summary failed"
+                ),
+            )
+            stats = stats or initial_stats
+            system = system or initial_system
+            changed.set()
+            async for event in self._live_events(request, user, changed, render, level=level):
+                yield event
+
+    async def _read_logs[T: (LogListing, LogPreview)](
+        self, request: Request, node_name: str, app_name: str, model: type[T], suffix: str = ""
+    ) -> T:
+        user, node = await self.workspace_access(request, node_name, level=LOG_ACCESS)
+        with node_request():
+            payload = await self._remote_json_async(
+                node=node, user=user, app_name=app_name,
+                path=_logs_path(app_name) + suffix, scopes=(NodeApiScope.LOGS_READ,)
+            )
+            return model.model_validate(payload)
+
+    async def log_files(self, request: Request, node_name: str, app_name: str) -> LogListing:
+        return await self._read_logs(request, node_name, app_name, LogListing)
+
+    async def preview_log(
+        self, request: Request, node_name: str, app_name: str, log_id: LogId, *, expanded: bool
+    ) -> LogPreview:
+        suffix = f"/{log_id}/preview?expanded={str(expanded).lower()}"
+        return await self._read_logs(request, node_name, app_name, LogPreview, suffix)
+
+    async def download_logs(
+        self, request: Request, node_name: str, app_name: str, selection: LogId | LogArchive
+    ) -> Response:
+        user, node = await self.workspace_access(request, node_name, level=LOG_ACCESS)
+        suffix = f"{selection}/download" if isinstance(selection, str) else "archive"
+        with node_request():
+            return await self._remote_stream_response_async(
+                node=node,
+                app_name=app_name,
+                user=user,
+                request=request,
+                path=f"{_logs_path(app_name)}/{suffix}",
+                scopes=(NodeApiScope.LOGS_READ,),
+                json_payload=selection.model_dump() if isinstance(selection, LogArchive) else None,
+                timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
+            )
+
+    async def console_access(
+        self, request: Request, node_name: str, app_name: str
+    ) -> tuple[ModWebUser, ModWebNodeLink, str]:
+        user, node = await self.workspace_access(request, node_name, level=_CONSOLE_LEVEL)
+        with node_request():
+            entry = await self._remote_app_entry_async(node, app_name, user, properties_only=True)
+        if not entry.supports_console_actions:
+            raise HTTPException(404, "This app does not expose a console.")
+        return user, node, entry.name
+
+    async def console_configuration(
+        self, request: Request, node_name: str, app_name: str
+    ) -> ConsoleConfiguration:
+        user, node, name = await self.console_access(request, node_name, app_name)
+        with node_request():
+            listing = await self._remote_console_action_list_async(node, name, user)
+        return ConsoleConfiguration(
+            user_id=str(user.discord_id),
+            actions=tuple(
+                ConsoleAction.model_validate(item, from_attributes=True) for item in listing.actions
+            ),
+            max_lines=CONSOLE_MAX_LINES,
+            heartbeat_seconds=_HEARTBEAT_SECONDS,
+        )
+
+    async def console_execute(
+        self, request: Request, node_name: str, app_name: str, command: ConsoleCommand
+    ) -> ConsoleResult:
+        user, node, name = await self.console_access(request, node_name, app_name)
+        with node_request():
+            result = await self._remote_execute_console_action_async(
+                node, name, command.action_key, (command.value or "").strip() or None, user
+            )
+
+        return ConsoleResult(
+            summary=result.summary,
+            success=result.success,
+            text=result.text,
+            source_label=None
+            if result.source is ConsoleResponseSource.NONE
+            else result.source.value.upper(),
+        )
+
+    async def console_events(
+        self, request: Request, user: ModWebUser, node: ModWebNodeLink, app_name: str
+    ) -> AsyncGenerator[str]:
+        level = max(_CONSOLE_LEVEL, self._user_level(user))
+        changed = asyncio.Event()
+        latest: ModWebConsoleStdoutUpdate | None = None
+        previous: ModWebConsoleStdoutUpdate | None = None
+
+        def update(value: ModWebConsoleStdoutUpdate) -> None:
+            nonlocal latest
+            latest = value
+            changed.set()
+
+        def render() -> ConsoleOutput | None:
+            nonlocal previous
+            if latest is None or latest == previous:
+                return None
+            frame = _console_output(previous, latest)
+            previous = latest
+            return frame
+
+        unsubscribe = self._create_remote_console_stdout_subscription(
+            node=node,
+            app_name=app_name,
+            user=user,
+            max_lines=CONSOLE_MAX_LINES,
+            on_update=_on_loop(update),
+        )
+        try:
+            async for event in self._live_events(request, user, changed, render, level=level):
+                yield event
+        finally:
+            unsubscribe()

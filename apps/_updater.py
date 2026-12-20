@@ -17,6 +17,7 @@ import config
 from _async_utils import run_blocking
 from _utils import Utilities
 from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateConfig
+from apps._logs import STEAM_UPDATE_LOG
 from apps._steam import (
     build_steamcmd_login_arguments,
     cached_steam_update_branches,
@@ -945,7 +946,7 @@ class SteamCmd_Update_Manager(Update_Manager):
     def _reset_command_log(self, *, kind: AppUpdateOperationKind, branch: SteamUpdateBranch) -> None:
         log_dir = self.app.dir_log
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / "steamcmd-update.log"
+        log_path = log_dir / STEAM_UPDATE_LOG
         log_path.write_text(
             "\n".join(
                 (
@@ -959,7 +960,7 @@ class SteamCmd_Update_Manager(Update_Manager):
         )
 
     def _append_command_log(self, *, source: str, line: str) -> None:
-        log_path = self.app.dir_log / "steamcmd-update.log"
+        log_path = self.app.dir_log / STEAM_UPDATE_LOG
         with log_path.open("a", encoding=config.STR_ENCODE) as file_handle:
             file_handle.write(f"[{source}] {line}\n")
 

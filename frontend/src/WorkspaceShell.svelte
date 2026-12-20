@@ -1,84 +1,149 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import AppShell from './lib/AppShell.svelte';
+  import Chat from './Chat.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
+  import Tabs from './lib/Tabs.svelte';
+  import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
+  import { redirectToSignIn } from './lib/signin';
+  import LogsDrawer from './lib/workspace/LogsDrawer.svelte';
+  import Console from './lib/workspace/Console.svelte';
   import PropertiesDrawer from './lib/workspace/PropertiesDrawer.svelte';
   import { withProperties, type Snapshot } from './lib/workspace/properties';
+  import { workspacePath, validationMessages, type InstancePath } from './lib/workspace/api';
   import InstanceInfo from './lib/workspace/InstanceInfo.svelte';
   import Hero from './lib/workspace/Hero.svelte';
   import {
     workspaceIcon,
-    type Configuration,
-    type Runtime,
     type Action,
+    type Configuration,
+    type Section,
+    type WorkspaceSnapshot,
   } from './lib/workspace/model';
 
   let {
     initial,
-    selectTab,
-    action,
+    snapshot,
+    path,
+    connected,
   }: {
     initial: Configuration;
-    selectTab: (tab: string) => void;
-    action: (action: Action) => void;
+    snapshot: WorkspaceSnapshot;
+    path: InstancePath;
+    connected: boolean;
   } = $props();
-  let runtime = $state.raw<Runtime>(untrack(() => initial.runtime));
-  let propertiesOpen = $state(untrack(() => initial.open_properties));
-  let saved = $state.raw<Snapshot>();
+
+  let sync = $state.raw<{ initial: Configuration; snapshot: WorkspaceSnapshot; saved: Snapshot }>();
   const config = $derived(
-    saved
-      ? { ...initial, title: saved.values.friendly_name, title_style: saved.title_style }
-      : initial,
+    sync?.initial === initial ? withProperties(initial, sync.saved) : initial,
   );
-  let active = $state(untrack(() => initial.active_tab));
-  let nodeDown = $state(false);
-  let confirmKill = $state(false);
-  let nav = $state<HTMLElement>();
-
-  export function update(value: Runtime) {
-    // Runtime events contain the resource points from the original page model.
-    runtime = saved ? { ...value, cpu: runtime.cpu, ram: runtime.ram } : value;
-    if (!value.kill || value.kill.disabled) confirmKill = false;
-  }
-  export function select(value: string) {
-    active = value;
-  }
-  export function setNodeDown(value: boolean) {
-    nodeDown = value;
-  }
-
-  $effect(() => {
-    if (!active || !nav) return;
-    const current = nav.querySelector<HTMLElement>('[aria-current]');
-    if (!current) return;
-    const offset = current.offsetLeft - nav.scrollLeft;
-    if (offset < 0) nav.scrollLeft = current.offsetLeft;
-    else if (offset + current.offsetWidth > nav.clientWidth)
-      nav.scrollLeft = current.offsetLeft + current.offsetWidth - nav.clientWidth;
+  const nodeDown = $derived(snapshot.node_down);
+  const unavailable = $derived(nodeDown || !connected);
+  const runtime = $derived.by(() => {
+    const live = snapshot.runtime;
+    if (sync?.snapshot !== snapshot || sync.initial !== initial) return live;
+    const disabled = new Set(sync.saved.values.disabled_activity_provider_ids);
+    return {
+      ...live,
+      activity: live.activity.filter(
+        ({ id }) => (id === 'players' && live.player_count != null) || !disabled.has(id),
+      ),
+    };
   });
+
+  const tabs = $derived(
+    initial.tabs.map((tab) => ({ ...tab, icon: workspaceIcon(tab.id, 'grid') })),
+  );
+  let requested = $state(readTab());
+  const separateLogs = $derived(initial.logs && !tabs.some((tab) => tab.id === 'console'));
+  let logsOpen = $state(false);
+  let propertiesOpen = $state(untrack(() => initial.properties && requested === 'properties'));
+  const active = $derived(tabs.find((tab) => tab.id === requested)?.id ?? tabs[0]?.id);
+
+  function readTab() {
+    return new URL(location.href).searchParams.get('tab')?.trim().toLowerCase();
+  }
+  function selectTab(tab: Section) {
+    if (tab === active) return;
+    const url = new URL(location.href);
+    url.searchParams.set('tab', tab);
+    history.pushState(null, '', url);
+    requested = tab;
+  }
+  $effect(() => {
+    if (requested === active) return;
+    const url = new URL(location.href);
+    if (active) url.searchParams.set('tab', active);
+    else url.searchParams.delete('tab');
+    history.replaceState(history.state, '', url);
+    requested = active;
+  });
+
+  let confirmKill = $state(false);
+  let pending = $state<Exclude<Action, 'kill'>>();
+  let killing = $state(false);
+  let feedback = $state('');
+  let failed = $state(false);
+  $effect(() => {
+    if (unavailable || !runtime.kill || runtime.kill.disabled) confirmKill = false;
+  });
+
+  async function run(action: Action | null) {
+    if (unavailable || !action || (action === 'kill' ? killing : pending)) return;
+    if (action === 'kill') killing = true;
+    else pending = action;
+    feedback = '';
+    try {
+      const result = validatedData(
+        await api.POST(`${workspacePath}/actions`, { params: { path }, body: { action } }),
+        validationMessages,
+      );
+      failed = false;
+      feedback = result.message;
+    } catch (reason) {
+      if (sessionExpired(reason)) redirectToSignIn();
+      failed = true;
+      feedback = errorMessage(reason);
+    } finally {
+      if (action === 'kill') killing = false;
+      else pending = undefined;
+    }
+  }
 </script>
 
+<svelte:window
+  onpopstate={() => {
+    requested = readTab();
+    propertiesOpen = initial.properties && requested === 'properties';
+  }}
+/>
+
 <div
-  class="workspace"
+  class="app-workspace"
   class:library={initial.mode === 'library'}
   style:--app-color={initial.color ?? 'var(--mod-accent)'}
 >
-  <AppShell identity={initial.identity} pageTitle="App" currentPage={location.pathname} />
   <Hero {config} {runtime} {nodeDown} />
   <InstanceInfo {config} {runtime} {nodeDown} />
-  {#if runtime.start_stop || initial.properties || runtime.kill}
+  {#if runtime.start_stop || initial.properties || runtime.kill || separateLogs}
     <div class="controls">
       {#if runtime.start_stop}
         {@const control = runtime.start_stop}
         <button
           class="power"
           class:stop={control.tone === 'danger'}
-          disabled={control.disabled}
-          onclick={() => action(control.action)}
+          disabled={unavailable || !!pending || killing || control.disabled || !control.action}
+          onclick={() => run(control.action)}
         >
-          <Icon name={control.tone === 'danger' ? 'stop' : 'power'} />{control.label}
+          <Icon name={control.tone === 'danger' ? 'stop' : 'power'} />
+          {pending === 'start' ? 'Starting…' : pending === 'stop' ? 'Stopping…' : control.label}
         </button>
+      {/if}
+      {#if separateLogs}
+        <button aria-haspopup="dialog" onclick={() => (logsOpen = true)}
+          ><Icon name="document" />Logs</button
+        >
+        {#if logsOpen}<LogsDrawer {path} close={() => (logsOpen = false)} />{/if}
       {/if}
       {#if initial.properties}
         <button class="properties" onclick={() => (propertiesOpen = true)}
@@ -88,45 +153,65 @@
       {#if runtime.kill}
         <button
           class="kill danger"
-          disabled={runtime.kill.disabled}
-          onclick={() => (confirmKill = true)}><Icon name="disabled" />{runtime.kill.label}</button
+          disabled={unavailable || killing || runtime.kill.disabled}
+          onclick={() => (confirmKill = true)}
         >
+          <Icon name="disabled" />{killing ? 'Killing…' : runtime.kill.label}
+        </button>
       {/if}
     </div>
   {/if}
-  {#if initial.tabs.length}
-    <div class="sections">
-      <nav aria-label="App sections" bind:this={nav}>
-        {#each initial.tabs as tab (tab.id)}
-          <button
-            aria-current={active === tab.id ? 'page' : undefined}
-            onclick={() => selectTab(tab.id)}
-          >
-            <Icon name={workspaceIcon(tab.id, 'grid')} />{tab.label}
-          </button>
-        {/each}
-      </nav>
-      <label class="jump">
-        <Icon name="grid" />
-        <select
-          aria-label="All sections"
-          value={active ?? ''}
-          onchange={(event) => selectTab(event.currentTarget.value)}
-        >
-          {#each initial.tabs as tab (tab.id)}<option value={tab.id}>{tab.label}</option>{/each}
-        </select>
-      </label>
+  {#if feedback}<div class="notice" class:error={failed} role="status">{feedback}</div>{/if}
+  {#each snapshot.operations as operation (operation.href)}
+    <div class="operation panel">
+      <strong>{operation.label}</strong>
+      {operation.summary}
+      <a href={operation.href}>View operation</a>
     </div>
+  {/each}
+
+  {#if active}
+    <div class="sections">
+      <Tabs {tabs} {active} onselect={selectTab} id="app" label="App sections" />
+    </div>
+    {#each tabs as tab (tab.id)}
+      <div
+        role="tabpanel"
+        id="app-{tab.id}-panel"
+        aria-labelledby="app-{tab.id}-tab"
+        hidden={active !== tab.id}
+        tabindex="0"
+      >
+        {#if tab.id === 'console'}
+          <Console
+            {path}
+            {runtime}
+            {unavailable}
+            active={active === tab.id}
+            logs={initial.logs}
+            userId={initial.identity.user_id}
+          />
+        {:else if tab.id === 'chat'}
+          <Chat
+            nodeName={initial.node}
+            appName={initial.app_name}
+            userId={initial.identity.user_id}
+            active={active === tab.id}
+            popout={config.chat_url}
+          />
+        {/if}
+      </div>
+    {/each}
+  {:else}
+    <p class="panel muted">No sections are available for this app.</p>
   {/if}
+
   {#if initial.properties}
     <PropertiesDrawer
       bind:open={propertiesOpen}
-      path={{ node_name: initial.node, app_name: initial.app_name }}
+      {path}
       {runtime}
-      onsync={(snapshot) => {
-        saved = snapshot;
-        runtime = withProperties(runtime, snapshot.values);
-      }}
+      onsync={(saved) => (sync = { initial, snapshot, saved })}
     />
   {/if}
   {#if confirmKill && runtime.kill}
@@ -138,7 +223,7 @@
           class="danger"
           onclick={() => {
             confirmKill = false;
-            action('kill');
+            void run('kill');
           }}>Kill server</button
         >
       </div>
@@ -147,21 +232,15 @@
 </div>
 
 <style>
-  /* Sticky descendants must share a containing block with the NiceGUI panels. */
-  .workspace {
-    display: contents;
+  .app-workspace {
+    min-width: 0;
     --full-height: 176px;
     --short-height: 70px;
     --edge: 3px;
     --pinned: calc(var(--short-height) + var(--edge));
   }
-  .workspace.library {
+  .app-workspace.library {
     --pinned: 0px;
-  }
-  .workspace :global(.app-shell.header-only) {
-    width: 100%;
-    margin-bottom: var(--layout-gap);
-    padding-top: 0;
   }
   .controls {
     width: 100%;
@@ -221,66 +300,23 @@
     margin-top: 16px;
   }
   .sections {
-    width: 100%;
     position: sticky;
     top: var(--pinned);
-    background: var(--mod-card);
-    display: flex;
-    border-bottom: 1px solid var(--mod-border);
     z-index: 4;
+    background: var(--mod-card);
     margin-bottom: var(--layout-gap);
   }
-  nav {
+  .operation {
     display: flex;
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-    scroll-snap-type: x proximity;
+    flex-wrap: wrap;
+    gap: 8px;
+    overflow-wrap: anywhere;
   }
-  nav button {
-    flex: 1 0 auto;
-    border: none;
-    border-bottom: 2px solid transparent;
-    background: transparent;
-    color: var(--mod-muted);
-    padding-inline: 12px;
-    min-height: 46px;
-    scroll-snap-align: start;
-    outline-offset: -2px;
-  }
-  nav button[aria-current] {
-    color: var(--mod-accent-text);
-    background: linear-gradient(transparent, var(--mod-accent-wash));
-    border-color: var(--mod-accent);
-  }
-  .jump {
-    display: none;
-  }
-  @media (max-width: 1100px) {
-    .jump {
-      position: relative;
-      display: grid;
-      place-items: center;
-      width: 44px;
-      border-left: 1px solid var(--mod-border);
-      background: var(--mod-card-2);
-      color: var(--mod-accent-text);
-    }
-    .jump select {
-      position: absolute;
-      inset: 0;
-      opacity: 0;
-      cursor: pointer;
-    }
-    .jump:focus-within {
-      outline: 2px solid var(--mod-accent);
-      outline-offset: -2px;
-    }
+  .operation a {
+    margin-left: auto;
   }
   @media (max-width: 700px) {
-    .workspace {
+    .app-workspace {
       --full-height: 158px;
       --short-height: 74px;
     }
@@ -303,12 +339,6 @@
     .kill :global(.icon) {
       display: none;
     }
-    nav button {
-      flex-basis: 33.333%;
-      padding-inline: 4px;
-      gap: 6px;
-      font-size: 12px;
-    }
   }
   @media (max-width: 380px) {
     .controls button :global(.icon) {
@@ -319,9 +349,6 @@
     }
     .kill {
       width: 52px;
-    }
-    nav button {
-      flex-basis: 50%;
     }
   }
 </style>

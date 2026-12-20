@@ -240,11 +240,8 @@ from web_dash.assets import (
 )
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.constants import (
-    _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
     _PORTAL_HEALTH_PATH,
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
-    _REMOTE_NODE_GET_MAX_ATTEMPTS,
-    _REMOTE_NODE_GET_RETRY_DELAY_SECONDS,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
     _REMOTE_NODE_OVERVIEW_REQUEST_TIMEOUT_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
@@ -258,7 +255,7 @@ from web_dash.monitor_controls import (
     scope_states,
 )
 from web_dash.links import current_node_app_url, mod_web_node_system_path
-from web_dash.nicegui_protocols import ModWebRouteUi, ModWebUi, _cast_mod_web_route_ui
+from web_dash.nicegui_protocols import ModWebUi, _cast_mod_web_route_ui
 from web_dash.operation_stream import ModWebNodeOperationSnapshot
 from web_dash.portal_app_installer import (
     PORTAL_APP_INSTALL_CONFLICT_MESSAGE,
@@ -826,39 +823,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(gzip_body.encoding, AssetContentEncoding.GZIP)
         self.assertIsNone(plain_body.encoding)
         self.assertEqual(plain_body.content, asset.content)
-
-    def test_app_page_route_uses_extended_response_timeout(self) -> None:
-        class FakeRouteUi:
-            def __init__(self) -> None:
-                self.page_calls: list[tuple[str, dict[str, object]]] = []
-
-            def page(self, path: str, *args: object, **kwargs: object) -> Callable[[object], object]:
-                self.page_calls.append((path, dict(kwargs)))
-                return lambda route: route
-
-        ui = FakeRouteUi()
-
-        self.assertGreater(
-            _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS,
-            _REMOTE_NODE_GET_MAX_ATTEMPTS * _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
-            + _REMOTE_NODE_GET_RETRY_DELAY_SECONDS,
-        )
-
-        decorator = ModWebService._app_page_route(
-            ui=cast(ModWebRouteUi, cast(object, ui)),
-            path="/mod-web/nodes/{node_name}/mods/{app_name}",
-        )
-
-        self.assertTrue(callable(decorator))
-        self.assertEqual(
-            ui.page_calls,
-            [
-                (
-                    "/mod-web/nodes/{node_name}/mods/{app_name}",
-                    {"response_timeout": _MOD_WEB_APP_PAGE_RESPONSE_TIMEOUT_SECONDS},
-                )
-            ],
-        )
 
     def test_extract_html_tag_contents_combines_matching_blocks(self) -> None:
         html = "<style>.first { color: red; }</style><style>.second { color: blue; }</style>"
@@ -7190,7 +7154,6 @@ class ModWebTests(unittest.TestCase):
 
         with (
             patch.object(ModWebService, "_apply_theme_for_user"),
-            patch.object(ModWebService, "_render_workspace_shell", return_value=None),
             patch.object(ModWebService, "_render_user_header"),
             patch.object(
                 ModWebService,
@@ -9237,17 +9200,6 @@ class ModWebTests(unittest.TestCase):
             "3 / 20",
         )
         self.assertIsNone(service._player_count_tooltip_html(connected_player_names=()))
-
-    def test_render_chat_section_embeds_shared_frontend(self) -> None:
-        service = ModWebService()
-        model = self._overview_model_with_config_and_chat()
-        ui = MagicMock()
-        with patch("web_dash.chat.workspace_assets", side_effect=OSError("Missing build")):
-            service._render_chat_section(ui=cast(ModWebUi, ui), model=model)
-        self.assertEqual(ui.element.call_args_list, [call("div"), call("iframe")])
-        ui.element.return_value.props.assert_called_once_with(
-            'src="/mod-web/nodes/yuki/chat/minecraft_alpha?embedded=1" title="Chat"'
-        )
 
     def test_render_flat_tab_header_omits_redundant_title_and_keeps_copy_only(
         self,

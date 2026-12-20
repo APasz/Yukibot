@@ -17,14 +17,10 @@ from apps._mod_catalog import (
 from apps.sevendays.horde import HordeStatus
 from mod_web_theme import mod_web_tooltip_css
 from web_api.workspace_shell import (
-    WorkspaceAction,
     WorkspaceActivity,
     WorkspaceControl,
-    WorkspacePoints,
     WorkspaceRelay,
     WorkspaceRuntime,
-    WorkspaceShell,
-    WorkspaceTab,
 )
 
 
@@ -126,14 +122,12 @@ from .types import (
     _ModWebModToolbarBindings,
     _ModWebNodePresenceBadgeSpec,
     _ModWebRuntimeToolbarBindings,
-    _ModWebStartStopControlState,
-    _ModWebKillControlState,
     _ModWebTabActionSpec,
 )
 from .ui_helpers import ModWebUiHelpersMixin
 from .workspace_activity import activity_text, game_time, workspace_activity
-from .workspace_assets import workspace_assets
-from .utils import _app_display_name, _format_player_capacity, _resolve_app_scope
+from .app_control_contracts import RuntimeModel
+from .utils import _format_player_capacity
 
 if TYPE_CHECKING:
     from nicegui.element import Element
@@ -152,7 +146,6 @@ class _ModActionAvailability(Protocol):
         user: ModWebUser,
         entry: NodeModEntry,
     ) -> tuple[NodeModMutationAction, ...]: ...
-
 
 
 __all__ = (
@@ -185,14 +178,11 @@ class ModWebAppPageMixin(
     def _workspace_runtime(
         self,
         *,
-        model: ModWebBasePageModel,
+        model: RuntimeModel,
         user: ModWebUser,
-        start_stop: _ModWebStartStopControlState | None = None,
-        kill: _ModWebKillControlState | None = None,
     ) -> WorkspaceRuntime:
         details = self._app_hero_runtime_details(model.app_stats)
         stats = model.app_stats
-        points = model.resource_points
         activity: list[WorkspaceActivity] = []
         if stats is not None and stats.running and stats.player_count is not None:
             activity.append(
@@ -202,11 +192,11 @@ class ModWebAppPageMixin(
                     value=details.player_count_badge.text
                     if details.player_count_badge
                     else str(stats.player_count),
-                    detail="\n".join(stats.connected_player_names) or None,
                 )
             )
         for provider in self._visible_app_activity_providers(
-            app_stats=stats, activity_providers=self._enabled_app_activity_providers(model)
+            app_stats=stats,
+            activity_providers=self._enabled_app_activity_providers(model),
         ):
             if (
                 stats
@@ -216,11 +206,11 @@ class ModWebAppPageMixin(
                 continue
             activity.append(workspace_activity(provider))
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.START)):
-            start_stop = start_stop or AppRuntimeToolbar._start_stop_control_state(model)
+            start_stop = AppRuntimeToolbar._start_stop_control_state(model)
         else:
             start_stop = None
         if self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.KILL)):
-            kill = kill or AppRuntimeToolbar._kill_control_state(model)
+            kill = AppRuntimeToolbar._kill_control_state(model)
         else:
             kill = None
         return WorkspaceRuntime(
@@ -231,12 +221,8 @@ class ModWebAppPageMixin(
             tone=details.status_tone,
             version=stats.version if stats else None,
             version_source=self._app_version_badge_tooltip(stats.version_source) if stats else None,
-            cpu=WorkspacePoints(running=points.cpu_points_running, startup=points.cpu_points_startup)
-            if points
-            else None,
-            ram=WorkspacePoints(running=points.ram_points_running, startup=points.ram_points_startup)
-            if points
-            else None,
+            players=stats.connected_player_names if stats and stats.running else (),
+            console_ready=bool(stats and stats.running and stats.transition_state is NodeAppTransitionState.NONE),
             relay=WorkspaceRelay(
                 label=stats.relay_support.display_value.replace("<->", "↔").replace("->", "→"),
                 inbound=stats.relay_support.supports_inbound,
@@ -246,7 +232,7 @@ class ModWebAppPageMixin(
             else None,
             activity=tuple(activity),
             start_stop=WorkspaceControl(
-                action=WorkspaceAction.START_STOP,
+                action=start_stop.action.value if start_stop.action else None,
                 label=start_stop.label,
                 disabled=start_stop.disabled,
                 tone=(
@@ -262,7 +248,7 @@ class ModWebAppPageMixin(
             if start_stop
             else None,
             kill=WorkspaceControl(
-                action=WorkspaceAction.KILL,
+                action="kill",
                 label=kill.label,
                 disabled=kill.disabled,
                 tone="danger",
@@ -270,69 +256,6 @@ class ModWebAppPageMixin(
             if kill
             else None,
         )
-
-    def _render_workspace_shell(
-        self,
-        *,
-        ui: ModWebUi,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-        current_url: str,
-        tabs: tuple[ModWebAppTabDefinition, ...],
-        properties: bool,
-    ) -> WorkspaceRuntime | None:
-        try:
-            assets = workspace_assets()
-        except (OSError, ValueError) as error:
-            log.warning("Svelte app workspace unavailable; using the existing page: %s", error)
-            return None
-        settings = self._backend.user_settings_for(user_id=user.discord_id)
-        scope = _resolve_app_scope(app_name=model.app_name, app_scope=model.app_scope)
-        initial = WorkspaceShell(
-            identity=self.browser_identity_for(user, settings=settings),
-            mode=settings.appearance.workspace_mode,
-            scope=scope,
-            game=_app_display_name(scope, model.install_profile),
-            install_profile=model.install_profile,
-            node_color=self._node_role_color_hex(node_name=model.node_name),
-            app_name=model.app_name,
-            properties=properties,
-            open_properties=properties and self._requested_tab(current_url) == "properties",
-            title=model.app_friendly,
-            node=model.node_name,
-            color=model.app_color_hex,
-            title_style=title_font_style(
-                app_name=model.app_name, app_scope=scope, title_font_preset=model.app_title_font_preset
-            ),
-            address=model.join_address,
-            direct_address=model.join_direct_ip_address,
-            tabs=tuple(WorkspaceTab(id=tab.tab_id, label=tab.label) for tab in tabs),
-            active_tab=self._initial_page_tab_id(current_url=current_url, tabs=tabs) if tabs else None,
-            runtime=self._workspace_runtime(model=model, user=user),
-        )
-        host = ui.element("div").classes("workspace-host")
-        ui.add_head_html("""<style>
-            html.yukibot-workspace-ready .workspace-host { display: contents; }
-            html.yukibot-workspace-ready .mod-page-app { row-gap: 0; }
-            @media (max-width: 700px) {
-                html.yukibot-workspace-ready .mod-page-app { padding-inline: 0; padding-top: 0; }
-            }
-            html.yukibot-workspace-ready .workspace-legacy-header,
-            html.yukibot-workspace-ready [data-workspace-legacy-hero],
-            html.yukibot-workspace-ready .mod-section-strip { display: none !important; }
-        </style>""")
-        script = json.dumps(assets.script)
-        css = json.dumps(assets.styles)
-        config_json = initial.model_dump_json()
-        ui.run_javascript(
-            f"""(async () => {{
-                const host = getHtmlElement({host.id});
-                if (!host) throw new Error('App workspace host is missing.');
-                const module = await import({script});
-                await module.mountShell(host, {config_json}, {css}, () => Boolean(getElement({host.id})));
-            }})().catch(error => console.error('App workspace could not start:', error));"""
-        )
-        return initial.runtime
 
     @abstractmethod
     def _render_mods_section(
@@ -497,43 +420,17 @@ class ModWebAppPageMixin(
         current_model: ModWebBasePageModel = model
         last_system_summary: NodeSystemSummary | None = initial_system_summary
         tabs = self._page_tabs(model)
-        has_properties = self._user_has_level(user, required_app_mutation_level(NodeAppMutationAction.UPDATE_DETAILS))
         with (
             ui.column()
             .classes(self._app_page_classes())
             .props("id=mod-main-content role=main tabindex=-1")
         ):
-            last_runtime = self._render_workspace_shell(
-                ui=ui, model=model, user=user, current_url=current_url, tabs=tabs, properties=has_properties
-            )
-            with ui.element("div").classes("workspace-legacy-header w-full"):
-                self._render_user_header(ui=ui, user=user)
+            self._render_user_header(ui=ui, user=user)
             hero_card: Card = (
                 ui.card()
                 .classes(self._app_hero_card_classes(model.app_stats))
-                .props("data-workspace-legacy-hero")
                 .style(self._hero_card_style(model.app_color_hex))
             )
-
-            def dispatch_workspace_runtime(
-                runtime_model: ModWebBasePageModel,
-                start_stop: _ModWebStartStopControlState | None = None,
-                kill: _ModWebKillControlState | None = None,
-            ) -> None:
-                nonlocal last_runtime
-                if last_runtime is None:
-                    return
-                runtime = self._workspace_runtime(
-                    model=runtime_model, user=user, start_stop=start_stop, kill=kill
-                )
-                if runtime == last_runtime:
-                    return
-                last_runtime = runtime
-                with hero_card:
-                    ui.run_javascript(
-                        f"window.yukibotWorkspaceRuntime = {runtime.model_dump_json()}; "
-                        "window.dispatchEvent(new Event('yukibot-workspace-runtime'));"
-                    )
 
             hero_runtime_refresh = (
                 None
@@ -571,9 +468,6 @@ class ModWebAppPageMixin(
                             user=user,
                             refresh_async_runtime_model=refresh_async_runtime_model,
                             poll_runtime_model=subscribe_app_state_updates is None,
-                            on_state_change=dispatch_workspace_runtime
-                            if last_runtime is not None
-                            else None,
                         )
                     )
             self._render_app_active_operation_summary(
@@ -599,7 +493,6 @@ class ModWebAppPageMixin(
                     tabs=tabs,
                     refresh_async_runtime_model=refresh_async_runtime_model,
                     load_tab=load_tab,
-                    workspace_enabled=last_runtime is not None,
                 )
             if subscribe_app_state_updates is not None:
                 page_closed = False
@@ -621,8 +514,6 @@ class ModWebAppPageMixin(
                     apply_app_hero_runtime(current_model.app_stats)
                     if toolbar_bindings.apply_runtime_model is not None:
                         toolbar_bindings.apply_runtime_model(current_model)
-                    elif last_runtime is not None:
-                        dispatch_workspace_runtime(current_model)
                     if apply_section_runtime_model is not None:
                         apply_section_runtime_model(current_model)
 
@@ -721,7 +612,7 @@ class ModWebAppPageMixin(
         return "Game version updated upon start"
 
     @staticmethod
-    def _enabled_app_activity_providers(model: ModWebBasePageModel) -> tuple[NodeAppActivityProviderEntry, ...]:
+    def _enabled_app_activity_providers(model: RuntimeModel) -> tuple[NodeAppActivityProviderEntry, ...]:
         return tuple(provider for provider in model.activity_providers if provider.enabled)
 
     @staticmethod
@@ -1784,7 +1675,6 @@ class ModWebAppPageMixin(
         tabs: tuple[ModWebAppTabDefinition, ...],
         refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
         load_tab: Callable[[str], Awaitable[ModWebBasePageModel]] | None = None,
-        workspace_enabled: bool = False,
     ) -> Callable[[ModWebBasePageModel], None] | None:
         if not tabs:
             return None
@@ -1878,11 +1768,6 @@ class ModWebAppPageMixin(
             next_tab_id: str = _value_as_text(event).strip()
             if next_tab_id not in tab_by_id:
                 return
-            ui.run_javascript(
-                f"window.yukibotWorkspaceActive = {json.dumps(next_tab_id)}; "
-                "window.dispatchEvent(new CustomEvent('yukibot-workspace-active', "
-                "{detail: window.yukibotWorkspaceActive}));"
-            )
             current_section_url = self._page_tab_url(current_section_url, tab_id=next_tab_id)
             self._replace_browser_url(ui=ui, target_url=current_section_url)
             set_section_chrome_visibility(next_tab_id)
@@ -1946,9 +1831,6 @@ class ModWebAppPageMixin(
                                 target=tab_element,
                                 text=f"Open {tab.label} section",
                             )
-                        if workspace_enabled:
-                            targets = {tab_id: element.id for tab_id, element in tab_by_id.items()}
-                            ui.run_javascript(f"window.yukibotWorkspaceTabs = {json.dumps(targets)};")
             with ui.row().classes("mod-section-chrome w-full items-start justify-start gap-3 flex-wrap"):
                 for tab in tabs:
                     chrome_classes = "mod-section-chrome-panel items-start justify-start gap-3 flex-wrap"
@@ -2575,7 +2457,6 @@ class ModWebAppPageMixin(
         user: ModWebUser,
         refresh_async_runtime_model: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
         poll_runtime_model: bool = True,
-        on_state_change: Callable[[ModWebBasePageModel, _ModWebStartStopControlState | None, _ModWebKillControlState | None], None] | None = None,
     ) -> _ModWebRuntimeToolbarBindings:
         can_control_app_runtime: bool = self._user_has_level(
             user, required_app_mutation_level(NodeAppMutationAction.START)
@@ -2593,7 +2474,6 @@ class ModWebAppPageMixin(
             can_control=can_control_app_runtime,
             can_kill=can_kill_app_runtime,
             refresh=refresh_async_runtime_model,
-            on_state_change=on_state_change,
         )
         toolbar.render()
         if poll_runtime_model and refresh_async_runtime_model is not None:

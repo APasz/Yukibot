@@ -84,7 +84,7 @@
     <div class="game">{config.game}</div>
     <h2 style={config.title_style ?? undefined} title={config.title}>{config.title}</h2>
     {#if runtime.activity.length}
-      <div class="live"><Activity items={runtime.activity} /></div>
+      <div class="live"><Activity {runtime} /></div>
     {/if}
   </div>
   <div class="connection">

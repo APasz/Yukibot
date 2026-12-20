@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar, cast
 
 from _security import Power_Level
+from apps._console_hints import UNSPECIFIED, ConsoleHints
 from apps._config import AppVersion, normalise_app_version
 from apps._settings import ChoiceSpec
 
@@ -127,6 +128,7 @@ class ConsoleAction:
     transport: ConsoleResponseSource = ConsoleResponseSource.NONE
     min_app_version: AppVersion | str | None = None
     max_app_version: AppVersion | str | None = None
+    hints: ConsoleHints = UNSPECIFIED
 
     def __post_init__(self) -> None:
         min_app_version = normalise_app_version(self.min_app_version)
@@ -162,6 +164,7 @@ async def execute_console_action(
     is_running: Callable[[], bool],
     action: ConsoleAction,
     raw_value: str | None,
+    remember_input: bool = True,
 ) -> ConsoleActionResult:
     if action.requires_running and not is_running():
         app_friendly = getattr(app, "friendly", "App")
@@ -172,5 +175,6 @@ async def execute_console_action(
         if raw_value is None or not raw_value.strip():
             raise ValueError(f"{parameter.label} must not be empty.")
         parsed_value = parameter.parse(raw_value)
-        parameter.remember_input(raw_value)
+        if remember_input:
+            parameter.remember_input(raw_value)
     return await action.execute(app, parsed_value)

@@ -14,6 +14,7 @@ from typing import Protocol, TypeVar, cast
 
 from fastapi import WebSocket, WebSocketDisconnect, status
 
+from _async_utils import run_blocking
 from apps._app import App
 from .app_state import (
     NodeAppEntry,
@@ -26,6 +27,7 @@ from .console import (
     NodeConsoleStdoutSnapshot,
     NodeConsoleStdoutStreamEvent,
     NodeConsoleStdoutStreamEventKind,
+    console_tail_delta,
 )
 from .operation_service import NodeOperationStreamEvent
 from .route_contracts import DiscordHealthSnapshot, DiscordServiceState
@@ -342,9 +344,8 @@ class NodeRealtimeService:
 
         await websocket.accept()
         disconnect_task = asyncio.create_task(self._wait_for_disconnect(websocket))
-        previous_snapshot: NodeConsoleStdoutSnapshot | None = None
         try:
-            initial_snapshot = self._build_console_stdout_snapshot(app, max_lines)
+            initial_snapshot = await run_blocking(self._build_console_stdout_snapshot, app, max_lines)
             await websocket.send_json(
                 NodeConsoleStdoutStreamEvent(
                     kind=NodeConsoleStdoutStreamEventKind.INITIAL,
@@ -358,12 +359,13 @@ class NodeRealtimeService:
             while True:
                 if not await self._wait_for_interval_or_disconnect(disconnect_task):
                     return
-                next_snapshot = self._build_console_stdout_snapshot(app, max_lines)
+                next_snapshot = await run_blocking(self._build_console_stdout_snapshot, app, max_lines)
                 if next_snapshot == previous_snapshot:
                     continue
                 appended_lines = self.console_stdout_appended_lines(
                     previous_snapshot,
                     next_snapshot,
+                    max_lines=max_lines,
                 )
                 if appended_lines is None:
                     event = NodeConsoleStdoutStreamEvent(
@@ -463,6 +465,8 @@ class NodeRealtimeService:
     def console_stdout_appended_lines(
         previous: NodeConsoleStdoutSnapshot,
         updated: NodeConsoleStdoutSnapshot,
+        *,
+        max_lines: int,
     ) -> tuple[str, ...] | None:
         """Return new tail lines, or ``None`` when a full snapshot is required."""
 
@@ -470,11 +474,13 @@ class NodeRealtimeService:
             raise ValueError("Cannot compare console stdout snapshots for different apps.")
         if not previous.lines:
             return updated.lines
-        max_overlap = min(len(previous.lines), len(updated.lines))
-        for overlap in range(max_overlap, 0, -1):
-            if previous.lines[-overlap:] == updated.lines[:overlap]:
-                return updated.lines[overlap:]
-        return None
+        if previous.truncated and not updated.truncated:
+            return None
+        # Only a full rolling tail can lose old lines through appending.
+        if not updated.truncated or len(updated.lines) < max_lines:
+            offset = len(previous.lines)
+            return updated.lines[offset:] if updated.lines[:offset] == previous.lines else None
+        return console_tail_delta(previous.lines, updated.lines)
 
     def _try_reserve_presence_stream_connection(self) -> bool:
         with self._presence_stream_connection_lock:

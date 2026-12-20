@@ -15,9 +15,8 @@ from node_api.app_state import (
     NodeAppRuntimeSummary,
     NodeAppTransitionState,
 )
-from web_api.workspace_shell import WorkspaceAction
 
-from .app_control_contracts import AppMutationHandler
+from .app_control_contracts import AppMutationHandler, RuntimeModel
 from .constants import _DOWNLOAD_FEEDBACK_DELAY_SECONDS, log
 from .nicegui_protocols import ModWebUi
 from .notifications import dismiss_operation_notification, finish_operation_notification, start_operation_notification
@@ -54,15 +53,6 @@ class AppRuntimeToolbar:
         can_control: bool,
         can_kill: bool,
         refresh: Callable[[], Awaitable[ModWebBasePageModel]] | None = None,
-        on_state_change: Callable[
-            [
-                ModWebBasePageModel,
-                _ModWebStartStopControlState | None,
-                _ModWebKillControlState | None,
-            ],
-            None,
-        ]
-        | None = None,
     ) -> None:
         self._ui = ui
         self._model = model
@@ -72,7 +62,6 @@ class AppRuntimeToolbar:
         self._can_control = can_control
         self._can_kill = can_kill
         self._refresh = refresh
-        self._on_state_change = on_state_change
         self._start_stop_button: Button | None = None
         self._kill_button: Button | None = None
         self._current_start_stop_state: _ModWebStartStopControlState | None = None
@@ -121,10 +110,6 @@ class AppRuntimeToolbar:
                     button=self._kill_button, disabled=next_kill_state.disabled
                 )
                 self._current_kill_state = next_kill_state
-        if self._on_state_change is not None:
-            self._on_state_change(
-                self._model, self._current_start_stop_state, self._current_kill_state
-            )
 
     async def _run_app_action(self, action: _RuntimeAction) -> None:
         if action is NodeAppMutationAction.KILL:
@@ -218,21 +203,17 @@ class AppRuntimeToolbar:
                         self._start_stop_button = self._ui.button(
                             "",
                             on_click=self._handle_start_stop_click,
-                        ).classes("mod-list-button mod-toolbar-button").props(
-                            f"data-workspace-action={WorkspaceAction.START_STOP.value}"
-                        )
+                        ).classes("mod-list-button mod-toolbar-button")
                     if self._can_kill:
                         self._kill_button = self._ui.button(
                             "",
                             on_click=self._handle_kill_click,
-                        ).classes("mod-list-button danger mod-toolbar-button").props(
-                            f"data-workspace-action={WorkspaceAction.KILL.value}"
-                        )
+                        ).classes("mod-list-button danger mod-toolbar-button")
         self.apply_runtime_model(self._model, force=True)
 
     @staticmethod
     def _app_start_stop_action(
-        model: ModWebBasePageModel,
+        model: RuntimeModel,
     ) -> _StartStopAction | None:
         app_stats: NodeAppRuntimeSummary | None = model.app_stats
         if app_stats is not None and app_stats.transition_state is not NodeAppTransitionState.NONE:
@@ -244,7 +225,7 @@ class AppRuntimeToolbar:
         return NodeAppMutationAction.START
 
     @staticmethod
-    def _app_start_stop_label(model: ModWebBasePageModel) -> str:
+    def _app_start_stop_label(model: RuntimeModel) -> str:
         app_stats: NodeAppRuntimeSummary | None = model.app_stats
         if app_stats is not None:
             if app_stats.transition_state is NodeAppTransitionState.STARTING:
@@ -258,7 +239,7 @@ class AppRuntimeToolbar:
         return "Start"
 
     @staticmethod
-    def _app_start_stop_button_classes(model: ModWebBasePageModel) -> str:
+    def _app_start_stop_button_classes(model: RuntimeModel) -> str:
         app_stats: NodeAppRuntimeSummary | None = model.app_stats
         if app_stats is not None:
             if app_stats.transition_state is NodeAppTransitionState.STARTING:
@@ -272,7 +253,7 @@ class AppRuntimeToolbar:
         return "mod-list-button state-enabled"
 
     @staticmethod
-    def _app_start_stop_disabled(model: ModWebBasePageModel) -> bool:
+    def _app_start_stop_disabled(model: RuntimeModel) -> bool:
         app_stats: NodeAppRuntimeSummary | None = model.app_stats
         if app_stats is not None and app_stats.transition_state is not NodeAppTransitionState.NONE:
             return True
@@ -283,7 +264,7 @@ class AppRuntimeToolbar:
         return app_stats is not None and not app_stats.enabled
 
     @staticmethod
-    def _app_kill_disabled(model: ModWebBasePageModel) -> bool:
+    def _app_kill_disabled(model: RuntimeModel) -> bool:
         app_stats: NodeAppRuntimeSummary | None = model.app_stats
         if app_stats is not None and app_stats.running:
             return False
@@ -293,7 +274,7 @@ class AppRuntimeToolbar:
 
     @classmethod
     def _start_stop_control_state(
-        cls, model: ModWebBasePageModel, *, pending_action: _StartStopAction | None = None
+        cls, model: RuntimeModel, *, pending_action: _StartStopAction | None = None
     ) -> _ModWebStartStopControlState:
         return _ModWebStartStopControlState(
             label=cls._app_start_stop_label(model)
@@ -306,7 +287,7 @@ class AppRuntimeToolbar:
 
     @classmethod
     def _kill_control_state(
-        cls, model: ModWebBasePageModel, *, start_pending: bool = False, kill_pending: bool = False
+        cls, model: RuntimeModel, *, start_pending: bool = False, kill_pending: bool = False
     ) -> _ModWebKillControlState:
         return _ModWebKillControlState(
             label=_PENDING_ACTION_LABELS[NodeAppMutationAction.KILL] if kill_pending else "Kill",

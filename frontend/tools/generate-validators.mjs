@@ -118,6 +118,8 @@ for (const [file, schema, validator, type, nested = {}] of [
   ['monitor', 'monitor-snapshot', 'validateMonitorSnapshot', 'MonitorSnapshot'],
   ['operations', 'monitor-operations', 'validateMonitorOperations', 'MonitorOperations'],
   ['chat', 'chat-snapshot', 'validateChatSnapshot', 'ChatSnapshot'],
+  ['workspace', 'workspace-snapshot', 'validateWorkspaceSnapshot', 'WorkspaceSnapshot'],
+  ['console', 'console-output', 'validateConsoleOutput', 'ConsoleOutput'],
 ]) {
   const id = `yukibot:${file}`;
   ajv.addSchema(

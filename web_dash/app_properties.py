@@ -64,7 +64,7 @@ _CAPABILITY_FIELDS = frozenset(
 
 
 @contextmanager
-def _node_request(*, token: bool = False) -> Generator[None]:
+def node_request(*, token: bool = False) -> Generator[None]:
     """Separate upstream failures from invalid browser input. Token errors must not echo secrets."""
     try:
         yield
@@ -183,7 +183,7 @@ class ModWebPropertiesMixin(ModWebServiceSupport):
             self._require_http_user, request=request, required_level=required_app_mutation_level(action)
         )
         node = self._remote_node_link(node_name)
-        with _node_request():
+        with node_request():
             entry = await self._remote_app_entry_async(node, app_name, user, properties_only=True)
         return user, node, entry
 
@@ -208,7 +208,7 @@ class ModWebPropertiesMixin(ModWebServiceSupport):
     ) -> PropertySnapshot:
         user, node, entry = await self._property_access(request, node_name, app_name)
         mutation = await _details(entry, edit)
-        with _node_request():
+        with node_request():
             await self._remote_app_mutation_async(node, entry.name, mutation, user)
         values = AppPropertyValues.model_validate(mutation.model_dump(include=PROPERTY_FIELDS))
         return _snapshot(entry, values)
@@ -233,7 +233,7 @@ class ModWebPropertiesMixin(ModWebServiceSupport):
                 mutation = NodeAppActionRequest.model_validate({"action": command.action})
         except ValidationError:
             raise HTTPException(422, "Invalid Steam token." if token else "Invalid instance action.") from None
-        with _node_request(token=token):
+        with node_request(token=token):
             result = await self._remote_app_mutation_async(node, entry.name, mutation, user)
         return PropertyResult(message="Steam token updated." if token else result.message)
 
@@ -250,7 +250,7 @@ class ModWebPropertiesMixin(ModWebServiceSupport):
             raise HTTPException(404, "Player profile migration is unavailable.")
         self._require_user_level(user=user, required_level=max(entry.save_write_level, entry.config_write_level))
         suffix = "" if payload is None else "/preview" if isinstance(payload, ProfileMigrationRequest) else "/migrate"
-        with _node_request():
+        with node_request():
             data = await self._remote_json_async(
                 node=node,
                 app_name=entry.name,

@@ -1,20 +1,12 @@
-import type { components, paths } from '../../generated/api';
+import type { components } from '../../generated/api';
 import type { IconName } from '../Icon.svelte';
-import type { Runtime } from './model';
+import type { Configuration } from './model';
 
 type Schemas = components['schemas'];
 export type Properties = Schemas['PropertyConfiguration'];
 export type Snapshot = Schemas['PropertySnapshot'];
 export type Values = Properties['values'];
 export type Command = Schemas['InstanceCommand'] | Schemas['SetToken'];
-export const workspacePath = '/api/workspace/{node_name}/{app_name}';
-export const propertiesPath = `${workspacePath}/properties` as const;
-export type InstancePath = paths[typeof propertiesPath]['get']['parameters']['path'];
-
-export const validationMessages = {
-  413: 'Request too large.',
-  422: 'Invalid input.',
-};
 
 export const resources = [
   { label: 'CPU', running: 'running_cpu_points', startup: 'startup_cpu_points' },
@@ -129,20 +121,17 @@ export function changes(config: Properties, draft: Values, groups = controls(con
   return result;
 }
 
-export function withProperties(runtime: Runtime, values: Values): Runtime {
+export function withProperties(config: Configuration, saved: Snapshot): Configuration {
+  const { values } = saved;
   const points = (running: number, startup?: number | null) => ({
     running,
     startup: startup ?? running,
   });
-  const disabled = new Set(values.disabled_activity_provider_ids);
   return {
-    ...runtime,
+    ...config,
+    title: values.friendly_name,
+    title_style: saved.title_style,
     cpu: points(values.running_cpu_points, values.startup_cpu_points),
     ram: points(values.running_ram_points, values.startup_ram_points),
-    activity: disabled.size
-      ? runtime.activity.filter(
-          ({ id }) => (id === 'players' && runtime.player_count != null) || !disabled.has(id),
-        )
-      : runtime.activity,
   };
 }

@@ -186,7 +186,7 @@ def test_layout_live_updates_cached_offline_state_and_expiry(
         expect(card.locator(".home-runtime")).to_have_text("")
         expect(card.locator(".home-app-meta")).to_contain_text("2 / 20")
         expect(card).not_to_contain_text("example.test")
-        for title in ("Mods", "Chat", "Map", "Configs"):
+        for title in ("Chat", "Console"):
             expect(card.get_by_role("link", name=title, exact=True)).to_have_count(1)
         tooltip = page.get_by_role("tooltip")
         first.locator(".home-node-status").hover()

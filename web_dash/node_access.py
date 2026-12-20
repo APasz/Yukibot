@@ -143,8 +143,9 @@ class HttpNodeAppAccess:
             for entry in node_app_entries(payload):
                 if entry.name.casefold() == self._app_name.casefold():
                     return entry
-            raise RuntimeError(
-                f"Remote node did not expose app {self._app_name!r}."
+            # A confirmed missing app is terminal for clients that reconnect on 5xx.
+            raise NodeHttpError(
+                url=error.url, status_code=404, detail=f"Unknown app: {self._app_name}"
             ) from error
         return NodeAppEntry.from_mapping(payload)
 

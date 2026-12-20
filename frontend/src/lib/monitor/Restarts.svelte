@@ -100,13 +100,13 @@
     </p>
     {#if capabilities.supports_app_auto_restart}
       <label class="selection-row">
-        <input class="sr-only" type="checkbox" bind:checked={auto} />
+        <input type="checkbox" bind:checked={auto} />
         <SelectionLabel text="Restart previously running apps" />
       </label>
     {/if}
     {#if capabilities.supports_silent_restart}
       <label class="selection-row">
-        <input class="sr-only" type="checkbox" bind:checked={silent} />
+        <input type="checkbox" bind:checked={silent} />
         <SelectionLabel text="Suppress the restart notice" />
       </label>
     {/if}

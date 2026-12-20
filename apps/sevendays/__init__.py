@@ -36,6 +36,7 @@ from _discord import (
 )
 from _file import File_Utils, atomic_write_files
 from _security import Power_Level
+from apps._logs import LogPattern, LogSource
 from apps._app import (
     AM_Receiver,
     App,
@@ -59,6 +60,7 @@ from apps._config import (
     known_mod_page_provider_for_url,
 )
 from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfigFileRoot
+from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod
@@ -497,10 +499,17 @@ class SevenDaysSandboxOptionsSnapshot:
         }
 
 
+_SEVENDAYS_LOG = "server_stdout.log"
+_SEVENDAYS_LEGACY_LOG = "7DaysToDieServer_Data/output_log.txt"
+_SEVENDAYS_SESSION_LOGS = (
+    LogPattern("output_log__*.txt", historical=True),
+    LogPattern("7DaysToDieServer_Data/output_log__*.txt", historical=True),
+)
+
+
 def _timestamped_sevendays_output_logs(*, directory: Path) -> tuple[Path, ...]:
-    log_directories = (directory, directory / "7DaysToDieServer_Data")
     candidates = sorted(
-        (pointer for log_dir in log_directories if log_dir.is_dir() for pointer in log_dir.glob("output_log__*.txt")),
+        (pointer for rule in _SEVENDAYS_SESSION_LOGS for pointer in directory.glob(rule.pattern)),
         key=lambda pointer: (pointer.stat().st_mtime, pointer.name),
         reverse=True,
     )
@@ -528,7 +537,7 @@ def _preferred_sevendays_runtime_log(
 
     explicit_candidates: tuple[Path | None, ...] = (
         server_log,
-        directory / "server_stdout.log",
+        directory / _SEVENDAYS_LOG,
     )
     for pointer in explicit_candidates:
         if pointer is not None and pointer.exists():
@@ -537,7 +546,7 @@ def _preferred_sevendays_runtime_log(
     for pointer in timestamped_logs:
         return pointer
 
-    legacy_output_log = directory / "7DaysToDieServer_Data" / "output_log.txt"
+    legacy_output_log = directory / _SEVENDAYS_LEGACY_LOG
     if legacy_output_log.exists():
         return legacy_output_log
     return None
@@ -606,8 +615,8 @@ def _candidate_sevendays_logs(*, directory: Path, server_log: Path | None) -> tu
     candidates: list[Path | None] = [
         *_latest_sevendays_output_logs(directory=directory),
         server_log,
-        directory / "server_stdout.log",
-        directory / "7DaysToDieServer_Data" / "output_log.txt",
+        directory / _SEVENDAYS_LOG,
+        directory / _SEVENDAYS_LEGACY_LOG,
     ]
     existing: list[Path] = []
     seen: set[Path] = set()
@@ -1552,6 +1561,7 @@ async def _console_repair_undead_legacy(app_obj: object, value: object | None) -
 _UNDEAD_LEGACY_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ConsoleAction(
         key="check_undead_legacy",
+        hints=console_hints.INSPECT,
         label="Check Undead Legacy",
         description="Verify the installed UL release, required files and launch configuration.",
         power_level=Power_Level.user,
@@ -1560,6 +1570,7 @@ _UNDEAD_LEGACY_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="repair_undead_legacy",
+        hints=console_hints.REPAIR,
         label="Repair Undead Legacy",
         description="Stop the server first. Restore this release's managed files and loader; keep saves, gameplay settings and add-ons.",
         power_level=Power_Level.sudo,
@@ -1572,6 +1583,7 @@ _UNDEAD_LEGACY_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
 _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ConsoleAction(
         key="saveworld",
+        hints=console_hints.SAVE,
         label="Save World",
         description="Flush world state to disk.",
         power_level=Power_Level.user,
@@ -1579,6 +1591,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="say",
+        hints=console_hints.BROADCAST,
         label="Say",
         description="Broadcast a message to all players.",
         power_level=Power_Level.user,
@@ -1587,6 +1600,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="settime",
+        hints=console_hints.TIME,
         label="Set Time",
         description="Set the world time to day, night, or a specific value.",
         power_level=Power_Level.sudo,
@@ -1595,6 +1609,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="set_blood_moon_day",
+        hints=console_hints.WORLD,
         label="Set Blood Moon Day",
         description="Schedule the next Blood Moon for a specific in-game day.",
         power_level=Power_Level.sudo,
@@ -1603,6 +1618,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="raw_command",
+        hints=console_hints.COMMAND,
         label="Run Command",
         description="Send a raw command to the 7D2D console.",
         power_level=Power_Level.sudo,
@@ -1611,6 +1627,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="getsandboxoptions",
+        hints=console_hints.INSPECT,
         label="Get Sandbox Options",
         description="Request the sandbox option dump added in 7D2D 3.0 b259.",
         power_level=Power_Level.user,
@@ -1619,6 +1636,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="kick",
+        hints=console_hints.PLAYER,
         label="Kick Player",
         description="Disconnect a player from the server.",
         power_level=Power_Level.sudo,
@@ -1627,6 +1645,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="admin_add",
+        hints=console_hints.ConsoleHints(category="Players", icon="shield-check", confirm=True, player_suffix=" | "),
         label="Admin Add",
         description="Grant admin access to a player or platform identifier.",
         power_level=Power_Level.sudo,
@@ -1635,6 +1654,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="admin_remove",
+        hints=console_hints.ACCESS,
         label="Admin Remove",
         description="Remove admin access from a player or platform identifier.",
         power_level=Power_Level.sudo,
@@ -1643,6 +1663,7 @@ _SEVENDAYS_CONSOLE_ACTIONS: tuple[ConsoleAction, ...] = (
     ),
     ConsoleAction(
         key="shutdown",
+        hints=console_hints.SHUTDOWN,
         label="Shutdown",
         description="Save the world, then gracefully stop the 7D2D server.",
         power_level=Power_Level.sudo,
@@ -2973,6 +2994,12 @@ class SevenDays_Settings(App_Settings):
 
 
 class SevenDays(App[App_Config]):
+    game_log_patterns = (
+        LogPattern(_SEVENDAYS_LOG),
+        LogPattern(_SEVENDAYS_LEGACY_LOG),
+        *_SEVENDAYS_SESSION_LOGS,
+        LogPattern("BepInEx/LogOutput.log", LogSource.MOD),
+    )
     _profile_migration_active: bool = False
     chat_relay_outbound = True
     relay_notice_player_session_supported = True
@@ -3729,6 +3756,7 @@ class SevenDays(App[App_Config]):
                 check_running=self.check_running,
             )
             if runtime_log is not None:
+                self.active_game_log = runtime_log
                 File_Utils.link(runtime_log, self.file_stdout.with_name(runtime_log.name))
                 self._tail = Tailer(self.check_running, runtime_log, self.file_stdout)
                 await self._tail.start(self._tail_matchers)
@@ -4556,7 +4584,7 @@ APP_REGISTRATION = AppRegistration(
         mods_dir="{WD}/Mods",
         client_mods_dir="{WD}/Mods",
         client_overrides_dir="{WD}/client-overrides",
-        server_log_file="{WD}/server_stdout.log",
+        server_log_file="{WD}/" + _SEVENDAYS_LOG,
         join_port=26900,
         steam_update_factory=STEAM_UPDATE_PRESET.build_config,
         post_steam_install=prepare_sevendays_platform_config,

@@ -3,6 +3,12 @@
   const eyePath =
     'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0';
   const paths = {
+    star: 'M12 3l3 6 6 1-4.5 4.5 1 6.5-5.5-3-5.5 3 1-6.5L3 10l6-1z',
+    search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0 M15 15l6 6',
+    contract: 'M3 9h6V3 M15 3v6h6 M21 15h-6v6 M9 21v-6H3',
+    pause: 'M8 5v14 M16 5v14',
+    play: 'M6 4l14 8-14 8z',
+    external: 'M13 3h8v8 M21 3L10 14 M10 5H4v15h15v-6',
     link: 'M9 7H7a5 5 0 0 0 0 10h2 M15 7h2a5 5 0 0 1 0 10h-2 M8 12h8',
     unlink: 'M5 7.4A5 5 0 0 0 7 17h2 M15 7h2a5 5 0 0 1 2 9.6 M3 3l18 18',
     grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',

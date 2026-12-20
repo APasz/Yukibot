@@ -52,7 +52,7 @@
   <Detail title="Resource points">
     {#snippet trigger()}
       {#each resources as key}
-        {@const points = runtime[key]}
+        {@const points = config[key]}
         <span class="cell"
           ><Icon name={key === 'cpu' ? 'cpu' : 'memory'} /><em>{key}</em>
           <b
@@ -65,7 +65,7 @@
         </span>
       {/each}
     {/snippet}
-    {#if runtime.cpu || runtime.ram}
+    {#if config.cpu || config.ram}
       <table>
         <thead
           ><tr
@@ -77,7 +77,7 @@
           >{#each phases as phase}
             <tr
               ><th scope="row">{phase === 'running' ? 'Running' : 'Startup'}</th>
-              {#each resources as key}<td>{runtime[key]?.[phase] ?? '—'}</td>{/each}</tr
+              {#each resources as key}<td>{config[key]?.[phase] ?? '—'}</td>{/each}</tr
             >
           {/each}</tbody
         >

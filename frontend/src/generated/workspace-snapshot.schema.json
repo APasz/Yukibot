@@ -1,0 +1,330 @@
+{
+  "$defs": {
+    "WorkspaceAction": {
+      "enum": [
+        "start",
+        "stop",
+        "kill"
+      ],
+      "type": "string"
+    },
+    "WorkspaceActivity": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/WorkspaceClock"
+            }
+          ],
+          "title": "Value"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "urgent": {
+          "default": false,
+          "title": "Urgent",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "value"
+      ],
+      "title": "WorkspaceActivity",
+      "type": "object"
+    },
+    "WorkspaceClock": {
+      "additionalProperties": false,
+      "properties": {
+        "day": {
+          "title": "Day",
+          "type": "integer"
+        },
+        "hour": {
+          "title": "Hour",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "day",
+        "hour"
+      ],
+      "title": "WorkspaceClock",
+      "type": "object"
+    },
+    "WorkspaceControl": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "disabled": {
+          "title": "Disabled",
+          "type": "boolean"
+        },
+        "tone": {
+          "enum": [
+            "primary",
+            "danger"
+          ],
+          "title": "Tone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "label",
+        "disabled",
+        "tone"
+      ],
+      "title": "WorkspaceControl",
+      "type": "object"
+    },
+    "WorkspaceOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "href": {
+          "title": "Href",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "summary",
+        "href"
+      ],
+      "title": "WorkspaceOperation",
+      "type": "object"
+    },
+    "WorkspaceRelay": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "inbound": {
+          "title": "Inbound",
+          "type": "boolean"
+        },
+        "outbound": {
+          "title": "Outbound",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "label",
+        "inbound",
+        "outbound"
+      ],
+      "title": "WorkspaceRelay",
+      "type": "object"
+    },
+    "WorkspaceRuntime": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Enabled"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Running"
+        },
+        "player_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Player Count"
+        },
+        "tone": {
+          "enum": [
+            "black",
+            "purple",
+            "red",
+            "warn",
+            "grey"
+          ],
+          "title": "Tone",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "version_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Source"
+        },
+        "console_ready": {
+          "title": "Console Ready",
+          "type": "boolean"
+        },
+        "players": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Players",
+          "type": "array"
+        },
+        "relay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceRelay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "activity": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceActivity"
+          },
+          "title": "Activity",
+          "type": "array"
+        },
+        "start_stop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceControl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceControl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "enabled",
+        "running",
+        "player_count",
+        "tone",
+        "version",
+        "version_source",
+        "console_ready",
+        "players",
+        "relay",
+        "activity",
+        "start_stop",
+        "kill"
+      ],
+      "title": "WorkspaceRuntime",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "runtime": {
+      "$ref": "#/$defs/WorkspaceRuntime"
+    },
+    "node_down": {
+      "title": "Node Down",
+      "type": "boolean"
+    },
+    "operations": {
+      "items": {
+        "$ref": "#/$defs/WorkspaceOperation"
+      },
+      "title": "Operations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "runtime",
+    "node_down",
+    "operations"
+  ],
+  "title": "WorkspaceSnapshot",
+  "type": "object"
+}

@@ -60,6 +60,7 @@ ENTRY = NodeAppEntry(
     supports_mods=True,
     supports_configs=True,
     supports_chat=True,
+    supports_console_actions=True,
     supports_map=True,
     scope="minecraft",
     player_count=2,
@@ -117,6 +118,7 @@ def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
             service._node_api, "portal_node_latency_probes_async", return_value={}
         ),
         patch.object(service, "_user_has_level", return_value=True),
+        patch.object(service, "_user_level", return_value=Power_Level.admin),
         patch.object(
             service,
             "browser_identity_for",
@@ -139,7 +141,14 @@ def test_new_home_routes_keep_portal_ownership(
     _, service = home
     for profile in (config.BotProfileName.YUKI, config.BotProfileName.PORTAL):
         with patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[profile]):
-            for path in (LEGACY_UTILITIES_PATH, "/api/home/config", "/api/home/events", "/api/monitor/erin/events"):
+            for path in (
+                LEGACY_UTILITIES_PATH,
+                "/api/home/config",
+                "/api/home/events",
+                "/api/monitor/erin/events",
+                "/api/workspace/erin/example/config",
+                "/api/workspace/erin/example/console/events",
+            ):
                 expected = None if profile is config.BotProfileName.PORTAL else path
                 assert (
                     service._remote_portal_path(path, target_node_name="yuki")
@@ -215,9 +224,9 @@ def test_offline_projection_retains_apps_and_point_budgets_without_probes(
     assert app["players"] == ["Finch", "Moss"]
     assert app["scope_label"] == "Minecraft"
     capabilities = {item["id"]: item for item in app["capabilities"]}
-    assert capabilities["map"]["feature_order"] == 2
+    assert set(capabilities) == {"chat", "console"}
     assert capabilities["chat"]["popout_href"].endswith("/chat/survival")
-    assert capabilities["configs"]["href"].endswith("?tab=configs")
+    assert capabilities["console"]["href"].endswith("?tab=console")
     assert "api_base_url" not in response.text
 
 
@@ -686,6 +695,7 @@ def test_home_reports_live_runtime_while_an_app_is_being_disabled(
     view = service._home_app_view(
         replace(ENTRY, enabled=False, running=running, transition_state=transition),
         ModWebUser(42, "Finch", None, None),
+        level=Power_Level.admin,
         node_name=NODE.node_name,
         api=False,
     )

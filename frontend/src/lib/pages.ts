@@ -7,6 +7,7 @@ export const NOTIFICATION_PREVIEWS_PATH = '/mod-web/dev/notifications';
 export type StandalonePageName =
   | 'monitor'
   | 'chat'
+  | 'workspace'
   | 'home'
   | 'about'
   | 'aliases'
@@ -22,16 +23,22 @@ export function monitorNodeSegment(pathname: string) {
   return pathname.match(/^\/mod-web\/nodes\/([^/]+)\/system\/*$/)?.[1];
 }
 
-export function chatSegments(pathname: string) {
-  const match = pathname.match(/^\/mod-web\/nodes\/([^/]+)\/chat\/([^/]+)\/*$/);
-  return match?.[1] && match[2] ? { node: match[1], app: match[2] } : undefined;
+export function appSegments(pathname: string) {
+  const match = pathname.match(/^\/mod-web\/nodes\/([^/]+)\/(mods|chat)\/([^/]+)\/*$/);
+  if (!match?.[1] || !match[3]) return;
+  return {
+    page: match[2] === 'chat' ? ('chat' as const) : ('workspace' as const),
+    node_name: decodeURIComponent(match[1]),
+    app_name: decodeURIComponent(match[3]),
+  };
 }
 
 export function resolvePage(pathname: string, search: string): PageName {
   const path = pathname.replace(/\/+$/, '');
   if (path === '' || path === '/mod-web') return 'home';
   if (monitorNodeSegment(path)) return 'monitor';
-  if (chatSegments(path)) return 'chat';
+  const app = appSegments(path);
+  if (app) return app.page;
   if (path === INLINE_PREVIEWS_PATH) return 'previews';
   if (path === NOTIFICATION_PREVIEWS_PATH) return 'notification-preview';
   if (path === '/mod-web/dev/previews') return 'dev-previews';

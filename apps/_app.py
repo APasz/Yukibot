@@ -24,6 +24,7 @@ from _async_utils import run_blocking
 from _file import LogTail as AppStdoutTail, read_log_tail
 from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
+from apps._logs import CAPTURES, LogPattern, maintain_captures, rotate_captures
 from apps._config import (
     App_Config,
     AppInstallProfile,
@@ -331,6 +332,10 @@ class AppActivityProviderEntry:
 
 
 class App(Generic[ConfigT], ABC):
+    game_log_patterns: ClassVar[tuple[LogPattern, ...]] = ()
+    _log_maintenance: asyncio.Task[None] | None = None
+    _log_maintenance_requested = False
+    active_game_log: Path | None = None
     supported_platforms: ClassVar[frozenset[AppPlatform]] = frozenset({LINUX_X86_64})
     cfg_cls: type[ConfigT] = cast(type[ConfigT], App_Config)
     bot: hikari.GatewayBot
@@ -454,8 +459,7 @@ class App(Generic[ConfigT], ABC):
         self.server_log = cfg.server_log_file
         self.dir_log = Path(config.DIR_LOG, self.name)
         self.dir_log.mkdir(exist_ok=True, parents=True)
-        self.file_stdout = self.dir_log.joinpath("stdout.log")
-        self.file_errout = self.dir_log.joinpath("errout.log")
+        self.file_stdout, self.file_errout = (self.dir_log / name for name in CAPTURES)
 
         self.mods = None
         self.mod_catalog = None
@@ -1445,16 +1449,16 @@ class App(Generic[ConfigT], ABC):
             default_write_level=self.config_file_write_level,
         )
 
-    def read_stdout_tail(self, *, max_lines: int = 200) -> AppStdoutTail:
-        return self._read_log_tail(self.file_stdout, max_lines=max_lines)
+    def read_stdout_tail(self, *, max_lines: int = 200, max_bytes: int | None = None) -> AppStdoutTail:
+        return self._read_log_tail(self.file_stdout, max_lines=max_lines, max_bytes=max_bytes)
 
     def read_stderr_tail(self, *, max_lines: int = 200) -> AppStdoutTail:
         return self._read_log_tail(self.file_errout, max_lines=max_lines)
 
     @staticmethod
-    def _read_log_tail(path: Path, *, max_lines: int) -> AppStdoutTail:
+    def _read_log_tail(path: Path, *, max_lines: int, max_bytes: int | None = None) -> AppStdoutTail:
         try:
-            return read_log_tail(path, max_lines=max_lines)
+            return read_log_tail(path, max_lines=max_lines, max_bytes=max_bytes)
         except FileNotFoundError:
             return AppStdoutTail(lines=(), truncated=False)
 
@@ -1578,9 +1582,26 @@ class App(Generic[ConfigT], ABC):
 
     async def _postlaunch_tasks(self): ...
 
+    def schedule_log_maintenance(self) -> None:
+        """Serialize compression and expiry without delaying game startup."""
+        self._log_maintenance_requested = True
+        if self._log_maintenance is None or self._log_maintenance.done():
+            self._log_maintenance = asyncio.create_task(self._maintain_captures())
+
+    async def _maintain_captures(self) -> None:
+        while self._log_maintenance_requested:
+            self._log_maintenance_requested = False
+            try:
+                await run_blocking(maintain_captures, self.dir_log, self.cfg.logs)
+            except OSError:
+                log.exception("Failed to maintain archived captures for %s", self.name)
+
     async def _std_launch(self):
         self.require_supported_platform()
         await self._prelaunch_tasks()
+        self.active_game_log = None
+        await run_blocking(rotate_captures, self.dir_log)
+        self.schedule_log_maintenance()
         await self._launch_process()
         await self._postlaunch_tasks()
 
@@ -1776,7 +1797,8 @@ class App(Generic[ConfigT], ABC):
         )
 
     def check_running(self) -> bool:
-        return bool(self.process) and self.process.poll() is None
+        process = self.process
+        return process is not None and process.poll() is None
 
     def __str__(self) -> str:
         if self.directory.name != self.scope:

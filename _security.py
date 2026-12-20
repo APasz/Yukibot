@@ -33,6 +33,9 @@ class Power_Level(IntEnum):
     root = 40
 
 
+LOG_ACCESS = Power_Level.sudo
+
+
 class Access_Control:
     LvL = Power_Level
     _DEV_BYPASS_USER_IDS: dict[Power_Level, int] = {

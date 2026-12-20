@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import AppShell from './lib/AppShell.svelte';
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
-  import { watchLive } from './lib/live';
+  import { livePanel, requirePanelViewer } from './lib/live-panel.svelte';
   import { redirectToSignIn, signInHref } from './lib/signin';
-  import { chatSegments } from './lib/pages';
+  import { appSegments } from './lib/pages';
   import {
     chatClock,
     chatSnapshot,
@@ -14,18 +14,29 @@
     type Message,
   } from './lib/chat';
 
-  let { nodeName: suppliedNode, appName: suppliedApp }: { nodeName?: string; appName?: string } =
-    $props();
+  let {
+    nodeName: suppliedNode,
+    appName: suppliedApp,
+    userId: workspaceUser,
+    active = true,
+    popout,
+  }: {
+    nodeName?: string;
+    appName?: string;
+    userId?: string;
+    active?: boolean;
+    popout?: string | null;
+  } = $props();
   const { node, app, inline } = untrack(() => {
     if (suppliedNode !== undefined || suppliedApp !== undefined) {
       if (!suppliedNode || !suppliedApp) throw new Error('A chat node and app are required.');
       return { node: suppliedNode, app: suppliedApp, inline: true };
     }
-    const path = chatSegments(location.pathname);
-    if (!path) throw new Error('The chat address is invalid.');
+    const path = appSegments(location.pathname);
+    if (path?.page !== 'chat') throw new Error('The chat address is invalid.');
     return {
-      node: decodeURIComponent(path.node),
-      app: decodeURIComponent(path.app),
+      node: path.node_name,
+      app: path.app_name,
       inline: false,
     };
   });
@@ -45,15 +56,17 @@
   let stopped = $state(false);
   const use24Hour = $derived(config?.use_24_hour_time);
   const clock = $derived(use24Hour === undefined ? null : chatClock(use24Hour));
-  let connected = $state(false);
+  let connection = $state<'checking' | 'connecting' | 'live'>('checking');
   let sending = $state(false);
   let text = $state('');
+  const canSend = $derived(
+    active && connection !== 'checking' && config?.can_send && !sending && !!text.trim(),
+  );
   let reply = $state.raw<Message | null>(null);
   let scroll = $state<HTMLDivElement>();
   let input = $state<HTMLInputElement>();
   const followThreshold = 40;
   let stick = true;
-  let live: ReturnType<typeof watchLive>;
 
   function signOut(): void {
     if (embedded && window.top && window.top !== window) {
@@ -93,65 +106,53 @@
     actionError = null;
   }
 
-  onMount(() => {
-    const currentTab = window.yukibotWorkspaceActive;
-    let active = !inline || !currentTab || currentTab === 'chat';
-    live = watchLive({
-      url,
-      initiallyPaused: !active,
-      denied: 'You no longer have access to this chat.',
-      onSignOut: signOut,
-      async prepare(signal) {
-        const { snapshot: history, ...data } = validatedData(
-          await api.GET('/api/chat/{node_name}/{app_name}/config', { params, signal }),
-          {},
-        );
-        signal.throwIfAborted();
-        const initial = chatSnapshot(history);
-        if (config && config.identity.user_id !== data.identity.user_id) clearDraft();
-        config = data;
-        await applySnapshot(initial);
-        error = null;
-        return data.heartbeat_seconds;
-      },
-      receive(value) {
-        void applySnapshot(chatSnapshot(value));
-        connected = true;
-        error = null;
-      },
-      onDisconnect() {
-        connected = false;
-      },
-      onFailure(message) {
-        error = message;
-      },
-      onStop(message) {
-        stopped = true;
-        clearDraft();
-        config = null;
-        snapshot = null;
-        error = message;
-      },
-    });
-    function workspaceTab(event: Event): void {
-      if (!inline || !(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
-      active = event.detail === 'chat';
-      if (active) live.resume();
-      else live.pause();
-    }
-    if (inline) window.addEventListener('yukibot-workspace-active', workspaceTab);
-    const timer = setInterval(() => {
-      if (active) localizeTimes(true);
-    }, 30_000);
-    return () => {
-      window.removeEventListener('yukibot-workspace-active', workspaceTab);
-      live.close();
-      clearInterval(timer);
-    };
+  const live = livePanel(() => active, {
+    url,
+    denied: 'You no longer have access to this chat.',
+    onSignOut: signOut,
+    async prepare(signal) {
+      const { snapshot: history, ...data } = validatedData(
+        await api.GET('/api/chat/{node_name}/{app_name}/config', { params, signal }),
+        {},
+      );
+      signal.throwIfAborted();
+      if (workspaceUser !== undefined) requirePanelViewer(workspaceUser, data.identity.user_id);
+      const initial = chatSnapshot(history);
+      if (config && config.identity.user_id !== data.identity.user_id) clearDraft();
+      config = data;
+      connection = 'connecting';
+      await applySnapshot(initial);
+      error = null;
+      return data.heartbeat_seconds;
+    },
+    receive(value) {
+      void applySnapshot(chatSnapshot(value));
+      connection = 'live';
+      error = null;
+    },
+    onDisconnect() {
+      connection = 'checking';
+    },
+    onFailure(message) {
+      error = message;
+    },
+    onStop(message) {
+      stopped = true;
+      clearDraft();
+      config = null;
+      snapshot = null;
+      error = message;
+    },
+  });
+
+  $effect(() => {
+    if (!active) return;
+    const timer = setInterval(() => localizeTimes(true), 30_000);
+    return () => clearInterval(timer);
   });
 
   async function send(): Promise<void> {
-    if (!config?.can_send || sending || !text.trim()) return;
+    if (!config || !canSend) return;
     const userId = config.identity.user_id;
     actionError = null;
     const content = text.trim();
@@ -172,7 +173,7 @@
         stick = true;
         await applySnapshot(appendSent(snapshot, message, config.history_limit));
       }
-      input?.focus();
+      if (active) input?.focus();
     } catch (cause) {
       if (sessionExpired(cause)) signOut();
       else if (config?.identity.user_id === userId)
@@ -243,15 +244,19 @@
         </div>
         <div class="chat-badges">
           <span title={snapshot.endpoints.join('\n')}>{snapshot.endpoint_count} endpoints</span>
-          <span>{connected ? 'Live' : 'Reconnecting'}</span>
+          <span>{connection === 'live' ? 'Live' : 'Reconnecting'}</span>
           <span>{snapshot.status}</span>
           {#if snapshot.players}
             <span>{snapshot.players}</span>
           {/if}
         </div>
-        {#if !embedded}
-          <div class="action-group">
-            <a class="button" href={config.app_url}>App</a>
+        {#if !embedded || popout}
+          <div class="panel-actions action-group">
+            {#if popout}
+              <a class="button" href={popout} target="_blank" rel="noopener">Pop Out</a>
+            {:else}
+              <a class="button" href={config.app_url}>App</a>
+            {/if}
             {#if config.map_url}
               <a class="button" href={config.map_url}>Map</a>
             {/if}
@@ -373,7 +378,7 @@
             disabled={!config.can_send}
             aria-label="Message"
           />
-          <button type="submit" disabled={!config.can_send || sending || !text.trim()}>
+          <button type="submit" disabled={!canSend}>
             Send <small>{text.length} / {config.max_message_length}</small>
           </button>
         </div>

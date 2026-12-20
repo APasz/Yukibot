@@ -112,6 +112,13 @@ export function bandwidthStatistics(test: BandwidthTest): BandwidthPhaseStatisti
   }));
 }
 
+export function bytes(value: number | null | undefined): string {
+  if (value == null) return '—';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  const unit = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, value)) / 10));
+  return `${(value / 1024 ** unit).toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
 export function dataSize(bytes: number): string {
   const gibibytes = bytes >= 1024 ** 3;
   return `${Number((bytes / 1024 ** (gibibytes ? 3 : 2)).toFixed(1))} ${gibibytes ? 'GiB' : 'MiB'}`;

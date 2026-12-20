@@ -39,12 +39,7 @@
 
 {#snippet toggle(label: string, icon: IconName, checked: boolean, change: (value: boolean) => void)}
   <label class="selection-row">
-    <input
-      type="checkbox"
-      class="sr-only"
-      {checked}
-      onchange={(e) => change(e.currentTarget.checked)}
-    />
+    <input type="checkbox" {checked} onchange={(e) => change(e.currentTarget.checked)} />
     <Icon name={icon} /><SelectionLabel text={label} />
   </label>
 {/snippet}

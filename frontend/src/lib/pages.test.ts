@@ -5,6 +5,8 @@ describe('standalone page routing', () => {
   it.each([
     ['/', '', 'home'],
     ['/mod-web/nodes/alpha%20node/chat/my%20game/', '?embedded=1', 'chat'],
+    ['/mod-web/nodes/alpha%20node/mods/my%20game/', '?tab=console', 'workspace'],
+    ['/mod-web/nodes/alpha/mods/game/extra', '', 'network'],
     ['/mod-web/nodes/alpha/chat/', '', 'network'],
     ['/mod-web/nodes/alpha/chat/game/extra', '', 'network'],
     ['/mod-web/nodes/portal/system', '?tab=logs', 'monitor'],

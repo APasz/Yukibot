@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from apps._console_hints import ConsoleHints
 from apps._install_types import AppInstallProfile
 from apps._property_models import AppPropertyValues
 from mod_web_theme import BadgeTone
@@ -41,13 +42,11 @@ class WorkspaceRelay(WorkspaceModel):
     outbound: bool
 
 
-class WorkspaceAction(StrEnum):
-    START_STOP = "start_stop"
-    KILL = "kill"
+type WorkspaceAction = Literal["start", "stop", "kill"]
 
 
 class WorkspaceControl(WorkspaceModel):
-    action: WorkspaceAction
+    action: WorkspaceAction | None
     label: str
     disabled: bool
     tone: Literal["primary", "danger"]
@@ -61,16 +60,21 @@ class WorkspaceRuntime(WorkspaceModel):
     tone: BadgeTone
     version: str | None
     version_source: str | None
-    cpu: WorkspacePoints | None
-    ram: WorkspacePoints | None
+    console_ready: bool
+    players: tuple[str, ...]
     relay: WorkspaceRelay | None
     activity: tuple[WorkspaceActivity, ...]
     start_stop: WorkspaceControl | None
     kill: WorkspaceControl | None
 
 
+class WorkspaceSection(StrEnum):
+    CONSOLE = "console"
+    CHAT = "chat"
+
+
 class WorkspaceTab(WorkspaceModel):
-    id: str
+    id: WorkspaceSection
     label: str
 
 
@@ -88,11 +92,85 @@ class WorkspaceShell(WorkspaceModel):
     address: str | None
     direct_address: str | None
     tabs: tuple[WorkspaceTab, ...]
-    active_tab: str | None
     app_name: str
     properties: bool
-    open_properties: bool
+    logs: bool
+    chat_url: str | None
+    cpu: WorkspacePoints | None
+    ram: WorkspacePoints | None
+    heartbeat_seconds: float
+
+
+class WorkspaceOperation(WorkspaceModel):
+    label: str
+    summary: str
+    href: str
+
+
+class WorkspaceSnapshot(WorkspaceModel):
     runtime: WorkspaceRuntime
+    node_down: bool
+    operations: tuple[WorkspaceOperation, ...]
+
+
+class ConsoleChoice(WorkspaceModel):
+    label: str
+    raw_value: str
+
+
+class ConsoleParameter(WorkspaceModel):
+    label: str
+    description: str | None
+    max_length: int
+    multiline: bool
+    allows_text_input: bool
+    choices: tuple[ConsoleChoice, ...]
+    value_type_name: str
+
+
+class ConsoleAction(WorkspaceModel):
+    key: str
+    label: str
+    description: str
+    power_level_label: str
+    requires_running: bool
+    can_run: bool
+    hints: ConsoleHints
+    parameter: ConsoleParameter | None
+
+
+class ConsoleResult(WorkspaceModel):
+    summary: str
+    success: bool
+    text: str | None
+    source_label: str | None
+
+
+class ConsoleConfiguration(WorkspaceModel):
+    user_id: str
+    actions: tuple[ConsoleAction, ...]
+    max_lines: int
+    heartbeat_seconds: float
+
+
+class ConsoleCommand(WorkspaceModel):
+    value: str | None = None
+    action_key: str = Field(min_length=1)
+
+
+class ConsoleConnection(StrEnum):
+    CONNECTING = "Connecting"
+    LIVE = "Live"
+    RECONNECTING = "Reconnecting"
+    DISCONNECTED = "Disconnected"
+
+
+class ConsoleOutput(WorkspaceModel):
+    connection: ConsoleConnection
+    append: bool
+    truncated: bool
+    lines: tuple[str, ...]
+    running: bool | None
 
 
 class SteamTokenStatus(WorkspaceModel):
@@ -126,7 +204,9 @@ class PropertyConfiguration(PropertySnapshot):
 
 
 class InstanceCommand(WorkspaceModel):
-    action: Literal["enable", "disable", "delete", "clear_steam_game_server_login_token"]
+    action: Literal[
+        WorkspaceAction, "enable", "disable", "delete", "clear_steam_game_server_login_token"
+    ]
 
 
 class SetToken(WorkspaceModel):

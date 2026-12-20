@@ -8,8 +8,8 @@ from collections.abc import Callable, Coroutine, Sequence
 from functools import partial
 from typing import Protocol, cast
 
-from _async_utils import run_on_loop
-from _security import Access_Control, Power_Level
+from _async_utils import run_blocking, run_on_loop
+from _security import LOG_ACCESS, Access_Control, Power_Level
 from apps._app import App, AppStdoutTail
 from apps._console import (
     ConsoleAction,
@@ -17,6 +17,7 @@ from apps._console import (
     ConsoleActionResult,
     execute_console_action,
 )
+from apps._logs import LOG_PREVIEW_BYTES, InstanceLog, instance_logs
 from apps._settings import Setting, Settings_Manager, SettingsSnapshot
 from apps.sevendays import SevenDays
 from apps.sevendays.profiles import (
@@ -237,6 +238,15 @@ class NodeAppOperationsService:
             message=f"{app.friendly} settings reloaded from disk.",
         )
 
+    async def list_logs(self, app: App, actor_user_id: int) -> tuple[InstanceLog, ...]:
+        acl = self._require_acl()
+        try:
+            await acl.perm_check(actor_user_id, LOG_ACCESS)
+        except PermissionError as error:
+            raise self._http_exception(403, str(error)) from error
+        restricted = frozenset() if acl.can(actor_user_id, Power_Level.root) else app.cfg.logs.root_only
+        return await run_blocking(instance_logs, app, restricted=restricted)
+
     def build_console_action_list(
         self, *, app: App, actor_user_id: int
     ) -> NodeConsoleActionList:
@@ -265,7 +275,7 @@ class NodeAppOperationsService:
         max_lines: int = 200,
     ) -> NodeConsoleStdoutSnapshot:
         await self._require_acl().perm_check(actor_user_id, Power_Level.user)
-        return self.build_console_stdout_snapshot(app=app, max_lines=max_lines)
+        return await run_blocking(self.build_console_stdout_snapshot, app=app, max_lines=max_lines)
 
     def build_console_stdout_snapshot(
         self,
@@ -274,7 +284,7 @@ class NodeAppOperationsService:
         max_lines: int = 200,
     ) -> NodeConsoleStdoutSnapshot:
         try:
-            stdout_tail: AppStdoutTail = app.read_stdout_tail(max_lines=max_lines)
+            stdout_tail: AppStdoutTail = app.read_stdout_tail(max_lines=max_lines, max_bytes=LOG_PREVIEW_BYTES)
         except ValueError as xcp:
             raise self._http_exception(400, str(xcp)) from xcp
         except Exception as xcp:
@@ -310,6 +320,7 @@ class NodeAppOperationsService:
                     is_running=app.check_running,
                     action=action,
                     raw_value=raw_value,
+                    remember_input=False,
                 ),
             )
         except ValueError as xcp:
@@ -525,18 +536,13 @@ class NodeAppOperationsService:
             requires_running=action.requires_running,
             can_run=can_run,
             runtime_running=runtime_running,
-            parameter=self._console_action_parameter_entry(
-                parameter, include_recent_inputs=can_run
-            )
-            if parameter is not None
-            else None,
+            hints=action.hints,
+            parameter=self._console_action_parameter_entry(parameter) if parameter is not None else None,
         )
 
     @staticmethod
     def _console_action_parameter_entry(
         parameter: ConsoleActionParameter[object],
-        *,
-        include_recent_inputs: bool,
     ) -> NodeConsoleActionParameter:
         return NodeConsoleActionParameter(
             key=parameter.key,
@@ -552,5 +558,6 @@ class NodeAppOperationsService:
                 NodeSettingChoice(label=label, raw_value=raw_value)
                 for label, raw_value in parameter.choice_items()
             ),
-            recent_inputs=parameter.recent_inputs if include_recent_inputs else (),
+            # Keep the node wire field for older clients. Browser history is private to the viewer.
+            recent_inputs=(),
         )
