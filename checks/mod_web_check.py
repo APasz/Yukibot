@@ -10849,14 +10849,6 @@ class ModWebTests(unittest.TestCase):
 
     def test_config_root_download_url_uses_same_origin_proxy_without_url_token(self) -> None:
         server = replace(config.MOD_WEB_SERVER, node_name="yuki", token_secret="shared-secret")
-        node = ModWebNodeLink(
-            node_name="erin",
-            label="Erin",
-            url="/mod-web/nodes/erin",
-            api_base_url="https://erin.example/api/node",
-            api_url="/api/node-proxy/erin/apps",
-            is_current=False,
-        )
         model = ModWebBasePageModel(
             node_name="erin",
             app_name="minecraft alpha",
@@ -17084,6 +17076,8 @@ class ModWebTests(unittest.TestCase):
         )
         drafts: dict[str, bool | str] = {}
 
+        rekt = replace(rekt, swap_group="traders")
+        jen = replace(jen, swap_group="traders")
         ModWebService._set_setting_draft_value(
             setting=rekt,
             value="Burnt Forest",

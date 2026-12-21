@@ -60,6 +60,7 @@ ENTRY = NodeAppEntry(
     supports_mods=True,
     supports_configs=True,
     supports_chat=True,
+    supports_settings=True,
     supports_console_actions=True,
     supports_map=True,
     scope="minecraft",
@@ -224,7 +225,8 @@ def test_offline_projection_retains_apps_and_point_budgets_without_probes(
     assert app["players"] == ["Finch", "Moss"]
     assert app["scope_label"] == "Minecraft"
     capabilities = {item["id"]: item for item in app["capabilities"]}
-    assert set(capabilities) == {"chat", "console"}
+    assert set(capabilities) == {"chat", "console", "settings"}
+    assert capabilities["settings"]["href"].endswith("?tab=settings")
     assert capabilities["chat"]["popout_href"].endswith("/chat/survival")
     assert capabilities["console"]["href"].endswith("?tab=console")
     assert "api_base_url" not in response.text

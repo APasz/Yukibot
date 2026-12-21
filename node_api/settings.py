@@ -3,12 +3,16 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from pydantic.config import ConfigDict
 
 from _security import Access_Control, Power_Level
+from apps._setting_metadata import DEFAULT_HINTS, SettingHints, numeric_bounds
+from apps._setting_models import NodeSettingChoice as NodeSettingChoice, NodeSettingForcedState as NodeSettingForcedState
+from apps._setting_models import SettingCondition, StructuredSettings
 from apps._settings import is_signed_int_text, validate_slider_choices
 from apps._node_api import (
+    optional_int as _optional_int,
     optional_string as _optional_string,
     required_bool as _required_bool,
     required_int as _required_int,
@@ -17,55 +21,13 @@ from apps._node_api import (
 )
 
 
+_CONDITIONS = TypeAdapter(tuple[SettingCondition, ...])
+
+
 class NodeSettingWriteRequest(BaseModel):
     value: str
 
     model_config = ConfigDict(str_strip_whitespace=False)
-
-
-@dataclass(frozen=True, slots=True)
-class NodeSettingChoice:
-    label: str
-    raw_value: str
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeSettingChoice:
-        return cls(
-            label=_required_string(payload, "label"),
-            raw_value=_required_string(payload, "raw_value"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "label": self.label,
-            "raw_value": self.raw_value,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class NodeSettingForcedState:
-    """A dependency expressed using canonical setting input values."""
-
-    when_value: str
-    setting_key: str
-    value: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.setting_key, str) or not self.setting_key.strip():
-            raise ValueError("Node setting forced state setting_key is invalid.")
-        if not isinstance(self.when_value, str) or not isinstance(self.value, str):
-            raise ValueError("Node setting forced state values must be input text.")
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeSettingForcedState:
-        return cls(
-            when_value=_required_text(payload, "when_value"),
-            setting_key=_required_string(payload, "setting_key"),
-            value=_required_text(payload, "value"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {"when_value": self.when_value, "setting_key": self.setting_key, "value": self.value}
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,17 +56,26 @@ class NodeSettingEntry:
     group_id: str | None = None
     group_label: str | None = None
     forced_states: tuple[NodeSettingForcedState, ...] = ()
+    swap_group: str | None = None
     uses_slider: bool = False
     input_unit: str | None = None
+    min_value: str | None = None
+    max_value: str | None = None
+    max_length: int | None = None
+    hints: SettingHints = field(default_factory=SettingHints)
     _slider_values: tuple[int | float, ...] = field(default=(), init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        self.hints.check_kind(self.type_name)
         if (self.group_id is None) != (self.group_label is None):
             raise ValueError("Node setting group id and label must either both be set or both be absent.")
         if not isinstance(self.uses_slider, bool):
             raise ValueError("Node setting entry uses_slider is invalid.")
         if self.input_unit is not None and (not isinstance(self.input_unit, str) or not self.input_unit.strip()):
             raise ValueError("Node setting entry input_unit is invalid.")
+        if self.max_length is not None and (self.type_name != "str" or self.max_length <= 0):
+            raise ValueError("Text limits require a string setting and a positive length.")
+        numeric_bounds(self.type_name, self.min_value, self.max_value)
         if self.uses_slider and (
             self.type_name not in {"int", "float"}
             or self.value_is_hidden or self.is_sensitive or self.paragraph
@@ -209,8 +180,13 @@ class NodeSettingEntry:
             group_id=group_id,
             group_label=group_label,
             forced_states=tuple(forced_states),
+            swap_group=_optional_string(payload, "swap_group"),
             uses_slider=_required_bool(payload, "uses_slider") if "uses_slider" in payload else False,
             input_unit=_optional_string(payload, "input_unit"),
+            min_value=_optional_string(payload, "min_value"),
+            max_value=_optional_string(payload, "max_value"),
+            max_length=_optional_int(payload, "max_length"),
+            hints=SettingHints.model_validate(payload["hints"]) if "hints" in payload else DEFAULT_HINTS,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -239,8 +215,13 @@ class NodeSettingEntry:
             "group_id": self.group_id,
             "group_label": self.group_label,
             "forced_states": [state.to_mapping() for state in self.forced_states],
+            "swap_group": self.swap_group,
             "uses_slider": self.uses_slider,
             "input_unit": self.input_unit,
+            "min_value": self.min_value,
+            "max_value": self.max_value,
+            "max_length": self.max_length,
+            "hints": self.hints.model_dump(mode="json", exclude_defaults=True),
         }
 
 
@@ -256,15 +237,31 @@ class NodeSettingList:
     required_save_level_name: str
     required_reload_level_name: str
     settings: tuple[NodeSettingEntry, ...]
+    revision: str | None = None
+    structured: StructuredSettings | None = None
+    conditions: tuple[SettingCondition, ...] = ()
 
     def __post_init__(self) -> None:
         keys = {setting.key for setting in self.settings}
-        if len(keys) != len(self.settings):
+        if len(keys) != len(self.settings) or (
+            self.structured and any(field.key in keys for field in self.structured.fields)
+        ):
             raise ValueError("Node setting list contains duplicate setting keys.")
         for setting in self.settings:
             for state in setting.forced_states:
                 if state.setting_key not in keys or state.setting_key == setting.key:
                     raise ValueError(f"Invalid setting dependency: {setting.key} -> {state.setting_key}.")
+        if self.conditions:
+            sources = {item.key for item in self.settings if not item.is_sensitive and not item.value_is_hidden}
+            if self.structured:
+                keys.update(field.key for field in self.structured.fields)
+            targets: set[str] = set()
+            for rule in self.conditions:
+                if rule.source not in sources or not keys.issuperset(rule.targets) or targets.intersection(rule.targets):
+                    raise ValueError(f"Invalid setting condition for {rule.source}.")
+                targets.update(rule.targets)
+            if any(rule.source in targets for rule in self.conditions):
+                raise ValueError("Conditional settings cannot be selectors.")
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSettingList:
@@ -299,6 +296,9 @@ class NodeSettingList:
             required_save_level_name=required_save_level_name,
             required_reload_level_name=required_reload_level_name,
             settings=tuple(settings),
+            revision=_optional_string(payload, "revision"),
+            structured=StructuredSettings.model_validate(payload["structured"]) if payload.get("structured") is not None else None,
+            conditions=_CONDITIONS.validate_python(payload.get("conditions", ())),
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -313,6 +313,9 @@ class NodeSettingList:
             "required_save_level_name": self.required_save_level_name,
             "required_reload_level_name": self.required_reload_level_name,
             "settings": [setting.to_mapping() for setting in self.settings],
+            "revision": self.revision,
+            "structured": self.structured.model_dump(mode="json") if self.structured is not None else None,
+            "conditions": [condition.model_dump(mode="json") for condition in self.conditions],
         }
 
 

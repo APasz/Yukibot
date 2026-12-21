@@ -842,6 +842,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Settings */
+        get: operations["workspace_settings"];
+        put?: never;
+        /** Edit Settings */
+        post: operations["edit_workspace_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/settings/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reveal Setting */
+        post: operations["reveal_app_setting"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/logs": {
         parameters: {
             query?: never;
@@ -1385,6 +1420,94 @@ export interface components {
             /** Title Font Preset */
             title_font_preset?: string | null;
         };
+        /**
+         * AppSetting
+         * @description Only the fields needed for editing. Revealing a hidden value requires a separate request.
+         */
+        AppSetting: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string | null;
+            /** Group Id */
+            group_id: string | null;
+            /** Group Label */
+            group_label: string | null;
+            /**
+             * Type Name
+             * @enum {string}
+             */
+            type_name: "str" | "bool" | "int" | "float" | "tuple";
+            /** Paragraph */
+            paragraph: boolean;
+            /** Input Unit */
+            input_unit: string | null;
+            /** Min Value */
+            min_value: string | null;
+            /** Max Value */
+            max_value: string | null;
+            /** Max Length */
+            max_length: number | null;
+            hints: components["schemas"]["SettingHints"];
+            /** Uses Slider */
+            uses_slider: boolean;
+            /** Choices */
+            choices: components["schemas"]["NodeSettingChoice"][];
+            /** Strict Choice */
+            strict_choice: boolean;
+            /** Allows Text Input */
+            allows_text_input: boolean;
+            /** Allows Blank Input */
+            allows_blank_input: boolean;
+            /** Recent Inputs */
+            recent_inputs: string[];
+            /** Forced States */
+            forced_states: components["schemas"]["NodeSettingForcedState"][];
+            /** Swap Group */
+            swap_group?: string | null;
+            /** Default Text */
+            default_text: string;
+            /** Current Input Value */
+            current_input_value: string;
+            /** Has Pending Value */
+            has_pending_value: boolean;
+            /** Permission Level */
+            permission_level: string;
+            /** Can Edit */
+            can_edit: boolean;
+            /** Is Sensitive */
+            is_sensitive: boolean;
+            /** Value Is Hidden */
+            value_is_hidden: boolean;
+            /** Can Reveal Hidden Text */
+            can_reveal_hidden_text: boolean;
+        };
+        /** AppSettings */
+        AppSettings: {
+            /** Revision */
+            revision: string;
+            /** Settings */
+            settings: components["schemas"]["AppSetting"][];
+            structured: components["schemas"]["StructuredSettings"] | null;
+            /** Pending Change Count */
+            pending_change_count: number;
+            /** Can Save */
+            can_save: boolean;
+            /** Can Reload */
+            can_reload: boolean;
+            /**
+             * Conditions
+             * @default []
+             */
+            conditions: components["schemas"]["SettingCondition"][];
+        };
+        /**
+         * ApplyTiming
+         * @enum {string}
+         */
+        ApplyTiming: "immediate" | "restart" | "new-world";
         /** BrowserDeployment */
         BrowserDeployment: {
             /** Revision */
@@ -1818,6 +1941,7 @@ export interface components {
             /** Disks */
             disks: components["schemas"]["DiskChoice"][];
         };
+        EditorName: string;
         /** ErrorPagePreview */
         ErrorPagePreview: {
             /** Label */
@@ -3445,6 +3569,25 @@ export interface components {
             process: components["schemas"]["NodeRestartRecord"];
             voice?: components["schemas"]["NodeRestartRecord"] | null;
         };
+        /** NodeSettingChoice */
+        NodeSettingChoice: {
+            /** Label */
+            label: string;
+            /** Raw Value */
+            raw_value: string;
+        };
+        /**
+         * NodeSettingForcedState
+         * @description A dependency expressed using canonical setting input values.
+         */
+        NodeSettingForcedState: {
+            /** When Value */
+            when_value: string;
+            /** Setting Key */
+            setting_key: string;
+            /** Value */
+            value: string;
+        };
         /**
          * NodeSystemAction
          * @enum {string}
@@ -3875,6 +4018,22 @@ export interface components {
             /** Received */
             received: boolean;
         };
+        /** OutdoorPool */
+        OutdoorPool: {
+            biome: components["schemas"]["SpawnBiome"];
+            /** Group */
+            group: string;
+            /** Enemies */
+            enemies: string[];
+            family?: components["schemas"]["SpawnAbundanceKey"] | null;
+            /**
+             * Family Enemies
+             * @default []
+             */
+            family_enemies: string[];
+            /** Replacement */
+            replacement?: string | null;
+        };
         /** PageNotificationScope */
         PageNotificationScope: {
             /**
@@ -4064,6 +4223,14 @@ export interface components {
             /** Error */
             error?: "unavailable" | null;
         };
+        /** RemoveValue */
+        RemoveValue: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "remove";
+        };
         ResourcePointValue: number;
         /**
          * RestartKind
@@ -4108,6 +4275,172 @@ export interface components {
              * Format: password
              */
             token: string;
+        };
+        /** SetValue */
+        SetValue: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "set";
+            value: components["schemas"]["SettingValue-Input"];
+        };
+        SettingChange: components["schemas"]["SetValue"] | components["schemas"]["RemoveValue"];
+        /**
+         * SettingCondition
+         * @description Activate a set of fields for specific canonical inputs of one visible selector.
+         */
+        SettingCondition: {
+            /** Source */
+            source: string;
+            /** Values */
+            values: string[];
+            /** Targets */
+            targets: string[];
+            /** Reason */
+            reason: string;
+            /**
+             * On Inactive
+             * @default discard
+             * @enum {string}
+             */
+            on_inactive: "discard" | "block";
+        };
+        /**
+         * SettingHints
+         * @description Optional editor suggestions and exact numeric constraints. Step follows JSON Schema multipleOf.
+         */
+        SettingHints: {
+            applies?: components["schemas"]["ApplyTiming"] | null;
+            editor?: components["schemas"]["EditorName"] | null;
+            /** Step */
+            step?: string | null;
+            /** Precision */
+            precision?: number | null;
+            /** Special Values */
+            special_values?: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * SettingIssue
+         * @description Only public diagnostics cross the node boundary. Never include submitted input or context.
+         */
+        SettingIssue: {
+            /** Loc */
+            loc: (string | number)[];
+            /** Msg */
+            msg: string;
+        };
+        SettingIssues: components["schemas"]["SettingIssue"][];
+        /** SettingReveal */
+        SettingReveal: {
+            /** Revision */
+            revision: string;
+            /** Key */
+            key: string;
+        };
+        /**
+         * SettingShape
+         * @description Supported JSON Schema subset. Unsupported branches remain readable but cannot be edited.
+         */
+        SettingShape: {
+            applies?: components["schemas"]["ApplyTiming"] | null;
+            editor?: components["schemas"]["EditorName"] | null;
+            /** Step */
+            step?: string | null;
+            /** Precision */
+            precision?: number | null;
+            /** Special Values */
+            special_values?: {
+                [key: string]: string;
+            };
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "bool" | "int" | "float" | "str" | "object" | "list" | "map" | "variant" | "unknown";
+            /**
+             * Optional
+             * @default false
+             */
+            optional: boolean;
+            /**
+             * Nullable
+             * @default false
+             */
+            nullable: boolean;
+            /** Null Label */
+            null_label?: string | null;
+            /** Fields */
+            fields?: {
+                [key: string]: components["schemas"]["SettingShape"];
+            };
+            items?: components["schemas"]["SettingShape"] | null;
+            keys?: components["schemas"]["SettingShape"] | null;
+            /**
+             * Variants
+             * @default []
+             */
+            variants: components["schemas"]["SettingShape"][];
+            /** Discriminator */
+            discriminator?: string | null;
+            /**
+             * Choices
+             * @default []
+             */
+            choices: string[];
+            /** Pattern */
+            pattern?: string | null;
+            /** Minimum */
+            minimum?: string | null;
+            /** Maximum */
+            maximum?: string | null;
+            /** Min Length */
+            min_length?: number | null;
+            /** Max Length */
+            max_length?: number | null;
+            /**
+             * Unique
+             * @default false
+             */
+            unique: boolean;
+            /**
+             * Ordered
+             * @default true
+             */
+            ordered: boolean;
+            /** Item Label */
+            item_label?: string | null;
+        };
+        "SettingValue-Input": string | boolean | number | components["schemas"]["SettingValue-Input"][] | {
+            [key: string]: components["schemas"]["SettingValue-Input"];
+        } | null;
+        "SettingValue-Output": string | boolean | number | components["schemas"]["SettingValue-Output"][] | {
+            [key: string]: components["schemas"]["SettingValue-Output"];
+        } | null;
+        /** SettingsBadRequest */
+        SettingsBadRequest: {
+            /** Detail */
+            detail: string | components["schemas"]["SettingIssues"];
+        };
+        /**
+         * SettingsEdit
+         * @description Save changed inputs together, or explicitly reload the caller's settings from disk.
+         */
+        SettingsEdit: {
+            /** Revision */
+            revision: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "save" | "reload";
+            /** Values */
+            values: {
+                [key: string]: string;
+            };
+            structured?: components["schemas"]["StructuredEdits"] | null;
         };
         /** SignInAdministrator */
         SignInAdministrator: {
@@ -4190,6 +4523,63 @@ export interface components {
              */
             kind: "signin";
         };
+        /**
+         * SpawnAbundanceKey
+         * @enum {string}
+         */
+        SpawnAbundanceKey: "ChuckAbundance" | "RancherAbundance";
+        /**
+         * SpawnBiome
+         * @enum {string}
+         */
+        SpawnBiome: "pine_forest" | "burnt_forest" | "desert" | "snow" | "wasteland";
+        /**
+         * SpawnPoolRule
+         * @description Retained enemy shares in one biome pool; omitted replacement means no spawn.
+         */
+        SpawnPoolRule: {
+            biome: components["schemas"]["SpawnBiome"];
+            /** Group */
+            group: string;
+            /** Replacement Group */
+            replacement_group?: string | null;
+            /** Enemies */
+            enemies: {
+                [key: string]: number;
+            };
+        };
+        /** SpawnPoolsField */
+        SpawnPoolsField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /** Group Label */
+            group_label: string;
+            /** Permission Level */
+            permission_level: string;
+            shape: components["schemas"]["SettingShape"];
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /** Unavailable */
+            unavailable?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            renderer: "spawn-pools";
+            /** Value */
+            value: components["schemas"]["SpawnPoolRule"][];
+            /** Pools */
+            pools: components["schemas"]["OutdoorPool"][];
+            /** Replacements */
+            replacements: string[];
+        };
         /** StatusPageConfiguration */
         StatusPageConfiguration: {
             /** Title */
@@ -4256,6 +4646,63 @@ export interface components {
             can_edit: boolean;
             /** Management Url */
             management_url: string;
+        };
+        /** StructuredEdits */
+        StructuredEdits: {
+            /**
+             * Version
+             * @constant
+             */
+            version: 1;
+            /** Changes */
+            changes: {
+                [key: string]: components["schemas"]["SettingChange"];
+            };
+        };
+        /** StructuredField */
+        StructuredField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /** Group Label */
+            group_label: string;
+            /** Permission Level */
+            permission_level: string;
+            shape: components["schemas"]["SettingShape"];
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /** Unavailable */
+            unavailable?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            renderer: "generic";
+            value: components["schemas"]["SettingValue-Output"];
+            /**
+             * Present
+             * @default true
+             */
+            present: boolean;
+            /** Empty Warning */
+            empty_warning?: string | null;
+        };
+        StructuredSetting: components["schemas"]["StructuredField"] | components["schemas"]["SpawnPoolsField"];
+        /** StructuredSettings */
+        StructuredSettings: {
+            /**
+             * Version
+             * @constant
+             */
+            version: 1;
+            /** Fields */
+            fields: components["schemas"]["StructuredSetting"][];
         };
         /** SuccessfulProbe */
         SuccessfulProbe: {
@@ -4477,7 +4924,7 @@ export interface components {
          * WorkspaceSection
          * @enum {string}
          */
-        WorkspaceSection: "console" | "chat";
+        WorkspaceSection: "console" | "chat" | "settings";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];
@@ -5908,6 +6355,119 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceShell"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_workspace_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppSettings"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsBadRequest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reveal_app_setting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingReveal"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string;
                 };
             };
             /** @description Validation Error */

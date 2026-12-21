@@ -24,7 +24,8 @@ from apps._installation_models import AppFactorioInstallRecipe
 from apps._instances import read_json_object
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
 from apps._registry import load_app_types
-from apps.factorio import Factorio
+from apps._settings import Settings_Manager
+from apps.factorio import Factorio, Factorio_Settings
 from apps.factorio.installation import (
     _prepare_server_settings,
     factorio_install_credentials,
@@ -400,6 +401,12 @@ def test_first_start_resolves_saves_explicitly(tmp_path: Path, state: str) -> No
         app.cfg.factorio_save_file = "Factory.zip"
         app.cfg.factorio_create_fresh_world = True
 
+    config_path = tmp_path / "server-settings.json"
+    config_path.write_text("{}")
+    settings = Factorio_Settings(config_path, saves_directory=tmp_path / "saves", cfg=app.cfg)
+    app.settings = Settings_Manager(app.cfg, settings)
+    before = app.settings.revision(123)
+
     async def create(filename: str) -> None:
         if state == "fresh_failed":
             raise RuntimeError("generation failed")
@@ -426,6 +433,13 @@ def test_first_start_resolves_saves_explicitly(tmp_path: Path, state: str) -> No
             if state == "fresh":
                 saved.assert_called_once_with()
                 assert app.cfg.factorio_create_fresh_world is False
+                after = app.settings.snapshot(123)
+                assert after.revision != before
+                assert after.values["factorio_save_selection"] == "save:Factory.zip"
+                name = settings.get_setting("name")
+                assert name
+                app.settings.save(123, edits=[(name, "Orbit")])
+                assert not app.cfg.factorio_create_fresh_world
 
 
 @pytest.mark.parametrize("stop", ("cancel", "timeout"))

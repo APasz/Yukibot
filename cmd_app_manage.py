@@ -217,6 +217,8 @@ def _public_setting_update_text(
 ) -> str:
     if app.settings is None:
         raise _errors.UnsupportedSettings(f"{app.friendly} does not support settings")
+    if setting.redact_value:
+        return f"<@{actor_user_id}> updated {app.friendly} `{setting.label}`."
     return (
         f"<@{actor_user_id}> set {app.friendly} `{setting.label}` to "
         f"`{_setting_display_value(setting, settings_manager=app.settings, actor_user_id=actor_user_id)}`."
@@ -226,9 +228,12 @@ def _public_setting_update_text(
 def _setting_current_input_value(
     setting: Setting,
     *,
+    acl: Access_Control,
     settings_manager: Settings_Manager,
     actor_user_id: int,
 ) -> str:
+    if setting.do_hide is not None and not acl.can(actor_user_id, setting.do_hide):
+        return ""
     return settings_manager.current_input_value(setting, actor_user_id)
 
 
@@ -247,6 +252,8 @@ def _page_for_setting_choice(
     settings_manager: Settings_Manager,
     actor_user_id: int,
 ) -> int:
+    if setting.redact_value:
+        return 0
     choice_label = setting.spec.choice_label_for_value(settings_manager.value_for(setting, actor_user_id))
     if choice_label is None:
         return 0
@@ -1663,7 +1670,10 @@ class AppManageService:
                 return EditorResponse.ephemeral(
                     "Choose a recent value first." if reuse_recent else "Choose a value first."
                 )
-            value = _setting_recent_value_at(selected_setting, req.values[0]) if reuse_recent else req.values[0]
+            value = (
+                _setting_recent_value_at(selected_setting, req.values[0], actor_user_id=actor_user_id)
+                if reuse_recent else req.values[0]
+            )
             if value is None:
                 return EditorResponse.ephemeral("Choose a recent value from the current list.")
             try:
@@ -1701,10 +1711,8 @@ class AppManageService:
                 acl=acl,
                 manager=manager,
                 state=next_state,
-                status=(
-                    f"{app.friendly} setting `{selected_setting.label}` updated: "
-                    f"{_setting_display_value(selected_setting, settings_manager=app.settings, actor_user_id=actor_user_id)}. "
-                    "Settings are saved on launch or via Save Settings."
+                status=selected_setting.update_message(
+                    app.friendly, app.settings.value_for(selected_setting, actor_user_id),
                 ),
             )
             if reuse_recent:
@@ -1744,6 +1752,7 @@ class AppManageService:
                 {
                     _APP_SETTING_VALUE_FIELD_ID: _setting_current_input_value(
                         selected_setting,
+                        acl=acl,
                         settings_manager=app.settings,
                         actor_user_id=actor_user_id,
                     ),
@@ -1987,10 +1996,8 @@ class AppManageService:
             acl=acl,
             manager=manager,
             state=selected_state,
-            status=(
-                f"{app.friendly} setting `{selected_setting.label}` updated: "
-                f"{_setting_display_value(selected_setting, settings_manager=app.settings, actor_user_id=actor_user_id)}. "
-                "Settings are saved on launch or via Save Settings."
+            status=selected_setting.update_message(
+                app.friendly, app.settings.value_for(selected_setting, actor_user_id),
             ),
         )
         await _send_public_action_notice(

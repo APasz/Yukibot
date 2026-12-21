@@ -1,0 +1,368 @@
+<style>
+#yuki-lab .yk {
+  --base:light-dark(#f3f3f6,#000);--panel:light-dark(#fff,#08080a);--raised:light-dark(#f6f6f9,#111114);
+  --ink:light-dark(#1c1b23,#f4f4f5);--quiet:light-dark(#62616b,#aaaab4);
+  --line:light-dark(#d9d9e1,#2b2b31);--strong:light-dark(#bfbec8,#45454f);
+  --violet:#8b5cf6;--tint:color-mix(in srgb,var(--violet) 11%,var(--panel));--on:color-mix(in srgb,var(--violet) 35%,var(--ink));
+  --sun:light-dark(#a34612,#faba73);--moon:light-dark(#584f9e,#b4b6ff);
+  --green:light-dark(#127452,#6ad7a9);--red:light-dark(#aa3232,#ff9186);
+  --pad:12px;--row:55px;--strike:color-mix(in srgb,var(--violet) 56%,var(--line));
+  container: yk / inline-size;
+  font:500 13px/1.38 Inter,system-ui,sans-serif;
+  color:var(--ink);background:var(--base);padding:10px;
+  font-variant-numeric:tabular-nums;text-align:left;overflow-wrap:anywhere;
+}
+#yuki-lab .yk *, #yuki-lab .yk {box-sizing:border-box;min-width:0}
+#yuki-lab .yk :is(button,input,select){font:inherit;color:inherit;min-height:36px;border:0;border-radius:0;background:transparent}
+#yuki-lab .yk :is(button,select){cursor:pointer}
+#yuki-lab .yk button {display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:7px 12px}
+#yuki-lab .yk button:not(:disabled):hover,#yuki-lab .yk select:hover {background:var(--tint);box-shadow:inset 0 2px var(--violet)}
+#yuki-lab .yk button:disabled{opacity:.46;cursor:default}
+#yuki-lab .yk button[aria-pressed=true],#yuki-lab .yk button.primary {
+  background:color-mix(in srgb,var(--violet) 19%,var(--panel));color:var(--on);font-weight:650;
+}
+#yuki-lab .yk button.primary {box-shadow:inset 0 0 0 1px var(--strike)}
+#yuki-lab .yk :is(button,select,input):focus-visible{outline:2px solid var(--violet);outline-offset:-2px}
+#yuki-lab .yk option{color:var(--ink);background:var(--raised)}
+#yuki-lab .yk :is(p,h2,h3){font:inherit;margin:0}
+#yuki-lab .yk :is(svg,i){flex-shrink:0}
+#yuki-lab .yk .hero{position:relative;isolation:isolate;overflow:hidden;background:#1c1921;display:flex;align-items:center;gap:13px;padding:13px 17px;color:#f5f1eb;border-left:4px solid #d27348}
+#yuki-lab .yk .vista{position:absolute;z-index:-2;inset:0;width:100%;height:100%}
+#yuki-lab .yk .hero:before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(95deg,#0c0b10 5%,#111017ea 28%,#13111512 78%)}
+#yuki-lab .yk .hero h2{font-weight:750;font-size:19px;letter-spacing:-.5px}
+#yuki-lab .yk .hero p{font-size:12px;color:#e1d8d2}
+#yuki-lab .yk .server{display:flex;align-items:center;gap:6px;font-size:12px;padding:6px 9px;background:#121016e8;margin-left:auto}
+#yuki-lab .yk .server b,.yk .dot{width:7px;height:7px;background:#52cd95;display:inline-block}
+#yuki-lab .yk .tabs{display:flex;border:1px solid var(--line);background:var(--panel);margin-bottom:10px}
+#yuki-lab .yk .tabs span{display:flex;align-items:center;justify-content:center;gap:7px;padding:10px 18px;color:var(--quiet);border-right:1px solid var(--line)}
+#yuki-lab .yk .tabs span:first-child{box-shadow:inset 0 2px var(--violet);background:var(--tint);color:var(--on);font-weight:650}
+#yuki-lab .yk .frame{display:flex;flex-direction:column;gap:10px;min-height:573px}
+#yuki-lab .yk .top,#yuki-lab .yk .bottom,#yuki-lab .yk .bar{display:flex;align-items:stretch;background:var(--panel);border:1px solid var(--line)}
+#yuki-lab .yk .top>*+*,#yuki-lab .yk .bottom>*+*{border-left:1px solid var(--line)}
+#yuki-lab .yk .find{flex:1;display:flex;gap:8px;align-items:center;color:var(--quiet);padding:0 11px}
+#yuki-lab .yk .find input{color:var(--ink);width:100%}
+#yuki-lab .yk .find input::placeholder {color:var(--quiet)}
+#yuki-lab .yk .top select{padding:0 9px}
+#yuki-lab .yk .bottom{margin-top:auto;border-color:var(--strong)}
+#yuki-lab .yk .bottom span{display:flex;align-items:center;gap:8px;padding:10px 12px;flex:1;color:var(--quiet);font-size:12px}
+#yuki-lab .yk .bottom .dot{display:block;flex-shrink:0;background:var(--violet)}
+#yuki-lab .yk .body{display:grid;gap:10px}
+#yuki-lab .yk .group{background:var(--panel);border:1px solid var(--line)}
+#yuki-lab .yk .bar{border:0;border-bottom:1px solid var(--line);align-items:center;gap:8px;padding:9px var(--pad);background:var(--raised);font-weight:650}
+#yuki-lab .yk .bar small {color:var(--quiet);margin-left:auto;font-size:11px;font-weight:500}
+#yuki-lab .yk .tiles,#yuki-lab .yk .bank {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line)}
+#yuki-lab .yk .tile{background:var(--panel);display:grid;grid-template-columns:1fr auto;align-content:start;position:relative}
+#yuki-lab .yk .tile[data-change=true],#yuki-lab .yk .strip[data-change=true]{box-shadow:inset 3px 0 var(--violet)}
+#yuki-lab .yk .field{display:grid;align-content:center;min-height:var(--row);padding:6px 0 5px var(--pad)}
+#yuki-lab .yk .field span{color:var(--quiet);font-size:12px}
+#yuki-lab .yk .field select{font-weight:600;min-height:27px;padding:0;margin-left:-3px}
+#yuki-lab .yk .info{color:var(--quiet);padding:6px 11px}
+#yuki-lab .yk .tile .yes{justify-content:space-between;background:var(--tint);color:var(--on);font-weight:650}
+#yuki-lab .yk .tile .no{justify-content:space-between;color:var(--quiet)}
+#yuki-lab .yk .tile:has(.yes){background:var(--tint)}
+#yuki-lab .yk .facts{grid-column:1/-1;display:grid;gap:7px;background:var(--raised);border-top:1px solid var(--line);padding:10px var(--pad);font-size:12px}
+#yuki-lab .yk .ref{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--quiet);font-size:11px}
+#yuki-lab .yk .inspect{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:10px;align-items:start}
+#yuki-lab .yk .entry{width:100%;font-size:12px;min-height:31px;padding:5px 11px;border-bottom:1px solid var(--line);text-align:left;justify-content:flex-start}
+#yuki-lab .yk .entry b{margin-left:auto;text-align:right;font-weight:550}
+#yuki-lab .yk .entry[aria-pressed=true]{box-shadow:inset 3px 0 var(--violet)}
+#yuki-lab .yk .mark{font-style:normal;color:var(--on)}
+#yuki-lab .yk .inspector{padding:16px;display:grid;gap:13px}
+#yuki-lab .yk .inspector h3{font-size:19px;font-weight:650;letter-spacing:-.4px}
+#yuki-lab .yk .inspector p{color:var(--quiet);font-size:13px}
+#yuki-lab .yk .pick{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);border:1px solid var(--line)}
+#yuki-lab .yk .pick button{background:var(--panel);flex:1 1 auto;padding:5px 8px;font-size:12px}
+#yuki-lab .yk .pick button[aria-pressed=true]{box-shadow:inset 0 -2px var(--violet)}
+#yuki-lab .yk .queue{border-top:1px solid var(--line);margin-top:2px}
+#yuki-lab .yk .queue button{display:flex;gap:9px;justify-content:flex-start;width:100%;font-size:12px;text-align:left}
+#yuki-lab .yk .queue s{color:var(--quiet);margin-left:auto}
+#yuki-lab .yk .queue b{color:var(--on)}
+#yuki-lab .yk .bank{grid-template-columns:repeat(var(--n),minmax(0,1fr))}
+#yuki-lab .yk .strip{display:grid;align-content:start;justify-items:center;gap:4px;padding:5px;background:var(--panel);text-align:center}
+#yuki-lab .yk .strip button{color:var(--quiet);font-size:12px;padding:2px;min-height:35px}
+#yuki-lab .yk .strip output{font-weight:700;font-size:16px;letter-spacing:-.4px;color:var(--on)}
+#yuki-lab .yk .rail{display:flex;gap:12px;justify-content:center;align-items:stretch;height:120px;padding:6px;position:relative}
+#yuki-lab .yk .rail input{writing-mode:vertical-lr;direction:rtl;width:28px;height:100%;accent-color:var(--violet);margin:0}
+#yuki-lab .yk .ticks{display:flex;flex-direction:column;justify-content:space-between;color:var(--quiet);font-size:10px;align-items:flex-start}
+#yuki-lab .yk .ticks i{width:7px;height:1px;background:var(--strong)}
+#yuki-lab .yk .scale{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:1px;background:var(--line)}
+#yuki-lab .yk .scale button{font-size:17px;background:var(--raised);min-height:30px}
+#yuki-lab .yk .night{display:grid;grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);gap:10px}
+#yuki-lab .yk .dial{background:radial-gradient(ellipse at 50% 30%,var(--tint),var(--panel) 72%);display:grid;align-content:center;justify-items:center;padding:10px 14px;gap:6px}
+#yuki-lab .yk .dial svg.clock{width:min(100%,228px);display:block}
+#yuki-lab .yk .dial label{width:100%;display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 9px}
+#yuki-lab .yk .dial label input{grid-column:1/-1;width:100%;accent-color:var(--violet);min-height:24px;margin:0}
+#yuki-lab .yk .dial label b{color:var(--on)}
+#yuki-lab .yk .dial .leg{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:12px}
+#yuki-lab .yk .dial .leg b:first-child{color:var(--sun)}
+#yuki-lab .yk .dial .leg b:last-child{color:var(--moon)}
+#yuki-lab .yk .night .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+#yuki-lab .yk .night .tiles .tile:last-child:nth-child(odd){grid-column:1/-1}
+#yuki-lab .yk .dial-control{width:100%;display:flex;gap:6px;align-items:center}
+#yuki-lab .yk .moon-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;background:var(--line)}
+#yuki-lab .yk .moon-days span{background:var(--raised);padding:8px 0;text-align:center;font-size:11px}
+#yuki-lab .yk .moon-days span.blood{color:var(--red);background:color-mix(in srgb,var(--red) 13%,var(--raised));font-weight:750}
+#yuki-lab .yk .diff{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace}
+#yuki-lab .yk .line{display:grid;grid-template-columns:38px minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr) 40px;align-items:center;min-height:31px;border-bottom:1px solid var(--line)}
+#yuki-lab .yk .line>*{padding:5px 9px}
+#yuki-lab .yk .line button,#yuki-lab .yk .line select{min-height:30px;padding:4px 7px}
+#yuki-lab .yk .line>span:first-child{text-align:right;border-right:1px solid var(--line);color:var(--quiet)}
+#yuki-lab .yk .line .before{color:var(--quiet)}
+#yuki-lab .yk .line.edited .before{color:var(--red);background:color-mix(in srgb,var(--red) 8%,var(--panel));text-decoration:line-through}
+#yuki-lab .yk .line.edited select{color:var(--green);background:color-mix(in srgb,var(--green) 9%,var(--panel))}
+#yuki-lab .yk .line.head {background:var(--raised);font:600 12px/1.4 system-ui;color:var(--quiet)}
+#yuki-lab .yk .empty {padding:25px;text-align:center;color:var(--quiet)}
+@container yk (max-width:740px) {
+ #yuki-lab .yk .frame{min-height:819px}
+ #yuki-lab .yk .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #yuki-lab .yk .bank{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #yuki-lab .yk .night{grid-template-columns:1fr}
+ #yuki-lab .yk .night .dial{grid-template-columns:1fr 1fr;gap:8px 12px}
+ #yuki-lab .yk .night .clock{grid-row:1/4;max-width:171px}
+ #yuki-lab .yk .night .leg{grid-column:2}
+}
+@container yk (max-width:550px) {
+ #yuki-lab .yk .frame{min-height:1060px}
+ #yuki-lab .yk .tabs span{flex:1;padding:9px 3px;font-size:12px}
+ #yuki-lab .yk .server{display:none}
+ #yuki-lab .yk .top{flex-wrap:wrap}
+ #yuki-lab .yk .find{flex-basis:100%;border-bottom:1px solid var(--line)}
+ #yuki-lab .yk .top>*+*{flex:1 1 auto}
+ #yuki-lab .yk .bottom{flex-wrap:wrap}
+ #yuki-lab .yk .bottom span{flex-basis:100%;border-bottom:1px solid var(--line)}
+ #yuki-lab .yk .bottom button{flex:1}
+ #yuki-lab .yk .inspect{grid-template-columns:1fr}
+ #yuki-lab .yk .inspector{padding:12px}
+ #yuki-lab .yk .line{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.15fr) 30px}
+ #yuki-lab .yk .line>span:first-child{display:none}
+ #yuki-lab .yk .line>*{padding:5px}
+ #yuki-lab .yk .line select{padding:3px}
+ #yuki-lab .yk .info{padding:4px 8px}
+ #yuki-lab .yk .field{padding-left:9px}
+ #yuki-lab .yk .strip output{font-size:14px}
+ #yuki-lab .yk .rail{gap:4px}
+ #yuki-lab .yk .tiles,#yuki-lab .yk .night .tiles{grid-template-columns:1fr}
+}
+@media (pointer:coarse){#yuki-lab .yk :is(input,button,select){min-height:44px;font-size:16px}}
+</style>
+<div class="viz-carousel" id="yuki-lab" aria-label="Yukibot game settings layouts">
+  <section data-variant="Field grid"><div class="yk" aria-label="Field grid"></div></section>
+  <section data-variant="Inspector" hidden><div class="yk" aria-label="Inspector"></div></section>
+  <section data-variant="Mixing desk" hidden><div class="yk" aria-label="Mixing desk"></div></section>
+  <section data-variant="World clock" hidden><div class="yk" aria-label="World clock"></div></section>
+  <section data-variant="Config diff" hidden><div class="yk" aria-label="Config diff"></div></section>
+</div>
+<script>
+(() => {
+ const root=document.getElementById('yuki-lab');
+ const panels=Array.from(root.querySelectorAll('.yk'));
+ const bool=['Off','On'];
+ const fields=[
+  ['Difficulty','GameDifficulty',['Scavenger','Adventurer','Nomad','Warrior','Survivalist','Insane'],1,'Adjusts damage dealt by players and enemies.'],
+  ['XP multiplier','XPMultiplier',['25%','50%','75%','100%','125%','150%','200%','300%'],3,'Scales experience earned from actions such as crafting and killing zombies.'],
+  ['Loot abundance','LootAbundance',['25%','50%','75%','100%','125%','150%','200%'],3,'Changes how much loot a container can yield.'],
+  ['Day length','DayNightLength',['10 min','20 min','30 min','40 min','50 min','60 min','90 min','120 min'],5,'Real minutes for one complete in-game day.'],
+  ['Daylight','DayLightLength',['12 h','14 h','16 h','18 h'],3,'Hours of daylight per game day. The remainder is night.'],
+  ['Blood moon','BloodMoonFrequency',['Never','1 day','3 days','5 days','7 days','10 days','14 days'],4,'Days between blood moons, assuming no random offset.'],
+  ['Enemy spawning','EnemySpawnMode',bool,1,'Allow enemies to appear in the world.'],
+  ['Creative mode','BuildCreate',bool,0,'Grant players access to the creative menu.','Sudo'],
+  ['Friendly fire','PlayerKillingMode',['Nobody','Allies','Strangers','Everyone'],2,'Choose which other players can be damaged.'],
+  ['Map rendering','EnableMapRendering',bool,0,'Generate explored map tiles. This also enables Webdashboard.'],
+  ['Webdashboard','WebDashboardEnabled',bool,0,'Serve game dashboard data. Required while map rendering is enabled.','Sudo'],
+  ['Air drops','AirDropFrequency',['Disabled','24 h','48 h','72 h','96 h'],3,'In-game hours between supply drops.']
+ ].map(([name,key,choices,def,desc,level],i)=>({name,key,choices,def,desc,level:level||'User',i,group:Math.floor(i/3)}));
+ const groups=['Progression','World cycle','Players & enemies','Server'];
+ const glyphs=['trending-up','sun','users','server'];
+ const icon=name=>'<i data-lucide="'+name+'" aria-hidden="true"></i>';
+ const defaults=fields.map(f=>f.def);
+ const initial=[...defaults]; initial[1]=5;initial[3]=6;
+ const state=panels.map(()=>({focus:1,open:-1,filter:'all',q:'',note:''}));
+ let saved,values;
+ function restore(snapshot) {
+   const local=snapshot?.privateContent;
+   const valid=data=>Array.isArray(data)&&data.length===fields.length&&fields.every(f=>Number.isInteger(data[f.i])&&!!f.choices[data[f.i]]);
+   saved=valid(local?.saved)?local.saved.slice():defaults.slice();
+   values=valid(local?.values)?local.values.slice():initial.slice();
+ }
+ restore(window.openai?.widgetState);
+ const label=(f,v=values[f.i])=>f.choices[v];
+ const changed=f=>values[f.i]!==saved[f.i];
+ function remember(){
+   window.openai?.setWidgetState?.({modelContent:null,privateContent:{values:values.slice(),saved:saved.slice()}})?.catch(()=>{});
+ }
+ function vista(n){
+   const trees=Array.from({length:31},(_,i)=>{
+     const x=300+i*25, h=15+((i*23)%35);
+     return '<path d="M'+x+' 76 l-10 0 6 -10 -4 0 5 -10 -2 0 5 -'+(h-18)+' 6 '+(h-18)+' -3 0 6 10 -4 0 6 10Z"/>';
+   }).join('');
+   return '<svg class="vista" viewBox="0 0 1000 76" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="sunset'+n+'" x2="0" y2="1"><stop stop-color="#4d3449"/><stop offset="0.63" stop-color="#cf6849"/><stop offset="1" stop-color="#ed995c"/></linearGradient></defs><path fill="url(#sunset'+n+')" d="M0 0H1000V76H0z"/><circle fill="#ffd695" cx="675" cy="38" r="24"/><path fill="#f5aa78" opacity=".48" d="M485 24l133 -2 69 4 -122 1zM646 35l120 -1 69 4 -130 1z"/><path fill="#663e45" d="M0 30L355 16 446 30 510 11 541 24 560 20 623 46 681 54 712 44 737 47 795 18 841 26 870 11 966 37 1000 20V76H0z"/><path fill="#392630" d="M0 41L478 20 534 49 578 42 639 60 711 59 782 34 866 47 960 26 1000 36V76H0z"/><g fill="#17161e">'+trees+'<path d="M728 14h38l-19 -7z M732 16h30v14h-30z M727 30h41v4h-41z M735 34l-7 42h4l6 -42z M756 34l7 42h4l-7 -42z"/><path stroke="#17161e" stroke-width="2" d="M736 36l26 27m-3 -27l-27 27M746 8V0"/></g><g fill="#f7af63"><path d="M735 18h6v5h-6zM743 18h6v5h-6zM751 18h7v5h-7z"/></g></svg>';
+ }
+ function shell(el,n){
+   el.innerHTML='<div class="hero">'+vista(n)+'<div><h2>Navezgane</h2><p>7 Days to Die · erin</p></div><span class="server"><b></b>Running · 3 / 8</span></div>'+
+   '<div class="tabs"><span>'+icon('sliders-horizontal')+'Settings</span><span>'+icon('terminal')+'Console</span><span>'+icon('messages-square')+'Chat</span></div>'+
+   '<div class="frame"><div class="top"><label class="find">'+icon('search')+'<input type="search" placeholder="Search settings" aria-label="Search settings"></label>'+
+   '<select aria-label="Filter by group"><option value="all">All groups</option>'+groups.map((g,i)=>'<option value="'+i+'">'+g+'</option>').join('')+'</select><button data-action="changed">Changed</button></div>'+
+   '<div class="body"></div><div class="bottom"><span aria-live="polite"></span><button data-action="discard">'+icon('undo-2')+'Discard</button><button class="primary" data-action="save">'+icon('save')+'Save</button></div></div>';
+ }
+ const bar=(text,g,count='')=>'<div class="bar">'+icon(g)+text+'<small>'+count+'</small></div>';
+ function facts(f){
+   return '<div class="facts"><p>'+f.desc+'</p><div class="ref"><code>'+f.key+'</code><span>Default · '+label(f,f.def)+'</span><span>'+f.level+' to edit</span></div></div>';
+ }
+ function info(f,s){
+   return '<button class="info" data-open="'+f.i+'" aria-label="'+f.name+' details" aria-expanded="'+(s.open===f.i)+'">'+icon(s.open===f.i?'chevron-up':'info')+'</button>';
+ }
+ function select(f){
+   return '<select aria-label="'+f.name+'" data-index="'+f.i+'">'+f.choices.map((c,i)=>'<option value="'+i+'" '+(values[f.i]===i?'selected':'')+'>'+c+'</option>').join('')+'</select>';
+ }
+ function tile(f,s){
+   const on=values[f.i]===1;
+   const ctrl=f.choices===bool?'<button class="'+(on?'yes':'no')+'" data-step="'+f.i+'" aria-pressed="'+on+'">'+f.name+icon(on?'check':'minus')+'</button>':'<label class="field"><span>'+f.name+'</span>'+select(f)+'</label>';
+   return '<div class="tile" data-change="'+changed(f)+'">'+ctrl+info(f,s)+(s.open===f.i?facts(f):'')+'</div>';
+ }
+ function grid(items,s){
+   return '<div class="tiles">'+items.map(f=>tile(f,s)).join('')+'</div>';
+ }
+ function grouped(visible,s){
+   return groups.map((g,i)=>{
+     const items=visible.filter(f=>f.group===i);
+     return items.length?'<div class="group">'+bar(g,glyphs[i],items.length)+grid(items,s)+'</div>':'';
+   }).join('');
+ }
+ function inspector(items,s){
+   const f=items.find(f=>f.i===s.focus)||items[0];
+   const list=items.map(item=>'<button class="entry" data-focus="'+item.i+'" aria-pressed="'+(item===f)+'">'+(changed(item)?'<i class="mark">◆</i>':'')+item.name+'<b>'+label(item)+'</b>'+icon('chevron-right')+'</button>').join('');
+   const picker=f.choices.map((c,i)=>'<button data-set="'+f.i+'" data-choice="'+i+'" aria-pressed="'+(values[f.i]===i)+'">'+c+'</button>').join('');
+   const queue=fields.filter(changed);
+   const changes=queue.map(item=>'<button data-focus="'+item.i+'">'+item.name+'<s>'+label(item,saved[item.i])+'</s>'+icon('arrow-right')+'<b>'+label(item)+'</b></button>').join('');
+   const editor='<div class="inspector"><div class="ref">'+groups[f.group]+' / '+f.key+'</div><h3>'+f.name+'</h3><div class="pick">'+picker+'</div><p>'+f.desc+'</p><div class="ref"><span>Default · '+label(f,f.def)+'</span><span>'+f.level+' to edit</span></div></div>';
+   return '<div class="inspect"><div class="group">'+list+'</div><div class="group">'+editor+'<div class="queue">'+bar('Review changes','git-compare',queue.length)+changes+'</div></div></div>';
+ }
+ function range(f){
+   return '<input type="range" min="0" max="'+(f.choices.length-1)+'" aria-label="'+f.name+'" aria-valuetext="'+label(f)+'" data-index="'+f.i+'" value="'+values[f.i]+'">';
+ }
+ function mixer(items,s){
+   const strips=items.filter(f=>f.i<6);
+   const tracks=strips.map(f=>{
+     const ticks=f.choices.slice(1,-1).map(()=>'<i></i>').join('');
+     return '<div class="strip" data-change="'+changed(f)+'"><button data-open="'+f.i+'" aria-expanded="'+(s.open===f.i)+'">'+f.name+icon('info')+'</button><output>'+label(f)+'</output><div class="rail">'+range(f)+'<div class="ticks"><span>'+f.choices.at(-1)+'</span>'+ticks+'<span>'+f.choices[0]+'</span></div></div><div class="scale">'+[-1,1].map(d=>'<button data-set="'+f.i+'" data-choice="'+(values[f.i]+d)+'" aria-label="'+(d>0?'Increase ':'Decrease ')+f.name+'" '+(!f.choices[values[f.i]+d]?'disabled':'')+'>'+(d>0?'+':'−')+'</button>').join('')+'</div></div>';
+   }).join('');
+   const open=strips.find(f=>s.open===f.i);
+   const rest=items.filter(f=>f.i>=6);
+   return (strips.length?'<div class="group">'+bar('World balance','sliders-vertical')+'<div class="bank" style="--n:'+strips.length+'">'+tracks+'</div>'+(open?facts(open):'')+'</div>':'')+(rest.length?'<div class="group">'+bar('Rules & services','toggle-right')+grid(rest,s)+'</div>':'');
+ }
+ function dial(){
+   const day=parseInt(label(fields[3])),lit=parseInt(label(fields[4])),minutes=day*lit/24;
+   const ticks=Array.from({length:24},(_,i)=>'<path d="M114 9v'+(i%6===0?10:5)+'" stroke="var(--quiet)" transform="rotate('+(i*15)+' 114 114)"/>').join('');
+   return '<svg class="clock" role="img" aria-label="'+lit+' hours daylight" viewBox="0 0 228 228">'+ticks+'<circle cx="114" cy="114" r="80" fill="none" stroke="var(--moon)" stroke-width="17"/><circle cx="114" cy="114" r="80" fill="none" stroke="var(--sun)" stroke-width="17" pathLength="24" stroke-dasharray="'+lit+' 24" transform="rotate('+(-90-lit*7.5)+' 114 114)"/><g text-anchor="middle" fill="var(--ink)"><text x="114" y="86" font-size="11">Day length</text><text x="114" y="126" font-size="36" font-weight="650">'+day+'</text><text x="114" y="145" font-size="12">minutes</text></g></svg><div class="leg"><b>Day '+(+minutes.toFixed(1))+'m</b><b>Night '+(+(day-minutes).toFixed(1))+'m</b></div>';
+ }
+ function night(items,s){
+   const time=items.filter(f=>f.i===3||f.i===4),moon=items.find(f=>f.i===5);
+   if(!time.length&&!moon)return grouped(items,s);
+   const others=items.filter(f=>f.group!==1);
+   const frequency=parseInt(label(fields[5]))||0;
+   const days=Array.from({length:14},(_,i)=>'<span class="'+(frequency&&(i+1)%frequency===0?'blood':'')+'">'+(i+1)+'</span>').join('');
+   const clock='<div class="group">'+bar('Day & night','sunset')+'<div class="dial"><div style="display:contents" data-clock>'+dial()+'</div>'+time.map(f=>'<div class="dial-control"><label>'+f.name+'<b>'+label(f)+'</b>'+range(f)+'</label>'+info(f,s)+'</div>').join('')+'</div>'+time.filter(f=>s.open===f.i).map(f=>facts(f)).join('')+'</div>';
+   const moonCard=moon?'<div class="group">'+bar('Blood moon schedule','moon','Days 1–14')+tile(moon,s)+'<div class="moon-days">'+days+'</div></div>':'';
+   return '<div class="night">'+(time.length?clock:'')+'<div class="body">'+moonCard+(others.length?'<div class="group">'+bar('Game rules','gamepad-2')+grid(others,s)+'</div>':'')+'</div></div>';
+ }
+ function diff(items,s){
+   const rows=[...items].sort((a,b)=>Number(changed(b))-Number(changed(a)));
+   return '<div class="group diff"><div class="line head"><span>#</span><span>Setting</span><span>Saved</span><span>Draft</span><span></span></div>'+rows.map(f=>'<div class="line '+(changed(f)?'edited':'')+'"><span>'+(f.i+1)+'</span><span>'+f.key+'</span><span class="before">'+label(f,saved[f.i])+'</span>'+select(f)+info(f,s)+(s.open===f.i?facts(f):'')+'</div>').join('')+'</div>';
+ }
+ const layouts=[grouped,inspector,mixer,night,diff];
+ function render(el,n,sliding=false){
+   const s=state[n];
+   const items=fields.filter(f=>(s.filter==='all'||s.filter===String(f.group))&&(!s.changed||changed(f))&&[f.name,f.key,groups[f.group]].join(' ').toLowerCase().includes(s.q));
+   const count=fields.filter(changed).length;
+   const body=el.querySelector('.body');
+   const active=body.contains(document.activeElement)?document.activeElement:null;
+   if(sliding && active?.type==='range'){
+     const f=fields[Number(active.dataset.index)];
+     active.setAttribute('aria-valuetext',label(f));
+     const strip=active.closest('.strip');
+     if(strip){
+       strip.querySelector('output').textContent=label(f);
+       strip.dataset.change=changed(f);
+       strip.querySelectorAll('[data-choice]').forEach((button,i)=>{
+         const index=values[f.i]+(i===0?-1:1);
+         button.dataset.choice=index;
+         button.disabled=!f.choices[index];
+       });
+     } else {
+       active.parentElement.querySelector('b').textContent=label(f);
+       body.querySelector('[data-clock]').innerHTML=dial();
+     }
+   } else {
+     const focusKey=active&&['index','focus','open','step','set'].find(k=>active.dataset[k]!=null);
+     body.innerHTML=items.length?layouts[n](items,s):'<div class="group empty">No matching settings</div>';
+     if(focusKey) {
+       const next=Array.from(body.querySelectorAll('[data-'+focusKey+']')).find(node=>node.dataset[focusKey]===active.dataset[focusKey]&&(focusKey!=='set'||node.textContent===active.textContent));
+       next?.focus({preventScroll:true});
+     }
+   }
+   const changedButton=el.querySelector('[data-action=changed]');
+   changedButton.textContent='Changed · '+count;
+   changedButton.setAttribute('aria-pressed',String(!!s.changed));
+   const status=el.querySelector('.bottom span');
+   status.innerHTML=count?'<b class="dot"></b>'+count+' unsaved'+(s.note?' · '+s.note:''):s.note||'All changes saved';
+   el.querySelectorAll('.bottom button').forEach(btn=>btn.disabled=!count);
+ }
+ function paint(sliding=false){
+   panels.forEach((el,n)=>render(el,n,sliding));
+   if(globalThis.lucide)lucide.createIcons({attrs:{width:16,height:16}});
+ }
+ function edit(i,value,sliding=false){
+   values[i]=value;
+   const linked=values[9]&&!values[10];
+   if(linked)values[10]=1;
+   state.forEach(s=>s.note=linked?'Map rendering requires Webdashboard':'');
+   paint(sliding);
+   remember();
+ }
+ panels.forEach((el,n)=>{
+   shell(el,n);
+   const s=state[n];
+   el.addEventListener('input',event=>{
+     const input=event.target;
+     if(input.type==='search'){s.q=input.value.trim().toLowerCase();paint()}
+     else if(input.type==='range')edit(+input.dataset.index,+input.value,true);
+   });
+   el.addEventListener('change',event=>{
+     const input=event.target;
+     if(input.type==='range'){paint();return}
+     if(input.tagName!=='SELECT')return;
+     if(input.dataset.index!=null)edit(+input.dataset.index,+input.value);
+     else{s.filter=input.value;paint()}
+   });
+   el.addEventListener('click',event=>{
+     const b=event.target.closest('button');if(!b)return;
+     const d=b.dataset;
+     if(d.action==='changed')s.changed=!s.changed;
+     if(d.action==='discard'||d.action==='save'){
+       if(d.action==='discard')values=saved.slice();else saved=values.slice();
+       state.forEach(view=>{view.changed=false;view.note=d.action==='save'?'Saved in preview':'Discarded'});
+       remember();
+     }
+     if(d.focus!=null){
+       s.focus=+d.focus;
+       if(b.closest('.queue')){s.filter='all';s.q='';el.querySelector('.find input').value='';el.querySelector('.top select').value='all'}
+     }
+     if(d.open!=null)s.open=s.open===+d.open?-1:+d.open;
+     if(d.set!=null)return edit(+d.set,+d.choice);
+     if(d.step!=null)return edit(+d.step,1-values[+d.step]);
+     paint();
+   });
+ });
+ paint();
+ window.addEventListener('openai:set_globals',event=>{
+   if(event.detail?.globals?.widgetState){restore(event.detail.globals.widgetState);paint()}
+ });
+ const design={accent:'#8b5cf6',density:55};
+ function applyStyle(){panels.forEach(el=>{el.style.setProperty('--violet',design.accent);el.style.setProperty('--row',design.density+'px')})}
+ if(globalThis.Tweak){
+   const tweak=new Tweak({container:root,onChange:applyStyle});
+   tweak.addColorPicker(design,'accent',{label:'App accent'});
+   tweak.addSlider(design,'density',{label:'Field height',min:50,max:72,unit:'px'});
+ }
+})();
+</script>

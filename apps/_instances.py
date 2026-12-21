@@ -8,6 +8,7 @@ from typing import Literal, cast, overload
 
 import config
 from _file import atomic_write_files
+from apps._setting_metadata import SettingsConflictError
 
 type JsonObject = dict[str, object]
 type JsonMapping = Mapping[str, object]
@@ -105,11 +106,20 @@ class AppInstanceStore:
     def write(self, payload: JsonMapping) -> None:
         write_json_object(self.path, payload)
 
-    def prepare_update(self, instance_key: str, updates: JsonMapping) -> bytes:
+    def prepare_update(
+        self, instance_key: str, updates: JsonMapping, *, expected: JsonMapping | None = None,
+    ) -> bytes:
         """Encode changes for an atomic batch with related game settings files."""
 
         raw = self.read()
-        raw[instance_key] = {**self.instance(instance_key, payload=raw), **updates}
+        current = self.instance(instance_key, payload=raw)
+        # Absent keys inherit their values from the app's configuration.
+        if expected is not None and any(
+            key in current and current[key] != expected[key] and current[key] != value
+            for key, value in updates.items()
+        ):
+            raise SettingsConflictError("Instance settings changed on disk. Reload the instance configuration before saving.")
+        raw[instance_key] = {**current, **updates}
         return encode_json_object(raw)
 
     def update(

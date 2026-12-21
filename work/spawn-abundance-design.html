@@ -1,0 +1,290 @@
+<div id="yuki-spawn" class="viz-dotted-background">
+  <section class="ys-editor" aria-label="Spawn Abundance">
+    <header>
+      <i data-lucide="sliders-horizontal" aria-hidden="true"></i>
+      <div><h2>Spawn Abundance</h2><small>Undead Legacy · Sample catalogue</small></div>
+    </header>
+    <div class="ys-families"></div>
+    <details class="ys-pools" open>
+      <summary><strong>Outdoor pools</strong> <span class="ys-count" aria-live="polite"></span></summary>
+      <div class="ys-selectors">
+        <label>Biome<select class="ys-biome"></select></label>
+        <label>Outdoor group<select class="ys-group"></select></label>
+        <label>Pool replacement<select class="ys-replace"></select></label>
+      </div>
+      <div class="ys-grid ys-heading"><span>Enemy</span><span>Original share retained</span><span>Quick edits</span></div>
+      <div class="ys-rows"></div>
+    </details>
+    <details class="ys-config">
+      <summary><strong>Draft configuration</strong> <span class="ys-rules"></span></summary>
+      <pre></pre>
+    </details>
+  </section>
+</div>
+<style>
+#yuki-spawn {padding:16px 10px;container-type:inline-size}
+#yuki-spawn .ys-editor {
+  --ys-surface:light-dark(#ffffff,#0b0b0e);
+  --ys-raised:light-dark(#f5f5f8,#15151a);
+  --ys-ink:light-dark(#1e1e26,#f4f4f6);
+  --ys-muted:light-dark(#62616e,#afafbc);
+  --ys-line:light-dark(#dad9e1,#2d2d35);
+  --ys-accent:light-dark(#6d28d9,#b398ff);
+  --ys-tint:color-mix(in srgb,var(--ys-accent) 11%,var(--ys-surface));
+  --ys-off:light-dark(#b43b1b,#ffab86);
+  --ys-control:31px;
+  --ys-pad:8px;
+  background:var(--ys-surface);color:var(--ys-ink);border:1px solid var(--ys-line);
+  font:13px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums
+}
+#yuki-spawn * {box-sizing:border-box;min-width:0}
+#yuki-spawn header,#yuki-spawn .ys-line,#yuki-spawn .ys-share,#yuki-spawn .ys-number,#yuki-spawn .ys-stop {display:flex;align-items:center;gap:10px}
+#yuki-spawn header {background:var(--ys-raised);padding:12px 15px;border-bottom:1px solid var(--ys-line)}
+#yuki-spawn header svg {width:21px;height:21px;color:var(--ys-accent)}
+#yuki-spawn h2 {font:600 16px/1.4 system-ui;margin:0}
+#yuki-spawn small,#yuki-spawn summary span,#yuki-spawn .ys-selectors label,#yuki-spawn .ys-heading {color:var(--ys-muted);font-size:12px}
+#yuki-spawn strong {font-weight:600}
+#yuki-spawn select,#yuki-spawn button,#yuki-spawn input {font:inherit;color:inherit;border-radius:0;margin:0}
+#yuki-spawn button,#yuki-spawn select,#yuki-spawn .ys-number {background:var(--ys-surface);border:1px solid var(--ys-line);min-height:var(--ys-control);padding:0 7px;color:var(--ys-ink)}
+#yuki-spawn button:hover,#yuki-spawn select:hover,#yuki-spawn .ys-number:focus-within {border-color:var(--ys-accent)}
+#yuki-spawn .ys-families {display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--ys-line)}
+#yuki-spawn .ys-family {padding:8px 14px 12px;background:var(--ys-surface)}
+#yuki-spawn .ys-line {justify-content:space-between}
+#yuki-spawn .ys-line button {padding:0;border:none;color:var(--ys-muted);width:var(--ys-control);display:grid;place-items:center}
+#yuki-spawn .ys-line button:hover,#yuki-spawn .ys-line button[aria-expanded=true] {color:var(--ys-accent);background:var(--ys-tint)}
+#yuki-spawn .ys-family small {display:block;padding-top:8px}
+#yuki-spawn [hidden] {display:none!important}
+#yuki-spawn .ys-stop input {width:100%;accent-color:var(--ys-accent);flex:1}
+#yuki-spawn .ys-stop input[data-exact=true]::-webkit-slider-thumb {opacity:0}
+#yuki-spawn .ys-stop input[data-exact=true]::-moz-range-thumb {opacity:0}
+#yuki-spawn .ys-number {gap:1px;width:74px;flex-shrink:0;padding:0 6px 0 0;color:var(--ys-muted)}
+#yuki-spawn .ys-number input {padding:0 3px;flex:1;background:transparent;color:var(--ys-ink);border:0;text-align:right;height:calc(var(--ys-control) - 2px);appearance:textfield}
+#yuki-spawn .ys-number input::-webkit-inner-spin-button {appearance:none}
+#yuki-spawn .ys-number:has(:invalid) {border-color:var(--ys-off)}
+#yuki-spawn summary {background:var(--ys-raised);border-top:1px solid var(--ys-line);padding:11px 14px}
+#yuki-spawn summary::marker {color:var(--ys-muted)}
+#yuki-spawn summary strong {margin-inline:3px 9px}
+#yuki-spawn .ys-selectors {display:grid;grid-template-columns:.7fr 1.35fr 1.15fr;gap:10px;padding:12px 14px}
+#yuki-spawn select {width:100%;display:block;font-size:13px;margin-top:4px}
+#yuki-spawn select:disabled {color:var(--ys-muted);background:var(--ys-raised)}
+#yuki-spawn .ys-grid {display:grid;grid-template-columns:1fr 1.07fr 181px;align-items:center;gap:14px;padding:var(--ys-pad) 14px;border-top:1px solid var(--ys-line)}
+#yuki-spawn .ys-heading {padding-block:6px;border:0}
+#yuki-spawn .ys-grid small {display:block}
+#yuki-spawn .ys-grid[data-explicit=true] {background:var(--ys-tint);box-shadow:inset 3px 0 var(--ys-accent)}
+#yuki-spawn .ys-grid[data-explicit=true] small {color:var(--ys-accent)}
+#yuki-spawn .ys-grid[data-explicit=true][data-zero=true] small {color:var(--ys-off)}
+#yuki-spawn .ys-share {justify-content:var(--ys-alignment,normal)}
+#yuki-spawn .ys-track {height:5px;background:var(--ys-line);flex:1;display:var(--ys-bars,block)}
+#yuki-spawn .ys-track div {background:var(--ys-muted);height:100%}
+#yuki-spawn [data-explicit=true] .ys-track div {background:var(--ys-accent)}
+#yuki-spawn .ys-edits {display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:3px}
+#yuki-spawn .ys-edits button {font-size:12px;padding:0 4px}
+#yuki-spawn .ys-edits [aria-pressed=true] {background:var(--ys-raised);font-weight:600;border-color:var(--ys-muted)}
+#yuki-spawn [data-explicit=true] [aria-pressed=true] {background:var(--ys-tint);color:var(--ys-accent);border-color:currentColor}
+#yuki-spawn pre {white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:12px 14px;font:12px/1.6 ui-monospace,monospace;color:var(--ys-ink);background:var(--ys-surface)}
+#yuki-spawn [role=alert] {grid-column:1/-1;font-size:12px;color:var(--ys-off)}
+@container (max-width:560px) {
+  #yuki-spawn .ys-families {grid-template-columns:1fr}
+  #yuki-spawn .ys-family {padding:5px 10px 9px}
+  #yuki-spawn .ys-selectors {grid-template-columns:1fr 1.9fr;gap:7px;padding:10px}
+  #yuki-spawn .ys-selectors label:last-child {grid-column:1/-1}
+  #yuki-spawn .ys-grid {grid-template-columns:1fr 1fr;gap:6px;padding-inline:10px}
+  #yuki-spawn .ys-edits {grid-column:1/-1}
+  #yuki-spawn .ys-heading span:last-child {display:none}
+  #yuki-spawn .ys-heading span:nth-child(2) {text-align:right}
+  #yuki-spawn .ys-share {gap:6px}
+}
+@container (max-width:355px) {
+  #yuki-spawn .ys-selectors {grid-template-columns:1fr}
+  #yuki-spawn summary {padding-inline:9px}
+}
+@media (pointer:coarse) {
+  #yuki-spawn .ys-editor {--ys-control:44px}
+  #yuki-spawn select,#yuki-spawn input {font-size:16px}
+  #yuki-spawn summary {min-height:44px}
+}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('yuki-spawn');
+  const find = selector => root.querySelector(selector);
+  const editor = find('.ys-editor');
+  const biome = find('.ys-biome'), group = find('.ys-group'), replacement = find('.ys-replace');
+  const stops = [0,10,25,50,75,100];
+  const families = {Chuck:'snow', Rancher:'desert'};
+  const catalogue = [
+    ['snow','ZombiesSnowNight','Chuck','ZombiesNight',['Chuck','ChuckFeral','ChuckRadiated','ChuckInfernal','ChuckCharged','Moe']],
+    ['snow','ZombiesSnow','Chuck','ZombiesAll',['Chuck','Moe']],
+    ['desert','ZombiesDesertNight','Rancher','ZombiesNight',['Rancher','RancherFeral','Moe']],
+    ['desert','ZombiesDesert','Rancher','ZombiesAll',['Rancher','Moe','Nurse']]
+  ].map(([biome,group,family,donor,enemies]) => ({biome,group,family,donor,enemies}));
+  const donors = [...new Set(catalogue.map(pool => pool.donor))];
+  const initial = {abundance:{ChuckAbundance:25},pools:[{biome:'snow',group:'ZombiesSnowNight',replacement_group:'ZombiesNight',enemies:{zombieChuckFeral:100}}]};
+  const valid = n => Number.isInteger(n) && n >= 0 && n <= 100;
+  const inputMarkup = '<span class="ys-number"><input type="number" required min="0" max="100" step="1" inputmode="numeric">%</span>';
+  const option = (text, value) => new Option(text,value);
+  const entries = Object.entries(families);
+  biome.replaceChildren(...entries.map(([,id]) => option(id[0].toUpperCase()+id.slice(1),id)));
+  replacement.replaceChildren(...donors.map(id => option(id,id)), option('No spawn',''));
+  let current, draft;
+  const ruleFor = pool => draft.pools.find(r => r.group === pool.group && r.biome === pool.biome);
+  const familyValue = name => draft.abundance[name+'Abundance'] ?? 100;
+  function save() {
+    window.openai?.setWidgetState?.({modelContent:{spawnAbundance:draft},privateContent:{group:current.group}}).catch(() => {});
+  }
+  function setNumber(input,value) {
+    if (input.valueAsNumber !== value) input.value = String(value);
+  }
+  function bindNumber(parent,label,apply) {
+    const input = parent.querySelector('input[type=number]');
+    const message = document.createElement('div');
+    message.setAttribute('role','alert');
+    message.hidden = true;
+    message.textContent = 'Enter a whole percentage from 0 to 100.';
+    parent.append(message);
+    input.setAttribute('aria-label',label+' retained percentage');
+    input.oninput = () => {
+      message.hidden = input.validity.valid;
+      if (input.validity.valid) apply(input.valueAsNumber);
+    };
+    input.onblur = () => {
+      if (!input.validity.valid) {
+        message.hidden = true;
+        render();
+      }
+    };
+    return input;
+  }
+  const fields = entries.map(([name,area]) => {
+    const block = document.createElement('div');
+    block.className = 'ys-family';
+    block.innerHTML = '<div class="ys-line"><strong>'+name+' Abundance</strong><button aria-label="'+name+' details" aria-expanded="false"><i data-lucide="info" aria-hidden="true"></i></button></div><div class="ys-stop"><input type="range" aria-label="'+name+' presets" min="0" step="1">'+inputMarkup+'</div><small hidden>Outdoor '+area+' spawns, including all variants.<br>Default 100% · Admin to edit</small>';
+    find('.ys-families').append(block);
+    const help = block.querySelector('button'), note = block.querySelector('small');
+    help.onclick = () => {
+      note.hidden = !note.hidden;
+      help.setAttribute('aria-expanded',String(!note.hidden));
+    };
+    const range = block.querySelector('input[type=range]');
+    range.max = stops.length-1;
+    function set(value) {
+      if (value === 100) delete draft.abundance[name+'Abundance'];
+      else draft.abundance[name+'Abundance'] = value;
+      render();
+      save();
+    }
+    const input = bindNumber(block,name+' family',set);
+    range.oninput = () => set(stops[range.valueAsNumber]);
+    return () => {
+      const value = familyValue(name);
+      setNumber(input,value);
+      const nearest = stops.reduce((a,b) => Math.abs(a-value) <= Math.abs(b-value) ? a : b);
+      setNumber(range,stops.indexOf(nearest));
+      range.dataset.exact = String(nearest !== value);
+      range.setAttribute('aria-valuetext',value+'%'+(nearest === value ? '' : ' custom'));
+    };
+  });
+  function setEnemy(key,value) {
+    let rule = ruleFor(current);
+    if (value === undefined) {
+      if (!rule) return;
+      delete rule.enemies[key];
+      if (!Object.keys(rule.enemies).length) draft.pools.splice(draft.pools.indexOf(rule),1);
+    } else {
+      if (!rule) {
+        rule = {biome:current.biome,group:current.group,replacement_group:current.donor,enemies:{}};
+        draft.pools.push(rule);
+      }
+      rule.enemies[key] = value;
+    }
+    render();
+    save();
+  }
+  let rows = [];
+  function enemyRow(name) {
+    const key = 'zombie'+name;
+    const label = name.replace(/([a-z])([A-Z])/g,'$1 $2');
+    const row = document.createElement('div');
+    row.className = 'ys-grid';
+    row.innerHTML = '<div><strong>'+label+'</strong><small></small></div><div class="ys-share"><div class="ys-track" aria-hidden="true"><div></div></div>'+inputMarkup+'</div><div class="ys-edits" role="group" aria-label="'+label+'"></div>';
+    find('.ys-rows').append(row);
+    const input = bindNumber(row,label,value => setEnemy(key,value));
+    const actions = [undefined,0,100].map(value => {
+      const button = document.createElement('button');
+      button.textContent = value === undefined ? 'Inherit' : value+'%';
+      button.onclick = () => setEnemy(key,value);
+      row.querySelector('.ys-edits').append(button);
+      return explicit => button.setAttribute('aria-pressed',String(explicit === value));
+    });
+    const member = name.startsWith(current.family);
+    return rule => {
+      const explicit = rule?.enemies[key];
+      const retained = explicit ?? (member ? familyValue(current.family) : 100);
+      row.dataset.explicit = String(explicit !== undefined);
+      row.dataset.zero = String(retained === 0);
+      row.querySelector('small').textContent = explicit === undefined ? (member ? current.family+' family' : 'Stock') : explicit === 0 ? 'Suppressed' : explicit === 100 ? 'Pinned to stock' : 'Override';
+      row.querySelector('.ys-track div').style.width = retained+'%';
+      setNumber(input,retained);
+      actions.forEach(action => action(explicit));
+    };
+  }
+  function render() {
+    const rule = ruleFor(current);
+    fields.forEach(update => update());
+    rows.forEach(update => update(rule));
+    replacement.disabled = !rule;
+    replacement.value = rule ? rule.replacement_group ?? '' : current.donor;
+    const count = Object.keys(rule?.enemies ?? {}).length;
+    find('.ys-count').textContent = count ? count+' override'+(count===1?'':'s') : 'No overrides';
+    find('.ys-rules').textContent = draft.pools.length+' pool rule'+(draft.pools.length===1?'':'s');
+    find('pre').textContent = JSON.stringify(draft,null,2);
+  }
+  function select(pool) {
+    current = pool;
+    biome.value = pool.biome;
+    group.replaceChildren(...catalogue.filter(item => item.biome===pool.biome).map(item=>option(item.group,item.group)));
+    group.value = pool.group;
+    find('.ys-rows').replaceChildren();
+    rows = pool.enemies.map(enemyRow);
+    render();
+  }
+  biome.onchange = () => {select(catalogue.find(pool => pool.biome===biome.value)); save()};
+  group.onchange = () => {select(catalogue.find(pool => pool.group===group.value && pool.biome===biome.value)); save()};
+  replacement.onchange = () => {
+    ruleFor(current).replacement_group = replacement.value || null;
+    render();
+    save();
+  };
+  function compatible(data) {
+    return data?.abundance && Object.entries(data.abundance).every(([key,n]) => entries.some(([name]) => key===name+'Abundance') && valid(n)) &&
+      Array.isArray(data.pools) && new Set(data.pools.map(r => r?.group)).size===data.pools.length && data.pools.every(r => {
+        const pool = catalogue.find(p => p.biome===r?.biome && p.group===r?.group);
+        return pool && (r.replacement_group===null || donors.includes(r.replacement_group)) && r.enemies && Object.keys(r.enemies).length &&
+          Object.entries(r.enemies).every(([key,n]) => pool.enemies.some(name => key==='zombie'+name) && valid(n));
+      });
+  }
+  function restore(state) {
+    const data = state?.modelContent?.spawnAbundance;
+    draft = structuredClone(compatible(data) ? data : initial);
+    const pool = catalogue.find(pool => pool.group===state?.privateContent?.group) ?? catalogue[0];
+    if (pool !== current) select(pool);
+    else render();
+  }
+  restore(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals',({detail}) => {
+    const globals = detail?.globals;
+    if (globals && 'widgetState' in globals) restore(globals.widgetState);
+  });
+  if (globalThis.lucide) lucide.createIcons({attrs:{width:16,height:16}});
+  if (globalThis.Tweak) {
+    const style = {rowPadding:8, bars:true};
+    const tweak = new Tweak({container:editor,onChange:() => {
+      editor.style.setProperty('--ys-pad',style.rowPadding+'px');
+      editor.style.setProperty('--ys-bars',style.bars?'block':'none');
+      editor.style.setProperty('--ys-alignment',style.bars?'normal':'end');
+    }});
+    tweak.addSlider(style,'rowPadding',{label:'Row padding',min:4,max:15,unit:'px'});
+    tweak.addToggle(style,'bars',{label:'Retained share bars'});
+  }
+})();
+</script>

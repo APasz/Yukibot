@@ -7,7 +7,8 @@ from pathlib import Path
 from fastapi.responses import HTMLResponse
 from pydantic import TypeAdapter
 
-from .browser_contracts import BROWSER_NO_STORE_HEADERS, FRONTEND_ROOT
+from _api_forms import NO_STORE_HEADERS
+from .browser_contracts import FRONTEND_ROOT
 from .status_content import frontend_failure_configuration
 from .status_models import StatusPageConfiguration, StatusPageDocument
 
@@ -96,6 +97,6 @@ def status_page_response(
             f'<body>{bootstrap}{fallback}</body></html>'
         )
     response = HTMLResponse(html, status_code=status_code, headers=headers)
-    response.headers.update(BROWSER_NO_STORE_HEADERS)
+    response.headers.update(NO_STORE_HEADERS)
     response.headers[STATUS_PAGE_HEADER] = "true"
     return response

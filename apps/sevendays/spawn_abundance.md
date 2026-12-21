@@ -10,7 +10,11 @@ The generated groups use stock game definitions plus UL's own replacements and a
 
 ## Explicit pool rules
 
-Advanced configuration can target individual enemies and variants within any stock UL outdoor pool:
+In the workspace, expand **Outdoor pools** under **Outdoor Enemy Abundance**. Choose an installed biome and outdoor group. Switching either keeps edits in the previous pool. Admins can edit individual enemies and save every pool together with both family sliders.
+
+**Inherit** follows the family slider or stock value. **0%** suppresses that enemy. **100%** pins its stock share even if its family slider changes later. Percentages apply independently. Returning the last enemy to **Inherit** removes the pool rule.
+
+The first override starts with the family's usual replacement where available. Choose **No spawn** to leave removed weight unfilled. The replacement applies to the entire pool, including inherited reductions. A saved rule for a snow animal looks like this.
 
 ```json
 {
@@ -33,6 +37,8 @@ Advanced configuration can target individual enemies and variants within any sto
 Percentages must be whole numbers from 0 to 100. Omitted sliders mean 100%. Biomes are `pine_forest`, `burnt_forest`, `desert`, `snow`, and `wasteland`. Enemy names must occur in the selected pool. An explicit pool rule takes precedence over a slider for the named enemies; other slider targets remain effective. Settings saves preserve and validate explicit rules, including rules at 100% that reserve an enemy's original share for future slider changes.
 
 Without `replacement_group`, removed weight becomes `none`, preserving other animals' shares. Set `replacement_group` to a stock pool name to redistribute the reduction through its positive entries, excluding `none` and the rule's controlled enemies. This prevents a removed enemy from being reintroduced. Empty replacement mixes are rejected.
+
+The editor flags saved rules that reference missing pools, enemies or replacements. Review them before saving. If the installed catalogue cannot be read, the saved rules remain visible and editing is disabled. Changes to the underlying XML while editing require loading the latest settings.
 
 Run integration checks with:
 

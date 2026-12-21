@@ -7,6 +7,7 @@
   import { api, errorMessage, sessionExpired, validatedData } from './lib/api';
   import { redirectToSignIn } from './lib/signin';
   import Console from './lib/workspace/Console.svelte';
+  import AppSettings from './lib/workspace/AppSettings.svelte';
   import PropertiesDrawer from './lib/workspace/PropertiesDrawer.svelte';
   import { withProperties, type Snapshot } from './lib/workspace/properties';
   import { workspacePath, validationMessages, type InstancePath } from './lib/workspace/api';
@@ -173,7 +174,9 @@
         hidden={active !== tab.id}
         tabindex="0"
       >
-        {#if tab.id === 'console'}
+        {#if tab.id === 'settings'}
+          <AppSettings {path} {unavailable} active={active === tab.id} />
+        {:else if tab.id === 'console'}
           <Console
             {path}
             {runtime}

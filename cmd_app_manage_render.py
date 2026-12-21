@@ -322,8 +322,8 @@ def choice_options(field: EditorInput) -> list[EditorSelectOption]:
     ]
 
 
-def recent_options(field: EditorInput) -> list[EditorSelectOption]:
-    values = recent_items(field)
+def recent_options(field: EditorInput, *, actor_user_id: int | None = None) -> list[EditorSelectOption]:
+    values = recent_items(field, actor_user_id=actor_user_id)
     if len(values) > PAGE_SIZE:
         return []
     return [
@@ -389,7 +389,7 @@ def _setting_status_lines(
             lines.append("input: use the choice selector below")
     else:
         lines.append("input: use the value modal below")
-    recent_count = len(recent_items(setting))
+    recent_count = len(recent_items(setting, actor_user_id=actor_user_id))
     if recent_count:
         lines.append(f"recent: {recent_count}")
     if setting.desc:
@@ -1095,7 +1095,7 @@ def render_settings(
                 options=options,
                 placeholder=f"Choose a value for {selected_setting.label}",
             )
-        if recent := recent_options(selected_setting):
+        if recent := recent_options(selected_setting, actor_user_id=actor_user_id):
             layout.add_text_select(
                 host._build_state_action(AppManageActionKind.REUSE_SETTING, selected_state),
                 options=recent,

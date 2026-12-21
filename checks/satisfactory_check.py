@@ -19,6 +19,7 @@ from satisfactory_api_client.data.response import Response as SatisfactoryAPIRes
 from apps._app import App
 from apps._config import AppVersion
 from apps._console import ConsoleResponseSource, execute_console_action
+from apps._setting_metadata import ApplyTiming
 from apps._settings import Setting
 from apps.satisfactory import (
     Satisfactory,
@@ -326,6 +327,12 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         app.activity_manager = Mock()
         app.set_activity_providers(_build_satisfactory_activity_providers(app))
         return app
+
+    def test_live_settings_preserve_restart_exceptions(self) -> None:
+        interval = self.settings.hints_for(self._setting("FG.AutosaveInterval").spec)
+        self.assertEqual(interval.applies, ApplyTiming.IMMEDIATE)
+        self.assertEqual(interval.editor, "duration")
+        self.assertEqual(self.settings.hints_for(self._setting("auto_load_session_name").spec).applies, ApplyTiming.RESTART)
 
     def test_loads_cached_settings_as_typed_values(self) -> None:
         self.assertEqual(self._setting("auto_load_session_name").value, "ALPHA")
@@ -773,6 +780,51 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cache_payload["server_options"]["autosave_interval_seconds"], 900)
         self.assertIs(cache_payload["advanced_game_settings"]["no_power"], False)
 
+    def test_required_admin_password_cannot_be_cleared(self) -> None:
+        password = self._setting("admin_password")
+        self.assertFalse(password.allows_blank_input)
+        before = self.instances_path.read_bytes()
+        for text in ("", "   "):
+            with self.assertRaises(ValueError):
+                password.update(text)
+        password.value = " "
+        with self.assertRaisesRegex(ValueError, "must not be empty"):
+            self.settings.save()
+        self.assertEqual(self.instances_path.read_bytes(), before)
+
+    async def test_old_live_read_does_not_overwrite_a_newer_save(self) -> None:
+        self._running = True
+        started = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def read() -> SatisfactorySettingsSnapshot:
+            started.set()
+            await resume.wait()
+            return self.bridge.snapshot
+
+        with patch.object(self.bridge, "read_settings", side_effect=read):
+            refresh = asyncio.create_task(self.settings.refresh_from_server())
+            await asyncio.wait_for(started.wait(), timeout=2)
+            self._running = False
+            self._setting("FG.AutosaveInterval").update("900")
+            self.settings.save()
+            committed = self.cache_path.read_bytes()
+            resume.set()
+            result = await refresh
+        self.assertEqual(result.server_options.autosave_interval_seconds, 900)
+        self.assertEqual(self.cache_path.read_bytes(), committed)
+        self.assertEqual(self._setting("FG.AutosaveInterval").value, 900)
+
+    def test_password_save_does_not_replace_newer_instance_credentials(self) -> None:
+        self._setting("admin_password").update("my-edit")
+        self.instances_path.write_text('{"alpha": {"admin_password": "changed-externally"}}')
+        before = self.cache_path.read_bytes(), self.instances_path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Instance settings changed") as failure:
+            self.settings.save()
+        for secret in ("my-edit", "changed-externally", "secret"):
+            self.assertNotIn(secret, str(failure.exception))
+        self.assertEqual((self.cache_path.read_bytes(), self.instances_path.read_bytes()), before)
+
     def test_failed_password_save_preserves_config_cache_and_credentials(self) -> None:
         self._setting("admin_password").update("new-secret")
         self._setting("FG.AutosaveInterval").update("900")
@@ -806,7 +858,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_refresh_does_not_replace_loaded_values(self) -> None:
         self._running = True
         original_cache = self.cache_path.read_bytes()
-        with patch("apps.satisfactory.atomic_write_files", side_effect=OSError("write failed")):
+        with patch.object(self.settings, "_write_settings_files", side_effect=OSError("write failed")):
             with self.assertRaisesRegex(OSError, "write failed"):
                 await self.settings.refresh_from_server()
         self.assertIs(self._setting("FG.DSAutoPause").value, True)
@@ -942,7 +994,7 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(app._warm_bridge.await_count, 2)
         app._settings.apply_current_values.assert_awaited_once_with()
-        app._settings.refresh_from_server.assert_awaited_once_with()
+        app._settings.refresh_from_server.assert_not_awaited()
         app._players.start.assert_awaited_once_with()
         app.register_enabled_activity_providers.assert_called_once_with()
         self.assertFalse(app._api_claim_pending)

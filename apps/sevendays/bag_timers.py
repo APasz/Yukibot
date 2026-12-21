@@ -4,13 +4,13 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from functools import partial
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import AfterValidator, Field, TypeAdapter
 
 from apps._config import AppVersion
+from apps._setting_metadata import SettingHints
 from apps._settings import ChoiceOption, ChoiceSpec, IntSettingSpec, Setting
 from apps.sevendays.managed_mods import ManagedModDefinition, require_harmony, write_managed_mod_files
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
@@ -39,7 +39,6 @@ _ITEM_DROP_TIMER_STOPS = (1, 2, 5, *_COMMON_TIMER_STOPS)
 
 def _timer_choices(minutes: tuple[int, ...]) -> ChoiceSpec:
     return ChoiceSpec(
-        ChoiceOption(str(USE_GAME_DEFAULT), "Use default"),
         *(
             ChoiceOption(
                 str(value),
@@ -135,11 +134,7 @@ def _validate_timers(timers: dict[BagTimerKey, int]) -> dict[BagTimerKey, int]:
 _TIMERS = TypeAdapter(Annotated[dict[BagTimerKey, TimerMinutes], AfterValidator(_validate_timers)])
 
 
-def _valid_timer_input(raw: str, *, max_minutes: int) -> bool:
-    value = int(raw)
-    if value == USE_GAME_DEFAULT:
-        return True
-    return 1 <= value <= max_minutes
+_TIMER_HINTS = SettingHints(editor="duration", special_values={str(USE_GAME_DEFAULT): "Use default"})
 
 
 def bag_timer_settings() -> tuple[Setting[int], ...]:
@@ -148,7 +143,9 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
             IntSettingSpec(
                 definition.choices,
                 allow_negative=True,
-                raw_validator=partial(_valid_timer_input, max_minutes=definition.max_minutes),
+                min_value=1,
+                max_value=definition.max_minutes,
+                hints=_TIMER_HINTS,
                 slider=True,
                 input_unit="minutes",
             ),

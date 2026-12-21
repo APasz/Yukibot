@@ -6,22 +6,26 @@ import struct
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from enum import StrEnum
+from functools import cache, lru_cache
 from pathlib import Path
-from typing import Annotated, Self, cast
+from typing import cast
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from _security import Power_Level
 from apps._config import AppVersion
+from apps._setting_metadata import SettingValidationError
 from apps._settings import IntSettingSpec, Setting
+from apps._spawn_models import (
+    DEFAULT_ABUNDANCE as DEFAULT_ABUNDANCE, GAME_NAME, OutdoorPool, Percentage,
+    SpawnAbundanceKey as SpawnAbundanceKey, SpawnBiome as SpawnBiome, SpawnPoolRule as SpawnPoolRule,
+    SpawnPoolsField,
+)
+from apps._structured_settings import SettingChange, SettingShape, project_setting_schema
 from apps.sevendays.installation import UNDEAD_LEGACY_RELEASE, require_undead_legacy_installation
 from apps.sevendays.managed_mods import ManagedModDefinition, write_managed_mod_files
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
 
-DEFAULT_ABUNDANCE = 100
-Percentage = Annotated[int, Field(strict=True, ge=0, le=DEFAULT_ABUNDANCE)]
-_GAME_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-GameName = Annotated[str, Field(strict=True, pattern=_GAME_NAME.pattern, max_length=128)]
 SpawnWeights = dict[str, Decimal]
 _GROUP_SELECTOR = re.compile(r"/entitygroups/entitygroup\[@name='([A-Za-z_][A-Za-z0-9_]*)'\]")
 _BIOME_SELECTOR = re.compile(r"/spawning/biome\[@name='([a-z_]+)'\]")
@@ -40,36 +44,8 @@ SPAWN_ABUNDANCE_MOD = ManagedModDefinition(
     max_configuration_bytes=16 * 1024,
 )
 
-
-class SpawnAbundanceKey(StrEnum):
-    CHUCK = "ChuckAbundance"
-    RANCHER = "RancherAbundance"
-
-
-class SpawnBiome(StrEnum):
-    FOREST = "pine_forest"
-    BURNT_FOREST = "burnt_forest"
-    DESERT = "desert"
-    SNOW = "snow"
-    WASTELAND = "wasteland"
-
-
-class SpawnPoolRule(BaseModel):
-    """Retained enemy shares in one biome pool; omitted replacement means no spawn."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    biome: SpawnBiome
-    group: GameName
-    replacement_group: GameName | None = None
-    enemies: Annotated[dict[GameName, Percentage], Field(min_length=1)]
-
-    @field_validator("enemies")
-    @classmethod
-    def validate_enemies(cls, enemies: dict[str, int]) -> dict[str, int]:
-        if "none" in enemies:
-            raise ValueError("The no-spawn entry is not an enemy.")
-        return dict(sorted(enemies.items()))
+SPAWN_POOLS_KEY = "Yukibot_SpawnAbundance.pools"
+_SPAWN_ACCESS = Power_Level.admin
 
 
 class SpawnAbundanceConfig(BaseModel):
@@ -80,17 +56,28 @@ class SpawnAbundanceConfig(BaseModel):
     abundance: dict[SpawnAbundanceKey, Percentage] = Field(default_factory=dict)
     pools: tuple[SpawnPoolRule, ...] = ()
 
+    def revision(self, catalogue: str) -> str:
+        """Bind the overrides to the installed weights used to compute them."""
+        return catalogue + self.model_dump_json()
+
     @field_validator("abundance")
     @classmethod
     def omit_defaults(cls, values: dict[SpawnAbundanceKey, int]) -> dict[SpawnAbundanceKey, int]:
         return {key: value for key, value in sorted(values.items()) if value != DEFAULT_ABUNDANCE}
 
-    @model_validator(mode="after")
-    def unique_pools(self) -> Self:
-        keys = {(pool.biome, pool.group) for pool in self.pools}
-        if len(keys) != len(self.pools):
-            raise ValueError("Only one explicit rule is allowed per biome and pool.")
-        return self
+    @field_validator("pools")
+    @classmethod
+    def unique_pools(cls, pools: tuple[SpawnPoolRule, ...]) -> tuple[SpawnPoolRule, ...]:
+        seen: set[tuple[SpawnBiome, str]] = set()
+        for index, pool in enumerate(pools):
+            key = pool.biome, pool.group
+            if key in seen:
+                raise ValidationError.from_exception_data(cls.__name__, [{
+                    "type": "value_error", "loc": (index, "group"), "input": pool.group,
+                    "ctx": {"error": ValueError("Only one explicit rule is allowed per biome and pool.")},
+                }])
+            seen.add(key)
+        return pools
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +127,7 @@ def spawn_abundance_settings() -> tuple[Setting[int], ...]:
             definition.key,
             [],
             default=DEFAULT_ABUNDANCE,
+            power_level=_SPAWN_ACCESS,
             group=SevenDaysSettingGroup.SPAWN_ABUNDANCE,
             min_app_version=AppVersion(main=UNDEAD_LEGACY_RELEASE.game_version),
             max_app_version=AppVersion(main=UNDEAD_LEGACY_RELEASE.game_version),
@@ -206,7 +194,7 @@ def _parse_weights(group: ET.Element) -> SpawnWeights:
     weights: SpawnWeights = {}
 
     def add(name: str, raw: str) -> None:
-        if not _GAME_NAME.fullmatch(name):
+        if not GAME_NAME.fullmatch(name):
             raise ValueError(f"Invalid spawn entity name: {name!r}")
         if not _WEIGHT_TEXT.fullmatch(raw.strip()):
             raise ValueError(f"Invalid spawn weight for {name}: {raw}")
@@ -262,7 +250,7 @@ def _retained_weights(original: SpawnWeights, rule: SpawnPoolRule, replacements:
     return result
 
 
-def _build_patches(directory: Path, configuration: SpawnAbundanceConfig) -> dict[str, ET.Element]:
+def _require_supported_installation(directory: Path) -> None:
     installation = require_undead_legacy_installation(directory)
     if (installation.version, installation.game_version) != (
         UNDEAD_LEGACY_RELEASE.version,
@@ -271,6 +259,156 @@ def _build_patches(directory: Path, configuration: SpawnAbundanceConfig) -> dict
         raise ValueError(
             f"Spawn abundance supports stock UL {UNDEAD_LEGACY_RELEASE.version} on game {UNDEAD_LEGACY_RELEASE.game_version}."
         )
+
+
+def _stock_biomes(directory: Path) -> dict[str, ET.Element]:
+    base_spawns = ET.parse(directory / "Data/Config/spawning.xml").getroot()
+    if base_spawns.tag != "spawning":
+        raise ValueError("Spawn abundance requires a spawning root.")
+    base_biomes = {biome.get("name") for biome in base_spawns.findall("biome")}
+    biomes: dict[str, ET.Element] = {}
+    source_spawns = ET.parse(directory / "Mods/UndeadLegacy/Config/spawning.xml").getroot()
+    for operation in source_spawns:
+        match = _BIOME_SELECTOR.fullmatch(operation.get("xpath", ""))
+        if operation.tag != "set" or match is None or match[1] in biomes:
+            raise ValueError("Unsupported UL biome spawning patch.")
+        if match[1] not in base_biomes:
+            raise ValueError(f"UL replaces a missing biome: {match[1]}")
+        biomes[match[1]] = operation
+    return biomes
+
+
+def _stock_classes(directory: Path) -> set[str]:
+    classes = {
+        entity.attrib["name"]
+        for relative in ("Data/Config/entityclasses.xml", "Mods/UndeadLegacy/Config/entityclasses.xml")
+        for entity in ET.parse(directory / relative).getroot().iter("entity_class")
+        if "name" in entity.attrib
+    }
+    return classes
+
+
+@cache
+def _pools_shape() -> SettingShape:
+    return project_setting_schema(SpawnAbundanceConfig.model_json_schema()).fields["pools"].model_copy(
+        update={"ordered": False},
+    )
+
+
+def spawn_catalogue_revision(directory: Path) -> str:
+    """Invalidate the installed catalogue even when a weight changes without a name change."""
+    stamps: list[tuple[int, int, int, int]] = []
+    for folder in ("Data/Config", "Mods/UndeadLegacy/Config"):
+        for filename in ("entitygroups.xml", "spawning.xml", "entityclasses.xml"):
+            stat = (directory / folder / filename).stat()
+            stamps.append((stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns))
+    return repr(stamps)
+
+
+@lru_cache(maxsize=8)
+def _installed_pools(directory: Path, revision: str) -> tuple[tuple[OutdoorPool, ...], tuple[str, ...]]:
+    """Cache only the small, immutable choices. The writer always validates against installed XML."""
+    groups = _stock_groups(directory)
+    classes = _stock_classes(directory)
+    biomes = _stock_biomes(directory)
+    families = {
+        (definition.biome, group): (definition, replacement)
+        for definition in SPAWN_ABUNDANCE_DEFINITIONS
+        for group, replacement in definition.groups
+    }
+    valid: dict[str, tuple[str, ...]] = {}
+    for name, group in groups.items():
+        if not GAME_NAME.fullmatch(name):
+            continue
+        try:
+            weights = _parse_weights(group)
+        except ValueError:
+            # Non-outdoor groups may use formats that cannot serve as replacement pools.
+            continue
+        enemies = tuple(enemy for enemy in weights if enemy != "none")
+        if classes.issuperset(enemies) and any(weights[enemy] > 0 for enemy in enemies):
+            valid[name] = enemies
+
+    pools: list[OutdoorPool] = []
+    for biome in SpawnBiome:
+        source = biomes.get(biome)
+        if source is None:
+            continue
+        names = {spawn.get("entitygroup") for spawn in source.findall("spawn")}
+        for group in sorted(name for name in names if name in valid):
+            enemies = valid[group]
+            definition, replacement = families.get((biome, group), (None, None))
+            if replacement is not None and replacement not in valid:
+                raise ValueError(f"Missing or invalid replacement pool for {group}.")
+            pools.append(OutdoorPool(
+                biome=biome, group=group, enemies=enemies, replacement=replacement,
+                family=definition.key if definition else None,
+                family_enemies=tuple(enemy for enemy in definition.entity_names if enemy in enemies) if definition else (),
+            ))
+    if not pools:
+        raise ValueError("No supported outdoor pools were found.")
+    return tuple(pools), tuple(sorted(valid))
+
+
+def spawn_pools_field(directory: Path) -> SpawnPoolsField:
+    unavailable = None
+    revision = ""
+    configuration: SpawnAbundanceConfig | None = None
+    try:
+        configuration = load_spawn_abundance(directory)
+        _require_supported_installation(directory)
+        revision = spawn_catalogue_revision(directory)
+        pools, replacements = _installed_pools(directory, revision)
+    except (OSError, ValueError, ET.ParseError):
+        pools, replacements = (), ()
+        unavailable = (
+            "Outdoor pools unavailable. Check the saved spawn abundance configuration."
+            if configuration is None
+            else "Outdoor pools unavailable. Check the installed Undead Legacy version and spawn XML."
+        )
+    return SpawnPoolsField(
+        key=SPAWN_POOLS_KEY, label="Outdoor pools", group_label=SevenDaysSettingGroup.SPAWN_ABUNDANCE.value,
+        description=(
+            "Retain a percentage of each enemy’s original share. Replacement covers the whole group. Restart to apply."
+        ),
+        permission_level=_SPAWN_ACCESS.name, shape=_pools_shape(), value=configuration.pools if configuration else (),
+        pools=pools, replacements=replacements, unavailable=unavailable,
+        source_revision=configuration.revision(revision) if configuration else "",
+    )
+
+
+def edited_spawn_pools(field: SpawnPoolsField, change: SettingChange) -> tuple[SpawnPoolRule, ...]:
+    if field.unavailable:
+        raise ValueError(field.unavailable)
+    if change.op == "remove":
+        return ()
+    try:
+        rules = SpawnAbundanceConfig.model_validate({"pools": change.value}).pools
+    except ValidationError as error:
+        issue = error.errors(include_input=False, include_url=False)[0]
+        parts = issue["loc"]
+        if parts[:1] == ("pools",):
+            parts = parts[1:]
+        raise SettingValidationError.structured(SPAWN_POOLS_KEY, issue["msg"], *parts) from None
+    installed = {(pool.biome, pool.group): pool for pool in field.pools}
+    for index, rule in enumerate(rules):
+        path = f"{field.label} · {rule.biome}/{rule.group}"
+        pool = installed.get((rule.biome, rule.group))
+        if not pool:
+            raise SettingValidationError.structured(SPAWN_POOLS_KEY, f"{path} is not an installed outdoor pool.", index, "group")
+        if rule.replacement_group is not None and rule.replacement_group not in field.replacements:
+            raise SettingValidationError.structured(
+                SPAWN_POOLS_KEY, f"{path} · Unknown replacement group {rule.replacement_group}.", index, "replacement_group",
+            )
+        if missing := rule.enemies.keys() - set(pool.enemies):
+            raise SettingValidationError.structured(
+                SPAWN_POOLS_KEY, f"{path} · Unknown enemies: {', '.join(sorted(missing))}.", index, "enemies", min(missing),
+            )
+    return rules
+
+
+def _build_patches(directory: Path, configuration: SpawnAbundanceConfig) -> dict[str, ET.Element]:
+    _require_supported_installation(directory)
     groups = _stock_groups(directory)
     parsed: dict[str, SpawnWeights] = {}
 
@@ -305,26 +443,8 @@ def _build_patches(directory: Path, configuration: SpawnAbundanceConfig) -> dict
             enemies={**(previous.enemies if previous else {}), **rule.enemies},
         )
 
-    base_spawns = ET.parse(directory / "Data/Config/spawning.xml").getroot()
-    if base_spawns.tag != "spawning":
-        raise ValueError("Spawn abundance requires a spawning root.")
-    base_biomes = {biome.get("name") for biome in base_spawns.findall("biome")}
-    biomes: dict[str, ET.Element] = {}
-    source_spawns = ET.parse(directory / "Mods/UndeadLegacy/Config/spawning.xml").getroot()
-    for operation in source_spawns:
-        match = _BIOME_SELECTOR.fullmatch(operation.get("xpath", ""))
-        if operation.tag != "set" or match is None or match[1] in biomes:
-            raise ValueError("Unsupported UL biome spawning patch.")
-        if match[1] not in base_biomes:
-            raise ValueError(f"UL replaces a missing biome: {match[1]}")
-        biomes[match[1]] = operation
-
-    classes = {
-        entity.attrib["name"]
-        for relative in ("Data/Config/entityclasses.xml", "Mods/UndeadLegacy/Config/entityclasses.xml")
-        for entity in ET.parse(directory / relative).getroot().iter("entity_class")
-        if "name" in entity.attrib
-    }
+    biomes = _stock_biomes(directory)
+    classes = _stock_classes(directory)
     group_patch, spawn_patch = ET.Element("configs"), ET.Element("configs")
     append = ET.SubElement(group_patch, "append", xpath="/entitygroups")
     for (biome, group), rule in sorted(rules.items()):

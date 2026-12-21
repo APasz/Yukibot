@@ -18,7 +18,10 @@ import pytest
 from fastapi import Request
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, FloatRect, Page, Route
+    from playwright.sync_api import Browser, FloatRect, Locator, Page, Route
+
+    from apps._setting_models import SettingsEdit
+    from apps._structured_settings import StructuredField
 
 
 pytestmark = pytest.mark.skipif(
@@ -1337,10 +1340,529 @@ def test_workspace_scroll_and_details(
         expect(page.get_by_title("example.test:26900")).to_be_visible()
 
 
+@pytest.mark.parametrize("width", [360, 1280])
+def test_app_settings_edits_and_permissions(
+    workspace_preview: str, page: Page, width: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 820})
+    page.goto(f"{workspace_preview}/?app_name=editable")
+    expect(page.get_by_role("tab", name="Settings")).to_have_attribute("aria-selected", "true")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    name = editor.get_by_label("Server Name", exact=True)
+    expect(name).to_have_value("Alpha")
+    expect(editor.get_by_label("Admin Only", exact=True)).to_be_disabled()
+    expect(editor.get_by_text("sample-secret")).to_have_count(0)
+    editor.get_by_role("button", name="Password details").click()
+    editor.get_by_role("button", name="Reveal current value").click()
+    expect(editor.get_by_text("sample-secret")).to_be_visible()
+    name.fill("Beta")
+    page.get_by_role("tab", name="Console").click()
+    page.get_by_role("tab", name="Settings").click()
+    expect(name).to_have_value("Beta")
+    expect(editor.get_by_text("sample-secret")).to_have_count(0)
+    editor.get_by_text("Map Rendering", exact=True).click()
+    expect(editor.get_by_text("Map Rendering requires Webdashboard.", exact=False)).to_be_visible()
+    search = editor.get_by_label("Search settings")
+    search.fill("xp")
+    expect(name).to_have_count(0)
+    slider = editor.get_by_role("slider")
+    slider.press("ArrowRight")
+    number = editor.get_by_label("XP multiplier numeric value")
+    expect(number).to_have_value("200")
+    number.fill("invalid")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_disabled()
+    number.fill("125")
+    expect(slider).to_have_attribute("aria-valuetext", "Custom 125")
+    slider.press("Home")
+    expect(number).to_have_value("50")
+    number.fill("125")
+    search.fill("")
+    editor.get_by_label("Filter settings").select_option("changed")
+    expect(editor.locator(".setting")).to_have_count(3)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    save.click()
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(name).to_have_value("Beta")
+    expect(number).to_have_value("125")
+    expect(editor.get_by_role("checkbox", name="Webdashboard")).to_be_checked()
+    expect(editor.get_by_text("Adjusted by node · Webdashboard", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="XP Multiplier details").click()
+    history = editor.get_by_label("XP Multiplier recent inputs")
+    number.fill("180")
+    history.select_option("125")
+    expect(number).to_have_value("125")
+    expect(save).to_be_disabled()
+    name.fill("Gamma")
+    editor.get_by_role("button", name="Reload").click()
+    page.get_by_role("button", name="Cancel").click()
+    expect(name).to_have_value("Gamma")
+    editor.get_by_role("button", name="Discard").click()
+    expect(name).to_have_value("Beta")
+
+
+def test_settings_history_restores_search_without_losing_drafts(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=editable&search=server")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    search = editor.get_by_label("Search settings")
+    name = editor.get_by_label("Server Name", exact=True)
+    name.fill("Pending")
+    page.get_by_role("tab", name="Console").click()
+    page.get_by_role("tab", name="Settings").click()
+    search.fill("multiplier")
+    expect(name).to_have_count(0)
+    page.go_back()
+    page.go_back()
+    expect(search).to_have_value("server")
+    expect(name).to_have_value("Pending")
+    page.go_forward()
+    page.go_forward()
+    expect(search).to_have_value("multiplier")
+    expect(name).to_have_count(0)
+
+
+def _submit_settings(page: Page, button: Locator) -> SettingsEdit:
+    from apps._setting_models import SettingsEdit
+
+    with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/settings")) as post:
+        button.click()
+    return SettingsEdit.model_validate(post.value.post_data_json)
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
+    workspace_preview: str, page: Page, width: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 820})
+    page.goto(f"{workspace_preview}/?app_name=editable")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    visibility = editor.get_by_role("checkbox", name="Visibility")
+    expect(visibility).to_be_checked()
+    optional = editor.get_by_role("combobox", name="Auto Pause")
+    expect(optional).to_have_value("")
+    optional.select_option(label="Disabled")
+    editor.get_by_text("Visibility", exact=True).click()
+    expect(editor.get_by_text("Private", exact=True)).to_be_visible()
+    listing = editor.get_by_role("combobox", name="Server Listing")
+    expect(listing).to_have_value("2")
+    listing.select_option(label="Hidden")
+    picker = editor.get_by_role("button", name="Map Selection", exact=True)
+    picker.click()
+    dialog = page.get_by_role("dialog", name="Map Selection")
+    dialog.get_by_role("searchbox").fill("level-17")
+    dialog.get_by_role("button", name="Map 17", exact=False).click()
+    expect(picker).to_contain_text("Map 17")
+    quests = editor.get_by_label("Quest Limit", exact=True)
+    expect(quests).to_have_value("-1")
+    quests.fill("6")
+    editor.get_by_label("Quest Limit presets").select_option(label="Unlimited")
+    expect(quests).to_have_value("-1")
+    quests.fill("7")
+    gravity = editor.get_by_label("Gravity", exact=True)
+    gravity.fill("2.51")
+    expect(save).to_be_disabled()
+    gravity.fill("0.31")
+    expect(save).to_be_disabled()
+    gravity.fill("0.301")
+    expect(save).to_be_disabled()
+    gravity.fill("-0.75")
+    editor.get_by_role("button", name="Gravity details").click()
+    expect(editor.get_by_text("On restart", exact=True)).to_be_visible()
+    expect(editor.get_by_text("Step · 0.05", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="Gravity details").click()
+    welcome = editor.get_by_label("Welcome", exact=True)
+    welcome.fill("🌱" * 64)
+    expect(save).to_be_disabled()
+    message = "First line\n" + "🌱" * 52
+    welcome.fill(message)
+    duration = editor.get_by_role("slider", name="Duration")
+    expect(duration).to_have_attribute("aria-valuetext", "1h")
+    expect(editor.get_by_label("Duration numeric value")).to_have_count(0)
+    duration.press("ArrowRight")
+    expect(duration).to_have_attribute("aria-valuetext", "30m")
+    editor.get_by_label("XP multiplier numeric value").fill("1000")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    edit = _submit_settings(page, save)
+    assert "structured" not in edit.model_fields_set
+    assert edit.values == {
+        "auto_pause": "false", "visible": "false", "listing": "0", "level": "level-17", "quests": "7", "gravity": "-0.75",
+        "welcome": message, "duration": "30", "xp": "1000",
+    }
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(visibility).not_to_be_checked()
+    expect(editor.get_by_role("checkbox", name="Auto Pause")).not_to_be_checked()
+    expect(listing).to_have_value("0")
+    expect(picker).to_contain_text("Map 17")
+    expect(welcome).to_have_value(message)
+    editor.get_by_role("button", name="Welcome details").click()
+    welcome.fill("Temporary")
+    editor.get_by_label("Welcome recent inputs").select_option(index=1)
+    expect(welcome).to_have_value(message)
+    editor.get_by_role("button", name="Password details").click()
+    editor.get_by_role("button", name="Reveal current value").click()
+    expect(editor.get_by_text("sample-secret")).to_be_visible()
+    editor.get_by_role("button", name="Clear on save").click()
+    assert _submit_settings(page, save).values == {"password": ""}
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps.sevendays.spawn_abundance import SPAWN_POOLS_KEY
+
+    page.set_viewport_size({"width": width, "height": 820})
+    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    editor.get_by_label("Search settings").fill("abundance")
+    editor.get_by_label("Chuck Abundance numeric value").fill("25")
+    editor.get_by_text("Outdoor pools", exact=True).click()
+    biome = editor.get_by_role("combobox", name="Biome", exact=True)
+    group = editor.get_by_role("combobox", name="Outdoor group")
+    replacement = editor.get_by_role("combobox", name="Pool replacement")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    biome.select_option("snow")
+    group.select_option("snow/ZombiesSnowNight")
+    expect(replacement).to_be_disabled()
+    feral = editor.get_by_label("Chuck Feral retained percentage")
+    expect(feral).to_have_value("25")
+    actions = editor.get_by_role("group", name="Chuck Feral", exact=True)
+    actions.get_by_role("button", name="100%").click()
+    expect(replacement).to_have_value("ZombiesNight")
+    replacement.select_option(label="No spawn")
+    group.select_option("snow/ZombiesAll")
+    boe = editor.get_by_label("Boe retained percentage")
+    boe.fill("101")
+    expect(save).to_be_disabled()
+    biome.select_option("desert")
+    group.select_option("desert/ZombiesAll")
+    expect(boe).to_have_value("100")
+    expect(save).to_be_disabled()
+    boe.fill("44")
+    biome.select_option("snow")
+    group.select_option("snow/ZombiesAll")
+    expect(boe).to_have_value("101")
+    boe.fill("0")
+    page.get_by_role("tab", name="Console").click()
+    page.get_by_role("tab", name="Settings").click()
+    group.select_option("snow/ZombiesSnowNight")
+    expect(feral).to_have_value("100")
+    expect(replacement).to_have_value("")
+    expect(editor.get_by_label("Chuck retained percentage", exact=True)).to_have_value("25")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    edit = _submit_settings(page, save)
+    assert edit.values == {"ChuckAbundance": "25"}
+    assert edit.structured and edit.structured.model_dump() == {"version": 1, "changes": {SPAWN_POOLS_KEY: {"op": "set", "value": [
+        {"biome": "snow", "group": "ZombiesSnowNight", "replacement_group": None, "enemies": {"zombieChuckFeral": 100}},
+        {"biome": "snow", "group": "ZombiesAll", "replacement_group": None, "enemies": {"zombieBoe": 0}},
+        {"biome": "desert", "group": "ZombiesAll", "replacement_group": None, "enemies": {"zombieBoe": 44}},
+    ]}}}
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(actions.get_by_role("button", name="100%")).to_have_attribute("aria-pressed", "true")
+    actions.get_by_role("button", name="Inherit").click()
+    expect(feral).to_have_value("25")
+    expect(replacement).to_be_disabled()
+    for name in ("snow", "desert"):
+        biome.select_option(name)
+        group.select_option(f"{name}/ZombiesAll")
+        editor.get_by_role("group", name="Boe", exact=True).get_by_role("button", name="Inherit").click()
+    editor.get_by_label("Filter settings").select_option("changed")
+    expect(editor.get_by_text("Outdoor pools", exact=True)).to_be_visible()
+    removed = _submit_settings(page, save)
+    assert removed.structured and removed.structured.changes[SPAWN_POOLS_KEY].op == "remove"
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps.minecraft.computercraft import RULES_KEY
+
+    page.set_viewport_size({"width": width, "height": 860})
+    page.goto(f"{workspace_preview}/?app_name=minecraft")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    editor.get_by_label("Search settings").fill("HTTP rules")
+    editor.get_by_text("HTTP rules", exact=True).click()
+    save = editor.get_by_role("button", name="Save", exact=True)
+    first = editor.get_by_role("group", name="Rule 1", exact=True)
+    second = editor.get_by_role("group", name="Rule 2", exact=True)
+    third = editor.get_by_role("group", name="Rule 3", exact=True)
+    expect(first.get_by_label("host")).to_have_value("$private")
+    expect(first.get_by_role("button", name="Move up")).to_be_disabled()
+    add = editor.get_by_role("button", name="Add rule")
+    add.click()
+    expect(save).to_be_disabled()
+    expect(third.get_by_label("host")).to_be_focused()
+    third.get_by_label("host").fill("*.example.test")
+    third.get_by_label("action").select_option("allow")
+    port = third.get_by_label("port")
+    port.fill("65536")
+    expect(save).to_be_disabled()
+    port.fill("443")
+    third.get_by_role("button", name="Move up").click()
+    expect(second.get_by_role("button", name="Move up")).to_be_focused()
+    expect(second.get_by_label("host")).to_have_value("*.example.test")
+    expect(third.get_by_label("host")).to_have_value("*")
+    expect(third.get_by_role("button", name="Move down")).to_be_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    edit = _submit_settings(page, save)
+    assert edit.structured and edit.structured.changes[RULES_KEY].op == "set"
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(second.get_by_label("port")).to_have_value("443")
+    for row in (third, second, first):
+        row.get_by_role("button", name="Remove rule").click()
+    warning = editor.get_by_text("No rules · All destinations denied", exact=False)
+    expect(warning).to_be_visible()
+    empty = _submit_settings(page, save)
+    assert empty.structured and empty.structured.changes[RULES_KEY].model_dump() == {"op": "set", "value": []}
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="Reload").click()
+    expect(editor.get_by_text("Reloaded from disk", exact=True)).to_be_visible()
+    expect(warning).to_be_visible()
+    expect(first).to_have_count(0)
+    add.click()
+    first.get_by_label("host").fill("*")
+    expect(first.get_by_label("action")).to_have_value("deny")
+    save.click()
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(first.get_by_label("host")).to_have_value("*")
+    expect(warning).to_have_count(0)
+
+
+def test_app_settings_rejected_save_marks_related_fields(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    count = editor.get_by_label("Wandering Horde Enemies numeric value")
+    spread = editor.get_by_label("Wandering Horde Enemy Range numeric value")
+    count.fill("64")
+    spread.fill("10")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(count).to_have_attribute("aria-invalid", "true")
+    expect(spread).to_have_attribute("aria-invalid", "true")
+    expect(save).to_be_disabled()
+    expect(count).to_have_value("64")
+    editor.get_by_label("Search settings").fill("password")
+    expect(count).to_have_count(0)
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(count).to_be_focused()
+    spread.fill("0")
+    expect(count).to_have_attribute("aria-invalid", "false")
+    expect(save).to_be_enabled()
+
+
+def test_app_settings_rejected_rule_highlights_exact_input(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps.minecraft.computercraft import RULES_KEY
+
+    page.goto(f"{workspace_preview}/?app_name=minecraft")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    editor.get_by_text("HTTP rules", exact=True).click()
+    host = editor.get_by_role("group", name="Rule 2", exact=True).get_by_label("host")
+    host.fill("api.test")
+    issue = {"loc": ["structured", "changes", RULES_KEY, "value", 1, "host"], "msg": "Host rejected."}
+    page.route("**/settings", lambda route: route.fulfill(status=400, json={"detail": [issue]}))
+    save = editor.get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(editor.get_by_text("Rule 2 · host · Host rejected.", exact=True)).to_be_visible()
+    expect(host).to_have_attribute("aria-invalid", "true")
+    expect(host).to_have_value("api.test")
+    expect(save).to_be_disabled()
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(host).to_be_focused()
+    host.fill("api.example.test")
+    expect(save).to_be_enabled()
+
+
+def test_app_settings_conditions_drop_inactive_world_edits(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    world = editor.get_by_label("Active World Save", exact=True)
+    name = editor.get_by_label("Fresh Save Name", exact=True)
+    size = editor.get_by_label("World Gen Size", exact=True)
+    seed = editor.get_by_label("World Gen Seed", exact=True)
+    save = editor.get_by_role("button", name="Save", exact=True)
+    expect(name).to_be_disabled()
+    expect(seed).to_be_disabled()
+    expect(size).to_be_disabled()
+    editor.get_by_role("button", name="World Gen Seed details").click()
+    expect(editor.get_by_text("New worlds only", exact=True)).to_be_visible()
+    expect(editor.get_by_text("Choose a fresh-world option", exact=False)).to_be_visible()
+    original = world.input_value()
+    stored_seed = seed.input_value()
+    world.select_option("new-rwg")
+    name.fill("Example")
+    seed.fill("Local only")
+    warning = editor.get_by_text("Changing Active World Save discards edits", exact=False)
+    expect(warning).to_be_visible()
+    size.click()
+    page.get_by_role("dialog", name="World Gen Size").get_by_role("button", name="8192", exact=False).click()
+    world.select_option(label="Test World / Fresh Characters")
+    expect(size).to_be_disabled()
+    expect(seed).to_have_value(stored_seed)
+    expect(name).to_have_value("Example")
+    world.select_option(original)
+    expect(name).to_have_value("Review")
+    expect(warning).to_have_count(0)
+    expect(save).to_be_disabled()
+    world.select_option("new-rwg")
+    expect(seed).to_have_value(stored_seed)
+    name.fill("NewSave")
+    assert _submit_settings(page, save).values == {"GameWorld": "new-rwg", "GameName": "NewSave"}
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+
+
+def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=minecraft")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    level = editor.get_by_label("Level Name", exact=True)
+    enabled = editor.get_by_role("checkbox", name="Http Enabled", exact=True)
+    save = editor.get_by_role("button", name="Save", exact=True)
+    editor.get_by_label("Max Players", exact=True).fill("25")
+    editor.get_by_text("Http Enabled", exact=True).click()
+    editor.get_by_text("HTTP rules", exact=True).click()
+    host = editor.get_by_role("group", name="Rule 1", exact=True).get_by_label("host")
+    host.fill("example.test")
+    level.fill("other")
+    expect(host).to_be_disabled()
+    expect(enabled).to_be_disabled()
+    expect(save).to_be_disabled()
+    expect(editor.get_by_text("Resolve edits tied to Level Name", exact=False)).to_be_visible()
+    editor.get_by_role("button", name="Undo Level Name change").click()
+    expect(level).to_have_value("world")
+    expect(host).to_have_value("example.test")
+    expect(enabled).not_to_be_checked()
+    expect(save).to_be_enabled()
+    level.fill("other")
+    editor.get_by_role("button", name="Discard conflicting edits").click()
+    expect(host).to_have_value("$private")
+    expect(enabled).to_be_checked()
+    edit = _submit_settings(page, save)
+    assert edit.values == {"level-name": "other", "max-players": "25"} and edit.structured is None
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(enabled).to_have_count(0)
+
+
+def _open_structured_editor(workspace_preview: str, page: Page, field: StructuredField) -> Locator:
+    from apps._setting_models import StructuredSettings
+    from web_api.workspace_shell import AppSettings
+
+    listing = AppSettings(
+        revision="0" * 64, settings=(), pending_change_count=0, can_save=True, can_reload=True,
+        structured=StructuredSettings(version=1, fields=(field,)),
+    )
+    page.route("**/settings", lambda route: route.fulfill(json=listing.model_dump(mode="json")))
+    page.goto(f"{workspace_preview}/?app_name=editable")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    editor.locator("summary").get_by_text(field.label).click()
+    return editor
+
+
+def test_app_settings_tagged_variant_switch(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.app_settings_check import variant_fixture
+
+    editor = _open_structured_editor(workspace_preview, page, variant_fixture())
+    row = editor.get_by_role("group", name="Item 1", exact=True)
+    row.get_by_label("name", exact=True).fill("Shared")
+    row.get_by_label("Item 1 mode").select_option("generate")
+    expect(row.get_by_label("file", exact=True)).to_have_count(0)
+    expect(row.get_by_label("name", exact=True)).to_have_value("Shared")
+    row.get_by_label("seed", exact=True).fill("18446744073709551615")
+    edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
+    assert edit.structured and edit.structured.changes["worlds"].model_dump() == {
+        "op": "set", "value": [{"mode": "generate", "name": "Shared", "seed": "18446744073709551615"}],
+    }
+
+
+def test_app_settings_named_null_keeps_empty_and_missing_values_distinct(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._structured_settings import StructuredField, project_setting_schema
+
+    field = StructuredField(
+        key="labels", label="Labels", group_label="Example", description="Fallback labels",
+        permission_level="admin", can_edit=True, value={"prefix": "Player", "suffix": None},
+        shape=project_setting_schema({
+            "type": "object", "required": ["prefix", "suffix"],
+            "properties": {
+                "prefix": {"anyOf": [{"type": "string"}, {"type": "null"}], "x-null-label": "Inherit"},
+                "suffix": {
+                    "anyOf": [{"type": "string", "enum": ["", "Guest"]}, {"type": "null"}],
+                    "x-null-label": "Automatic",
+                },
+                "note": {"anyOf": [{"type": "string"}, {"type": "null"}], "x-null-label": "Default"},
+            },
+        }),
+    )
+    editor = _open_structured_editor(workspace_preview, page, field)
+    expect(editor.get_by_text("Unset", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="Set Inherit").click()
+    editor.get_by_role("button", name="Set value for suffix").click()
+    expect(editor.get_by_label("suffix")).to_have_value("")
+    edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
+    assert edit.structured and edit.structured.changes[field.key].model_dump() == {
+        "op": "set", "value": {"prefix": None, "suffix": ""},
+    }
+
+
+def test_app_settings_generic_nested_form(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+    from pydantic import BaseModel, TypeAdapter
+
+    from apps._structured_settings import StructuredField, project_setting_schema
+
+    class Rule(BaseModel):
+        host: str
+        limits: dict[str, int]
+        note: str | None = None
+
+    field = StructuredField(
+        key="example.rules", label="Example rules", group_label="Example", description="Ordered rules",
+        permission_level="admin", can_edit=True, shape=project_setting_schema(TypeAdapter(list[Rule]).json_schema()),
+        value=[{"host": "first", "limits": {"count": 1}, "note": "hello"}],
+    )
+    editor = _open_structured_editor(workspace_preview, page, field)
+    editor.get_by_role("button", name="Set null").click()
+    editor.get_by_label("limits key").fill("count")
+    add = editor.get_by_role("button", name="Add entry")
+    expect(add).to_be_disabled()
+    editor.get_by_label("limits key").fill("rate")
+    add.click()
+    editor.get_by_label("rate", exact=True).fill("7")
+    editor.get_by_role("button", name="Add item").click()
+    editor.get_by_label("host", exact=True).last.fill("second")
+    editor.get_by_role("button", name="Move up").last.click()
+    expect(editor.get_by_label("host", exact=True).first).to_have_value("second")
+    edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
+    assert edit.structured and edit.structured.changes[field.key].model_dump() == {
+        "op": "set", "value": [{"host": "second", "limits": {}},
+                               {"host": "first", "limits": {"count": 1, "rate": 7}, "note": None}],
+    }
+
+
 def _serve_preview(port: int) -> None:
     import asyncio
     from dataclasses import replace
     from functools import partial
+    from tempfile import TemporaryDirectory, mkdtemp
     from unittest.mock import AsyncMock, Mock
 
     import uvicorn
@@ -1353,6 +1875,10 @@ def _serve_preview(port: int) -> None:
     from apps._app import ChatRelaySupport
     from apps._console import ConsoleResponseSource
     from apps._profile_models import ProfileMigrationRequest
+    from apps._setting_models import SettingsEdit
+    from checks.app_settings_check import settings_fixture
+    from checks.computercraft_check import minecraft_fixture
+    from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
     from mod_web_auth import ModWebUser
     from node_api.app_state import (
         NodeAppActivityProviderEntry,
@@ -1446,7 +1972,11 @@ def _serve_preview(port: int) -> None:
         supports_chat=False,
         supports_console_actions=False,
     )
-    entries = {item.name: item for item in (entry, output_only)}
+    editable = replace(entry, name="editable", supports_settings=True)
+    outdoor = replace(editable, name="outdoor")
+    minecraft = replace(editable, name="minecraft", scope="minecraft")
+    entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft)}
+    settings_node, settings_app = settings_fixture()
 
     async def read_entry(
         node: ModWebNodeLink,
@@ -1669,6 +2199,12 @@ def _serve_preview(port: int) -> None:
     async def profiles(
         *, path: str, json_payload: object = None, **kwargs: object
     ) -> dict[str, object]:
+        if path.endswith("/settings"):
+            if json_payload is None:
+                return settings_node.build_setting_list(app=settings_app, actor_user_id=user.discord_id).to_mapping()
+            return (await settings_node._app_operations.edit_settings(
+                app=settings_app, actor_user_id=user.discord_id, edit=SettingsEdit.model_validate(json_payload)
+            )).to_mapping()
         if path.endswith("/logs"):
             return {"files": files}
         if "/logs/" in path:
@@ -1806,6 +2342,15 @@ def _serve_preview(port: int) -> None:
 
     @app.get("/")
     def preview(request: Request, app_name: str = entry.name) -> RedirectResponse:
+        nonlocal settings_node, settings_app
+        if app_name == editable.name:
+            settings_node, settings_app = settings_fixture()
+        elif app_name == outdoor.name:
+            root = install_ul_fixture(Path(mkdtemp(dir=directory)))
+            (root / "userdata" / "UndeadLegacy" / "GeneratedWorlds" / "Test World").mkdir(parents=True)
+            settings_node, settings_app = outdoor_fixture(root, user.discord_id, level=Power_Level.sudo)
+        elif app_name == minecraft.name:
+            settings_node, settings_app, _ = minecraft_fixture(Path(mkdtemp(dir=directory)), user.discord_id)
         service._backend.user_settings_for = Mock(
             return_value=ModWebUserSettings(
                 appearance=ModWebAppearanceSettings(
@@ -1819,7 +2364,8 @@ def _serve_preview(port: int) -> None:
             service.workspace_path(app_name) + "?" + request.url.query
         )
 
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
+    with TemporaryDirectory() as directory:
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
 
 
 if __name__ == "__main__":

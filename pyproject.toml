@@ -36,6 +36,7 @@ dependencies = [
     "satisfactory-api-client>=0.2.1",
     "tenorgrabber",
     "tomli_w",
+    "tomlkit>=0.15.3",
     "uvloop; platform_system != 'Windows'",
     "yt-dlp",
 ]

@@ -22,7 +22,6 @@ import hikari
 
 import config
 from _async_utils import run_blocking
-from _file import atomic_write_files
 from _security import Power_Level
 from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
@@ -769,7 +768,7 @@ class Gmod_Settings(App_Settings):
             ],
         )
 
-    def load(self) -> None:
+    def _load(self) -> None:
         payload = _load_gmod_settings_payload(self.pointer)
         for setting in self.options:
             setting.get(payload)
@@ -781,7 +780,7 @@ class Gmod_Settings(App_Settings):
         payload.pop("client_content_workshop_excluded_ids", None)
         for setting in self.options:
             setting.set(payload)
-        atomic_write_files({self.pointer: (json.dumps(payload, indent=4) + "\n").encode(config.STR_ENCODE)})
+        self._write_settings_files({self.pointer: (json.dumps(payload, indent=4) + "\n").encode(config.STR_ENCODE)})
         return payload
 
     @property

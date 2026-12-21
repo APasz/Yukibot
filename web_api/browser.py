@@ -1,18 +1,17 @@
 """Shared contracts and page responses for standalone browser pages."""
 
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from pathlib import Path
 from posixpath import normpath
 from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from _api_forms import NO_STORE_HEADERS, PrivateFormRoute
 from .browser_contracts import (
-    BROWSER_NO_STORE_HEADERS as BROWSER_NO_STORE_HEADERS,
     FRONTEND_ROOT as FRONTEND_ROOT,
     BrowserDeployment as BrowserDeployment,
     BrowserIdentity as BrowserIdentity,
@@ -24,6 +23,7 @@ from .status_content import http_error_configuration, status_svg_markup
 from .status_models import StatusPageConfiguration, StatusPageDocument, StatusPageLink
 from .status_pages import status_page_response
 
+BROWSER_NO_STORE_HEADERS = NO_STORE_HEADERS
 MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
 SIGN_IN_PATH = "/auth/signin"
 USER_SETTINGS_PATH = "/mod-web/settings"
@@ -32,7 +32,7 @@ _AUTH_ACTION_PATHS = frozenset({
 })
 
 
-class BrowserFormRoute(APIRoute):
+class BrowserFormRoute(PrivateFormRoute):
     """Keep submitted values out of validation responses, including malformed secrets."""
 
     def validation_detail(self, error: RequestValidationError) -> object:
@@ -40,20 +40,6 @@ class BrowserFormRoute(APIRoute):
             {"loc": issue["loc"], "type": issue["type"], "msg": issue["msg"]}
             for issue in error.errors()
         ]
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[object, object, Response]]:
-        handler = super().get_route_handler()
-
-        async def safe_handler(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as error:
-                raise HTTPException(422, self.validation_detail(error), headers=BROWSER_NO_STORE_HEADERS) from None
-            except HTTPException as error:
-                error.headers = {**(error.headers or {}), **BROWSER_NO_STORE_HEADERS}
-                raise
-
-        return safe_handler
 
 
 def safe_next_path(next_path: str | None) -> str:

@@ -1,0 +1,547 @@
+"""Exercise the workspace Settings editor against an isolated node and game."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import Annotated, Literal
+from unittest.mock import AsyncMock, Mock, patch
+
+import hikari
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+from _security import Access_Control, Power_Level
+from apps._setting_metadata import SETTING_ISSUES, ApplyTiming, SettingHints, SettingValidationError
+from apps._setting_models import SettingCondition, SettingsEdit, StructuredSettings
+from apps._structured_settings import SetValue, StructuredEdits, StructuredField, project_setting_schema
+from apps._settings import (
+    BoolSettingSpec, ChoiceOption, ChoiceSpec, FloatSettingSpec, ForcedSettingState, IntSettingSpec,
+    Setting, SettingStateForceRule, StringSettingSpec,
+)
+from apps.minecraft import Minecraft_Setting_Group
+from checks.node_api_check import _attach_settings, _build_app, _DummyApp, _DummySettingsApp, _setting
+from checks.workspace_shell_check import BASE, NODE, USER
+from cmd_app_common import recent_value_at
+from cmd_app_manage import _public_setting_update_text, _setting_current_input_value
+from cmd_app_manage_render import recent_options
+from node_api.app_state import NodeAppEntry
+from node_api.service import NodeApiService
+from node_api.settings_routes import register_settings_routes
+from node_auth import NodeApiScope
+from web_api.workspace_routes import create_workspace_router
+from web_dash.node_transport import NodeHttpError
+from web_dash.service import ModWebService
+
+
+def test_structured_edits_are_lossless_and_distinguish_removal() -> None:
+    data = {"seed": "18446744073709551615", "items": [None, "", False, 0, 0.5, {"flag": True}]}
+    payload = {
+        "version": 1,
+        "changes": {
+            "mod.settings": {"op": "set", "value": data},
+            "mod.optional": {"op": "remove"},
+            "mod.nullable": {"op": "set", "value": None},
+        },
+    }
+    edits = StructuredEdits.model_validate(payload)
+    assert edits.model_dump(mode="json", exclude_unset=True) == payload
+    assert StructuredEdits.model_validate_json(edits.model_dump_json()) == edits
+    for bad in (
+        {"version": True, "changes": payload["changes"]},
+        {"version": 1.0, "changes": payload["changes"]},
+        {"version": 2, "changes": payload["changes"]},
+        {"version": 1, "changes": {}},
+        {"version": 1, "changes": {"field": {"op": "remove", "value": None}}},
+        {"version": 1, "changes": {"field": {"op": "set"}}},
+    ):
+        with pytest.raises(ValidationError):
+            StructuredEdits.model_validate(bad)
+    for number in (2**53, -(2**53), float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            SetValue.model_validate({"op": "set", "value": [{"seed": number}]})
+    with pytest.raises(ValidationError, match="Reload cannot include edits"):
+        SettingsEdit(revision="0" * 64, action="reload", values={}, structured=edits)
+
+
+def test_structured_projection_stops_at_unknown_or_recursive_shapes() -> None:
+    schema = project_setting_schema({
+        "$defs": {"cycle": {"type": "array", "items": {"$ref": "#/$defs/cycle"}}},
+        "type": "object",
+        "properties": {
+            "cycle": {"$ref": "#/$defs/cycle"},
+            "external": {"$ref": "other.json"},
+            "unrestricted": {"type": "array", "items": True},
+            "constant": {"type": "boolean", "const": False},
+            "choice": {"oneOf": [{"type": "string"}, {"type": "number"}]},
+            "rules": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+        },
+    })
+    assert not schema.supported
+    assert not schema.fields["cycle"].supported
+    assert schema.fields["external"].kind == "unknown"
+    assert not schema.fields["unrestricted"].supported
+    assert schema.fields["constant"].choices == ("false",)
+    assert schema.fields["choice"].kind == "variant" and not schema.fields["choice"].supported
+    rules = schema.fields["rules"]
+    assert rules.supported and rules.ordered and rules.unique
+
+
+def variant_fixture() -> StructuredField:
+    class Existing(BaseModel):
+        mode: Literal["existing"]
+        name: str
+        file: str
+
+    class Generate(BaseModel):
+        mode: Literal["generate"]
+        name: str
+        seed: str
+
+    schema = TypeAdapter(list[Annotated[Existing | Generate, Field(discriminator="mode")]]).json_schema()
+    return StructuredField(
+        key="worlds", label="Worlds", group_label="Worlds", permission_level="user", can_edit=True,
+        description="Existing or generated worlds.", shape=project_setting_schema(schema),
+        value=[{"mode": "existing", "name": "Test", "file": "game.zip"}],
+    )
+
+
+def test_tagged_variants_validate_the_selected_layout_before_writing() -> None:
+    field = variant_fixture()
+    assert field.shape.supported and field.shape.items
+    assert list(field.shape.items.variant_branches) == ["existing", "generate"]
+    node, app = settings_fixture()
+    manager = app.settings
+    assert manager
+    actor = USER.discord_id
+    with (
+        patch.object(manager.app, "structured_fields", return_value=(field,)),
+        patch.object(manager.app, "save_structured") as write,
+    ):
+        revision = manager.revision(actor)
+
+        def submit(row: dict[str, str]) -> None:
+            change = SetValue.model_validate({"op": "set", "value": [row]})
+            edit = SettingsEdit(
+                action="save", revision=revision, values={},
+                structured=StructuredEdits(version=1, changes={field.key: change}),
+            )
+            asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
+
+        valid = {"mode": "generate", "name": "Test", "seed": "18446744073709551615"}
+        for row in (dict(valid, mode="unknown"), dict(valid, file="old.zip"), {"mode": "generate"}):
+            with pytest.raises(HTTPException) as invalid:
+                submit(row)
+            assert invalid.value.status_code == 400
+            assert SETTING_ISSUES.validate_python(invalid.value.detail)[0].loc[:5] == ("structured", "changes", "worlds", "value", 0)
+        write.assert_not_called()
+        submit(valid)
+        write.assert_called_once()
+        with patch.object(manager.app, "structured_fields", return_value=(
+            field.model_copy(update={"value": [{"mode": "future"}]}),
+        )):
+            listing = node.build_setting_list(app=app, actor_user_id=actor)
+            assert listing.structured and not listing.structured.fields[0].can_edit
+
+
+def test_unknown_renderer_uses_generic_form_but_malformed_known_fields_fail() -> None:
+    raw = {
+        "key": "mod.color", "label": "Color", "description": "Accent", "group_label": "Interface",
+        "permission_level": "admin", "shape": {"kind": "str"}, "value": "blue", "renderer": "future-color",
+    }
+    listing = StructuredSettings.model_validate({"version": 1, "fields": [raw]})
+    field, = listing.fields
+    assert field.renderer == "generic" and field.value == "blue"
+    for malformed in ("spawn-pools", "", 42):
+        with pytest.raises(ValidationError):
+            StructuredSettings.model_validate({"version": 1, "fields": [dict(raw, renderer=malformed)]})
+
+
+def settings_fixture() -> tuple[NodeApiService, _DummyApp]:
+    app = _build_app(Mock())
+    speed = Setting(
+        IntSettingSpec(ChoiceSpec(ChoiceOption("50", "Half"), ChoiceOption("100", "Normal"),
+                                  ChoiceOption("200", "Double"), strict=False), min_value=0, slider=True, input_unit="%"),
+        "XP multiplier", "xp", [], default=100, desc="Experience gained from kills.",
+        power_level=Power_Level.user,
+        group=Minecraft_Setting_Group.computercraft,
+    )
+    speed.update("100")
+    render = Setting(
+        BoolSettingSpec(), "Map rendering", "map", [], default=False, power_level=Power_Level.user,
+        forced_state_rules=(SettingStateForceRule(True, ForcedSettingState("dashboard", True)),),
+    )
+    _attach_settings(app, _DummySettingsApp(Path(__file__), [
+        _setting(str, "Server name", "name", value="Alpha"),
+        _setting(str, "Password", "password", value="sample-secret", is_sensitive=True, do_hide=Power_Level.user),
+        _setting(int, "Max players", "max", value="8"),
+        _setting(str, "Admin only", "admin", value="Locked", power_level=Power_Level.root),
+        _setting(bool, "Webdashboard", "dashboard", value="false"),
+        _setting(bool, "Auto Pause", "auto_pause", value="false"),
+        _setting(bool, "Visibility", "visible", value="true", choice_spec=ChoiceSpec(
+            ChoiceOption("true", "Public"), ChoiceOption("false", "Private"),
+        )),
+        _setting(int, "Server listing", "listing", value="2", choice_spec=ChoiceSpec(
+            ChoiceOption("0", "Hidden"), ChoiceOption("2", "Public"),
+        )),
+        _setting(str, "Map selection", "level", value="level-0", choice_spec=ChoiceSpec(
+            *(ChoiceOption(f"level-{index}", f"Map {index}") for index in range(20)),
+        )),
+        Setting(
+            IntSettingSpec(min_value=0, allow_negative=True, hints=SettingHints(special_values={"-1": "Unlimited"})),
+            "Quest limit", "quests", [], default=-1, value=-1, power_level=Power_Level.user,
+        ),
+        Setting(
+            FloatSettingSpec(min_value=-1.5, max_value=2.5, hints=SettingHints(step="0.05", precision=2)),
+            "Gravity", "gravity", [], default=1.0, value=1.0, power_level=Power_Level.user,
+        ),
+        Setting(
+            StringSettingSpec(max_length=63, allow_blank=True),
+            "Welcome", "welcome", [], default="", value="", paragraph=True, power_level=Power_Level.user,
+        ),
+        Setting(
+            IntSettingSpec(ChoiceSpec(ChoiceOption("60", "1h"), ChoiceOption("30", "30m")), slider=True),
+            "Duration", "duration", [], default=60, value=60, power_level=Power_Level.user,
+        ),
+        render, speed,
+    ]))
+    assert app.settings
+    optional = app.settings.app.get_setting("auto_pause")
+    assert optional
+    optional.value = hikari.UNDEFINED
+    acl = Mock(spec=Access_Control)
+    acl.can.side_effect = lambda actor, required: required <= Power_Level.user
+    acl.perm_check = Access_Control.perm_check.__get__(acl)
+    acl.level_of.return_value = Power_Level.user
+    service = NodeApiService()
+    service.set_acl(acl)
+    return service, app
+
+
+@pytest.mark.parametrize(("sensitive", "hidden"), [(True, False), (False, True), (True, True), (False, False)])
+def test_setting_notifications_respect_both_privacy_flags(sensitive: bool, hidden: bool) -> None:
+    node, app = settings_fixture()
+    item = _setting(
+        str, "Example", "example", value="original", is_sensitive=sensitive,
+        do_hide=Power_Level.user if hidden else None,
+    )
+    _attach_settings(app, _DummySettingsApp(Path(__file__), [item]))
+    actor = USER.discord_id
+    result = asyncio.run(node.update_setting(app=app, actor_user_id=actor, setting_key=item.key, value="submitted"))
+    public = _public_setting_update_text(app=app, setting=item, actor_user_id=actor)
+    private = sensitive or hidden
+    for message in (result.message, public):
+        assert item.label in message
+        assert ("submitted" in message) is not private
+    assert result.setting.recent_inputs == (() if private else ("submitted",))
+    assert result.setting.current_input_value == ("" if hidden else "submitted")
+
+
+def test_discord_modal_respects_separate_reveal_level() -> None:
+    _, app = settings_fixture()
+    assert app.settings
+    item = app.settings.app.get_setting("password")
+    assert item
+    acl = Mock(spec=Access_Control)
+    for allowed in (False, True):
+        acl.can.return_value = allowed
+        initial = _setting_current_input_value(item, settings_manager=app.settings, acl=acl, actor_user_id=77)
+        acl.can.assert_called_with(77, item.do_hide)
+        assert initial == ("sample-secret" if allowed else "")
+
+
+def test_hidden_input_and_load_errors_do_not_echo_values() -> None:
+    item = Setting(
+        StringSettingSpec(raw_validator=lambda text: not text, do_hide=Power_Level.root),
+        "Password", "password", [], default="",
+    )
+    for parse in (item.parse_input, item.load_value):
+        with pytest.raises(ValueError, match="Password") as error:
+            parse("rejected-secret")
+        assert "rejected-secret" not in str(error.value)
+        assert error.value.__suppress_context__
+
+
+@pytest.mark.parametrize("invalid", ["nan", "-inf", "1e999"])
+def test_plain_float_settings_reject_nonfinite_values(invalid: str) -> None:
+    spec = FloatSettingSpec()
+    for parse in (spec.parse_input, spec.parse_loaded_input):
+        with pytest.raises(ValueError, match="finite"):
+            parse(invalid)
+
+
+def test_setting_keys_are_unique_under_the_same_lookup_used_for_edits() -> None:
+    first = _setting(str, "Name", "Straße", value="One")
+    other = _setting(str, "Name", "other", value="Two")
+    settings = _DummySettingsApp(Path(__file__), [first, other])
+    assert settings.get_setting("STRASSE") is first
+    assert settings.get_setting("Other") is other
+    for key in ("STRASSE", "   "):
+        duplicate = _setting(str, "Another", key, value="Three")
+        with pytest.raises(ValueError, match="setting key"):
+            _DummySettingsApp(Path(__file__), [first, duplicate])
+
+
+def test_conditions_require_visible_independent_selectors_and_unique_known_targets() -> None:
+    node, app = settings_fixture()
+    assert app.settings
+
+    def condition(source: str, target: str) -> SettingCondition:
+        return SettingCondition(source=source, values=("true",), targets=(target,), reason="Enable the selector.")
+
+    valid = condition("visible", "name")
+    for rules in (
+        (condition("password", "xp"),), (condition("visible", "missing"),),
+        (valid, condition("map", "name")), (valid, condition("name", "xp")),
+    ):
+        with patch.object(app.settings.app, "conditions", rules), pytest.raises(ValueError, match="condition|Conditional"):
+            node.build_setting_list(app=app, actor_user_id=USER.discord_id)
+
+
+def test_forced_dependencies_retract_and_preserve_another_users_masked_edit() -> None:
+    app = _build_app(Mock())
+    first = Setting(
+        BoolSettingSpec(), "First", "first", [], default=False, value=False,
+        forced_state_rules=(SettingStateForceRule(True, ForcedSettingState("middle", False)),),
+    )
+    middle = Setting(
+        BoolSettingSpec(), "Middle", "middle", [], default=True, value=True,
+        forced_state_rules=(SettingStateForceRule(True, ForcedSettingState("last", True)),),
+    )
+    last = Setting(BoolSettingSpec(), "Last", "last", [], default=False, value=False)
+    _attach_settings(app, _DummySettingsApp(Path(__file__), [first, middle, last]))
+    manager = app.settings
+    assert manager
+    manager.update_setting(1, first, "true")
+    assert manager.snapshot(1).pending_keys == {"first", "middle"}
+    assert manager.value_for(last, 1) is False
+
+    # Once the trigger is saved, its target is masked for anyone with an explicit draft.
+    manager.save(1)
+    manager.update_setting(2, middle, "true")
+    assert manager.value_for(middle, 2) is False
+    manager.save(1)
+    manager.update_setting(2, first, "false")
+    assert manager.value_for(middle, 2) is True
+    assert manager.value_for(last, 2) is True
+
+
+def test_history_is_scoped_to_actor_and_instance_across_discord_and_web() -> None:
+    node, app = settings_fixture()
+    _, other = settings_fixture()
+    actor = USER.discord_id
+    manager = app.settings
+    assert manager
+    name = manager.app.get_setting("name")
+    assert name
+    manager.update_setting(actor, name, "Discord", remember_input=True)
+    manager.update_setting(77, name, "Independent", remember_input=True)
+    saved = asyncio.run(node._app_operations.edit_settings(
+        app=app, actor_user_id=actor,
+        edit=SettingsEdit(action="save", revision=manager.revision(actor), values={"name": "Web"}),
+    ))
+    assert next(item for item in saved.settings if item.key == "name").recent_inputs == ("Web", "Discord")
+    assert [option.label for option in recent_options(name, actor_user_id=actor)] == ["Web", "Discord"]
+    assert recent_value_at(name, "0", actor_user_id=actor) == "Web"
+    assert recent_value_at(name, "0", actor_user_id=77) == "Independent"
+    assert recent_value_at(name, "1", actor_user_id=77) is None
+    assert not name.recent_inputs
+    for instance, user, expected in ((app, 77, ("Independent",)), (other, actor, ())):
+        listing = node.build_setting_list(app=instance, actor_user_id=user)
+        assert next(item for item in listing.settings if item.key == "name").recent_inputs == expected
+
+
+def test_batch_validation_permissions_disk_failure_and_conflicts() -> None:
+    node, app = settings_fixture()
+    manager = app.settings
+    assert manager
+    actor = USER.discord_id
+    name = manager.app.get_setting("name")
+    assert name
+    manager.update_setting(actor, name, "Pending")
+    manager.update_setting(77, name, "Independent")
+    revision = manager.revision(actor)
+
+    def save(**values: str) -> None:
+        asyncio.run(node._app_operations.edit_settings(
+            app=app, actor_user_id=actor, edit=SettingsEdit(revision=revision, action="save", values=values)
+        ))
+
+    with pytest.raises(HTTPException) as invalid:
+        save(name="Wrong", xp="invalid")
+    assert invalid.value.status_code == 400
+    assert SETTING_ISSUES.validate_python(invalid.value.detail)[0].loc == ("values", "xp")
+    password = manager.app.get_setting("password")
+    assert password
+    with (
+        patch.object(password.spec, "raw_validator", return_value=False),
+        pytest.raises(HTTPException) as secret,
+    ):
+        save(password="reject-secret")
+    assert SETTING_ISSUES.validate_python(secret.value.detail)[0].loc == ("values", "password")
+    assert "reject-secret" not in str(secret.value.detail)
+    with pytest.raises(HTTPException) as denied:
+        save(admin="No")
+    assert denied.value.status_code == 403
+    with patch.object(manager.app, "save", side_effect=OSError("disk failed")):
+        with pytest.raises(HTTPException) as failure:
+            save(name="Attempted")
+        assert failure.value.status_code == 500
+    assert manager.revision(actor) == revision
+    assert name.value == "Alpha" and manager.value_for(name, actor) == "Pending"
+    assert not name.recent_inputs_for(actor)
+    save(map="true", xp="125")
+    assert name.value == "Pending" and manager.value_for(name, 77) == "Independent"
+    assert not manager.has_pending_changes(actor)
+    assert manager.snapshot(actor).values["dashboard"] is True
+    assert manager.snapshot(actor).values["xp"] == 125
+    with pytest.raises(HTTPException) as stale:
+        save(name="Stale")
+    assert stale.value.status_code == 412
+    assert name.value == "Pending"
+    manager.update_setting(actor, name, "Discard this")
+    result = asyncio.run(node._app_operations.edit_settings(
+        app=app, actor_user_id=actor,
+        edit=SettingsEdit(revision=manager.revision(actor), action="reload", values={}),
+    ))
+    assert result.pending_change_count == 0
+    assert manager.value_for(name, actor) == "Pending"
+    assert manager.value_for(name, 77) == "Independent"
+
+
+def test_direct_node_routes_never_return_submitted_values_on_bad_requests() -> None:
+    node, app = settings_fixture()
+    server = FastAPI()
+    auth = Mock()
+    auth.require_actor.return_value.require_actor_user_id.return_value = USER.discord_id
+    register_settings_routes(
+        server, auth=auth, resolve_app=lambda _: app, operations=node._app_operations,
+        api_prefix="/api", traffic_log=logging.getLogger(__name__),
+    )
+    url = "/api/apps/example/settings"
+    with TestClient(server) as client:
+        listing = client.get(url)
+        assert listing.status_code == 200 and "no-store" in listing.headers["cache-control"]
+        payload = {"action": "reload", "revision": listing.json()["revision"], "values": {"password": "private-input"}}
+        for response in (client.post(url, json=payload), client.put(url + "/password", json={"value": ["private-input"]})):
+            assert response.status_code == 422 and "private-input" not in response.text
+            assert "no-store" in response.headers["cache-control"]
+        bad = client.post(url, json=payload | {"action": "save", "values": {"gravity": "0.33"}})
+        assert bad.status_code == 400 and bad.json()["detail"][0]["loc"] == ["values", "gravity"]
+        assert "no-store" in bad.headers["cache-control"]
+
+
+def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
+    node, app = settings_fixture()
+    service = ModWebService()
+    portal = FastAPI()
+    portal.include_router(create_workspace_router(service))
+    entry = NodeAppEntry(name="example", friendly="Example", node="erin", running=False, enabled=True,
+                         supports_mods=False, supports_configs=False, supports_settings=True)
+    url = BASE + "/settings"
+    listing = node.build_setting_list(app=app, actor_user_id=USER.discord_id)
+    with (
+        TestClient(portal) as client,
+        patch.object(service, "_require_http_user", return_value=USER) as auth,
+        patch.object(service, "_remote_node_link", return_value=NODE),
+        patch.object(service, "_remote_app_entry_async", AsyncMock(return_value=entry)),
+        patch.object(service, "_user_has_level", return_value=True),
+        patch.object(service, "_remote_json_async", AsyncMock(return_value=listing.to_mapping())) as remote,
+    ):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert "sample-secret" not in response.text
+        fields = {field["key"]: field for field in response.json()["settings"]}
+        assert fields["password"]["is_sensitive"] and fields["password"]["value_is_hidden"]
+        assert fields["visible"]["current_input_value"] == fields["listing"]["current_input_value"] == "Public"
+        assert fields["visible"]["choices"][0]["raw_value"] == "true"
+        assert fields["listing"]["choices"][1]["raw_value"] == "2"
+        assert fields["xp"]["allows_text_input"] and fields["xp"]["max_value"] is None
+        assert not fields["duration"]["allows_text_input"]
+        assert fields["max"]["min_value"] == "0" and fields["quests"]["min_value"] == "0"
+        assert fields["quests"]["hints"]["special_values"] == {"-1": "Unlimited"}
+        hints = fields["gravity"]["hints"]
+        assert hints["applies"] == "restart" and hints["step"] == "0.05" and hints["precision"] == 2
+        assert (fields["gravity"]["min_value"], fields["gravity"]["max_value"]) == ("-1.5", "2.5")
+        assert fields["welcome"]["max_length"] == 63
+        assert "no-store" in response.headers["cache-control"]
+        assert auth.call_args.kwargs["required_level"] == Power_Level.user
+        reveal = {"key": "password", "revision": listing.revision}
+        response = client.post(url + "/reveal", json=reveal)
+        assert response.json() == "sample-secret"
+        assert "no-store" in response.headers["cache-control"]
+        assert client.post(url + "/reveal", json=reveal | {"key": "name"}).status_code == 403
+        assert client.post(url + "/reveal", json=reveal | {"revision": "old"}).status_code == 412
+        save = {"action": "save", "revision": listing.revision, "values": {"max": "10"}}
+        assert client.post(url, json=save, headers={"Origin": "https://foreign.test"}).status_code == 403
+        invalid = client.post(url, json=save | {"action": "reload", "values": {"password": "private-input"}})
+        assert invalid.status_code == 422 and "private-input" not in invalid.text
+        assert "no-store" in invalid.headers["cache-control"]
+        response = client.post(url, json=save)
+        assert response.status_code == 200 and "sample-secret" not in response.text
+        assert remote.call_args.kwargs["scopes"] == (NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE)
+        assert remote.call_args.kwargs["json_payload"] == save
+
+        issue = {"loc": ["structured", "changes", "app.rules", "value", 1, "port"], "msg": "Invalid port."}
+        upstream = Mock(status=400, text=AsyncMock(return_value=json.dumps({"detail": [issue]})))
+        remote.side_effect = asyncio.run(NodeHttpError.from_response(url, upstream))
+        failure = client.post(url, json=save)
+        assert failure.status_code == 400 and failure.json() == {"detail": [issue]}
+        assert "no-store" in failure.headers["cache-control"]
+        upstream.text.return_value = json.dumps({"detail": [issue | {"input": "private-input"}]})
+        remote.side_effect = asyncio.run(NodeHttpError.from_response(url, upstream))
+        assert "private-input" not in client.post(url, json=save).text
+
+
+@pytest.mark.parametrize("step", ["0", "-1", "NaN", "1e-999999", "abc"])
+def test_invalid_setting_step(step: str) -> None:
+    with pytest.raises(ValueError):
+        SettingHints(step=step)
+
+
+def test_step_metadata_matches_the_numeric_value_of_multiple_of() -> None:
+    schema = {"type": "number", "multipleOf": 0.05}
+    for step in ("0.050", "5e-2", None):
+        shape = project_setting_schema({**schema, "x-settings": {"step": step}})
+        shape.validate_value(0.15, "rate", "Rate", editing=True)
+        with pytest.raises(SettingValidationError, match="multiples"):
+            shape.validate_value(0.16, "rate", "Rate", editing=True)
+    with pytest.raises(ValueError, match="conflicts"):
+        project_setting_schema({**schema, "x-settings": {"step": "0.5"}})
+
+
+@pytest.mark.parametrize("labels", [{"0": "Same", "1": "Same"}, {"1": " Same "}, {"0": ""}])
+def test_special_value_labels_must_round_trip(labels: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="labels"):
+        SettingHints(special_values=labels)
+
+
+def test_numeric_hints_validate_scalar_and_structured_edits() -> None:
+    hints = SettingHints(
+        step="0.05", precision=2, special_values={"-1": "Disabled"}, applies=ApplyTiming.IMMEDIATE, editor="custom-rate",
+    )
+    spec = FloatSettingSpec(min_value=0, max_value=10, hints=hints)
+    shape = project_setting_schema({
+        "type": "array", "items": {
+            "type": "number", "minimum": 0, "maximum": 10, "multipleOf": 0.05,
+            "x-settings": hints.model_dump(mode="json", exclude={"step"}),
+        },
+    })
+    assert shape.items and shape.items.editor == "custom-rate" and shape.items.applies == ApplyTiming.IMMEDIATE
+    for number in (0.3, -1, 1.25, 0):
+        assert spec.parse_input(str(number)) == number
+        shape.validate_value([number], "rates", "Rates", editing=True)
+    for number in (-2, 10.05, 0.31, 0.301):
+        with pytest.raises(ValueError):
+            spec.parse_input(str(number))
+        with pytest.raises(SettingValidationError) as invalid:
+            shape.validate_value([0, number], "rates", "Rates", editing=True)
+        assert invalid.value.issues[0].loc == ("structured", "changes", "rates", "value", 1)
+    with pytest.raises(ValueError):
+        IntSettingSpec(hints=hints)
+    with pytest.raises(ValueError):
+        StringSettingSpec(hints=hints)

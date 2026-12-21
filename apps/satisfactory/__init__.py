@@ -34,7 +34,7 @@ from satisfactory_api_client.exceptions import APIError
 
 import config
 from _discord import DC_Bound, DC_Relay
-from _file import File_Utils, atomic_write_files
+from _file import File_Utils
 from _json_data import decode_json, is_dict, is_mapping
 from _security import Power_Level
 from apps._logs import LogPattern
@@ -69,6 +69,7 @@ from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionRe
 from apps._installation_models import AppInstallInput, AppInstanceTemplate
 from apps._registry import AppRegistration
 from apps._save_files import AppSaveEntry, AppSaveEntryKind, AppSaveRoot, AppSaveRootMode
+from apps._setting_metadata import RESTART_HINTS, ApplyTiming, SettingHints
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -1273,6 +1274,8 @@ _SATISFACTORY_ADVANCED_GAME_BOOL_SETTINGS: tuple[tuple[str, str, str, str], ...]
 class SatisfactorySettings(App_Settings):
     """Caches desired Satisfactory API settings locally and applies them when the server is reachable."""
 
+    default_hints = SettingHints(applies=ApplyTiming.IMMEDIATE)
+
     def __init__(
         self,
         pointer: Path,
@@ -1291,7 +1294,7 @@ class SatisfactorySettings(App_Settings):
         self._creative_mode_enabled: bool | None = None
 
         self._auto_load_session_name: Setting[str] = Setting[str](
-            StringSettingSpec(allow_blank=True),
+            StringSettingSpec(allow_blank=True, hints=RESTART_HINTS),
             "Auto Load Session",
             "auto_load_session_name",
             [],
@@ -1318,7 +1321,7 @@ class SatisfactorySettings(App_Settings):
             power_level=Power_Level.sudo,
         )
         self._autosave_interval_seconds: Setting[int] = Setting[int](
-            IntSettingSpec(),
+            IntSettingSpec(input_unit="seconds", hints=SettingHints(editor="duration")),
             "Autosave Interval (s)",
             "FG.AutosaveInterval",
             [],
@@ -1375,11 +1378,7 @@ class SatisfactorySettings(App_Settings):
             power_level=Power_Level.sudo,
         )
         self._admin_password: Setting[str] = Setting[str](
-            StringSettingSpec(
-                allow_blank=True,
-                is_sensitive=True,
-                do_hide=Power_Level.sudo,
-            ),
+            StringSettingSpec(is_sensitive=True, do_hide=Power_Level.sudo),
             "Admin Password",
             "admin_password",
             [],
@@ -1466,10 +1465,10 @@ class SatisfactorySettings(App_Settings):
 
     def _write_snapshot(self, snapshot: SatisfactorySettingsSnapshot) -> dict[str, object]:
         payload = snapshot.model_dump(mode="json", exclude_none=True)
-        atomic_write_files({self.pointer: json.dumps(payload, indent=4).encode(config.STR_ENCODE)})
+        self._write_settings_files({self.pointer: json.dumps(payload, indent=4).encode(config.STR_ENCODE)})
         return payload
 
-    def load(self) -> None:
+    def _load(self) -> None:
         raw = self.pointer.read_text(config.STR_ENCODE).strip()
         if not raw:
             snapshot = SatisfactorySettingsSnapshot()
@@ -1481,15 +1480,15 @@ class SatisfactorySettings(App_Settings):
     def save(self) -> dict[str, object]:
         payload = self._snapshot_from_settings().model_dump(mode="json", exclude_none=True)
         contents = {self.pointer: json.dumps(payload, indent=4).encode(config.STR_ENCODE)}
-        password: str | None = self._optional_setting_value(self._admin_password, str)
-        if password is None:
-            raise ValueError("admin_password must not be empty")
+        password = self._cfg.validate_admin_password(self._optional_setting_value(self._admin_password, str))
         if password != self._cfg.admin_password:
             contents[self._instances_path] = prepare_instance_config_update(
                 self._instances_path, self._cfg.instance_key, {"admin_password": password},
+                expected={"admin_password": self._cfg.admin_password},
             )
 
-        atomic_write_files(contents)
+        self._write_settings_files(contents)
+        self._admin_password.value = password
         if password != self._cfg.admin_password:
             self._cfg.admin_password = password
             if isinstance(self._bridge, SatisfactoryBridge):
@@ -1517,10 +1516,15 @@ class SatisfactorySettings(App_Settings):
             log.exception("Failed to apply Satisfactory settings")
 
     async def refresh_from_server(self) -> SatisfactorySettingsSnapshot:
+        loaded = self._loaded_files
         snapshot: SatisfactorySettingsSnapshot = await self._call_live_bridge(
             self._bridge.read_settings,
             unavailable_detail=f"{self._cfg.friendly_name} API is unavailable.",
         )
+        if self._loaded_files != loaded:
+            # A save completed while the API was reading the previous state.
+            return self._snapshot_from_settings()
+        self.check_files_current()
         self._write_snapshot(snapshot)
         self._apply_snapshot(snapshot)
         self._apply_local_settings()
@@ -1529,12 +1533,14 @@ class SatisfactorySettings(App_Settings):
     async def apply_current_values(self) -> bool:
         if not self._is_running():
             return False
-        snapshot: SatisfactorySettingsSnapshot = self._snapshot_from_settings()
+        loaded = self._loaded_files
+        snapshot = self._snapshot_from_settings()
         await self._call_live_bridge(
             lambda: self._bridge.apply_settings(snapshot),
             unavailable_detail=f"{self._cfg.friendly_name} API is unavailable.",
         )
-        await self.refresh_from_server()
+        if self._loaded_files == loaded:
+            await self.refresh_from_server()
         return True
 
     async def _call_live_bridge(
@@ -2388,10 +2394,6 @@ class Satisfactory(App[Satisfactory_Config]):
             await self._settings.apply_current_values()
         except Exception as xcp:
             log.warning(f"{self.friendly} pending settings were not applied: {xcp}")
-        try:
-            await self._settings.refresh_from_server()
-        except Exception as xcp:
-            log.warning(f"{self.friendly} settings refresh failed after startup: {xcp}")
         await self._players.start()
         self.register_enabled_activity_providers()
 

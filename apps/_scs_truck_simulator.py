@@ -19,7 +19,6 @@ import hikari
 import config
 from _async_utils import run_blocking
 from _discord import DC_Bound, DC_Relay
-from _file import atomic_write_files
 from _security import Power_Level
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, tcp_udp_port_claims
 from apps._config import App_Config, AppVersion, ClientPackConfig, ModPageLink, ModPlacement, ModType, SteamUpdatePreset
@@ -1251,25 +1250,6 @@ class ScsTruckSimulatorMod(Mod):
         await self._handle_drop(src, atomic)
 
 
-class _SCSTextSettingSpec(StringSettingSpec):
-    def __init__(
-        self,
-        *,
-        max_length: int,
-        allow_blank: bool = False,
-        is_sensitive: bool = False,
-        do_hide: Power_Level | None = None,
-    ) -> None:
-        if max_length <= 0:
-            raise ValueError("SCS truck simulator text setting maximum length must be positive.")
-        super().__init__(allow_blank=allow_blank, is_sensitive=is_sensitive, do_hide=do_hide)
-        self._max_length = max_length
-
-    def validate_value(self, value: str) -> None:
-        if len(value) > self._max_length:
-            raise ValueError(f"must be at most {self._max_length} characters")
-
-
 class ScsTruckSimulatorSettings(App_Settings):
     def __init__(
         self,
@@ -1279,12 +1259,12 @@ class ScsTruckSimulatorSettings(App_Settings):
         version_getter: Callable[[], AppVersion | None] | None = None,
     ) -> None:
         self.profile = profile
-        short_text = _SCSTextSettingSpec(max_length=_SCS_SHORT_TEXT_MAX_LENGTH, allow_blank=True)
-        welcome_message = _SCSTextSettingSpec(
+        short_text = StringSettingSpec(max_length=_SCS_SHORT_TEXT_MAX_LENGTH, allow_blank=True)
+        welcome_message = StringSettingSpec(
             max_length=_SCS_WELCOME_MESSAGE_MAX_LENGTH,
             allow_blank=True,
         )
-        password = _SCSTextSettingSpec(
+        password = StringSettingSpec(
             max_length=_SCS_SHORT_TEXT_MAX_LENGTH,
             allow_blank=True,
             is_sensitive=True,
@@ -1436,7 +1416,7 @@ class ScsTruckSimulatorSettings(App_Settings):
         ]
         super().__init__(pointer, options, version_getter=version_getter)
 
-    def load(self) -> None:
+    def _load(self) -> None:
         data = self.pointer.read_text(config.STR_ENCODE)
         if not data:
             raise ValueError("config must not be empty")
@@ -1529,7 +1509,7 @@ class ScsTruckSimulatorSettings(App_Settings):
                 block=block,
                 last_setting_location=last_setting_location,
             )
-        atomic_write_files({self.pointer: "".join(lines).encode(config.STR_ENCODE)})
+        self._write_settings_files({self.pointer: "".join(lines).encode(config.STR_ENCODE)})
         return data
 
 

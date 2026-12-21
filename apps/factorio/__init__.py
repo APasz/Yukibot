@@ -39,7 +39,7 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
-from _file import File_Utils, atomic_write_files
+from _file import File_Utils
 from _security import Power_Level, _owner_group
 from apps._logs import LogPattern
 from apps._app import (
@@ -79,6 +79,8 @@ from apps._save_files import (
     get_app_save_root,
     normalise_app_save_relative_path,
 )
+from apps._setting_metadata import NEW_WORLD_HINTS
+from apps._setting_models import SettingCondition
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -90,6 +92,7 @@ from apps._settings import (
     Setting_Label,
     SettingSpec,
     SettingStateForceRule,
+    SettingsConflictError,
     StringSettingSpec,
 )
 from apps._tailer import Tailer
@@ -381,6 +384,10 @@ def factorio_server_settings_path(directory: Path) -> Path:
 _FACTORIO_LOAD_LATEST_SELECTION = "latest"
 _FACTORIO_CREATE_FRESH_WORLD_SELECTION = "fresh"
 _FACTORIO_SAVE_SELECTION_PREFIX = "save:"
+_FACTORIO_SAVE_MODES = (
+    ChoiceOption(_FACTORIO_LOAD_LATEST_SELECTION, "Latest Save"),
+    ChoiceOption(_FACTORIO_CREATE_FRESH_WORLD_SELECTION, "Create Fresh World"),
+)
 
 
 def _normalise_factorio_save_filename(value: object) -> str:
@@ -1407,13 +1414,9 @@ class Factorio_Settings(App_Settings):
         self._definitions: tuple[_FactorioSettingDefinitionItem, ...] = _FACTORIO_SETTING_DEFINITIONS
         self._saves_directory = saves_directory or pointer.parent.parent / "saves"
         self._cfg = cfg
+        self._save_catalogue: tuple[set[str], str | None] = (set(), None)
         self._save_selection_setting = Setting[str](
-            StringSettingSpec(
-                ChoiceSpec(
-                    ChoiceOption(_FACTORIO_LOAD_LATEST_SELECTION, "Latest Save"),
-                    ChoiceOption(_FACTORIO_CREATE_FRESH_WORLD_SELECTION, "Create Fresh World"),
-                )
-            ),
+            StringSettingSpec(ChoiceSpec(*_FACTORIO_SAVE_MODES)),
             "Save To Load",
             "factorio_save_selection",
             [],
@@ -1422,13 +1425,22 @@ class Factorio_Settings(App_Settings):
             desc="Choose an existing save, load the latest save, or create a fresh world when the server next starts.",
         )
         self._fresh_save_file_setting = Setting[str](
-            StringSettingSpec(raw_validator=lambda value: bool(value.strip()) and Path(value).name == value.strip()),
+            StringSettingSpec(
+                hints=NEW_WORLD_HINTS, raw_validator=lambda value: bool(value.strip()) and Path(value).name == value.strip(),
+            ),
             "Fresh Save Name",
             "factorio_fresh_save_file",
             [],
             default=FACTORIO_DEFAULT_SAVE_FILE,
             power_level=Power_Level.sudo,
             desc="Used only when Create Fresh World is selected. The .zip suffix is optional.",
+        )
+        self.conditions = (
+            SettingCondition(
+                source=self._save_selection_setting.key, values=(_FACTORIO_CREATE_FRESH_WORLD_SELECTION,),
+                targets=(self._fresh_save_file_setting.key,),
+                reason="Choose Create Fresh World to edit the fresh save name.",
+            ),
         )
         super().__init__(
             pointer,
@@ -1448,23 +1460,27 @@ class Factorio_Settings(App_Settings):
     def _refresh_save_selection_choices(self) -> None:
         configured_filename = self._cfg.factorio_save_file if self._cfg is not None else None
         filenames = {
-            _normalise_factorio_save_filename(path.name)
-            for path in self._saves_directory.glob("*.zip")
-            if path.is_file()
+            path.name
+            for path in self._saves_directory.iterdir()
+            if path.suffix.casefold() == ".zip" and path.name == path.name.strip() and path.info.is_file()
         } if self._saves_directory.is_dir() else set[str]()
+        missing: str | None = None
         if configured_filename is not None and self._cfg is not None and not self._cfg.factorio_create_fresh_world:
-            filenames.add(_normalise_factorio_save_filename(configured_filename))
-        choices = [
-            ChoiceOption(_FACTORIO_LOAD_LATEST_SELECTION, "Latest Save"),
-            ChoiceOption(_FACTORIO_CREATE_FRESH_WORLD_SELECTION, "Create Fresh World"),
-        ]
-        for filename in sorted(filenames, key=str.casefold):
-            label = filename if (self._saves_directory / filename).is_file() else f"{filename} (missing)"
+            filename = _normalise_factorio_save_filename(configured_filename)
+            if filename not in filenames:
+                missing = filename
+                filenames.add(filename)
+        if self._save_catalogue == (filenames, missing):
+            return
+        choices = list(_FACTORIO_SAVE_MODES)
+        for filename in sorted(filenames, key=lambda name: (name.casefold(), name)):
+            label = f"{filename} (missing)" if filename == missing else filename
             choices.append(ChoiceOption(_factorio_save_selection(filename), label))
         spec = self._save_selection_setting.spec
         if not isinstance(spec, StringSettingSpec):
             raise TypeError("Factorio save selection must use a string setting specification.")
-        spec.choice_spec = ChoiceSpec(*choices)
+        spec.choice_spec = ChoiceSpec.discovered(*choices)
+        self._save_catalogue = filenames, missing
 
     def _apply_descriptions(self, data: dict[str, object]) -> None:
         for definition in self._definitions:
@@ -1480,7 +1496,7 @@ class Factorio_Settings(App_Settings):
                 continue
             setting.desc = comment_desc
 
-    def load(self) -> None:
+    def _load(self) -> None:
         data = _load_json_object(self.pointer.read_text(config.STR_ENCODE), label="Factorio server settings")
         self._apply_descriptions(data)
         for definition in self._definitions:
@@ -1488,6 +1504,10 @@ class Factorio_Settings(App_Settings):
             if setting is None:
                 raise ValueError(f"Missing Factorio setting definition for {definition.key}")
             setting.get(data)
+        self.load_save_selection()
+
+    def load_save_selection(self) -> None:
+        """Synchronise the launch target without reloading unrelated game settings or drafts."""
         self._refresh_save_selection_choices()
         selection = (
             _FACTORIO_CREATE_FRESH_WORLD_SELECTION
@@ -1528,8 +1548,13 @@ class Factorio_Settings(App_Settings):
                     "factorio_create_fresh_world": create_fresh_world,
                     "factorio_fresh_save_file": fresh_save_file,
                 },
+                expected={
+                    "factorio_save_file": self._cfg.factorio_save_file,
+                    "factorio_create_fresh_world": self._cfg.factorio_create_fresh_world,
+                    "factorio_fresh_save_file": self._cfg.factorio_fresh_save_file,
+                },
             )
-        atomic_write_files(contents)
+        self._write_settings_files(contents)
         if self._cfg is not None:
             self._cfg.factorio_save_file = save_filename
             self._cfg.factorio_create_fresh_world = create_fresh_world
@@ -2232,7 +2257,11 @@ class Factorio(App[App_Config]):
             if selected_save_file is None:
                 raise ValueError("A fresh Factorio world requires a save filename.")
             await self._create_fresh_world(selected_save_file)
+            if self.cfg.factorio_save_file != selected_save_file or not self.cfg.factorio_create_fresh_world:
+                raise SettingsConflictError("The save selection changed during world generation. Start again to use it.")
             self.cfg.factorio_create_fresh_world = False
+            if self.settings is not None and isinstance(self.settings.app, Factorio_Settings):
+                self.settings.app.load_save_selection()
             self.persist_instance_config_overrides()
 
         if selected_save_file is not None:

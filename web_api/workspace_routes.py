@@ -14,6 +14,8 @@ from fastapi.responses import (
 
 from apps._logs import LogListing, LogPreview
 from node_api.logs import LogArchive, LogId
+from apps._setting_metadata import SettingsBadRequest
+from apps._setting_models import SettingsEdit
 
 from .browser import (
     BROWSER_NO_STORE_HEADERS,
@@ -25,9 +27,11 @@ from .browser import (
     require_same_origin,
 )
 from .workspace_shell import (
+    AppSettings,
     ConsoleCommand,
     ConsoleConfiguration,
     ConsoleResult,
+    SettingReveal,
     WorkspaceShell,
 )
 
@@ -95,6 +99,21 @@ def create_workspace_router(
     async def events(request: Request, node_name: str, app_name: str) -> StreamingResponse:
         user, node = await service().workspace_access(request, node_name)
         return _stream(service().workspace_events(request, user, node, app_name))
+
+    @router.get(prefix + "/settings", operation_id="workspace_settings")
+    async def settings(request: Request, node_name: str, app_name: str) -> AppSettings:
+        return await service().workspace_settings(request, node_name, app_name)
+
+    @router.post(
+        prefix + "/settings", operation_id="edit_workspace_settings", dependencies=[Depends(require_same_origin)],
+        responses={400: {"model": SettingsBadRequest}},
+    )
+    async def edit_settings(request: Request, node_name: str, app_name: str, payload: SettingsEdit) -> AppSettings:
+        return await service().workspace_settings(request, node_name, app_name, payload)
+
+    @router.post(prefix + "/settings/reveal", operation_id="reveal_app_setting", dependencies=[Depends(require_same_origin)])
+    async def reveal_setting(request: Request, node_name: str, app_name: str, payload: SettingReveal) -> str:
+        return await service().reveal_app_setting(request, node_name, app_name, payload)
 
     @router.get(prefix + "/logs", operation_id="workspace_logs")
     async def logs(request: Request, node_name: str, app_name: str) -> LogListing:

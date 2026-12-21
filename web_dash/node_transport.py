@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from math import isfinite
-from typing import Protocol
+from typing import Literal, Protocol
 
+from pydantic import ValidationError
+
+from apps._setting_metadata import SETTING_ISSUES, SettingIssue
 from http_sessions import ThreadLocalHttpSessions
 
 from .backend import ModWebDashboardBackend
@@ -25,7 +28,6 @@ from .json_helpers import _json_object, _json_request_object
 from .runtime_imports import (
     AbstractEventLoop,
     AsyncIterator,
-    Literal,
     Mapping,
     ModWebUser,
     NodeAccessGrant,
@@ -74,13 +76,38 @@ class NodeHttpContext(Protocol):
 
 
 class NodeHttpError(RuntimeError):
-    def __init__(self, *, url: str, status_code: int, detail: str) -> None:
+    def __init__(
+        self, *, url: str, status_code: int, detail: str, issues: tuple[SettingIssue, ...] = (),
+    ) -> None:
+        self.issues = issues
         self.url = url
         self.status_code = status_code
         self.detail = detail
         super().__init__(
             f"Remote node rejected the request: url={url} status={status_code} detail={detail}"
         )
+
+    @classmethod
+    async def from_response(cls, url: str, response: aiohttp.ClientResponse) -> NodeHttpError:
+        message, issues = await cls.response_error(response)
+        return cls(url=url, status_code=response.status, detail=message, issues=issues)
+
+    @staticmethod
+    async def response_error(response: aiohttp.ClientResponse) -> tuple[str, tuple[SettingIssue, ...]]:
+        text = await response.text()
+        try:
+            payload: object = cast(object, json.loads(text))
+        except ValueError:
+            payload = None
+        detail = cast(Mapping[object, object], payload).get("detail") if isinstance(payload, Mapping) else None
+        if response.status == 400 and isinstance(detail, list):
+            try:
+                issues = SETTING_ISSUES.validate_python(detail)
+            except ValidationError:
+                return "Invalid request.", ()
+            return issues[0].msg, issues
+        message = detail if isinstance(detail, str) and detail else text or response.reason or ""
+        return message, ()
 
 
 def _remote_map_unavailable_error(
@@ -223,11 +250,7 @@ class NodeHttpTransport:
                     )
                 async with response_context as response:
                     if response.status >= 400:
-                        raise NodeHttpError(
-                            url=url,
-                            status_code=response.status,
-                            detail=await self.response_detail(response),
-                        )
+                        raise await NodeHttpError.from_response(url, response)
                     try:
                         payload: object = cast(object, await response.json())
                     except (
@@ -445,9 +468,7 @@ class NodeHttpTransport:
                     and response.status != 416
                     and not passthrough_errors
                 ):
-                    raise NodeHttpError(
-                        url=url, status_code=response.status, detail=await self.response_detail(response)
-                    )
+                    raise await NodeHttpError.from_response(url, response)
                 forwarded_headers = {
                     header_name: header_value
                     for header_name in (
@@ -541,16 +562,8 @@ class NodeHttpTransport:
 
     @staticmethod
     async def response_detail(response: aiohttp.ClientResponse) -> str:
-        response_text: str = await response.text()
-        try:
-            payload: object = cast(object, json.loads(response_text))
-        except ValueError:
-            return response_text or response.reason or ""
-        if isinstance(payload, Mapping):
-            detail: object | None = cast(Mapping[object, object], payload).get("detail")
-            if isinstance(detail, str) and detail:
-                return detail
-        return response_text or response.reason or ""
+        message, _ = await NodeHttpError.response_error(response)
+        return message
 
     def user_token(
         self,

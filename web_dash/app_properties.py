@@ -69,6 +69,8 @@ def node_request(*, token: bool = False) -> Generator[None]:
     try:
         yield
     except NodeHttpError as error:
+        if error.issues and not token:
+            raise HTTPException(error.status_code, [issue.model_dump(mode="json") for issue in error.issues]) from None
         detail = "Steam token update failed." if token else error.detail
         raise HTTPException(error.status_code, detail) from None
     except RemoteNodeCircuitOpenError:

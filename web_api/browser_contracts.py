@@ -1,8 +1,7 @@
 """Browser identity, deployment metadata, and document response constants."""
 
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -10,7 +9,6 @@ from deployment_metadata import parse_deployment_revision
 from mod_web_theme import BadgeTone
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-BROWSER_NO_STORE_HEADERS: Final[Mapping[str, str]] = {"Cache-Control": "no-store"}
 
 type Percent = Annotated[int, Field(ge=0, le=100)]
 

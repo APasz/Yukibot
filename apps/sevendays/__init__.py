@@ -11,7 +11,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -72,6 +72,8 @@ from apps._save_files import (
     describe_app_save_path,
     get_app_save_root,
 )
+from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints, SettingValidationError
+from apps._setting_models import SettingCondition
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -83,6 +85,8 @@ from apps._settings import (
     MULTIPLIER_SLIDER_STOPS,
     Setting,
     Setting_Label,
+    SettingsConflictError,
+    SettingsSnapshot,
     SettingStateForceRule,
     StringSettingSpec,
 )
@@ -91,6 +95,7 @@ from apps._telnet import TelnetClient
 from apps.sevendays.bag_timers import (
     BAG_TIMER_KEYS,
     BAG_TIMER_MOD,
+    BagTimerKey,
     USE_GAME_DEFAULT,
     bag_timer_files,
     bag_timer_settings,
@@ -144,14 +149,20 @@ from apps.sevendays.profiles import (
     recover_profile_migrations,
     sync_profile_migration_mod,
 )
+from apps._spawn_models import SpawnAbundanceKey, SpawnPoolRule, SpawnPoolsField
+from apps._structured_settings import SettingChange
 from apps.sevendays.spawn_abundance import (
     DEFAULT_ABUNDANCE,
     SPAWN_ABUNDANCE_KEYS,
     SPAWN_ABUNDANCE_MOD,
+    SPAWN_POOLS_KEY,
     SpawnAbundanceConfig,
+    edited_spawn_pools,
     load_spawn_abundance,
     spawn_abundance_files,
     spawn_abundance_settings,
+    spawn_catalogue_revision,
+    spawn_pools_field,
     sync_spawn_abundance_mod,
 )
 from archive_safety import validated_zip_entries
@@ -203,10 +214,6 @@ class SevenDaysSaveArchiveInspection:
 class SevenDaysWorldSelection:
     game_world: str | None
     game_name: str | None
-
-    @property
-    def requires_fresh_save_name(self) -> bool:
-        return self.game_name is None
 
 
 class SevenDaysUploadKind(StrEnum):
@@ -863,12 +870,15 @@ def _ensure_serverconfig_property(
         tree.write(pointer, encoding=config.STR_ENCODE)
 
 
+def _managed_userdata_path(pointer: Path) -> Path:
+    return (pointer.parent / _SEVENDAYS_MANAGED_USERDATA_FOLDER).resolve()
+
+
 def _ensure_serverconfig_userdata_redirect(pointer: Path) -> None:
-    userdata_path = (pointer.parent / _SEVENDAYS_MANAGED_USERDATA_FOLDER).resolve()
     _ensure_serverconfig_property(
         pointer,
         property_name="UserDataFolder",
-        value=str(userdata_path),
+        value=str(_managed_userdata_path(pointer)),
         insert_after="AdminFileName",
     )
 
@@ -1312,7 +1322,7 @@ _TRADER_BIOME_DEFINITIONS: tuple[TraderBiomeDefinition, ...] = (
         default_biome="wasteland",
     ),
 )
-_TRADER_BIOME_KEYS: frozenset[str] = frozenset(definition.key for definition in _TRADER_BIOME_DEFINITIONS)
+TRADER_BIOME_KEYS: frozenset[str] = frozenset(definition.key for definition in _TRADER_BIOME_DEFINITIONS)
 _TRADER_BIOME_VALUES: frozenset[str] = _TRADER_BIOME_CHOICES.raw_values()
 
 
@@ -1944,6 +1954,9 @@ class SevenDays_Settings(App_Settings):
         _ensure_serverconfig_userdata_redirect(pointer)
         self._undead_legacy = load_undead_legacy_installation(pointer.parent) is not None
         self._maintenance_lock = maintenance_lock
+        self._loaded_timers: dict[BagTimerKey, int] = {}
+        self._loaded_abundance: dict[SpawnAbundanceKey, int] = {}
+        self._world_catalogue: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] | None = None
         self.rwgmixer_pointer = rwgmixer_pointer or pointer.parent / "Data" / "Config" / "rwgmixer.xml"
         multiplier = IntSettingSpec.with_slider(MULTIPLIER_SLIDER_STOPS, input_unit="%")
         options = [
@@ -2198,14 +2211,14 @@ class SevenDays_Settings(App_Settings):
             Setting[str](
                 StringSettingSpec(),
                 "Active World Save",
-                "GameWorld",
+                _SEVENDAYS_GAME_WORLD_SETTING_KEY,
                 [],
                 default=_sevendays_existing_save_selection(game_world="Navezgane", game_name="MyGame"),
                 power_level=Power_Level.sudo,
                 desc="Choose an existing world/save pair, or choose Generate Fresh Random World below.",
             ),
             Setting[str](
-                StringSettingSpec(allow_blank=True),
+                StringSettingSpec(allow_blank=True, hints=NEW_WORLD_HINTS),
                 "World Gen Seed",
                 "WorldGenSeed",
                 [],
@@ -2215,7 +2228,8 @@ class SevenDays_Settings(App_Settings):
             ),
             Setting[int](
                 IntSettingSpec(
-                    _UNDEAD_LEGACY_WORLD_GEN_SIZE_CHOICES if self._undead_legacy else _WORLD_GEN_SIZE_CHOICES
+                    _UNDEAD_LEGACY_WORLD_GEN_SIZE_CHOICES if self._undead_legacy else _WORLD_GEN_SIZE_CHOICES,
+                    hints=NEW_WORLD_HINTS,
                 ),
                 "World Gen Size",
                 "WorldGenSize",
@@ -2225,7 +2239,9 @@ class SevenDays_Settings(App_Settings):
                 desc="RWG world size in blocks, including the advanced generator's presets.",
             ),
             Setting[str](
-                StringSettingSpec(raw_validator=lambda value: bool(_normalise_sevendays_game_name(value))),
+                StringSettingSpec(
+                    hints=NEW_WORLD_HINTS, raw_validator=lambda value: bool(_normalise_sevendays_game_name(value)),
+                ),
                 "Fresh Save Name",
                 _SEVENDAYS_GAME_NAME_SETTING_KEY,
                 [],
@@ -2238,11 +2254,12 @@ class SevenDays_Settings(App_Settings):
             ),
             *[
                 Setting[str](
-                    StringSettingSpec(_TRADER_BIOME_CHOICES),
+                    StringSettingSpec(_TRADER_BIOME_CHOICES, hints=NEW_WORLD_HINTS),
                     definition.label,
                     definition.key,
                     [],
                     default=definition.default_biome,
+                    swap_group="trader-biomes",
                     desc="RWG unique biome assigned to this trader.",
                     power_level=Power_Level.sudo,
                 )
@@ -2541,9 +2558,9 @@ class SevenDays_Settings(App_Settings):
             ),
             Setting[int](
                 IntSettingSpec(
-                    ChoiceSpec(ChoiceOption("-1", "Unlimited"), strict=False),
+                    min_value=0,
                     allow_negative=True,
-                    raw_validator=lambda value: int(value) >= -1,
+                    hints=SettingHints(special_values={"-1": "Unlimited"}),
                 ),
                 "Quest Progression Daily Limit",
                 "QuestProgressionDailyLimit",
@@ -2564,54 +2581,83 @@ class SevenDays_Settings(App_Settings):
         self._refresh_save_setting_choices()
         return super().options
 
-    def _refresh_save_setting_choices(self, *, current_target: tuple[str, str] | None = None) -> None:
+    @staticmethod
+    def _world_directories(parent: Path) -> list[Path]:
+        if not parent.is_dir():
+            return []
+        return sorted(
+            (
+                path for path in parent.iterdir()
+                if not path.name.startswith(".") and path.name == path.name.strip() and path.info.is_dir()
+            ),
+            key=lambda path: (path.name.casefold(), path.name),
+        )
+
+    def _refresh_save_setting_choices(self, *, load_target: tuple[str, str] | None = None) -> None:
+        """Derive the choices, conditions and loaded selection from the same directory scan."""
         world_setting = self._setting_for_key(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
-        save_targets = self._discovered_save_targets()
-        if current_target is None:
-            current_target = self._current_save_target()
-        selection_targets = self._unique_save_targets(*save_targets, current_target)
-        choices = [
+        root = self._settings_userdata_root_path()
+        saves = tuple(
+            (world.name, save.name)
+            for world in self._world_directories(root / "Saves")
+            for save in self._world_directories(world)
+        )
+        generated = tuple(path.name for path in self._world_directories(root / "GeneratedWorlds"))
+        current = load_target or self._current_save_target()
+        fresh = False
+        if current is not None and current not in saves:
+            fresh = load_target is not None and (current[0] == "RWG" or current[0] in generated)
+            if not fresh:
+                saves = (*saves, current)
+        if self._world_catalogue != (generated, saves):
+            self._set_world_choices(world_setting, generated, saves)
+            self._world_catalogue = generated, saves
+        if load_target is not None:
+            game_world, game_name = load_target
+            if not fresh:
+                selection = _sevendays_existing_save_selection(game_world=game_world, game_name=game_name)
+            elif game_world == "RWG":
+                selection = _SEVENDAYS_NEW_RWG_WORLD_SELECTION
+            else:
+                selection = _sevendays_fresh_generated_world_selection(game_world=game_world)
+            world_setting.load_value(selection)
+
+    def _set_world_choices(
+        self, world_setting: Setting[str], generated: tuple[str, ...], selection_targets: tuple[tuple[str, str], ...],
+    ) -> None:
+        fresh = (
             ChoiceOption(_SEVENDAYS_NEW_RWG_WORLD_SELECTION, "Generate Fresh Random World"),
             *(
                 ChoiceOption(
                     _sevendays_fresh_generated_world_selection(game_world=game_world),
                     f"{game_world} / Fresh Characters",
                 )
-                for game_world in self._discovered_generated_world_names()
+                for game_world in generated
             ),
-            *(
-                ChoiceOption(
-                    _sevendays_existing_save_selection(game_world=game_world, game_name=game_name),
-                    f"{game_world} / {game_name}",
-                )
-                for game_world, game_name in selection_targets
-            ),
-        ]
+        )
+        choices = list(fresh)
+        for game_world, game_name in selection_targets:
+            try:
+                value = _sevendays_existing_save_selection(game_world=game_world, game_name=game_name)
+            except ValueError:
+                # Saves with game-incompatible names cannot be selected.
+                continue
+            choices.append(ChoiceOption(value, f"{game_world} / {game_name}"))
         if not isinstance(world_setting.spec, StringSettingSpec):
             raise TypeError(f"7D2D world save setting {world_setting.key!r} must be a string setting.")
-        world_setting.spec.choice_spec = ChoiceSpec(*choices)
-
-    @staticmethod
-    def _unique_save_targets(*values: tuple[str, str] | None) -> tuple[tuple[str, str], ...]:
-        choices: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for value in values:
-            if value is None:
-                continue
-            game_world, game_name = value
-            try:
-                choice = (
-                    _normalise_sevendays_save_segment(game_world, label="Game world"),
-                    _normalise_sevendays_game_name(game_name),
-                )
-            except ValueError:
-                continue
-            key = f"{choice[0].casefold()}\x00{choice[1].casefold()}"
-            if key in seen:
-                continue
-            choices.append(choice)
-            seen.add(key)
-        return tuple(choices)
+        world_setting.spec.choice_spec = ChoiceSpec.discovered(*choices)
+        self.conditions = (
+            SettingCondition(
+                source=world_setting.key, values=tuple(choice.value for choice in fresh),
+                targets=(_SEVENDAYS_GAME_NAME_SETTING_KEY,),
+                reason="Choose a fresh-world option before changing the fresh save name.",
+            ),
+            SettingCondition(
+                source=world_setting.key, values=(_SEVENDAYS_NEW_RWG_WORLD_SELECTION,),
+                targets=("WorldGenSeed", "WorldGenSize"),
+                reason="Choose Generate Fresh Random World to edit the seed and size.",
+            ),
+        )
 
     def _current_save_target(self) -> tuple[str, str] | None:
         world_setting = self._setting_for_key(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
@@ -2632,48 +2678,10 @@ class SevenDays_Settings(App_Settings):
             except ValueError:
                 return None
 
-    def _settings_userdata_root_path(self) -> Path | None:
-        raw_value = _read_serverconfig_value(self.pointer, "UserDataFolder")
-        if raw_value is None:
-            return None
-        candidate = Path(raw_value).expanduser()
-        if not candidate.is_absolute():
-            candidate = (self.pointer.parent / candidate).resolve()
-        return sevendays_content_userdata_root(directory=self.pointer.parent, userdata_root=candidate)
-
-    def _discovered_save_targets(self) -> tuple[tuple[str, str], ...]:
-        saves_root = self._settings_userdata_root_path()
-        if saves_root is None:
-            return ()
-        saves_root = saves_root / "Saves"
-        if not saves_root.is_dir():
-            return ()
-        save_targets: list[tuple[str, str]] = []
-        world_directories = sorted(
-            (path for path in saves_root.iterdir() if path.is_dir() and not path.name.startswith(".")),
-            key=lambda path: path.name.casefold(),
-        )
-        for world_directory in world_directories:
-            save_directories = sorted(
-                (path for path in world_directory.iterdir() if path.is_dir() and not path.name.startswith(".")),
-                key=lambda path: path.name.casefold(),
-            )
-            save_targets.extend((world_directory.name, save_directory.name) for save_directory in save_directories)
-        return tuple(save_targets)
-
-    def _discovered_generated_world_names(self) -> tuple[str, ...]:
-        userdata_root = self._settings_userdata_root_path()
-        if userdata_root is None:
-            return ()
-        generated_worlds_root = userdata_root / "GeneratedWorlds"
-        if not generated_worlds_root.is_dir():
-            return ()
-        return tuple(
-            path.name
-            for path in sorted(
-                (path for path in generated_worlds_root.iterdir() if path.is_dir() and not path.name.startswith(".")),
-                key=lambda path: path.name.casefold(),
-            )
+    def _settings_userdata_root_path(self) -> Path:
+        # Discovery must use the same managed location that saving writes to serverconfig.xml.
+        return sevendays_content_userdata_root(
+            directory=self.pointer.parent, userdata_root=_managed_userdata_path(self.pointer),
         )
 
     def _rwgmixer_tree(self) -> ET.ElementTree[ET.Element[str]]:
@@ -2700,7 +2708,7 @@ class SevenDays_Settings(App_Settings):
             raise ValueError(f"Missing expected 7D2D setting: {key}")
         return setting
 
-    def _effective_setting_value(self, key: str, drafts: dict[str, DraftSettingValue]) -> object:
+    def _effective_setting_value(self, key: str, drafts: Mapping[str, DraftSettingValue]) -> object:
         setting = self._setting_for_key(key)
         draft_value = drafts.get(key, hikari.UNDEFINED)
         if isinstance(draft_value, hikari.UndefinedType):
@@ -2728,58 +2736,23 @@ class SevenDays_Settings(App_Settings):
                 f"Trader biome assignments must cover each biome exactly once. Missing: {', '.join(missing_biomes)}"
             )
 
-    def apply_draft_update(
-        self,
-        *,
-        setting: Setting[Any],
-        value: object,
-        drafts: dict[str, DraftSettingValue],
-    ) -> None:
-        if setting.key in {"WanderingHordeEnemyCount", "WanderingHordeEnemyRange"}:
-            proposed = dict(drafts)
-            proposed[setting.key] = value
-            self._validate_undead_legacy_settings(proposed)
-        if setting.key == _SEVENDAYS_GAME_WORLD_SETTING_KEY:
-            if not isinstance(value, str):
-                raise TypeError("7D2D world save selection must be a string.")
-            selected_target = _sevendays_save_target_from_selection(value)
-            super().apply_draft_update(setting=setting, value=value, drafts=drafts)
-            name_setting = self._setting_for_key(_SEVENDAYS_GAME_NAME_SETTING_KEY)
-            if selected_target.game_name is not None:
-                super().apply_draft_update(setting=name_setting, value=selected_target.game_name, drafts=drafts)
-            return
-        if setting.key == _SEVENDAYS_GAME_NAME_SETTING_KEY:
-            world_selection = self._effective_setting_value(_SEVENDAYS_GAME_WORLD_SETTING_KEY, drafts)
-            if not isinstance(world_selection, str):
-                raise TypeError("7D2D world save selection must be a string.")
-            if not _sevendays_save_target_from_selection(world_selection).requires_fresh_save_name:
-                raise ValueError("Choose a fresh-world option before changing the fresh save name.")
-            super().apply_draft_update(setting=setting, value=value, drafts=drafts)
-            return
-        if setting.key not in _TRADER_BIOME_KEYS:
-            super().apply_draft_update(setting=setting, value=value, drafts=drafts)
-            return
-        if not isinstance(value, str):
-            raise TypeError(f"Trader biome setting {setting.key!r} must resolve to a string value.")
+    def validate_draft(self, resolved: Mapping[str, object], edits: Mapping[str, object]) -> None:
+        self._validate_undead_legacy_settings(resolved)
+        for key in TRADER_BIOME_KEYS.intersection(edits):
+            if self._effective_setting_value(key, resolved) != edits[key]:
+                raise SettingValidationError.scalar(key, "Trader biome assignments must cover each biome exactly once.")
 
-        current_value = self._effective_setting_value(setting.key, drafts)
-        if not isinstance(current_value, str):
-            raise TypeError(f"Trader biome setting {setting.key!r} has non-string current value.")
-
-        swap_definition: TraderBiomeDefinition | None = None
-        for definition in _TRADER_BIOME_DEFINITIONS:
-            if definition.key == setting.key:
-                continue
-            if self._effective_setting_value(definition.key, drafts) == value:
-                swap_definition = definition
-                break
-
-        super().apply_draft_update(setting=setting, value=value, drafts=drafts)
-        if swap_definition is None or value == current_value:
-            return
-
-        swap_setting = self._setting_for_key(swap_definition.key)
-        super().apply_draft_update(setting=swap_setting, value=current_value, drafts=drafts)
+    def resolve_draft_values(
+        self, drafts: Mapping[str, DraftSettingValue], *, options: Sequence[Setting[Any]] | None = None,
+    ) -> dict[str, object]:
+        resolved = super().resolve_draft_values(drafts, options=options)
+        world = resolved.get(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
+        if isinstance(world, str):
+            # An existing save supplies its name. Never carry that name into a new-world draft.
+            name = _sevendays_save_target_from_selection(world).game_name
+            if name is not None:
+                self._set_draft(self._setting_for_key(_SEVENDAYS_GAME_NAME_SETTING_KEY), name, resolved)
+        return resolved
 
     @staticmethod
     def _load_serverconfig_setting[T](setting: Setting[T], raw_value: str | None) -> None:
@@ -2801,7 +2774,7 @@ class SevenDays_Settings(App_Settings):
         if self._maintenance_lock is not None and self._maintenance_lock.locked():
             raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
 
-    def load(self) -> None:
+    def _load(self) -> None:
         self._require_no_maintenance()
         data = ET.parse(self.pointer).getroot().findall("property")
         settings_by_key = {setting.key: setting for setting in super().options if setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS}
@@ -2831,23 +2804,11 @@ class SevenDays_Settings(App_Settings):
                 continue
             self._load_serverconfig_setting(opt, raw_value)
 
-        world_setting = self._setting_for_key(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
         name_setting = self._setting_for_key(_SEVENDAYS_GAME_NAME_SETTING_KEY)
         game_world = _normalise_sevendays_save_segment(stored_world or "Navezgane", label="Game world")
         game_name = _normalise_sevendays_game_name("MyGame" if stored_name is None else stored_name)
         name_setting.load_value(game_name)
-        configured_target = (game_world, game_name)
-        saved_targets = self._discovered_save_targets()
-        if configured_target in saved_targets:
-            selection = _sevendays_existing_save_selection(game_world=game_world, game_name=game_name)
-        elif game_world == "RWG":
-            selection = _SEVENDAYS_NEW_RWG_WORLD_SELECTION
-        elif game_world in self._discovered_generated_world_names():
-            selection = _sevendays_fresh_generated_world_selection(game_world=game_world)
-        else:
-            selection = _sevendays_existing_save_selection(game_world=game_world, game_name=game_name)
-        self._refresh_save_setting_choices(current_target=configured_target)
-        world_setting.load_value(selection)
+        self._refresh_save_setting_choices(load_target=(game_world, game_name))
 
         rwg_root = self._rwgmixer_tree().getroot()
         adjustments = self._find_trader_adjustments(rwg_root)
@@ -2871,8 +2832,10 @@ class SevenDays_Settings(App_Settings):
             setting = self._setting_for_exact_key(key)
             if setting is not None:
                 setting.value = abundance.abundance.get(key, DEFAULT_ABUNDANCE)
+        self._loaded_timers = timers
+        self._loaded_abundance = abundance.abundance
 
-    def _validate_undead_legacy_settings(self, drafts: dict[str, DraftSettingValue]) -> None:
+    def _validate_undead_legacy_settings(self, drafts: Mapping[str, DraftSettingValue]) -> None:
         if not self._undead_legacy:
             return
         count = self._effective_setting_value("WanderingHordeEnemyCount", drafts)
@@ -2880,8 +2843,10 @@ class SevenDays_Settings(App_Settings):
         if type(count) is not int or type(random_range) is not int:
             raise TypeError("Wandering horde counts must be whole numbers.")
         if count + random_range > MAX_WANDERING_HORDE_ENEMIES:
-            raise ValueError(
-                f"Wandering horde enemies plus their random range must not exceed {MAX_WANDERING_HORDE_ENEMIES}."
+            raise SettingValidationError.scalar(
+                "WanderingHordeEnemyCount",
+                f"Wandering horde enemies plus their random range must not exceed {MAX_WANDERING_HORDE_ENEMIES}.",
+                "WanderingHordeEnemyRange",
             )
 
     def _managed_integer_overrides[K: str](
@@ -2902,7 +2867,28 @@ class SevenDays_Settings(App_Settings):
                 values[key] = value
         return values
 
-    def save(self) -> list[ET.Element]:
+    @property
+    def scalar_files(self) -> tuple[Path, ...]:
+        return self.pointer, self.rwgmixer_pointer
+
+    def structured_fields(self) -> tuple[SpawnPoolsField, ...]:
+        if not self._undead_legacy or not all(self.get_setting(key) is not None for key in SPAWN_ABUNDANCE_KEYS):
+            return ()
+        return (spawn_pools_field(self.pointer.parent),)
+
+    def save_structured(
+        self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
+    ) -> None:
+        if changes.keys() != {SPAWN_POOLS_KEY}:
+            raise ValueError("Unknown 7D2D structured setting.")
+        field = snapshot.structured_field(SPAWN_POOLS_KEY) if snapshot else next(iter(self.structured_fields()), None)
+        if not isinstance(field, SpawnPoolsField):
+            raise ValueError("Outdoor pools are unavailable.")
+        self.save(pools=edited_spawn_pools(field, changes[SPAWN_POOLS_KEY]), pools_revision=field.source_revision)
+
+    def save(
+        self, *, pools: tuple[SpawnPoolRule, ...] | None = None, pools_revision: str | None = None,
+    ) -> list[ET.Element]:
         self._require_no_maintenance()
         self._validate_trader_biome_assignments()
         self._validate_undead_legacy_settings({})
@@ -2926,7 +2912,7 @@ class SevenDays_Settings(App_Settings):
         data = root.findall("property")
         settings_by_key = {
             setting.key: setting for setting in super().options
-            if setting.key not in _TRADER_BIOME_KEYS and setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS
+            if setting.key not in TRADER_BIOME_KEYS and setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS
         }
         seen_keys: set[str] = set()
         for element in data:
@@ -2954,7 +2940,7 @@ class SevenDays_Settings(App_Settings):
         _set_serverconfig_property(
             root,
             property_name="UserDataFolder",
-            value=str((self.pointer.parent / _SEVENDAYS_MANAGED_USERDATA_FOLDER).resolve()),
+            value=str(_managed_userdata_path(self.pointer)),
             insert_after="AdminFileName",
         )
 
@@ -2969,27 +2955,38 @@ class SevenDays_Settings(App_Settings):
             if element is None:
                 raise ValueError(f"rwgmixer.xml is missing prefab_spawn_adjust for {definition.partial_name}")
             element.attrib["biomeTags"] = setting.value
-        timers = self._managed_integer_overrides(
-            BAG_TIMER_KEYS, load_bag_timers(self.pointer.parent), default=USE_GAME_DEFAULT,
-        )
+        saved_timers = load_bag_timers(self.pointer.parent)
         abundance = load_spawn_abundance(self.pointer.parent)
+        if saved_timers != self._loaded_timers or abundance.abundance != self._loaded_abundance:
+            raise SettingsConflictError("Bag timers or spawn abundance changed on disk. Reload settings before saving.")
+        if pools_revision is not None:
+            try:
+                current = abundance.revision(spawn_catalogue_revision(self.pointer.parent))
+            except OSError:
+                raise SettingsConflictError("Outdoor pools are no longer available. Reload settings.") from None
+            if current != pools_revision:
+                raise SettingsConflictError("Outdoor pools changed on disk. Reload settings before saving.")
+        timers = self._managed_integer_overrides(BAG_TIMER_KEYS, saved_timers, default=USE_GAME_DEFAULT)
         percentages = self._managed_integer_overrides(
             SPAWN_ABUNDANCE_KEYS, abundance.abundance, default=DEFAULT_ABUNDANCE,
         )
         mod_files = {
             **bag_timer_files(self.pointer.parent, timers),
             **spawn_abundance_files(
-                self.pointer.parent, SpawnAbundanceConfig(abundance=percentages, pools=abundance.pools),
+                self.pointer.parent,
+                SpawnAbundanceConfig(abundance=percentages, pools=abundance.pools if pools is None else pools),
             ),
         }
         for path in mod_files:
             path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_files({
+        self._write_settings_files({
             self.pointer: ET.tostring(root, encoding=config.STR_ENCODE),
             self.rwgmixer_pointer: ET.tostring(rwg_root, encoding=config.STR_ENCODE),
             **mod_files,
         })
         name_setting.value = game_name
+        self._loaded_timers = timers
+        self._loaded_abundance = percentages
         return root.findall("property")
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, LiteralString
 
 from _async_utils import run_blocking
 from apps._blueprint_files import BlueprintUploadPair, classify_blueprint_upload_filenames
@@ -46,8 +46,6 @@ from .runtime_imports import (
     Html,
     Input,
     Label,
-    Literal,
-    LiteralString,
     Mapping,
     ModPlacement,
     ModType,
@@ -142,15 +140,6 @@ if TYPE_CHECKING:
     from nicegui.elements.upload_files import FileUpload
     from nicegui.events import MultiUploadEventArguments
 
-_SEVENDAYS_TRADER_BIOME_SETTING_KEYS: frozenset[str] = frozenset(
-    {
-        "TraderRektBiome",
-        "TraderJenBiome",
-        "TraderBobBiome",
-        "TraderHughBiome",
-        "TraderJoelBiome",
-    }
-)
 _CONSOLE_STDOUT_HEIGHT_OPTIONS: tuple[tuple[str, str], ...] = (
     ("18rem", "Compact"),
     ("26rem", "Default"),
@@ -5148,13 +5137,13 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         draft_values: dict[str, bool | str],
     ) -> bool:
         if (
-            setting.key not in _SEVENDAYS_TRADER_BIOME_SETTING_KEYS
+            setting.swap_group is None
             or not isinstance(previous_value, str)
             or not isinstance(next_value, str)
         ):
             return False
         for other_setting in settings:
-            if other_setting.key == setting.key or other_setting.key not in _SEVENDAYS_TRADER_BIOME_SETTING_KEYS:
+            if other_setting.key == setting.key or other_setting.swap_group != setting.swap_group:
                 continue
             other_value: bool | str = cls._setting_effective_control_value(
                 setting=other_setting, draft_values=draft_values

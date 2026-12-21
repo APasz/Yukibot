@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Generator, Sequence
+from contextlib import contextmanager
 from functools import partial
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
+
+from pydantic import ValidationError
 
 from _async_utils import run_blocking, run_on_loop
 from _security import LOG_ACCESS, Access_Control, Power_Level
+from apps._setting_metadata import SettingValidationError
+from apps._setting_models import SettingsEdit, StructuredSettings, StructuredSetting
 from apps._app import App, AppStdoutTail
 from apps._console import (
     ConsoleAction,
@@ -18,7 +23,9 @@ from apps._console import (
     execute_console_action,
 )
 from apps._logs import LOG_PREVIEW_BYTES, InstanceLog, instance_logs
-from apps._settings import Setting, Settings_Manager, SettingsSnapshot
+from apps._settings import (
+    FloatSettingSpec, IntSettingSpec, Setting, Settings_Manager, SettingsConflictError, SettingsSnapshot, StringSettingSpec,
+)
 from apps.sevendays import SevenDays
 from apps.sevendays.profiles import (
     ProfileInventory, ProfileMigrationExecution, ProfileMigrationPreview, ProfileMigrationRequest, ProfileMigrationResult,
@@ -30,7 +37,6 @@ from .console import (
     NodeConsoleActionParameter,
     NodeConsoleStdoutSnapshot,
 )
-from .route_contracts import HttpExceptionFactory
 from .settings import (
     NodeSettingChoice,
     NodeSettingEntry,
@@ -55,7 +61,7 @@ class NodeAppOperationsService:
         *,
         node_name: Callable[[], str],
         require_acl: Callable[[], Access_Control],
-        http_exception: HttpExceptionFactory,
+        http_exception: Callable[[int, str | list[dict[str, object]]], Exception],
         runtime_http_exception: RuntimeHttpExceptionFactory,
         runtime_loop: Callable[[], asyncio.AbstractEventLoop | None],
         traffic_log: logging.Logger,
@@ -111,7 +117,6 @@ class NodeAppOperationsService:
         return result
 
     def build_setting_list(self, *, app: App, actor_user_id: int) -> NodeSettingList:
-        settings = self._settings_for_app(app)
         acl = self._require_acl()
         settings_manager = self.require_settings_manager(app)
         snapshot = settings_manager.snapshot(actor_user_id)
@@ -123,23 +128,103 @@ class NodeAppOperationsService:
                 settings_manager=settings_manager,
                 snapshot=snapshot,
             )
-            for setting in settings
+            for setting in snapshot.page_options
         )
-        editable_count = sum(
-            1 for setting in settings if acl.can(actor_user_id, setting.power_level)
+        editable_count = sum(entry.can_edit for entry in entries)
+        structured = tuple(
+            field.model_copy(update={
+                "can_edit": acl.can(actor_user_id, Power_Level[field.permission_level]) and self._supported_field(field),
+                "shape": field.shape if field.shape.applies else field.shape.model_copy(
+                    update={"applies": settings_manager.app.default_hints.applies},
+                ),
+            })
+            for field in snapshot.structured
         )
         return NodeSettingList(
             app_name=app.name,
             app_friendly=app.friendly,
             node=self._node_name(),
             editable_count=editable_count,
-            restricted_count=len(settings) - editable_count,
+            restricted_count=len(entries) - editable_count,
             has_pending_changes=bool(snapshot.pending_keys),
             pending_change_count=len(snapshot.pending_keys),
             required_save_level_name=snapshot.required_level.name,
             required_reload_level_name=snapshot.required_level.name,
             settings=entries,
+            structured=StructuredSettings(version=1, fields=structured) if structured else None,
+            conditions=settings_manager.app.conditions,
+            revision=snapshot.revision,
         )
+
+    @staticmethod
+    def _supported_field(field: StructuredSetting) -> bool:
+        if field.unavailable or not field.shape.supported:
+            return False
+        if field.renderer == "generic" and field.present:
+            try:
+                field.shape.validate_value(field.value, field.key, field.label, editing=False)
+            except ValueError:
+                return False
+        return True
+
+    async def _require_access(self, actor_user_id: int, level: Power_Level) -> None:
+        try:
+            await self._require_acl().perm_check(actor_user_id, level)
+        except PermissionError as error:
+            raise self._http_exception(403, str(error)) from error
+
+    @contextmanager
+    def _settings_errors(self, action: Literal["reload", "save"]) -> Generator[None]:
+        try:
+            yield
+        except SettingsConflictError as error:
+            raise self._http_exception(409, str(error)) from None
+        except SettingValidationError as error:
+            raise self._http_exception(400, [issue.model_dump(mode="json") for issue in error.issues]) from None
+        except ValidationError:
+            # Pydantic diagnostics can contain an entire configuration, including secrets.
+            raise self._http_exception(400, "Invalid settings configuration.") from None
+        except ValueError as error:
+            raise self._http_exception(400, str(error)) from None
+        except Exception:
+            raise self._http_exception(500, f"Settings {action} failed.") from None
+
+    async def edit_settings(
+        self, *, app: App, actor_user_id: int, edit: SettingsEdit,
+    ) -> NodeSettingList:
+        manager = self.require_settings_manager(app)
+        snapshot = manager.snapshot(actor_user_id)
+        if snapshot.revision != edit.revision:
+            raise self._http_exception(412, "Settings changed elsewhere. Load the latest settings before continuing.")
+        settings = snapshot.page_options
+        edits = [(item, edit.values[item.key].strip()) for item in settings if item.key in edit.values]
+        if len(edits) != len(edit.values):
+            raise self._http_exception(400, "Unknown or unavailable setting.")
+        levels = [snapshot.required_level, *(item.power_level for item, _ in edits)]
+        changes = edit.structured.changes if edit.structured else {}
+        available = {field.key: field for field in snapshot.structured} if changes else {}
+        for key in changes:
+            field = available.get(key)
+            if field is None:
+                raise self._http_exception(400, "Unknown or unavailable structured setting.")
+            levels.append(Power_Level[field.permission_level])
+        await self._require_access(actor_user_id, max(levels))
+        with self._settings_errors(edit.action):
+            for key, change in changes.items():
+                field = available[key]
+                if not self._supported_field(field):
+                    raise ValueError("Unknown or unavailable structured setting.")
+                if change.op == "remove" and not field.shape.optional:
+                    raise SettingValidationError.structured(key, f"{key} is required.")
+                if change.op == "set" and change.value is None and not field.shape.nullable:
+                    raise SettingValidationError.structured(key, f"{key} does not allow null.")
+                if change.op == "set" and field.renderer == "generic":
+                    field.shape.validate_value(change.value, field.key, field.label, editing=True)
+            if edit.action == "reload":
+                manager.load(actor_user_id)
+            else:
+                manager.save(actor_user_id, edits=edits, structured=changes, snapshot=snapshot)
+        return self.build_setting_list(app=app, actor_user_id=actor_user_id)
 
     async def update_setting(
         self,
@@ -150,7 +235,7 @@ class NodeAppOperationsService:
         actor_user_id: int,
     ) -> NodeSettingMutationResult:
         setting = self.resolve_setting(app=app, setting_key=setting_key)
-        await self._require_acl().perm_check(actor_user_id, setting.power_level)
+        await self._require_access(actor_user_id, setting.power_level)
         settings_manager = self.require_settings_manager(app)
 
         resolved_value = value.strip()
@@ -160,8 +245,8 @@ class NodeAppOperationsService:
             )
         except (IndexError, ValueError) as xcp:
             raise self._http_exception(400, str(xcp)) from xcp
-        except Exception as xcp:
-            raise self._http_exception(500, f"Setting update failed: {xcp}") from xcp
+        except Exception:
+            raise self._http_exception(500, "Setting update failed.") from None
 
         self._traffic_log.info(
             "Node API setting updated: node=%s app=%s setting=%s actor=%s",
@@ -176,11 +261,7 @@ class NodeAppOperationsService:
             app_friendly=app.friendly,
             node=self._node_name(),
             setting_key=setting.key,
-            message=(
-                f"{app.friendly} setting `{setting.label}` updated: "
-                f"{setting.spec.display_value(snapshot.value_for(setting))}. "
-                "Settings are saved on launch or via Save Settings."
-            ),
+            message=setting.update_message(app.friendly, snapshot.value_for(setting)),
             setting=self._setting_entry(
                 setting,
                 acl=self._require_acl(),
@@ -194,13 +275,9 @@ class NodeAppOperationsService:
         self, *, app: App, actor_user_id: int
     ) -> NodeSettingsActionResult:
         settings_manager = self.require_settings_manager(app)
-        await self._require_acl().perm_check(
-            actor_user_id, settings_manager.required_save_level(actor_user_id)
-        )
-        try:
+        await self._require_access(actor_user_id, settings_manager.required_save_level(actor_user_id))
+        with self._settings_errors("save"):
             settings_manager.save(actor_user_id)
-        except Exception as xcp:
-            raise self._http_exception(500, f"Settings save failed: {xcp}") from xcp
         self._traffic_log.info(
             "Node API settings saved: node=%s app=%s actor=%s",
             self._node_name(),
@@ -218,13 +295,9 @@ class NodeAppOperationsService:
         self, *, app: App, actor_user_id: int
     ) -> NodeSettingsActionResult:
         settings_manager = self.require_settings_manager(app)
-        await self._require_acl().perm_check(
-            actor_user_id, settings_manager.required_reload_level(actor_user_id)
-        )
-        try:
+        await self._require_access(actor_user_id, settings_manager.required_reload_level(actor_user_id))
+        with self._settings_errors("reload"):
             settings_manager.load(actor_user_id)
-        except Exception as xcp:
-            raise self._http_exception(500, f"Settings reload failed: {xcp}") from xcp
         self._traffic_log.info(
             "Node API settings reloaded: node=%s app=%s actor=%s",
             self._node_name(),
@@ -239,12 +312,8 @@ class NodeAppOperationsService:
         )
 
     async def list_logs(self, app: App, actor_user_id: int) -> tuple[InstanceLog, ...]:
-        acl = self._require_acl()
-        try:
-            await acl.perm_check(actor_user_id, LOG_ACCESS)
-        except PermissionError as error:
-            raise self._http_exception(403, str(error)) from error
-        restricted = frozenset() if acl.can(actor_user_id, Power_Level.root) else app.cfg.logs.root_only
+        await self._require_access(actor_user_id, LOG_ACCESS)
+        restricted = frozenset() if self._require_acl().can(actor_user_id, Power_Level.root) else app.cfg.logs.root_only
         return await run_blocking(instance_logs, app, restricted=restricted)
 
     def build_console_action_list(
@@ -388,35 +457,6 @@ class NodeAppOperationsService:
         return settings_manager
 
     @staticmethod
-    def _setting_current_input_value(
-        setting: Setting[object],
-        *,
-        can_edit: bool,
-        snapshot: SettingsSnapshot,
-    ) -> str:
-        if setting.do_hide is not None and (
-            not can_edit or setting.value_type is not bool
-        ):
-            return ""
-        return setting.spec.input_text(snapshot.value_for(setting))
-
-    @staticmethod
-    def _setting_recent_inputs(setting: Setting[object]) -> tuple[str, ...]:
-        return setting.recent_inputs if setting.supports_recent_inputs else ()
-
-    @staticmethod
-    def _setting_allows_text_input(setting: Setting[object]) -> bool:
-        return not setting.choices or not setting.strict_choice
-
-    @staticmethod
-    def _setting_default_text(setting: Setting[object]) -> str:
-        return (
-            ""
-            if setting.do_hide is not None
-            else setting.spec.label_text(setting.default)
-        )
-
-    @staticmethod
     def _setting_value_text(
         setting: Setting[object],
         *,
@@ -431,17 +471,6 @@ class NodeAppOperationsService:
             return "Hidden"
         return f"Hidden (requires {setting.do_hide.name.title()})"
 
-    @staticmethod
-    def _setting_revealed_value_text(
-        setting: Setting[object],
-        *,
-        can_reveal: bool,
-        snapshot: SettingsSnapshot,
-    ) -> str:
-        if setting.do_hide is None or not can_reveal:
-            return ""
-        return setting.spec.label_text(snapshot.value_for(setting))
-
     @classmethod
     def _setting_entry(
         cls,
@@ -455,13 +484,21 @@ class NodeAppOperationsService:
         can_edit = acl.can(actor_user_id, setting.power_level)
         reveal_level = setting.do_hide
         can_reveal = reveal_level is not None and acl.can(actor_user_id, reveal_level)
+        hidden = reveal_level is not None
+        value = snapshot.value_for(setting)
+        spec = setting.spec
+        minimum = maximum = None
+        if isinstance(spec, (IntSettingSpec, FloatSettingSpec)):
+            minimum, maximum = spec.min_value, spec.max_value
+            if isinstance(spec, IntSettingSpec) and not spec.allow_negative:
+                minimum = max(0, minimum or 0)
         return NodeSettingEntry(
             key=setting.key,
             label=setting.label,
             type_name=setting.type_name,
             permission_level=setting.power_level.name.title(),
             permission_level_name=setting.power_level.name,
-            default_text=cls._setting_default_text(setting),
+            default_text="" if hidden else spec.label_text(setting.default),
             description=setting.desc,
             paragraph=setting.paragraph,
             is_sensitive=setting.is_sensitive,
@@ -470,45 +507,45 @@ class NodeAppOperationsService:
                 can_reveal=can_reveal,
                 snapshot=snapshot,
             ),
-            revealed_value_text=cls._setting_revealed_value_text(
-                setting,
-                can_reveal=can_reveal,
-                snapshot=snapshot,
-            ),
-            current_input_value=cls._setting_current_input_value(
-                setting,
-                can_edit=can_edit,
-                snapshot=snapshot,
-            ),
+            revealed_value_text=spec.label_text(value) if can_reveal else "",
+            current_input_value="" if hidden else spec.input_text(value),
             has_pending_value=setting.key in snapshot.pending_keys,
             can_edit=can_edit,
-            value_is_hidden=reveal_level is not None,
+            value_is_hidden=hidden,
             can_reveal_hidden_text=can_reveal,
-            allows_text_input=cls._setting_allows_text_input(setting),
+            allows_text_input=not setting.strict_choice,
             allows_blank_input=setting.allows_blank_input,
             strict_choice=setting.strict_choice,
             choices=tuple(
                 NodeSettingChoice(label=label, raw_value=raw_value)
                 for label, raw_value in setting.choice_items()
             ),
-            recent_inputs=cls._setting_recent_inputs(setting) if can_edit else (),
+            recent_inputs=setting.recent_inputs_for(actor_user_id) if can_edit else (),
             group_id=setting.group.name if setting.group is not None else None,
             group_label=setting.group.value if setting.group is not None else None,
             forced_states=cls._setting_forced_states(setting, settings_manager=settings_manager),
-            uses_slider=setting.spec.slider,
-            input_unit=setting.spec.input_unit,
+            swap_group=setting.swap_group,
+            uses_slider=spec.slider,
+            input_unit=spec.input_unit,
+            # Decimal strings keep integer bounds lossless in the browser.
+            min_value=str(minimum) if minimum is not None else None,
+            max_value=str(maximum) if maximum is not None else None,
+            hints=settings_manager.app.hints_for(spec),
+            max_length=spec.max_length if isinstance(spec, StringSettingSpec) else None,
         )
 
     @staticmethod
     def _setting_forced_states(
         setting: Setting[object], *, settings_manager: Settings_Manager,
     ) -> tuple[NodeSettingForcedState, ...]:
+        if setting.redact_value:
+            return ()
         states: list[NodeSettingForcedState] = []
         for rule in setting.forced_state_rules:
             when_value = setting.spec.parse_input(setting.spec.serialise_value(rule.when_value))
             for forced_state in rule.forced_states:
                 target = settings_manager.app.get_setting(forced_state.setting_key)
-                if target is None or not target.show_in_settings:
+                if target is None or not target.show_in_settings or target.redact_value:
                     continue
                 value = target.spec.parse_input(target.spec.serialise_value(forced_state.value))
                 states.append(NodeSettingForcedState(

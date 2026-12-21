@@ -10,7 +10,8 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request, Response
 
 from _async_utils import run_blocking
-from _security import LOG_ACCESS, Power_Level
+from _security import LOG_ACCESS, Access_Control, Power_Level
+from apps._setting_models import SettingsEdit
 from apps._console import ConsoleResponseSource
 from apps._logs import LogListing, LogPreview
 from node_auth import NodeApiScope
@@ -24,14 +25,18 @@ from node_api.app_state import (
     required_app_mutation_level,
 )
 from node_api.realtime_service import NodeRealtimeService
+from node_api.settings import NodeSettingList
 from node_api.system import NodeSystemSummary
 from web_api.home_models import HomeAvailability
 from web_api.workspace_shell import (
+    AppSetting,
+    AppSettings,
     ConsoleAction,
     ConsoleCommand,
     ConsoleConfiguration,
     ConsoleOutput,
     ConsoleResult,
+    SettingReveal,
     WorkspaceOperation,
     WorkspacePoints,
     WorkspaceSection,
@@ -52,7 +57,8 @@ from .types import ModWebConsoleStdoutUpdate, ModWebNodeLink
 from .utils import _app_display_name, _resolve_app_scope
 
 _HEARTBEAT_SECONDS = 15.0
-_CONSOLE_LEVEL = Power_Level.user
+_CONTROL_LEVEL = Power_Level.user
+_SETTINGS = WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings")
 _CONSOLE = WorkspaceTab(id=WorkspaceSection.CONSOLE, label="Console")
 _CHAT = WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat")
 
@@ -64,7 +70,9 @@ def _logs_path(app_name: str) -> str:
 def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTab, ...]:
     """Only advertise sections with a native workspace panel, including on Home."""
     tabs: list[WorkspaceTab] = []
-    if level >= _CONSOLE_LEVEL:
+    if level >= _CONTROL_LEVEL:
+        if entry.supports_settings:
+            tabs.append(_SETTINGS)
         tabs.append(_CONSOLE)
     if entry.supports_chat:
         tabs.append(_CHAT)
@@ -356,10 +364,64 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
             )
 
+    async def _workspace_setting_list(
+        self, request: Request, node_name: str, app_name: str, edit: SettingsEdit | None = None,
+    ) -> tuple[ModWebUser, NodeSettingList]:
+        user, node, entry = await self._workspace_entry(request, node_name, app_name, level=_CONTROL_LEVEL)
+        if not entry.supports_settings:
+            raise HTTPException(404, "This app does not support settings.")
+        with node_request():
+            if edit is None:
+                listing = await self._remote_setting_list_async(node, entry.name, user)
+            else:
+                payload = await self._remote_json_async(
+                    node=node, user=user, app_name=entry.name, method="POST",
+                    path=f"/apps/{quote(entry.name, safe='')}/settings",
+                    scopes=(NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE),
+                    json_payload=edit.model_dump(exclude_unset=True),
+                )
+                listing = NodeSettingList.from_mapping(payload)
+        return user, listing
+
+    async def workspace_settings(
+        self, request: Request, node_name: str, app_name: str, edit: SettingsEdit | None = None,
+    ) -> AppSettings:
+        user, listing = await self._workspace_setting_list(request, node_name, app_name, edit)
+        if listing.revision is None:
+            raise HTTPException(409, "Update this node to enable the Settings editor.")
+
+        def permitted(name: str) -> bool:
+            level = Access_Control.parse_level(name)
+            if level is None:
+                raise ValueError("Invalid settings access level.")
+            return self._user_has_level(user, level)
+
+        with node_request():
+            return AppSettings(
+                revision=listing.revision,
+                structured=listing.structured,
+                settings=tuple(AppSetting.model_validate(item, from_attributes=True) for item in listing.settings),
+                pending_change_count=listing.pending_change_count,
+                can_save=permitted(listing.required_save_level_name),
+                can_reload=permitted(listing.required_reload_level_name),
+                conditions=listing.conditions,
+            )
+
+    async def reveal_app_setting(
+        self, request: Request, node_name: str, app_name: str, reveal: SettingReveal,
+    ) -> str:
+        _, listing = await self._workspace_setting_list(request, node_name, app_name)
+        if listing.revision != reveal.revision:
+            raise HTTPException(412, "Settings changed elsewhere. Load the latest settings before revealing a value.")
+        for setting in listing.settings:
+            if setting.key == reveal.key and setting.value_is_hidden and setting.can_reveal_hidden_text:
+                return setting.revealed_value_text
+        raise HTTPException(403, "You cannot reveal this setting.")
+
     async def console_access(
         self, request: Request, node_name: str, app_name: str
     ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
-        return await self._workspace_entry(request, node_name, app_name, level=_CONSOLE_LEVEL)
+        return await self._workspace_entry(request, node_name, app_name, level=_CONTROL_LEVEL)
 
     async def console_configuration(
         self, request: Request, node_name: str, app_name: str
@@ -402,7 +464,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
     async def console_events(
         self, request: Request, user: ModWebUser, node: ModWebNodeLink, app_name: str
     ) -> AsyncGenerator[str]:
-        level = max(_CONSOLE_LEVEL, self._user_level(user))
+        level = max(_CONTROL_LEVEL, self._user_level(user))
         changed = asyncio.Event()
         latest: ModWebConsoleStdoutUpdate | None = None
         previous: ModWebConsoleStdoutUpdate | None = None

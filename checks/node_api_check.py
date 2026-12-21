@@ -462,7 +462,7 @@ class _DummySettingsApp(App_Settings):
         self.loaded = False
         super().__init__(pointer, options)
 
-    def load(self):
+    def _load(self):
         self.loaded = True
         for setting in self.options:
             if isinstance(setting.value, hikari.UndefinedType):
@@ -2525,9 +2525,10 @@ class NodeApiTests(unittest.TestCase):
             )
             server_name: Setting[object] | None = settings_app.get_setting("server_name")
             assert server_name is not None
-            server_name.update("Beta", remember_input=True)
             server_name.group = Minecraft_Setting_Group.computercraft
             _attach_settings(app, settings_app)
+            assert app.settings is not None
+            app.settings.update_setting(42, server_name, "Beta", remember_input=True)
 
             users_pointer: Path = root / "users.json"
             users_pointer.write_text('{"user": [42]}', encoding="utf-8")

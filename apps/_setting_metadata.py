@@ -1,0 +1,169 @@
+"""Adapter metadata and safe validation locations shared by both settings APIs."""
+
+from __future__ import annotations
+
+import math
+import re
+from decimal import Decimal, InvalidOperation
+from enum import StrEnum
+from functools import cached_property
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, TypeAdapter, model_validator
+
+
+class ApplyTiming(StrEnum):
+    IMMEDIATE = "immediate"
+    RESTART = "restart"
+    NEW_WORLD = "new-world"
+
+
+type SettingPath = tuple[str | int, ...]
+type EditorName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$")]
+
+
+class SettingIssue(BaseModel):
+    """Only public diagnostics cross the node boundary. Never include submitted input or context."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    loc: tuple[StrictStr | StrictInt, ...] = Field(min_length=2)
+    msg: str = Field(min_length=1)
+
+
+type SettingIssues = Annotated[tuple[SettingIssue, ...], Field(min_length=1)]
+SETTING_ISSUES = TypeAdapter(SettingIssues)
+
+
+class SettingsBadRequest(BaseModel):
+    detail: str | SettingIssues
+
+
+class SettingsConflictError(ValueError):
+    """The draft conflicts with the selected configuration or its current contents."""
+
+
+class SettingValidationError(ValueError):
+    def __init__(self, first: SettingIssue, *others: SettingIssue) -> None:
+        self.issues = (first, *others)
+        super().__init__(first.msg)
+
+    @classmethod
+    def scalar(cls, key: str, message: str, *related: str) -> Self:
+        return cls(
+            SettingIssue(loc=("values", key), msg=message),
+            *(SettingIssue(loc=("values", other), msg=message) for other in related),
+        )
+
+    @classmethod
+    def structured(cls, key: str, message: str, *path: str | int) -> Self:
+        return cls(SettingIssue(loc=("structured", "changes", key, "value", *path), msg=message))
+
+
+def _decimal(text: str) -> Decimal:
+    if not re.fullmatch(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        raise ValueError("Expected a decimal number.")
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        raise ValueError("Expected a decimal number.") from None
+    approximate = float(value)
+    if not math.isfinite(approximate) or (value and not approximate):
+        raise ValueError("Expected a finite number.")
+    return value
+
+
+type NumericBounds = tuple[int | float | None, int | float | None]
+
+
+def numeric_bounds(kind: str, lower: str | None, upper: str | None) -> NumericBounds:
+    """Decode the same lossless bounds on scalar entries and nested shapes."""
+    if lower is None and upper is None:
+        return None, None
+    if kind not in {"int", "float"}:
+        raise ValueError("Numeric limits require a numeric setting.")
+    parse = int if kind == "int" else float
+    minimum = parse(lower) if lower is not None else None
+    maximum = parse(upper) if upper is not None else None
+    if any(isinstance(bound, float) and not math.isfinite(bound) for bound in (minimum, maximum)):
+        raise ValueError("Numeric limits must be finite.")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError("Minimum setting value exceeds maximum.")
+    return minimum, maximum
+
+
+class SettingHints(BaseModel):
+    """Optional editor suggestions and exact numeric constraints. Step follows JSON Schema multipleOf."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    applies: ApplyTiming | None = None
+    editor: EditorName | None = None
+    step: str | None = None
+    precision: StrictInt | None = Field(default=None, ge=0)
+    special_values: dict[str, str] = Field(default_factory=dict)
+
+    @cached_property
+    def increment(self) -> Decimal | None:
+        return _decimal(self.step) if self.step is not None else None
+
+    @cached_property
+    def _step_ratio(self) -> tuple[int, int] | None:
+        return self.increment.as_integer_ratio() if self.increment is not None else None
+
+    @cached_property
+    def _special(self) -> frozenset[Decimal]:
+        return frozenset(_decimal(raw) for raw in self.special_values)
+
+    @model_validator(mode="after")
+    def check_constraints(self) -> Self:
+        if self.step is not None and (self.increment is None or self.increment <= 0):
+            raise ValueError("Step must be positive.")
+        if self.special_values and (
+            len(self._special) != len(self.special_values)
+            or len(set(self.special_values.values())) != len(self.special_values)
+            or any(not label.strip() or label.strip() != label for label in self.special_values.values())
+        ):
+            raise ValueError("Special values require distinct numbers and distinct, trimmed labels.")
+        return self
+
+    def check_kind(self, kind: str) -> None:
+        if kind not in {"int", "float"}:
+            if self.step is not None or self.precision is not None or self.special_values:
+                raise ValueError("Numeric constraints require a numeric setting.")
+        elif kind == "int":
+            if (
+                self.precision not in (None, 0)
+                or any(not raw.removeprefix("-").isdigit() for raw in self.special_values)
+                or (self.increment is not None and self.increment != self.increment.to_integral_value())
+            ):
+                raise ValueError("Integer settings require whole steps and special values.")
+        elif self.special_values and any(Decimal(str(float(value))) != value for value in self._special):
+            raise ValueError("Special values must round-trip as floating-point numbers.")
+
+    def check_number(self, value: int | float, minimum: int | float | None, maximum: int | float | None) -> None:
+        if self.special_values and Decimal(str(value)) in self._special:
+            return
+        if minimum is not None and value < minimum:
+            raise ValueError(f"{value} must be at least {minimum}")
+        if maximum is not None and value > maximum:
+            raise ValueError(f"{value} must be at most {maximum}")
+        if self.precision is None and self.step is None:
+            return
+        number = Decimal(str(value))
+        if (
+            self.precision is not None
+            and number != number.to_integral_value()
+            and int(number.as_tuple().exponent) < -self.precision
+        ):
+            raise ValueError(f"Use at most {self.precision} decimal places.")
+        if self._step_ratio is not None:
+            numerator, denominator = number.as_integer_ratio()
+            step, scale = self._step_ratio
+            if (numerator * scale) % (step * denominator):
+                raise ValueError(f"Use multiples of {self.step}.")
+
+
+DEFAULT_HINTS = SettingHints()
+RESTART_HINTS = SettingHints(applies=ApplyTiming.RESTART)
+NEW_WORLD_HINTS = SettingHints(applies=ApplyTiming.NEW_WORLD)

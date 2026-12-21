@@ -97,9 +97,11 @@ class AppConfigFileContent:
     warning: str | None = None
 
 
-def prepare_instance_config_update(pointer: Path, instance_key: str, updates: Mapping[str, object]) -> bytes:
+def prepare_instance_config_update(
+    pointer: Path, instance_key: str, updates: Mapping[str, object], *, expected: Mapping[str, object] | None = None,
+) -> bytes:
     """Prepare instance metadata for a batch commit with the associated game settings."""
-    return AppInstanceStore(pointer).prepare_update(instance_key, updates)
+    return AppInstanceStore(pointer).prepare_update(instance_key, updates, expected=expected)
 
 
 def effective_config_root_read_level(*, root: AppConfigFileRoot, default: Power_Level) -> Power_Level:

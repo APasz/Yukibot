@@ -6,13 +6,17 @@ from decimal import Decimal
 from threading import Lock
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from apps._config import AppVersion, Mod_Config, ModType
-from _security import Access_Control
+from _security import Access_Control, Power_Level
+from apps._setting_metadata import SETTING_ISSUES
+from apps._setting_models import SettingsEdit
+from apps._spawn_models import SpawnPoolsField
 from apps._settings import IntSettingSpec, Setting, Settings_Manager
 from apps.sevendays import Mod_7D2D, SevenDays, SevenDays_Settings
 from apps.sevendays.bag_timers import BAG_TIMER_CONFIG_PATH, BAG_TIMER_MOD, BagTimerKey, bag_timer_files
@@ -23,6 +27,7 @@ from apps.sevendays.spawn_abundance import (
     SPAWN_ABUNDANCE_CONFIG_PATH,
     SPAWN_ABUNDANCE_MOD,
     SPAWN_ABUNDANCE_MOD_NAME,
+    SPAWN_POOLS_KEY,
     SpawnAbundanceConfig,
     SpawnAbundanceKey,
     SpawnBiome,
@@ -32,15 +37,21 @@ from apps.sevendays.spawn_abundance import (
     sync_spawn_abundance_mod,
 )
 from checks import settings_check as settings_fixtures
+from checks.node_api_check import _DummyApp, _build_app
 from checks.settings_check import _read_sevendays_properties, _sevendays_settings_manager
 from node_api.app_operations import NodeAppOperationsService
 from node_api.mod_service import NodeModService
-from node_api.settings import NodeSettingEntry
+from node_api.service import NodeApiService
+from node_api.settings import NodeSettingEntry, NodeSettingList
 
 
 @pytest.fixture
 def ul_root(tmp_path: Path) -> Path:
-    settings_fixtures.UndeadLegacySettingTests._settings(tmp_path)
+    return install_ul_fixture(tmp_path)
+
+
+def install_ul_fixture(tmp_path: Path) -> Path:
+    settings_fixtures.UndeadLegacySettingTests._settings(tmp_path, UserDataFolder="userdata")
     groups = {
         "ZombiesAll": "zombieBoe\nzombieMoe, .25\nzombieNurse, .75",
         "ZombiesNight": "zombieBoe\nzombieBoeFeral, .25\nzombieMoe, .25",
@@ -127,6 +138,151 @@ def _manager(settings: SevenDays_Settings) -> Settings_Manager:
     manager = _sevendays_settings_manager(settings)
     manager.config.version = AppVersion(main="2.6")
     return manager
+
+
+def outdoor_fixture(
+    root: Path, actor: int, *, level: Power_Level = Power_Level.admin,
+) -> tuple[NodeApiService, _DummyApp]:
+    app = _build_app(Mock())
+    app.settings = _manager(_settings(root))
+    users = root / "users.json"
+    users.write_text(f'{{"{level.name}": [{actor}], "user": [124]}}')
+    node = NodeApiService()
+    node.set_acl(Access_Control(users))
+    return node, app
+
+
+def test_outdoor_settings_contract_and_mixed_save(ul_root: Path) -> None:
+    node, app = outdoor_fixture(ul_root, 123)
+    listing = node.build_setting_list(app=app, actor_user_id=123)
+    decoded = NodeSettingList.from_mapping(listing.to_mapping())
+    assert decoded.conditions == listing.conditions
+    assert {rule.source for rule in decoded.conditions} == {"GameWorld"}
+    assert {key for rule in decoded.conditions for key in rule.targets} == {"GameName", "WorldGenSeed", "WorldGenSize"}
+    assert {item.swap_group for item in decoded.settings if item.key.startswith("Trader") and item.key.endswith("Biome")} == {"trader-biomes"}
+    assert decoded.structured and decoded.structured.version == 1
+    field, = decoded.structured.fields
+    assert isinstance(field, SpawnPoolsField) and field.can_edit
+    assert field.shape.kind == "list" and field.shape.optional and not field.shape.ordered
+    assert field.shape.items and field.shape.items.kind == "object"
+    properties = field.shape.items.fields
+    assert properties["biome"].choices == tuple(SpawnBiome)
+    assert properties["replacement_group"].nullable and properties["replacement_group"].optional
+    enemies = properties["enemies"]
+    assert enemies.kind == "map" and enemies.min_length == 1 and enemies.items
+    assert (enemies.items.kind, enemies.items.minimum, enemies.items.maximum) == ("int", "0", "100")
+    pools = {(pool.biome, pool.group): pool for pool in field.pools}
+    assert (SpawnBiome.DESERT, "ZombiesAll") in pools and (SpawnBiome.SNOW, "ZombiesAll") in pools
+    assert pools[SpawnBiome.SNOW, "EnemyAnimalsSnow"].enemies == ("animalBear", "ulmAnimalScorpionFrostbite")
+    assert not any(pool.group == "QuestZombies" for pool in field.pools)
+    night = pools[SpawnBiome.SNOW, "ZombiesSnowNight"]
+    assert night.family == SpawnAbundanceKey.CHUCK and "zombieMoe" not in night.family_enemies
+    assert night.replacement == "ZombiesNight" and night.replacement in field.replacements
+    override = SpawnPoolRule(
+        biome=night.biome, group=night.group, replacement_group=night.replacement, enemies={"zombieChuckFeral": 100},
+    )
+
+    def save(change: dict[str, object], **values: str) -> NodeSettingList:
+        edit = SettingsEdit.model_validate({
+            "action": "save", "revision": listing.revision, "values": values,
+            "structured": {"version": 1, "changes": {field.key: change}},
+        })
+        return asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=123, edit=edit))
+
+    listing = save({"op": "set", "value": [override.model_dump(mode="json")]}, ChuckAbundance="25")
+    assert listing.structured and listing.structured.fields[0].value == (override,)
+    assert load_spawn_abundance(ul_root) == SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 25}, pools=(override,))
+    generated = ET.parse(_mod_path(ul_root, "entitygroups.xml")).findall("append/entitygroup")
+    weights = _weights(next(group for group in generated if group.attrib["name"].endswith("Night")))
+    assert weights["zombieChuckFeral"] == Decimal(".1") and weights["zombieChuck"] == Decimal(".25")
+    listing = save({"op": "remove"})
+    assert listing.structured and not listing.structured.fields[0].value
+    assert load_spawn_abundance(ul_root) == SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 25})
+
+
+def test_new_pool_snapshot_cannot_overwrite_external_slider_edits(ul_root: Path) -> None:
+    node, app = outdoor_fixture(ul_root, 123)
+    manager = app.settings
+    assert manager and isinstance(manager.app, SevenDays_Settings)
+    chuck = _setting(manager.app, SpawnAbundanceKey.CHUCK)
+    manager.update_setting(123, chuck, "25")
+    pointer = ul_root / SPAWN_ABUNDANCE_CONFIG_PATH
+    pointer.write_text('{"abundance":{"ChuckAbundance":10}}')
+    before = manager.app.pointer.read_bytes()
+    edit = SettingsEdit(revision=manager.snapshot(123).revision, action="save", values={})
+    with pytest.raises(HTTPException, match="changed on disk"):
+        asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=123, edit=edit))
+    assert manager.value_for(chuck, 123) == 25
+    assert manager.app.pointer.read_bytes() == before
+    assert load_spawn_abundance(ul_root).abundance[SpawnAbundanceKey.CHUCK] == 10
+    manager.load(123)
+    assert manager.value_for(chuck, 123) == 10
+
+
+def test_pool_save_preserves_changes_made_after_validation(ul_root: Path) -> None:
+    node, app = outdoor_fixture(ul_root, 123)
+    manager = app.settings
+    assert manager
+    pointer = ul_root / SPAWN_ABUNDANCE_CONFIG_PATH
+    changed = '{"pools":[{"biome":"snow","group":"ZombiesSnow","enemies":{"zombieChuck":80}}]}'
+    edit = SettingsEdit.model_validate({
+        "action": "save", "revision": manager.revision(123), "values": {"ChuckAbundance": "25"},
+        "structured": {"version": 1, "changes": {SPAWN_POOLS_KEY: {"op": "remove"}}},
+    })
+    with (
+        patch.object(manager.app, "check_files_current", side_effect=lambda: pointer.write_text(changed)),
+        pytest.raises(HTTPException, match="pools changed") as conflict,
+    ):
+        asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=123, edit=edit))
+    assert conflict.value.status_code == 409
+    assert pointer.read_text() == changed and manager.snapshot(123).values["ChuckAbundance"] == 100
+
+
+def test_outdoor_edits_require_access_current_xml_and_valid_rules(ul_root: Path) -> None:
+    node, app = outdoor_fixture(ul_root, 123)
+    manager = app.settings
+    assert manager
+    listing = node.build_setting_list(app=app, actor_user_id=124)
+    assert listing.structured and not listing.structured.fields[0].can_edit
+    chuck = manager.app.get_setting(SpawnAbundanceKey.CHUCK)
+    assert chuck
+    manager.update_setting(123, chuck, "50")
+    revision = manager.revision(123)
+    original = (ul_root / "serverconfig.xml").read_bytes()
+
+    def submit(rules: object, actor: int = 123) -> None:
+        edit = SettingsEdit.model_validate({
+            "action": "save", "revision": revision if actor == 123 else listing.revision,
+            "values": {"ChuckAbundance": "25"} if actor == 123 else {},
+            "structured": {"version": 1, "changes": {SPAWN_POOLS_KEY: {"op": "set", "value": rules}}},
+        })
+        asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
+
+    valid = {"biome": "snow", "group": "ZombiesSnow", "enemies": {"zombieChuck": 0}}
+    with pytest.raises(HTTPException) as denied:
+        submit([valid], actor=124)
+    assert denied.value.status_code == 403
+    for rules in (
+        None, [valid, valid], [dict(valid, group="QuestZombies")], [dict(valid, replacement_group="Missing")],
+        *([dict(valid, enemies=enemies)] for enemies in (
+            {}, {"none": 10}, {"zombieRancher": 10}, {"zombieChuck": 101}, {"zombieChuck": True},
+        )),
+    ):
+        with pytest.raises(HTTPException) as invalid:
+            submit(rules)
+        assert invalid.value.status_code == 400
+        issue, = SETTING_ISSUES.validate_python(invalid.value.detail)
+        assert issue.loc[:4] == ("structured", "changes", SPAWN_POOLS_KEY, "value")
+        if rules is not None:
+            assert issue.loc[4] == len(rules) - 1
+        assert manager.revision(123) == revision and manager.value_for(chuck, 123) == 50
+        assert chuck.value == 100 and (ul_root / "serverconfig.xml").read_bytes() == original
+        assert not (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).exists()
+    source = ul_root / "Data/Config/entitygroups.xml"
+    source.write_text(source.read_text().replace("zombieMoe, .5", "zombieMoe, .6"))
+    with pytest.raises(HTTPException) as stale:
+        submit([valid])
+    assert stale.value.status_code == 412
 
 
 @pytest.mark.parametrize("percentage", [0, 1, 10, 50, 99])
@@ -219,6 +375,41 @@ def test_controls_are_only_exposed_for_ul(ul_root: Path) -> None:
     assert {setting.key for setting in _settings(ul_root).options if setting.group is SevenDaysSettingGroup.SPAWN_ABUNDANCE} == set(SpawnAbundanceKey)
     (ul_root / ".yukibot/undead-legacy.json").unlink()
     assert not any(setting.key in SpawnAbundanceKey for setting in _settings(ul_root).options)
+    assert not _settings(ul_root).structured_fields()
+
+
+def test_malformed_external_pool_config_keeps_settings_readable_and_blocks_writes(ul_root: Path) -> None:
+    node, app = outdoor_fixture(ul_root, 123)
+    pointer = ul_root / SPAWN_ABUNDANCE_CONFIG_PATH
+    pointer.write_text('{"bad": "private-data"}')
+    listing = node.build_setting_list(app=app, actor_user_id=123)
+    assert listing.structured and listing.revision
+    field, = listing.structured.fields
+    assert field.unavailable and not field.can_edit
+    assert "private-data" not in field.unavailable
+    edit = SettingsEdit(revision=listing.revision, action="save", values={"ChuckAbundance": "25"})
+    with pytest.raises(HTTPException) as invalid:
+        asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=123, edit=edit))
+    assert invalid.value.status_code == 400 and "private-data" not in invalid.value.detail
+    assert pointer.read_text() == '{"bad": "private-data"}'
+
+
+def test_catalogue_cache_invalidates_and_keeps_saved_rules_readable(ul_root: Path) -> None:
+    from apps.sevendays import spawn_abundance
+
+    rule = SpawnPoolRule(biome=SpawnBiome.SNOW, group="ZombiesSnow", enemies={"zombieChuck": 0})
+    settings = _settings(ul_root)
+    settings.save(pools=(rule,))
+    with patch.object(spawn_abundance, "_stock_groups", wraps=spawn_abundance._stock_groups) as parse:
+        first, = settings.structured_fields()
+        assert settings.structured_fields() == (first,)
+        parse.assert_called_once()
+        path = ul_root / "Data/Config/entitygroups.xml"
+        path.write_text("<invalid/>")
+        unavailable, = settings.structured_fields()
+        assert parse.call_count == 2
+        assert unavailable.unavailable and not unavailable.pools and unavailable.value == (rule,)
+        assert unavailable.source_revision != first.source_revision
 
 
 @pytest.mark.parametrize("value", ["-1", "101", "1.5", "true"])

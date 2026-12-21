@@ -24,7 +24,6 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
-from _file import atomic_write_files
 from _security import Power_Level
 from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, NetworkProtocol, tcp_udp_port_claims
@@ -337,7 +336,7 @@ class BeamMP_Settings(App_Settings):
 
         all_levels: list[str] = find_levels(builtin_maps)
 
-        map_choices: ChoiceSpec = ChoiceSpec(
+        map_choices = ChoiceSpec.discovered(
             *(ChoiceOption(f"/{lvl}", name) for lvl in all_levels if (name := extract_map_name(lvl)))
         )
 
@@ -397,7 +396,7 @@ class BeamMP_Settings(App_Settings):
         ]
         super().__init__(pointer, options, version_getter=version_getter)
 
-    def load(self) -> None:
+    def _load(self) -> None:
         data: dict[str, object] = tomllib.loads(self.pointer.read_text(config.STR_ENCODE))
         for opt in self.options:
             opt.get(data)
@@ -408,7 +407,7 @@ class BeamMP_Settings(App_Settings):
             opt.set(data)
 
         string: str = tomli_w.dumps(data)
-        atomic_write_files({self.pointer: string.encode(config.STR_ENCODE)})
+        self._write_settings_files({self.pointer: string.encode(config.STR_ENCODE)})
         return data
 
 

@@ -20,7 +20,7 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. Console comes first for every game at User level or higher. Chat is available from Visitor level on games that support it. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
+[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Chat is available from Visitor level on games that support it. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) keeps panel drafts in memory. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
@@ -33,6 +33,38 @@ To migrate another section, add its ID to `WorkspaceSection`, register its avail
 ## Selection rows
 
 Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) together inside `<label class="selection-row">` for selectable rows. The shared styles handle focus, disabled and checked states, and hide the native box when the checkmark is present. Pass the main label as `text` and optional details as children. Keep independent actions outside the label, as in [Server logs](src/lib/workspace/LogsDrawer.svelte).
+
+## Game settings
+
+[Settings](src/lib/workspace/AppSettings.svelte) loads when selected. Search by label, key, group or description. The info button expands a field's description, default and required access. A separate request checks permission before revealing a hidden value. Switching tabs hides revealed values and preserves edits in memory.
+
+**Changed** shows local edits and your pending node settings. **Discard** only removes browser edits. **Save all** also writes your existing pending changes on the node. **Reload** reads from disk and clears both sets of changes after confirmation. A stale revision blocks writes. **Discard & load latest** fetches current values without reloading the node from disk.
+
+Sliders follow the adapter's preset order. When custom values are allowed, the exact input beside the slider accepts values between or beyond presets within the declared limits. Long choice lists support search by label or raw value. Use `ChoiceSpec.discovered` for installed maps and saves. It disambiguates labels that match another label or stored value. Hidden values stay unchanged unless you enter a replacement or select **Clear on save**.
+
+File-backed settings apply on restart by default. Adapters override that timing for live changes and settings used only to generate new worlds. Live changes depend on a running, reachable game. Timing describes the game's behaviour and never triggers a restart.
+
+Use [SettingHints](../apps/_setting_metadata.py) on a scalar spec or pass the same fields in the `x-settings` JSON Schema extension for a structured value. `step` is a positive decimal string and follows JSON Schema `multipleOf`, measured from zero. `precision` limits decimal places in the parsed number. Named `special_values` map numeric strings to labels and bypass range, step and precision checks. They supply their own scalar choices and require distinct labels without surrounding whitespace. An optional `editor` name suggests presentation. For example, `duration` adds a readable conversion for integer seconds or minutes. Unknown names keep the ordinary controls for that shape.
+
+Recent inputs belong to each user and instance. The dashboard and Discord share that user's history while the node keeps the instance loaded. Sensitive and hidden fields never record recent inputs or include values in confirmations.
+
+Adapters declare which selector values activate a field in `conditions`. Inactive fields stay visible with a reason. Switching away from a fresh world discards only the local edits that no longer apply. Minecraft accepts nested world folders inside the instance. Changing **Level Name** preserves ComputerCraft edits and blocks a mixed save. Undo the level change or discard the conflicting edits to continue. Pending node edits are resolved on the node at save time. Fields in a shared `swap_group` exchange choices, even across search results.
+
+The versioned `structured` section carries typed values alongside the original scalar settings. A save sends only edited keys. An empty string, an explicit null and an unset field are distinct. Use `x-null-label` to name the null option, such as **Inherit**. The [recursive editor](src/lib/workspace/StructuredInput.svelte) handles objects, lists, maps and variants with distinct required string tags. Switching variants keeps compatible shared fields. Unknown shapes and ambiguous or unrecognised variants remain read-only. Use strings for large identifiers. The adapter validates the combined draft and writes it in one transaction.
+
+On supported Undead Legacy installations, expand **Outdoor pools** beneath the family sliders. The [pool browser](src/lib/workspace/SpawnPools.svelte) keeps an independent draft for each installed biome and group. Changes to the underlying spawn XML invalidate the revision. See [outdoor enemy abundance](../apps/sevendays/spawn_abundance.md) for the weighting and replacement rules.
+
+**ComputerCraft → HTTP rules** uses the generic ordered list editor. Users with sudo access can add, remove and move rules in the current world. Earlier matches take priority. A blank port matches any port and **Inherit** leaves the action to subsequent matches. New rows start at **deny**. Other rule options move with their original TOML table. Save a world change and reload settings before editing its rules.
+
+Clearing the list writes a single `*` deny rule with a Yukibot marker on its action. The editor shows **No rules · All destinations denied** only for an empty list or that exact placeholder. If the marker is removed, the rule becomes visible. Adding the first rule replaces the placeholder. The HTTP Enabled switch stays independent.
+
+A rejected save keeps the draft. **Review invalid settings** clears filters that hide errors and focuses the first invalid control or its collapsed section. The node returns validation issues with a message and a location. Scalar paths start with `["values", key]`. Structured paths start with `["structured", "changes", key, "value"]`, followed by property names and zero-based list indices. A dotted key occupies one segment. Related fields can share a message. The next edit clears these snapshot-specific errors and the next save checks the full draft again.
+
+The Portal and node must both support the revision-checked settings endpoint. The revision covers loaded values, available choices and your pending changes. The node checks related fields together after applying swaps and forced values to a private draft. The save bar names fields the node adjusted. Rejected edits never enter the node's pending settings or recent inputs.
+
+If a settings file changes outside Yukibot, **Save** keeps your edits and asks you to **Reload** from disk. Copy any changes you want to keep before reloading. The same check protects Discord saves. A file rewritten with identical contents does not require a reload.
+
+Adapters implement `_load()` and commit through `_write_settings_files()`. Include every file rewritten from loaded values in `scalar_files`. For files merged at save time, validate the values being replaced against their loaded versions and leave unrelated entries untouched.
 
 ## Console
 

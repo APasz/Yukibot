@@ -5,8 +5,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 
+from _api_forms import PrivateFormRoute
+from apps._setting_metadata import SettingsBadRequest
+from apps._setting_models import SettingsEdit
 from apps._app import App
 from .app_operations import NodeAppOperationsService
 from .route_contracts import NodeAuthenticatedRouteService
@@ -24,7 +27,9 @@ def register_settings_routes(
     traffic_log: logging.Logger,
 ) -> None:
     """Register per-app setting read, write, save, and reload endpoints."""
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/settings")
+    router = APIRouter(prefix=f"{api_prefix}/apps/{{app_name}}/settings", route_class=PrivateFormRoute)
+
+    @router.get("")
     async def _list_settings(
         app_name: str,
         request: Request,
@@ -38,11 +43,24 @@ def register_settings_routes(
         app = resolve_app(app_name)
         return operations.build_setting_list(app=app, actor_user_id=actor_user_id).to_mapping()
 
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/settings/{{setting_key}}")
+    @router.post("", responses={400: {"model": SettingsBadRequest}})
+    async def _edit_settings(
+        app_name: str, payload: SettingsEdit, request: Request, access_token: str | None = None,
+    ) -> dict[str, object]:
+        context = auth.require_access(
+            request, access_token, app_name=app_name,
+            scopes=(NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE),
+        )
+        result = await operations.edit_settings(
+            app=resolve_app(app_name), actor_user_id=auth.require_actor(context).require_actor_user_id(), edit=payload,
+        )
+        return result.to_mapping()
+
+    @router.put("/{setting_key}")
     async def _write_setting(
         app_name: str,
         setting_key: str,
-        payload: dict[str, object],
+        payload: NodeSettingWriteRequest,
         request: Request,
         access_token: str | None = None,
     ) -> dict[str, object]:
@@ -53,17 +71,16 @@ def register_settings_routes(
             request, access_token, app_name=app_name, scopes=(NodeApiScope.SETTINGS_WRITE,)
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        write_request: NodeSettingWriteRequest = NodeSettingWriteRequest.model_validate(payload)
         app = resolve_app(app_name)
         result: NodeSettingMutationResult = await operations.update_setting(
             app=app,
             setting_key=setting_key,
-            value=write_request.value,
+            value=payload.value,
             actor_user_id=actor_user_id,
         )
         return result.to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/settings/save")
+    @router.post("/save")
     async def _save_settings(
         app_name: str,
         request: Request,
@@ -77,7 +94,7 @@ def register_settings_routes(
         app = resolve_app(app_name)
         return (await operations.save_settings(app=app, actor_user_id=actor_user_id)).to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/settings/reload")
+    @router.post("/reload")
     async def _reload_settings(
         app_name: str,
         request: Request,
@@ -90,3 +107,5 @@ def register_settings_routes(
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
         return (await operations.reload_settings(app=app, actor_user_id=actor_user_id)).to_mapping()
+
+    nicegui_app.include_router(router)

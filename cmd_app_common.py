@@ -364,16 +364,18 @@ def setting_can_edit(setting: Setting, *, acl: Access_Control, actor_user_id: in
 type EditorInput = Setting | ConsoleActionParameter[object]
 
 
-def recent_items(field: EditorInput | None) -> tuple[str, ...]:
+def recent_items(field: EditorInput | None, *, actor_user_id: int | None = None) -> tuple[str, ...]:
+    if isinstance(field, Setting):
+        return field.recent_inputs_for(actor_user_id)
     if field is None or not field.supports_recent_inputs:
         return ()
     return field.recent_inputs
 
 
-def recent_value_at(field: EditorInput | None, raw_index: str) -> str | None:
+def recent_value_at(field: EditorInput | None, raw_index: str, *, actor_user_id: int | None = None) -> str | None:
     if not raw_index.isdecimal():
         return None
-    values = recent_items(field)
+    values = recent_items(field, actor_user_id=actor_user_id)
     index = int(raw_index)
     return values[index] if index < len(values) else None
 
@@ -392,6 +394,8 @@ def setting_display_value(
     settings_manager: Settings_Manager,
     actor_user_id: int,
 ) -> str:
+    if setting.redact_value:
+        return "Hidden"
     return settings_manager.display_value(setting, actor_user_id)
 
 

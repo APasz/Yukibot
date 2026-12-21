@@ -9,7 +9,7 @@ from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from _security import Access_Control, Power_Level
 from apps._config import App_Config, AppVersion
@@ -29,6 +29,7 @@ from apps._settings import (
     StringSettingSpec,
 )
 from apps.ats import ATS_Settings
+from apps._structured_settings import SetValue
 from apps.ets import ETS_Settings
 from apps.factorio import Factorio_Settings
 from apps.minecraft import Minecraft_Settings
@@ -402,7 +403,7 @@ class SettingTests(unittest.TestCase):
 
     def test_setting_groups_sort_before_setting_labels(self) -> None:
         class _GroupedSettings(App_Settings):
-            def load(self) -> None:
+            def _load(self) -> None:
                 return None
 
             def save(self) -> None:
@@ -661,7 +662,7 @@ class SettingTests(unittest.TestCase):
 
     def test_app_settings_filter_unsupported_settings_by_current_version(self) -> None:
         class _VersionAwareSettings(App_Settings):
-            def load(self) -> None:
+            def _load(self) -> None:
                 return None
 
             def save(self) -> None:
@@ -705,7 +706,7 @@ class SettingTests(unittest.TestCase):
 
     def test_settings_manager_discards_drafts_for_now_unsupported_settings(self) -> None:
         class _VersionAwareSettings(App_Settings):
-            def load(self) -> None:
+            def _load(self) -> None:
                 return None
 
             def save(self) -> None:
@@ -745,7 +746,7 @@ class SettingTests(unittest.TestCase):
 
     def test_settings_manager_applies_forced_setting_states(self) -> None:
         class _JsonSettings(App_Settings):
-            def load(self) -> None:
+            def _load(self) -> None:
                 data = json.loads(self.pointer.read_text(encoding="utf-8"))
                 for setting in self.options:
                     setting.get(data)
@@ -816,7 +817,7 @@ class SettingTests(unittest.TestCase):
 
     def test_forced_setting_state_is_removed_when_trigger_is_cleared(self) -> None:
         class _JsonSettings(App_Settings):
-            def load(self) -> None:
+            def _load(self) -> None:
                 data = json.loads(self.pointer.read_text(encoding="utf-8"))
                 for setting in self.options:
                     setting.get(data)
@@ -879,7 +880,7 @@ class SettingTests(unittest.TestCase):
 
     def test_app_settings_exact_key_lookup_precedes_label_alias(self) -> None:
         class _LookupSettings(App_Settings):
-            def load(self) -> None:
+            def _load(self) -> None:
                 return None
 
             def save(self) -> None:
@@ -1054,10 +1055,6 @@ class SettingTests(unittest.TestCase):
                 "computercraft.http.proxy.type": "SOCKS5",
                 "computercraft.http.proxy.host": "proxy.example.test",
                 "computercraft.http.proxy.port": "1080",
-                "computercraft.http.rules.0.host": "10.0.0.0/8",
-                "computercraft.http.rules.0.action": "allow",
-                "computercraft.http.rules.1.host": "*.example.test",
-                "computercraft.http.rules.1.action": "deny",
                 "computercraft.peripheral.command_block_enabled": "true",
                 "computercraft.peripheral.modem_range": "128",
                 "computercraft.peripheral.modem_high_altitude_range": "512",
@@ -1072,6 +1069,11 @@ class SettingTests(unittest.TestCase):
 
             original_properties = pointer.read_bytes()
             original_computercraft = computer_craft_pointer.read_bytes()
+            field, = settings.structured_fields()
+            changes = {field.key: SetValue(op="set", value=[
+                {"source_index": 0, "host": "10.0.0.0/8", "action": "allow"},
+                {"source_index": 1, "host": "*.example.test", "action": "deny"},
+            ])}
             original_replace = Path.replace
 
             def replace(source: Path, target: Path) -> Path:
@@ -1080,11 +1082,11 @@ class SettingTests(unittest.TestCase):
                 return original_replace(source, target)
 
             with patch.object(Path, "replace", new=replace), self.assertRaisesRegex(OSError, "write failed"):
-                settings.save()
+                settings.save_structured(changes)
             self.assertEqual(pointer.read_bytes(), original_properties)
             self.assertEqual(computer_craft_pointer.read_bytes(), original_computercraft)
 
-            settings.save()
+            settings.save_structured(changes)
 
             saved_source = computer_craft_pointer.read_text(encoding="utf-8")
             saved = tomllib.loads(saved_source)
@@ -1183,6 +1185,7 @@ class SettingTests(unittest.TestCase):
             settings = Minecraft_Settings(pointer)
 
             self.assertIsNone(settings.get_setting("computercraft.http.enabled"))
+            self.assertFalse(settings.structured_fields())
             self.assertNotIn(
                 "computercraft.http.enabled",
                 {setting.key for setting in settings.options},
@@ -1655,6 +1658,48 @@ class SettingTests(unittest.TestCase):
             self.assertIn("Kotavu County / GoodSave", labels)
             self.assertNotIn("Kotavu County / The Leg!", labels)
 
+    def test_settings_snapshot_discovers_saves_once_and_tracks_catalogue_changes(self) -> None:
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            pointer, _ = _write_sevendays_xml_files(
+                root, server_properties={"UserDataFolder": "userdata", "GameWorld": "Navezgane", "GameName": "Current"}
+            )
+            settings = SevenDays_Settings(pointer)
+            manager = _sevendays_settings_manager(settings)
+            name = settings.get_setting("ServerName")
+            assert name is not None
+            manager.update_setting(42, name, "Pending")
+            userdata = root / "userdata"
+            with (
+                patch.object(settings, "_world_directories", wraps=settings._world_directories) as scan,
+                patch.object(settings, "_set_world_choices", wraps=settings._set_world_choices) as rebuild,
+                patch("apps.sevendays.ET.parse", side_effect=AssertionError("Unexpected serverconfig read")),
+            ):
+                snapshot = manager.snapshot(42)
+                rebuild.assert_not_called()
+                self.assertCountEqual(scan.call_args_list, [call(userdata / "Saves"), call(userdata / "GeneratedWorlds")])
+            self.assertEqual(snapshot.revision, manager.revision(42))
+            (userdata / "Saves" / "Navezgane" / "Another").mkdir(parents=True)
+            self.assertNotEqual(snapshot.revision, manager.revision(42))
+
+    def test_sevendays_selection_labels_cannot_shadow_real_saves(self) -> None:
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            pointer, _ = _write_sevendays_xml_files(
+                root, server_properties={"GameWorld": "City", "GameName": "Fresh Characters"},
+            )
+            (root / "userdata/GeneratedWorlds/City").mkdir(parents=True)
+            (root / "userdata/Saves/City/Fresh Characters").mkdir(parents=True)
+            settings = SevenDays_Settings(pointer)
+            world = settings.get_setting("GameWorld")
+            assert world
+            self.assertEqual(world.value, "save:City/Fresh%20Characters")
+            for label, raw in world.choice_items():
+                self.assertEqual(world.parse_input(label), raw)
+                self.assertEqual(world.parse_input(raw), raw)
+            self.assertNotIn(world.value, settings.conditions[0].values)
+            self.assertEqual(world.parse_input(world.spec.input_text(world.value)), world.value)
+
     def test_sevendays_settings_reject_invalid_stored_game_names(self) -> None:
         with TemporaryDirectory[str]() as temp_dir:
             for value in ("", "   ", "The Leg!", "MyGame&#10;"):
@@ -1754,6 +1799,22 @@ class SettingTests(unittest.TestCase):
             )
             manager.update_setting(actor_user_id=42, setting=game_world, value="Wizefoco Mountains / ImportedSave")
             self.assertEqual(manager.current_input_value(game_name, 42), "ImportedSave")
+            manager.update_setting(42, game_world, "new-rwg")
+            self.assertEqual(manager.current_input_value(game_name, 42), "CurrentSave")
+            seed = settings.get_setting("WorldGenSeed")
+            size = settings.get_setting("WorldGenSize")
+            assert seed is not None and size is not None
+            manager.update_setting(42, seed, "Temporary")
+            manager.update_setting(42, size, "8192")
+            manager.update_setting(42, game_name, "NewName")
+            manager.update_setting(42, game_world, "Wizefoco Mountains / Fresh Characters")
+            self.assertEqual(manager.value_for(game_name, 42), "NewName")
+            for item in (seed, size):
+                self.assertFalse(manager.has_pending_value(42, item))
+            with self.assertRaisesRegex(ValueError, "Generate Fresh Random World"):
+                manager.update_setting(42, seed, "Rejected")
+            manager.update_setting(42, game_world, "Wizefoco Mountains / ImportedSave")
+            self.assertEqual(manager.value_for(game_name, 42), "ImportedSave")
             manager.save(42)
             switched = pointer.read_text(encoding="utf-8")
             self.assertIn('name="GameWorld" value="Wizefoco Mountains"', switched)
@@ -2165,6 +2226,66 @@ class SettingTests(unittest.TestCase):
             self.assertIs(saved["non_blocking_saving"], True)
             self.assertEqual(saved["_comment_token"], payload["_comment_token"])
 
+    def test_factorio_fresh_name_follows_final_selection_and_discards_inactive_drafts(self) -> None:
+        with TemporaryDirectory() as temp:
+            settings, cfg, instances = _factorio_settings_with_instance_config(Path(temp))
+            manager = Settings_Manager(cfg, settings)
+            selection = settings.get_setting("factorio_save_selection")
+            name = settings.get_setting("factorio_fresh_save_file")
+            assert selection and name
+            before = instances.read_bytes()
+            with self.assertRaisesRegex(ValueError, "Create Fresh World"):
+                manager.save(42, edits=[(name, "Wrong"), (selection, "latest")])
+            self.assertEqual(instances.read_bytes(), before)
+            manager.update_setting(42, selection, "fresh")
+            manager.update_setting(42, name, "Transient")
+            manager.update_setting(42, selection, "latest")
+            self.assertFalse(manager.has_pending_changes(42))
+            manager.save(42, edits=[(name, "Orbit"), (selection, "fresh")])
+            self.assertEqual(cfg.factorio_save_file, "Orbit.zip")
+
+    def test_factorio_filenames_cannot_redirect_a_stored_selection(self) -> None:
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            saves = root / "saves"
+            saves.mkdir()
+            for filename in ("Alpha.zip", "save:Alpha.zip", "Upper.ZIP", ".zip", " invalid.zip"):
+                (saves / filename).touch()
+            settings, cfg, _ = _factorio_settings_with_instance_config(root)
+            cfg.factorio_save_file = "Alpha.zip"
+            manager = Settings_Manager(cfg, settings)
+            selection = settings.get_setting("factorio_save_selection")
+            assert selection
+            self.assertEqual(selection.value, "save:Alpha.zip")
+            self.assertEqual(len(selection.choice_items()), 5)
+            for label, raw in selection.choice_items():
+                self.assertEqual(selection.parse_input(label), raw)
+                self.assertEqual(selection.parse_input(raw), raw)
+            manager.save(42)
+            self.assertEqual(cfg.factorio_save_file, "Alpha.zip")
+            manager.save(42, edits=[(selection, "save:save:Alpha.zip")])
+            self.assertEqual(cfg.factorio_save_file, "save:Alpha.zip")
+
+    def test_factorio_pending_save_selection_must_still_be_available(self) -> None:
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            save = root / "saves" / "Alpha.zip"
+            save.parent.mkdir()
+            save.write_bytes(b"save")
+            settings, cfg, instances = _factorio_settings_with_instance_config(root)
+            manager = Settings_Manager(cfg, settings)
+            selection = settings.get_setting("factorio_save_selection")
+            assert selection
+            before = instances.read_bytes()
+            manager.update_setting(42, selection, "Alpha.zip")
+            save.unlink()
+            with self.assertRaisesRegex(ValueError, "no longer available"):
+                manager.save(42)
+            self.assertTrue(manager.has_pending_changes(42))
+            self.assertEqual(instances.read_bytes(), before)
+            manager.save(42, edits=[(selection, "latest")])
+            self.assertFalse(manager.has_pending_changes(42))
+
     def test_factorio_settings_selects_a_discovered_save_without_modifying_server_settings(self) -> None:
         with TemporaryDirectory[str]() as temp_dir:
             root = Path(temp_dir)
@@ -2204,6 +2325,23 @@ class SettingTests(unittest.TestCase):
                 },
                 "other": {"enabled": False},
             })
+
+    def test_factorio_save_selection_detects_only_conflicting_instance_changes(self) -> None:
+        with TemporaryDirectory() as temporary:
+            settings, cfg, instances = _factorio_settings_with_instance_config(Path(temporary))
+            manager = Settings_Manager(cfg, settings)
+            selection = settings.get_setting("factorio_save_selection")
+            assert selection
+            manager.update_setting(42, selection, "fresh")
+            instances.write_text('{"alpha": {"factorio_save_file": "Elsewhere.zip"}}')
+            before = instances.read_bytes(), settings.pointer.read_bytes()
+            with self.assertRaisesRegex(ValueError, "Instance settings changed"):
+                manager.save(42)
+            self.assertEqual((instances.read_bytes(), settings.pointer.read_bytes()), before)
+            self.assertTrue(manager.has_pending_changes(42))
+            instances.write_text('{"alpha": {"enabled": false}}')
+            manager.save(42)
+            self.assertFalse(json.loads(instances.read_text())["alpha"]["enabled"])
 
     def test_failed_factorio_world_selection_preserves_both_files_config_and_drafts(self) -> None:
         original_replace = Path.replace
@@ -2435,7 +2573,11 @@ class UndeadLegacySettingTests(unittest.TestCase):
             manager = _sevendays_settings_manager(settings)
             world_size = settings.get_setting("WorldGenSize")
             dusk = settings.get_setting("DuskTime")
-            assert world_size is not None and dusk is not None
+            world = settings.get_setting("GameWorld")
+            assert world_size is not None and dusk is not None and world is not None
+            with self.assertRaisesRegex(ValueError, "Generate Fresh Random World"):
+                manager.update_setting(42, world_size, "11264")
+            manager.update_setting(42, world, "new-rwg")
             manager.update_setting(42, dusk, "24")
 
             for value in ("11264", "12288", "13312", "14336", "15360"):
@@ -2463,6 +2605,45 @@ class UndeadLegacySettingTests(unittest.TestCase):
             manager.update_setting(42, random_range, "10")
             manager.save(42)
             self.assertEqual(count.value, 54)
+
+    def test_batch_checks_the_final_horde_in_both_orders_and_preserves_rejected_drafts(self) -> None:
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), TemporaryDirectory() as temp:
+                settings = self._settings(Path(temp), WanderingHordeEnemyCount="50", WanderingHordeEnemyRange="10")
+                manager = _sevendays_settings_manager(settings)
+                count = settings.get_setting("WanderingHordeEnemyCount")
+                spread = settings.get_setting("WanderingHordeEnemyRange")
+                assert count is not None and spread is not None
+                manager.update_setting(42, spread, "9")
+                before = settings.pointer.read_bytes()
+                with self.assertRaisesRegex(ValueError, "must not exceed 64"):
+                    manager.save(42, edits=[(count, "60"), (spread, "5")])
+                self.assertEqual(settings.pointer.read_bytes(), before)
+                self.assertEqual((count.value, spread.value), (50, 10))
+                self.assertEqual(manager.value_for(spread, 42), 9)
+                self.assertFalse(count.recent_inputs_for(42))
+                edits = [(count, "60"), (spread, "4")]
+                manager.save(42, edits=edits[::-1] if reverse else edits)
+                manager.load()
+                self.assertEqual((count.value, spread.value), (60, 4))
+
+    def test_batch_world_and_trader_edits_use_the_final_selection(self) -> None:
+        with TemporaryDirectory() as temp:
+            settings = self._settings(Path(temp))
+            manager = _sevendays_settings_manager(settings)
+            world = settings.get_setting("GameWorld")
+            name = settings.get_setting("GameName")
+            jen = settings.get_setting("TraderJenBiome")
+            bob = settings.get_setting("TraderBobBiome")
+            assert world is not None and name is not None and jen is not None and bob is not None
+            with self.assertRaisesRegex(ValueError, "fresh-world"):
+                manager.save(42, edits=[(name, "Ignored"), (world, world.require_value())])
+            with self.assertRaisesRegex(ValueError, "each biome exactly once"):
+                manager.save(42, edits=[(jen, "desert"), (bob, "desert")])
+            self.assertFalse(manager.has_pending_changes(42))
+            manager.save(42, edits=[(name, "NewSave"), (world, "new-rwg"), (jen, "desert")])
+            self.assertEqual((jen.value, bob.value), ("desert", "burntforest"))
+            self.assertEqual(_read_sevendays_properties(settings.pointer)["GameName"], "NewSave")
 
     def test_unchanged_ul_defaults_are_not_written_to_the_server_config(self) -> None:
         with TemporaryDirectory() as temp:

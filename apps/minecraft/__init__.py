@@ -14,7 +14,7 @@ from asyncio.locks import Event
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TypeAlias, cast
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
@@ -37,7 +37,7 @@ from _discord import (
     URLVariant,
     render_plain_reference_prefix,
 )
-from _file import File_Utils, atomic_write_files
+from _file import File_Utils
 from _minecraft_heads import minecraft_avatar_uri
 from _security import Power_Level
 from apps._logs import LogPattern, LogSource
@@ -75,6 +75,8 @@ from apps._save_files import (
     get_app_save_root,
     replace_directory_from_zip,
 )
+from apps._setting_metadata import NEW_WORLD_HINTS
+from apps._setting_models import SettingCondition
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -84,9 +86,13 @@ from apps._settings import (
     Setting,
     Setting_Group,
     Setting_Label,
+    SettingsConflictError,
+    SettingsSnapshot,
     StringSettingSpec,
 )
+from apps._structured_settings import SettingChange, StructuredField
 from apps._tailer import Tailer
+from apps.minecraft import computercraft
 from apps.minecraft.properties import parse_properties, replace_properties
 from config import Activity_Manager
 from relay_notices import (
@@ -2828,349 +2834,151 @@ _COMPUTERCRAFT_PROXY_TYPE_CHOICES = ChoiceSpec(
     ChoiceOption("SOCKS4"),
     ChoiceOption("SOCKS5"),
 )
-_COMPUTERCRAFT_RULE_ACTION_CHOICES = ChoiceSpec(
-    ChoiceOption("allow", "Allow"),
-    ChoiceOption("deny", "Deny"),
-)
 _COMPUTERCRAFT_MODEM_MAX_RANGE = 100_000
+_DEFAULT_WORLD = "world"
 _COMPUTERCRAFT_CONFIG_FILE_NAME = "computercraft-server.toml"
-_COMPUTERCRAFT_TOML_TABLE_RE = re.compile(
-    r"^\s*(?P<open>\[\[|\[)(?P<path>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?P<close>\]\]|\])\s*(?:#.*)?$"
-)
-_COMPUTERCRAFT_TOML_ASSIGNMENT_RE = re.compile(
-    r"^(?P<indent>\s*)(?P<key>[A-Za-z0-9_-]+)(?P<separator>\s*=\s*)(?P<value>.*)$"
-)
-_ComputerCraftTomlScalar: TypeAlias = bool | int | str
-_ComputerCraftSetting: TypeAlias = Setting[bool] | Setting[int] | Setting[str]
+_COMPUTERCRAFT_WORLD_CHANGE = "Save Level Name separately and reload settings before editing ComputerCraft."
+_COMPUTERCRAFT_MISSING = "The ComputerCraft configuration is missing. Reload settings."
 
 
-@dataclass(frozen=True, slots=True)
-class _ComputerCraftTomlTarget:
-    table_path: tuple[str, ...]
-    key: str
-    array_index: int | None = None
+def _valid_world_name(level: str) -> bool:
+    """Validate names, including defaults, independently of the currently installed worlds."""
+    relative = PureWindowsPath(level)
+    return bool(level.strip() and relative.parts) and not relative.anchor and ".." not in relative.parts and "\0" not in level
 
 
-@dataclass(frozen=True, slots=True)
-class _ComputerCraftSettingBinding:
-    setting: _ComputerCraftSetting
-    target: _ComputerCraftTomlTarget
+def _world_path(directory: Path, level: str, *children: str) -> Path:
+    """Resolve the exact Java level name and keep every managed path under its root."""
+    if not _valid_world_name(level):
+        raise ValueError("Level Name must be a relative folder inside the instance.")
+
+    def resolve_child(root: Path, name: str) -> Path:
+        path = (root / name).resolve()
+        if root not in path.parents:
+            raise ValueError("The world and its configuration must stay inside the instance.")
+        return path
+
+    path = resolve_child(directory.resolve(), level)
+    if path.exists() and not path.is_dir():
+        raise ValueError("Level Name must be a folder.")
+    for child in children:
+        path = resolve_child(path, child)
+    return path
 
 
-def _computer_craft_setting_bindings() -> tuple[_ComputerCraftSettingBinding, ...]:
-    sudo = Power_Level.sudo
+def _validate_world_properties(directory: Path, source: str) -> None:
+    levels = [entry.value for entry in parse_properties(source) if entry.key == "level-name"]
+    if len(levels) > 1:
+        raise ValueError("Duplicate Minecraft server property: level-name")
+    _world_path(directory, levels[0] if levels else _DEFAULT_WORLD, "serverconfig", _COMPUTERCRAFT_CONFIG_FILE_NAME)
+
+
+def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[str], ...]:
     return (
-        _ComputerCraftSettingBinding(
-            Setting[bool](
-                BoolSettingSpec(),
-                "HTTP Enabled",
-                "computercraft.http.enabled",
-                [],
-                default=True,
-                desc="Enables ComputerCraft's HTTP API, including wget and pastebin.",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http",), "enabled"),
+        Setting[bool](
+            BoolSettingSpec(),
+            "HTTP Enabled",
+            "computercraft.http.enabled",
+            [],
+            default=True,
+            desc="Enables ComputerCraft's HTTP API, including wget and pastebin.",
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[bool](
-                BoolSettingSpec(),
-                "HTTP Websockets",
-                "computercraft.http.websocket_enabled",
-                [],
-                default=True,
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http",), "websocket_enabled"),
+        Setting[bool](
+            BoolSettingSpec(),
+            "HTTP Websockets",
+            "computercraft.http.websocket_enabled",
+            [],
+            default=True,
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[str](
-                StringSettingSpec(_COMPUTERCRAFT_PROXY_TYPE_CHOICES),
-                "HTTP Proxy Type",
-                "computercraft.http.proxy.type",
-                [],
-                default="HTTP",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http", "proxy"), "type"),
+        Setting[str](
+            StringSettingSpec(_COMPUTERCRAFT_PROXY_TYPE_CHOICES),
+            "HTTP Proxy Type",
+            "computercraft.http.proxy.type",
+            [],
+            default="HTTP",
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[str](
-                StringSettingSpec(allow_blank=True),
-                "HTTP Proxy Host",
-                "computercraft.http.proxy.host",
-                [],
-                default="",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http", "proxy"), "host"),
+        Setting[str](
+            StringSettingSpec(allow_blank=True),
+            "HTTP Proxy Host",
+            "computercraft.http.proxy.host",
+            [],
+            default="",
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[int](
-                IntSettingSpec(min_value=1, max_value=65_536),
-                "HTTP Proxy Port",
-                "computercraft.http.proxy.port",
-                [],
-                default=8080,
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http", "proxy"), "port"),
+        Setting[int](
+            IntSettingSpec(min_value=1, max_value=65_536),
+            "HTTP Proxy Port",
+            "computercraft.http.proxy.port",
+            [],
+            default=8080,
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[str](
-                StringSettingSpec(),
-                "HTTP Rule 1 Host",
-                "computercraft.http.rules.0.host",
-                [],
-                default="$private",
-                desc="HTTP rules are evaluated in order, so Rule 1 takes priority over later rules.",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http", "rules"), "host", array_index=0),
+        Setting[bool](
+            BoolSettingSpec(),
+            "Command Block Peripheral",
+            "computercraft.peripheral.command_block_enabled",
+            [],
+            default=False,
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[str](
-                StringSettingSpec(_COMPUTERCRAFT_RULE_ACTION_CHOICES),
-                "HTTP Rule 1 Action",
-                "computercraft.http.rules.0.action",
-                [],
-                default="deny",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http", "rules"), "action", array_index=0),
+        Setting[int](
+            IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
+            "Modem Range",
+            "computercraft.peripheral.modem_range",
+            [],
+            default=64,
+            desc="Wireless modem range at low altitude in clear weather, in metres.",
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[str](
-                StringSettingSpec(),
-                "HTTP Rule 2 Host",
-                "computercraft.http.rules.1.host",
-                [],
-                default="*",
-                desc="HTTP rules are evaluated in order, so Rule 2 only applies after Rule 1.",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http", "rules"), "host", array_index=1),
+        Setting[int](
+            IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
+            "High-Altitude Modem Range",
+            "computercraft.peripheral.modem_high_altitude_range",
+            [],
+            default=384,
+            desc="Wireless modem range at maximum altitude in clear weather, in metres.",
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[str](
-                StringSettingSpec(_COMPUTERCRAFT_RULE_ACTION_CHOICES),
-                "HTTP Rule 2 Action",
-                "computercraft.http.rules.1.action",
-                [],
-                default="allow",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("http", "rules"), "action", array_index=1),
+        Setting[int](
+            IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
+            "Storm Modem Range",
+            "computercraft.peripheral.modem_range_during_storm",
+            [],
+            default=64,
+            desc="Wireless modem range at low altitude in stormy weather, in metres.",
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
-        _ComputerCraftSettingBinding(
-            Setting[bool](
-                BoolSettingSpec(),
-                "Command Block Peripheral",
-                "computercraft.peripheral.command_block_enabled",
-                [],
-                default=False,
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("peripheral",), "command_block_enabled"),
-        ),
-        _ComputerCraftSettingBinding(
-            Setting[int](
-                IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
-                "Modem Range",
-                "computercraft.peripheral.modem_range",
-                [],
-                default=64,
-                desc="Wireless modem range at low altitude in clear weather, in metres.",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("peripheral",), "modem_range"),
-        ),
-        _ComputerCraftSettingBinding(
-            Setting[int](
-                IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
-                "High-Altitude Modem Range",
-                "computercraft.peripheral.modem_high_altitude_range",
-                [],
-                default=384,
-                desc="Wireless modem range at maximum altitude in clear weather, in metres.",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("peripheral",), "modem_high_altitude_range"),
-        ),
-        _ComputerCraftSettingBinding(
-            Setting[int](
-                IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
-                "Storm Modem Range",
-                "computercraft.peripheral.modem_range_during_storm",
-                [],
-                default=64,
-                desc="Wireless modem range at low altitude in stormy weather, in metres.",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("peripheral",), "modem_range_during_storm"),
-        ),
-        _ComputerCraftSettingBinding(
-            Setting[int](
-                IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
-                "High-Altitude Storm Modem Range",
-                "computercraft.peripheral.modem_high_altitude_range_during_storm",
-                [],
-                default=384,
-                desc="Wireless modem range at maximum altitude in stormy weather, in metres.",
-                power_level=sudo,
-                group=Minecraft_Setting_Group.computercraft,
-            ),
-            _ComputerCraftTomlTarget(("peripheral",), "modem_high_altitude_range_during_storm"),
+        Setting[int](
+            IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
+            "High-Altitude Storm Modem Range",
+            "computercraft.peripheral.modem_high_altitude_range_during_storm",
+            [],
+            default=384,
+            desc="Wireless modem range at maximum altitude in stormy weather, in metres.",
+            power_level=computercraft.ACCESS,
+            group=Minecraft_Setting_Group.computercraft,
         ),
     )
 
 
-def _toml_scalar_to_text(value: _ComputerCraftTomlScalar) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    return value
-
-
-def _toml_scalar_to_source(value: _ComputerCraftTomlScalar) -> str:
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    return _toml_scalar_to_text(value)
-
-
-def _computer_craft_toml_value(
-    data: Mapping[str, object], target: _ComputerCraftTomlTarget
-) -> _ComputerCraftTomlScalar:
-    current: object = data
-    for table_key in target.table_path:
-        current_table = _computer_craft_toml_table(current, target.table_path)
-        try:
-            current = current_table[table_key]
-        except KeyError as xcp:
-            raise ValueError(f"ComputerCraft TOML table {'.'.join(target.table_path)!r} is missing.") from xcp
-
-    if target.array_index is not None:
-        if not isinstance(current, list):
-            raise ValueError(f"ComputerCraft TOML table {'.'.join(target.table_path)!r} must be an array.")
-        rules = cast(list[object], current)
-        try:
-            current = rules[target.array_index]
-        except IndexError as xcp:
-            raise ValueError(
-                f"ComputerCraft TOML rule {target.array_index + 1} is missing from {'.'.join(target.table_path)!r}."
-            ) from xcp
-
-    current_table = _computer_craft_toml_table(current, target.table_path)
-    try:
-        value = current_table[target.key]
-    except KeyError as xcp:
-        raise ValueError(
-            f"ComputerCraft TOML setting {'.'.join((*target.table_path, target.key))!r} is missing."
-        ) from xcp
-    if not isinstance(value, (bool, int, str)):
-        raise ValueError(
-            f"ComputerCraft TOML setting {'.'.join((*target.table_path, target.key))!r} must be a string, integer, or boolean."
-        )
-    return value
-
-
-def _computer_craft_toml_table(value: object, table_path: tuple[str, ...]) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"ComputerCraft TOML table {'.'.join(table_path)!r} is invalid.")
-    return cast(Mapping[str, object], value)
-
-
-def _toml_inline_comment_suffix(value: str) -> str:
-    in_basic_string = False
-    escaped = False
-    for index, character in enumerate(value):
-        if escaped:
-            escaped = False
-            continue
-        if in_basic_string and character == "\\":
-            escaped = True
-            continue
-        if character == '"':
-            in_basic_string = not in_basic_string
-            continue
-        if character == "#" and not in_basic_string:
-            content = value[:index].rstrip()
-            return value[len(content) :]
-    return ""
-
-
-def _replace_computer_craft_toml_value(
-    source: str,
-    *,
-    target: _ComputerCraftTomlTarget,
-    value: _ComputerCraftTomlScalar,
-) -> str:
-    lines = source.splitlines(keepends=True)
-    active_table_path: tuple[str, ...] | None = None
-    active_array_index: int | None = None
-    array_indices: dict[tuple[str, ...], int] = {}
-    replacement = _toml_scalar_to_source(value)
-
-    for index, line_with_newline in enumerate(lines):
-        line = line_with_newline.rstrip("\r\n")
-        table_match = _COMPUTERCRAFT_TOML_TABLE_RE.match(line)
-        if table_match is not None:
-            opening = table_match.group("open")
-            closing = table_match.group("close")
-            if (opening, closing) not in {("[", "]"), ("[[", "]]")}:
-                continue
-            active_table_path = tuple(table_match.group("path").split("."))
-            if opening == "[[":
-                active_array_index = array_indices.get(active_table_path, -1) + 1
-                array_indices[active_table_path] = active_array_index
-            else:
-                active_array_index = None
-            continue
-
-        if active_table_path != target.table_path:
-            continue
-        if target.array_index is not None and active_array_index != target.array_index:
-            continue
-        if target.array_index is None and active_array_index is not None:
-            continue
-
-        assignment_match = _COMPUTERCRAFT_TOML_ASSIGNMENT_RE.match(line)
-        if assignment_match is None or assignment_match.group("key") != target.key:
-            continue
-        newline = line_with_newline[len(line) :]
-        comment_suffix = _toml_inline_comment_suffix(assignment_match.group("value"))
-        lines[index] = (
-            f"{assignment_match.group('indent')}{assignment_match.group('key')}"
-            f"{assignment_match.group('separator')}{replacement}{comment_suffix}{newline}"
-        )
-        return "".join(lines)
-
-    target_path = ".".join((*target.table_path, target.key))
-    raise ValueError(f"Unable to find ComputerCraft TOML setting {target_path!r} to save.")
-
-
 class Minecraft_Settings(App_Settings):
     def __init__(self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None) -> None:
-        self._computer_craft_bindings = _computer_craft_setting_bindings()
-        self._computer_craft_bindings_by_key = {
-            binding.setting.key.casefold(): binding for binding in self._computer_craft_bindings
-        }
-        self._loaded_computer_craft_pointer: Path | None = None
-        self._loaded_computer_craft_values: dict[str, _ComputerCraftTomlScalar] = {}
+        self._computer_craft = {setting.key: setting for setting in _computer_craft_settings()}
+        self._computer_craft_source: tuple[str, Path] | None = None
+        self._computer_craft_rules: StructuredField | None = None
+        self._loaded_computer_craft_values: dict[str, computercraft.Scalar] = {}
         options = [
             Setting[int](
                 IntSettingSpec(),
@@ -3213,16 +3021,16 @@ class Minecraft_Settings(App_Settings):
                 power_level=Power_Level.sudo,
             ),
             Setting[str](
-                StringSettingSpec(),
+                StringSettingSpec(raw_validator=_valid_world_name),
                 "Level Name",
                 "level-name",
                 [],
-                default="world",
-                desc="Changing this switches the world folder.",
+                default=_DEFAULT_WORLD,
+                desc="World folder relative to the instance directory. Nested folders are allowed.",
                 power_level=Power_Level.sudo,
             ),
             Setting[str](
-                StringSettingSpec(allow_blank=True),
+                StringSettingSpec(allow_blank=True, hints=NEW_WORLD_HINTS),
                 "Level Seed",
                 "level-seed",
                 [],
@@ -3285,7 +3093,7 @@ class Minecraft_Settings(App_Settings):
             ),
         ]
         self._server_setting_keys = frozenset(setting.key for setting in options)
-        options.extend(binding.setting for binding in self._computer_craft_bindings)
+        options.extend(self._computer_craft.values())
         super().__init__(pointer, options, version_getter=version_getter)
 
     @property
@@ -3293,28 +3101,32 @@ class Minecraft_Settings(App_Settings):
         options = super().options
         if self._computer_craft_available:
             return options
-        return [option for option in options if option.key.casefold() not in self._computer_craft_bindings_by_key]
+        return [option for option in options if option.key not in self._computer_craft]
 
     @property
     def _computer_craft_available(self) -> bool:
-        return self._loaded_computer_craft_pointer == self._computer_craft_config_path()
+        source = self._computer_craft_source
+        return source is not None and source[0] == self._settings_by_key["level-name"].value
 
-    def _computer_craft_config_path(self) -> Path:
-        level_name = "world"
-        level_name_setting = self._settings_by_key.get("level-name")
-        if level_name_setting is not None and isinstance(level_name_setting.value, str):
-            level_name = level_name_setting.value
-        return self.pointer.parent / level_name / "serverconfig" / _COMPUTERCRAFT_CONFIG_FILE_NAME
+    def _clear_computer_craft(self) -> None:
+        self.conditions = ()
+        self._computer_craft_source = None
+        self._computer_craft_rules = None
+        self._loaded_computer_craft_values = {}
+
+    def _computer_craft_target(self) -> tuple[str, Path]:
+        level = self._settings_by_key["level-name"].require_value()
+        return level, _world_path(self.pointer.parent, level, "serverconfig", _COMPUTERCRAFT_CONFIG_FILE_NAME)
 
     def get_setting(self, ident: str) -> Setting | None:
         setting = super().get_setting(ident)
         if setting is None:
             return None
-        if setting.key.casefold() in self._computer_craft_bindings_by_key and not self._computer_craft_available:
+        if setting.key in self._computer_craft and not self._computer_craft_available:
             return None
         return setting
 
-    def load(self) -> None:
+    def _load(self) -> None:
         data: str = self.pointer.read_text(config.STR_ENCODE)
         if not data:
             raise ValueError("config must not be empty")
@@ -3331,25 +3143,59 @@ class Minecraft_Settings(App_Settings):
             seen_keys.add(setting.key)
             setting.load_value(entry.value if setting.value_type is str else entry.value.strip())
 
-        computer_craft_pointer = self._computer_craft_config_path()
+        level_name, computer_craft_pointer = self._computer_craft_target()
         if not computer_craft_pointer.is_file():
-            self._loaded_computer_craft_pointer = None
-            self._loaded_computer_craft_values = {}
+            self._clear_computer_craft()
             return
 
-        computer_craft_data = cast(
-            Mapping[str, object], tomllib.loads(computer_craft_pointer.read_text(config.STR_ENCODE))
-        )
-        for binding in self._computer_craft_bindings:
-            value = _computer_craft_toml_value(computer_craft_data, binding.target)
-            binding.setting.load_value(_toml_scalar_to_text(value))
-        self._loaded_computer_craft_pointer = computer_craft_pointer
+        document = computercraft.ComputerCraftConfig(computer_craft_pointer)
+        for key, setting in self._computer_craft.items():
+            setting.load_value(document.scalar_input(key))
+        self._computer_craft_rules = document.rules_field(Minecraft_Setting_Group.computercraft.value)
+        self._computer_craft_source = level_name, computer_craft_pointer
         self._loaded_computer_craft_values = self._computer_craft_values()
+        level = self._settings_by_key["level-name"]
+        self.conditions = (
+            SettingCondition(
+                source=level.key, values=(level.require_value(),),
+                targets=(*self._computer_craft, computercraft.RULES_KEY), on_inactive="block",
+                reason=_COMPUTERCRAFT_WORLD_CHANGE,
+            ),
+        )
 
-    def _computer_craft_values(self) -> dict[str, _ComputerCraftTomlScalar]:
-        return {binding.setting.key: binding.setting.require_value() for binding in self._computer_craft_bindings}
+    def _computer_craft_values(self) -> dict[str, computercraft.Scalar]:
+        return {key: setting.require_value() for key, setting in self._computer_craft.items()}
 
-    def save(self) -> str:
+    def structured_fields(self) -> tuple[StructuredField, ...]:
+        source = self._computer_craft_source
+        if source is None or not self._computer_craft_available:
+            return ()
+        try:
+            if self._computer_craft_target() != source:
+                raise SettingsConflictError(_COMPUTERCRAFT_WORLD_CHANGE)
+            document = computercraft.ComputerCraftConfig(source[1])
+        except (FileNotFoundError, IsADirectoryError, ValueError) as error:
+            # The loaded scalar fields and their condition still refer to these rules until reload.
+            if self._computer_craft_rules is None:
+                raise
+            return (self._computer_craft_rules.model_copy(update={
+                "unavailable": str(error) if isinstance(error, ValueError) else _COMPUTERCRAFT_MISSING,
+                "value": [], "source_revision": "",
+            }),)
+        self._computer_craft_rules = document.rules_field(
+            Minecraft_Setting_Group.computercraft.value, self._computer_craft_rules,
+        )
+        return (self._computer_craft_rules,)
+
+    def save_structured(
+        self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
+    ) -> None:
+        if changes.keys() != {computercraft.RULES_KEY}:
+            raise ValueError("Unknown Minecraft structured setting.")
+        revision = snapshot.structured_field(computercraft.RULES_KEY).source_revision if snapshot else None
+        self.save(rules=changes[computercraft.RULES_KEY], rules_revision=revision)
+
+    def save(self, *, rules: SettingChange | None = None, rules_revision: str | None = None) -> str:
         data: str = self.pointer.read_text(config.STR_ENCODE)
         if not data:
             raise ValueError("config must not be empty")
@@ -3364,43 +3210,47 @@ class Minecraft_Settings(App_Settings):
 
         string = replace_properties(data, values)
         computer_craft_values = self._computer_craft_values()
-        contents = self._computer_craft_settings_contents(computer_craft_values)
+        target = self._computer_craft_target()
+        world_changed = self._computer_craft_source is not None and self._computer_craft_source != target
+        contents = self._computer_craft_settings_contents(
+            computer_craft_values, rules, rules_revision, world_changed=world_changed,
+        )
         contents[self.pointer] = string.encode(config.STR_ENCODE)
-        atomic_write_files(contents)
-        if self._computer_craft_available:
-            self._loaded_computer_craft_values = computer_craft_values
-        elif self._loaded_computer_craft_pointer is not None:
-            self._loaded_computer_craft_pointer = None
-            self._loaded_computer_craft_values = {}
+        self._write_settings_files(contents)
+        if world_changed:
+            self._clear_computer_craft()
             log.info("Minecraft world changed; reload required for ComputerCraft settings: file=%s", self.pointer)
+        elif self._computer_craft_available:
+            self._loaded_computer_craft_values = computer_craft_values
         return data
 
-    def _computer_craft_settings_contents(self, values: Mapping[str, _ComputerCraftTomlScalar]) -> dict[Path, bytes]:
-        computer_craft_pointer = self._loaded_computer_craft_pointer
-        if computer_craft_pointer is None:
+    def _computer_craft_settings_contents(
+        self, values: Mapping[str, computercraft.Scalar], rules: SettingChange | None, rules_revision: str | None,
+        *, world_changed: bool,
+    ) -> dict[Path, bytes]:
+        if self._computer_craft_source is None:
+            if rules is not None:
+                raise ValueError("ComputerCraft settings are unavailable for this world.")
             return {}
-        if not self._computer_craft_available:
-            if values != self._loaded_computer_craft_values:
-                raise ValueError("Save the Level Name change and reload settings before editing ComputerCraft settings.")
+        changed = {key: value for key, value in values.items() if value != self._loaded_computer_craft_values[key]}
+        if not changed and rules is None:
             return {}
-
-        source = computer_craft_pointer.read_text(config.STR_ENCODE)
-        computer_craft_data = cast(Mapping[str, object], tomllib.loads(source))
-        updated_source = source
-        for binding in self._computer_craft_bindings:
-            current_value = _computer_craft_toml_value(computer_craft_data, binding.target)
-            setting_value = values[binding.setting.key]
-            if type(current_value) is type(setting_value) and current_value == setting_value:
-                continue
-            updated_source = _replace_computer_craft_toml_value(
-                updated_source,
-                target=binding.target,
-                value=setting_value,
-            )
-
-        if updated_source != source:
-            return {computer_craft_pointer: updated_source.encode(config.STR_ENCODE)}
-        return {}
+        if world_changed:
+            raise SettingsConflictError(_COMPUTERCRAFT_WORLD_CHANGE)
+        _, computer_craft_pointer = self._computer_craft_source
+        try:
+            document = computercraft.ComputerCraftConfig(computer_craft_pointer)
+        except (FileNotFoundError, IsADirectoryError):
+            raise SettingsConflictError(_COMPUTERCRAFT_MISSING) from None
+        if rules_revision is not None and document.revision != rules_revision:
+            raise SettingsConflictError("ComputerCraft rules changed on disk. Reload settings before saving.")
+        for key in changed:
+            setting = self._computer_craft[key]
+            current = setting.spec.parse_loaded_input(document.scalar_input(key))
+            if current != self._loaded_computer_craft_values[key]:
+                raise SettingsConflictError(f"{setting.label} changed on disk. Reload settings before saving.")
+        contents = document.render(changed, rules)
+        return {} if contents == document.source else {computer_craft_pointer: contents}
 
 
 class Minecraft_Config(App_Config):
@@ -3561,6 +3411,7 @@ class Minecraft(App[Minecraft_Config]):
                 kind=AppConfigFileKind.GAME,
                 recursive=False,
                 suffixes=frozenset[str]({".properties"}),
+                content_validator=lambda source: _validate_world_properties(self.directory, source),
             ),
             AppConfigFileRoot(
                 id="mod-configs",
@@ -3572,7 +3423,7 @@ class Minecraft(App[Minecraft_Config]):
             AppConfigFileRoot(
                 id="server-config",
                 label="Server Config",
-                path=self._world_directory_path() / "serverconfig",
+                path=self._world_directory_path("serverconfig"),
                 kind=AppConfigFileKind.GAME,
             ),
         ]
@@ -3641,21 +3492,11 @@ class Minecraft(App[Minecraft_Config]):
         File_Utils.remove(save_path, silent=False, resolve=False)
         return current_save
 
-    def _world_directory_name(self) -> str:
-        root_name = "world"
-        settings_manager = getattr(self, "settings", None)
-        if settings_manager is None:
-            return root_name
-        level_name_setting = settings_manager.app.get_setting("level-name")
-        if level_name_setting is None:
-            return root_name
-        if not isinstance(level_name_setting.value, str):
-            return root_name
-        resolved_name = level_name_setting.value.strip()
-        return resolved_name or root_name
-
-    def _world_directory_path(self) -> Path:
-        return self.directory / self._world_directory_name()
+    def _world_directory_path(self, *children: str) -> Path:
+        manager = getattr(self, "settings", None)
+        setting = manager.app.get_setting("level-name") if manager is not None else None
+        level = setting.require_value() if setting is not None else _DEFAULT_WORLD
+        return _world_path(self.directory, level, *children)
 
     @property
     def relay_advancements_enabled(self) -> bool | None:

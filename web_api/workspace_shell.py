@@ -9,6 +9,8 @@ from apps._console_hints import ConsoleHints
 from apps._install_types import AppInstallProfile
 from apps._property_models import AppPropertyValues
 from mod_web_theme import BadgeTone
+from apps._setting_metadata import SettingHints
+from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, SettingCondition, StructuredSettings
 from user_preferences import WorkspaceMode
 
 from .browser_contracts import BrowserIdentity
@@ -71,6 +73,7 @@ class WorkspaceRuntime(WorkspaceModel):
 class WorkspaceSection(StrEnum):
     CONSOLE = "console"
     CHAT = "chat"
+    SETTINGS = "settings"
 
 
 class WorkspaceTab(WorkspaceModel):
@@ -111,6 +114,54 @@ class WorkspaceSnapshot(WorkspaceModel):
     runtime: WorkspaceRuntime
     node_down: bool
     operations: tuple[WorkspaceOperation, ...]
+
+
+class AppSetting(WorkspaceModel):
+    """Only the fields needed for editing. Revealing a hidden value requires a separate request."""
+
+    key: str
+    label: str
+    description: str | None
+    group_id: str | None
+    group_label: str | None
+    type_name: Literal["str", "bool", "int", "float", "tuple"]
+    paragraph: bool
+    input_unit: str | None
+    min_value: str | None
+    max_value: str | None
+    max_length: int | None
+    hints: SettingHints
+    uses_slider: bool
+    choices: tuple[NodeSettingChoice, ...]
+    strict_choice: bool
+    allows_text_input: bool
+    allows_blank_input: bool
+    recent_inputs: tuple[str, ...]
+    forced_states: tuple[NodeSettingForcedState, ...]
+    swap_group: str | None = None
+    default_text: str
+    current_input_value: str
+    has_pending_value: bool
+    permission_level: str
+    can_edit: bool
+    is_sensitive: bool
+    value_is_hidden: bool
+    can_reveal_hidden_text: bool
+
+
+class AppSettings(WorkspaceModel):
+    revision: str
+    settings: tuple[AppSetting, ...]
+    structured: StructuredSettings | None
+    pending_change_count: int
+    can_save: bool
+    can_reload: bool
+    conditions: tuple[SettingCondition, ...] = ()
+
+
+class SettingReveal(WorkspaceModel):
+    revision: str
+    key: str
 
 
 class ConsoleChoice(WorkspaceModel):

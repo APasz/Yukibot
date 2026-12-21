@@ -2,6 +2,7 @@ import type { paths } from '../../generated/api';
 
 export const workspacePath = '/api/workspace/{node_name}/{app_name}';
 export const propertiesPath = `${workspacePath}/properties` as const;
+export const settingsPath = `${workspacePath}/settings` as const;
 export const logsPath = `${workspacePath}/logs` as const;
 export const consolePath = `${workspacePath}/console` as const;
 export type InstancePath = paths[typeof propertiesPath]['get']['parameters']['path'];

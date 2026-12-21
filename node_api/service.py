@@ -2163,7 +2163,7 @@ class NodeApiService:
         return (base_url or self.api_base_url).rstrip("/")
 
 
-def _http_exception(status_code: int, detail: str) -> Exception:
+def _http_exception(status_code: int, detail: str | list[dict[str, object]]) -> Exception:
     from fastapi import HTTPException
 
     return HTTPException(status_code=status_code, detail=detail)

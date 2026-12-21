@@ -185,6 +185,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         enabled=True,
         supports_mods=True,
         supports_configs=True,
+        supports_settings=True,
         supports_console_actions=True,
         supports_chat=True,
         resource_points=NodeAppResourcePointSummary(0, 3, 6, 6),
@@ -204,7 +205,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         backend.user_settings_for.return_value = ModWebUserSettings()
         backend.auth.enabled = True
         backend.auth.current_user.return_value = None
-        for suffix in ("/config", "/events", "/console", "/console/events", "/logs"):
+        for suffix in ("/config", "/events", "/console", "/console/events", "/logs", "/settings"):
             assert client.get(BASE + suffix).status_code == 401
         backend.auth.current_user.return_value = USER
         backend.user_level.return_value = Power_Level.visitor
@@ -214,6 +215,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
             required_level <= backend.user_level.return_value
         )
         assert client.get(BASE + "/console").status_code == 403
+        assert client.get(BASE + "/settings").status_code == 403
         assert client.get(BASE + "/console/events").status_code == 403
         assert client.post(BASE + "/console", json=command).status_code == 403
         read.assert_not_awaited()
@@ -236,13 +238,14 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         assert client.post(BASE + "/logs/archive", data={"ids": log_id}).status_code == 403
         backend.user_level.return_value = Power_Level.sudo
         operator = config()
-        assert [tab.id for tab in operator.tabs] == ["console", "chat"]
+        assert [tab.id for tab in operator.tabs] == ["settings", "console", "chat"]
         assert operator.properties and operator.logs
         assert operator.cpu and operator.cpu.running == 0 and operator.cpu.startup == 3
         assert operator.ram and operator.ram.running == operator.ram.startup == 6
         response = client.post(BASE + "/console", json=command, headers={"Origin": "https://other.test"})
         assert response.status_code == 403
-        read.return_value = replace(entry, supports_chat=False, supports_console_actions=False)
+        read.return_value = replace(entry, supports_chat=False, supports_console_actions=False, supports_settings=False)
+        assert client.get(BASE + "/settings").status_code == 404
         output_only = config()
         assert [tab.id for tab in output_only.tabs] == ["console"]
         assert output_only.chat_url is None and output_only.logs
