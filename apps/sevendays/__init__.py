@@ -123,7 +123,9 @@ from apps.sevendays.installation import (
     undead_legacy_download_cache_directory,
 )
 from apps.sevendays.map import MapTileIndex, SevenDaysMap, SevenDaysMapCache
-from apps.sevendays.overhaul_settings import MAX_WANDERING_HORDE_ENEMIES, SevenDaysSettingGroup, undead_legacy_settings
+from apps.sevendays.overhaul_settings import (
+    HORDE_ENEMY_EXTRA, MAX_WANDERING_HORDE_ENEMIES, SevenDaysSettingGroup, undead_legacy_settings,
+)
 from apps.sevendays.platform_config import (
     PLATFORM_CONFIG_NAME,
     PLATFORM_PROFILE_NOTICE,
@@ -2839,14 +2841,14 @@ class SevenDays_Settings(App_Settings):
         if not self._undead_legacy:
             return
         count = self._effective_setting_value("WanderingHordeEnemyCount", drafts)
-        random_range = self._effective_setting_value("WanderingHordeEnemyRange", drafts)
+        random_range = self._effective_setting_value(HORDE_ENEMY_EXTRA, drafts)
         if type(count) is not int or type(random_range) is not int:
             raise TypeError("Wandering horde counts must be whole numbers.")
         if count + random_range > MAX_WANDERING_HORDE_ENEMIES:
             raise SettingValidationError.scalar(
                 "WanderingHordeEnemyCount",
                 f"Wandering horde enemies plus their random range must not exceed {MAX_WANDERING_HORDE_ENEMIES}.",
-                "WanderingHordeEnemyRange",
+                HORDE_ENEMY_EXTRA,
             )
 
     def _managed_integer_overrides[K: str](

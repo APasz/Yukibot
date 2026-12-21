@@ -6,32 +6,33 @@
   import { api, ApiError, errorMessage, readSignal, sessionExpired, validatedData } from '../api';
   import { signInHref } from '../signin';
   import { settingsPath, validationMessages, type InstancePath } from './api';
+  import { indexRangeBases, nativeEdits, pairRanges, type ScalarEdit } from './ranges';
   import SettingField from './SettingField.svelte';
   import StructuredField from './StructuredField.svelte';
-  import { structuredEdits, structuredError, unchanged } from './structured';
+  import { fieldProblems, structuredEdits, structuredError, unchanged } from './structured';
   import {
     adjustedLabels,
     change,
     dependencyNotices,
     discardEdits,
-    fieldProblems,
     inactiveConditions,
-    submittedValue,
+    restoredFields,
+    submittedValues,
     validationError,
     visibleGroups,
     type Condition,
     type Filter,
+    type Setting,
     type Settings,
     type StructuredSetting,
-    type Value,
   } from './settings';
 
   let { path, active, unavailable }: { path: InstancePath; active: boolean; unavailable: boolean } =
     $props();
   let config = $state.raw<Settings>();
-  const edits = new SvelteMap<string, Value>();
+  const drafts = new SvelteMap<string, ScalarEdit>();
   const nestedEdits = new SvelteMap<string, StructuredSetting>();
-  const editCount = $derived(edits.size + nestedEdits.size);
+  const editCount = $derived(drafts.size + nestedEdits.size);
   let pending = $state<'load' | 'save' | 'reload'>();
   let stale = $state(false);
   let expired = $state(false);
@@ -45,17 +46,28 @@
   let group = $state<string | null>(null);
   let lifetime: AbortSignal;
   let editor = $state<HTMLFieldSetElement>();
-  const fields = $derived(config?.settings ?? []);
-  const byKey = $derived(new Map(fields.map((item) => [item.key, item])));
+  const snapshot = $derived(config?.settings ?? []);
+  const snapshotByKey = $derived(indexSettings(snapshot));
+  const rangeBases = $derived(indexRangeBases(snapshot));
+  const edits = $derived(nativeEdits(drafts, rangeBases));
+  const conditions = $derived(config?.conditions ?? []);
+  const originalInactive = $derived(
+    config?.pending_change_count
+      ? inactiveConditions(conditions, snapshotByKey, new Map())
+      : undefined,
+  );
+  const inactive = $derived(inactiveConditions(conditions, snapshotByKey, edits));
+  const fields = $derived(restoredFields(snapshot, originalInactive, inactive));
+  const byKey = $derived(fields === snapshot ? snapshotByKey : indexSettings(fields));
+  const editors = $derived(pairRanges(fields, byKey, rangeBases));
   const nested = $derived(config?.structured?.fields ?? []);
-  const inactive = $derived(inactiveConditions(config?.conditions ?? [], byKey, edits));
   const { conflicts, notices } = $derived.by(() => {
     const conflicts: Condition[] = [];
-    const notices = dependencyNotices(byKey, edits);
+    const notices = drafts.size ? dependencyNotices(byKey, edits) : [];
     const warned = new Set<string>();
-    for (const rule of config?.conditions ?? []) {
+    for (const rule of conditions) {
       const edited = rule.targets.find(
-        (key) => edits.has(key) || nestedEdits.has(key) || byKey.get(key)?.has_pending_value,
+        (key) => drafts.has(key) || nestedEdits.has(key) || byKey.get(key)?.has_pending_value,
       );
       if (!edited) continue;
       if (inactive.has(edited)) {
@@ -69,13 +81,13 @@
     }
     return { conflicts, notices };
   });
-  const total = $derived(fields.length + nested.length);
+  const total = $derived(editors.length + nested.length);
   const groups = $derived([
-    ...new Set([...fields, ...nested].map((item) => item.group_label ?? 'General')),
+    ...new Set([...editors, ...nested].map((item) => item.group_label ?? 'General')),
   ]);
   const visible = $derived.by(() => {
     const excluded = filter === 'editable' ? inactive : undefined;
-    const scalars = visibleGroups(fields, edits, search, group, filter, excluded);
+    const scalars = visibleGroups(editors, drafts, search, group, filter, excluded);
     const structured = visibleGroups(nested, nestedEdits, search, group, filter, excluded);
     return groups
       .filter((name) => scalars.has(name) || structured.has(name))
@@ -98,9 +110,14 @@
   });
   const problems = $derived.by(() => {
     const issues = new Map(nestedProblems);
-    if (rejected) for (const [key, issue] of rejected) issues.set(key, issue.message);
-    for (const [key, value] of edits) {
-      const issue = validationError(byKey.get(key)!, value);
+    if (rejected) {
+      for (const [key, issue] of rejected) {
+        issues.set(rangeBases.get(key) ?? key, issue.message);
+      }
+    }
+    for (const [key, value] of drafts) {
+      const issue =
+        typeof value === 'object' ? value.error : validationError(byKey.get(key)!, value);
       if (issue) issues.set(key, issue);
     }
     return issues;
@@ -123,10 +140,14 @@
     };
   });
 
+  function indexSettings(items: Setting[]) {
+    return new Map(items.map((item) => [item.key, item]));
+  }
+
   function replace(data: Settings) {
     adjusted = pending === 'save' ? adjustedLabels(byKey, edits, data.settings) : [];
     config = data;
-    edits.clear();
+    drafts.clear();
     nestedEdits.clear();
     rejected = undefined;
     stale = expired = false;
@@ -139,7 +160,7 @@
     stale ||= reason instanceof ApiError && reason.status === 412;
     expired = sessionExpired(reason);
     if (config && pending === 'save' && reason instanceof ApiError && reason.issues.length) {
-      rejected = fieldProblems(config, reason.issues);
+      rejected = fieldProblems(config, reason.issues, nestedEdits);
       if (rejected.size === reason.issues.length) return;
     }
     error = errorMessage(reason);
@@ -174,12 +195,7 @@
     confirmReload = false;
     pending = action;
     error = '';
-    const values =
-      action === 'save'
-        ? Object.fromEntries(
-            [...edits].map(([key, value]) => [key, submittedValue(byKey.get(key)!, value)]),
-          )
-        : {};
+    const values = action === 'save' ? submittedValues(fields, edits) : {};
     try {
       const result = validatedData(
         await api.POST(settingsPath, {
@@ -205,7 +221,7 @@
 
   function discard() {
     if (stale) return void load();
-    edits.clear();
+    drafts.clear();
     nestedEdits.clear();
     rejected = undefined;
     expired = false;
@@ -220,7 +236,7 @@
     rejected = undefined;
     for (const [key, rule] of inactive) {
       if (rule.on_inactive === 'discard') {
-        edits.delete(key);
+        drafts.delete(key);
         nestedEdits.delete(key);
       }
     }
@@ -232,7 +248,7 @@
   async function reviewProblems() {
     setSearch('');
     group = null;
-    filter = [...problems.keys()].every((key) => edits.has(key) || nestedEdits.has(key))
+    filter = [...problems.keys()].every((key) => drafts.has(key) || nestedEdits.has(key))
       ? 'changed'
       : 'all';
     await tick();
@@ -322,11 +338,11 @@
                   active={active && !unavailable && !pending && !inactive.has(item.key)}
                   reason={inactive.get(item.key)?.reason}
                   revision={config.revision}
-                  edit={edits.get(item.key)}
+                  edit={drafts.get(item.key)}
                   error={problems.get(item.key)}
                   update={(value, clear) => {
                     if (!config) return;
-                    change(config, edits, item, value, clear);
+                    change(config, drafts, item, value, clear);
                     edited();
                   }}
                 />
@@ -400,10 +416,10 @@
           {#each conflicts as rule}
             <div role="alert">
               Resolve edits tied to {byKey.get(rule.source)?.label} before saving.
-              {#if edits.has(rule.source)}
+              {#if edits.get(rule.source) !== undefined}
                 <button
                   onclick={() => {
-                    edits.delete(rule.source);
+                    drafts.delete(rangeBases.get(rule.source) ?? rule.source);
                     edited();
                   }}>Undo {byKey.get(rule.source)?.label} change</button
                 >
@@ -413,7 +429,7 @@
               {:else}
                 <button
                   onclick={() => {
-                    discardEdits(rule.targets, edits, nestedEdits);
+                    discardEdits(rule.targets, drafts, nestedEdits);
                     edited();
                   }}>Discard conflicting edits</button
                 >

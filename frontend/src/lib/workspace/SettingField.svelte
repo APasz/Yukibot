@@ -10,9 +10,17 @@
     hintLabels,
     initialValue,
     sliderIndex,
-    type Setting,
-    type Value,
+    validationError,
+    type ScalarField,
   } from './settings';
+  import {
+    endpointLabels,
+    initialRange,
+    moveEndpoint,
+    rangeDraft,
+    type Endpoints,
+    type ScalarEdit,
+  } from './ranges';
   import SettingChoices from './SettingChoices.svelte';
 
   let {
@@ -25,23 +33,24 @@
     revision,
     active,
   }: {
-    item: Setting;
-    edit?: Value;
+    item: ScalarField;
+    edit?: ScalarEdit;
     reason?: string;
     error?: string;
-    update: (value: Value, clear?: boolean) => void;
+    update: (value: ScalarEdit | undefined, clear?: boolean) => void;
     path: InstancePath;
     revision: string;
     active: boolean;
   } = $props();
   const id = $props.id();
-  const initial = $derived(initialValue(item));
+  const initial = $derived(item.extra ? initialRange(item, item.extra) : initialValue(item));
+  let original: Endpoints<string> | undefined;
   const value = $derived(edit ?? initial);
-  const text = $derived(String(value));
+  const text = $derived(typeof value === 'object' ? '' : String(value));
   const hidden = $derived(item.value_is_hidden);
   const duration = $derived(!hidden && !error && durationLabel(item, text));
   const disabled = $derived(!item.can_edit || !!reason);
-  const stop = $derived(item.uses_slider ? sliderIndex(item, text) : -1);
+  const stop = $derived(!item.extra && item.uses_slider ? sliderIndex(item, text) : -1);
   const stopLabel = $derived(item.choices[stop]?.label ?? 'Custom');
   const numeric = $derived(
     item.type_name === 'int' && item.min_value !== null && !item.min_value.startsWith('-')
@@ -54,6 +63,18 @@
   let showing = $state(false);
   let revealed = $state<string>();
   let failure = $state('');
+
+  function setEndpoint(index: number, next: string) {
+    if (typeof initial !== 'object' || typeof value !== 'object')
+      throw new Error('Missing range setting.');
+    const values = moveEndpoint(
+      original ?? value.values,
+      index,
+      next,
+      (candidate) => !validationError(item, candidate),
+    );
+    update(rangeDraft(initial, values));
+  }
 
   function chooseStop(index: number) {
     const choice = item.choices[index];
@@ -97,7 +118,38 @@
   class:field-cell-wide={item.paragraph}
 >
   <div class="field-cell">
-    {#if typeof value === 'boolean'}
+    {#if typeof value === 'object'}
+      <div class="field-heading">
+        <span class="field-label">{item.label}</span>
+        {#if item.input_unit}<span class="field-note">{item.input_unit}</span>{/if}
+      </div>
+      <div class="range" role="group" aria-label={item.label}>
+        {#each endpointLabels as label, index}
+          {@const invalid =
+            value.error && value.invalidEndpoint != null
+              ? index === value.invalidEndpoint
+              : !!error}
+          <label
+            >{label}
+            <input
+              inputmode={numeric}
+              {disabled}
+              value={value.values[index]}
+              aria-invalid={invalid}
+              aria-describedby={invalid ? id + '-error' : undefined}
+              onfocus={() => {
+                if (typeof value === 'object') original = value.values;
+              }}
+              onblur={() => (original = undefined)}
+              oninput={(event) => setEndpoint(index, event.currentTarget.value)}
+            />
+          </label>
+        {/each}
+      </div>
+      {#if value.spread !== undefined}
+        <span class="field-note">Base {value.values[0]} + extra {value.spread}</span>
+      {/if}
+    {:else if typeof value === 'boolean'}
       <label class="selection-row">
         <input
           type="checkbox"
@@ -193,7 +245,7 @@
         type="button"
         aria-label={'Undo ' + item.label}
         title="Undo edit"
-        onclick={() => update(initial)}><Icon name="undo" /></button
+        onclick={() => update(item.extra ? undefined : initial)}><Icon name="undo" /></button
       >
     {/if}
     <button
@@ -212,16 +264,18 @@
   {#if error}<div id={id + '-error'} class="invalid" role="alert">{error}</div>{/if}
   <div class="details" id={id + '-details'} hidden={!expanded}>
     {#if expanded}
-      {#if item.description}<p>{item.description}</p>{/if}
-      <div class="metadata">
-        <code>{item.key}</code>
-        {#if !hidden}<span>Default · {item.default_text || 'Blank'}</span>{/if}
-        {#if item.min_value !== null}<span>Min · {item.min_value}</span>{/if}
-        {#if item.max_value !== null}<span>Max · {item.max_value}</span>{/if}
-        {#if item.max_length !== null}<span>Limit · {item.max_length} characters</span>{/if}
-        {#each hintLabels(item.hints) as hint}<span>{hint}</span>{/each}
-        <span>{item.permission_level} to edit</span>
-      </div>
+      {#each item.extra ? [item, item.extra] : [item] as field}
+        {#if field.description}<p>{field.description}</p>{/if}
+        <div class="metadata">
+          <code>{field.key}</code>
+          {#if !hidden}<span>Default · {field.default_text || 'Blank'}</span>{/if}
+          {#if field.min_value !== null}<span>Min · {field.min_value}</span>{/if}
+          {#if field.max_value !== null}<span>Max · {field.max_value}</span>{/if}
+          {#if field.max_length !== null}<span>Limit · {field.max_length} characters</span>{/if}
+          {#each hintLabels(field.hints) as hint}<span>{hint}</span>{/each}
+          <span>{field.permission_level} to edit</span>
+        </div>
+      {/each}
       {#if hidden}
         <div class="action-group">
           {#if item.can_reveal_hidden_text}
@@ -242,7 +296,7 @@
           {#if failure}<p role="alert">{failure}</p>
           {:else}<code>{revealed === undefined ? 'Loading…' : revealed || 'Blank'}</code>{/if}
         {/if}
-      {:else if !item.is_sensitive && item.can_edit && item.recent_inputs.length}
+      {:else if !item.extra && !item.is_sensitive && item.can_edit && item.recent_inputs.length}
         <select
           aria-label={item.label + ' recent inputs'}
           {disabled}
@@ -274,6 +328,16 @@
   }
   .field-cell {
     align-content: center;
+  }
+  .range {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr));
+    gap: 8px;
+    padding: 6px 12px;
+  }
+  .range input {
+    width: 100%;
+    margin-top: 4px;
   }
   .selection-row {
     height: 100%;

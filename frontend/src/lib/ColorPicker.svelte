@@ -194,9 +194,7 @@
   }
   .swatch,
   .swatch:hover:enabled {
-    background:
-      linear-gradient(var(--swatch-color), var(--swatch-color)),
-      repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
+    background: linear-gradient(var(--swatch-color), var(--swatch-color)), var(--transparency-grid);
   }
   .default-color {
     width: var(--control-height);

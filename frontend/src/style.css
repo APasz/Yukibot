@@ -6,6 +6,7 @@
   --layout-gap: 16px;
   --panel-padding: 16px;
   --control-height: 40px;
+  --transparency-grid: repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
   font-family:
     Inter,
     ui-sans-serif,

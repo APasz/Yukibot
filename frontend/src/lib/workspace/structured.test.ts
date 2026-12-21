@@ -9,16 +9,28 @@ import {
   type PoolsField,
 } from './spawn-pools';
 import {
+  fieldProblems,
+  positionLabel,
   sameValue,
   selectVariant,
   startingValue,
   structuredError,
   structuredEdits,
+  tupleColour,
   unchanged,
   valueError,
+  withEntry,
   type Shape,
 } from './structured';
 import type { StructuredSetting } from './settings';
+
+test('row edits keep explicit null, omitted keys and source metadata distinct', () => {
+  const original = { source_index: 3, limit: 0, enabled: false };
+  const unset = withEntry(original, 'limit', undefined);
+  expect(unset).toStrictEqual({ source_index: 3, enabled: false });
+  expect(withEntry(unset, 'limit', null)).toStrictEqual({ ...original, limit: null });
+  expect(original.limit).toBe(0);
+});
 
 const base: Shape = {
   kind: 'str',
@@ -127,6 +139,141 @@ test('recursive defaults keep optional values absent and validate the edited pat
   expect(sameValue(draft, { action: 'allow', host: '' })).toBe(true);
 });
 
+test('tuple positions have independent defaults, exact lengths and stable indices', () => {
+  const tuple: Shape = {
+    ...base,
+    kind: 'tuple',
+    positions: [
+      { label: 'Mode', shape: { ...base, choices: ['auto', 'custom'] } },
+      { label: 'Level', shape: { ...base, kind: 'int', minimum: '2' } },
+      { shape: { ...base, kind: 'bool', nullable: true } },
+    ],
+  };
+  const draft = startingValue(tuple);
+  expect(draft).toEqual(['auto', 2, false]);
+  expect(valueError(tuple, draft, 'Options')).toBeUndefined();
+  expect(valueError(tuple, ['custom', 2, null], 'Options')).toBeUndefined();
+  expect(valueError(tuple, ['auto', 2], 'Options')).toContain('exactly 3');
+  expect(valueError(tuple, ['auto', 2, true, 0], 'Options')).toContain('exactly 3');
+  expect(valueError(tuple, ['auto', 1, true], 'Options')).toContain('Level');
+  expect(valueError(tuple, ['auto', 2, ''], 'Options')).toContain('Item 3');
+  expect(valueError(tuple, { Mode: 'auto' }, 'Options')).toContain('wrong type');
+  expect(startingValue({ ...tuple, positions: [] })).toEqual([]);
+  expect(valueError({ ...tuple, unique: true }, ['auto', 2, false], 'Options')).toBeUndefined();
+});
+
+test('only declared ranges require ordered endpoints and label them', () => {
+  const shape: Shape = { ...base, kind: 'int', minimum: '2', maximum: '64' };
+  const range: Shape = {
+    ...base,
+    kind: 'tuple',
+    is_range: true,
+    positions: [{ shape }, { shape }],
+  };
+  expect(positionLabel(range, 0)).toBe('Minimum');
+  expect(positionLabel(range, 1)).toBe('Maximum');
+  expect(startingValue(range)).toEqual([2, 2]);
+  expect(valueError(range, [2, 2], 'Count')).toBeUndefined();
+  expect(valueError(range, [3, 2], 'Count')).toContain('maximum');
+  expect(valueError(range, [2, 65], 'Count')).toContain('Maximum');
+  expect(valueError({ ...range, is_range: false }, [3, 2], 'XY')).toBeUndefined();
+});
+
+test('open numeric intervals exclude their endpoints and start inside the range', () => {
+  const channel: Shape = {
+    ...base,
+    kind: 'float',
+    minimum: '0',
+    maximum: '1',
+    exclusive_minimum: true,
+    exclusive_maximum: true,
+  };
+  expect(startingValue(channel)).toBe(0.5);
+  expect(startingValue({ ...channel, step: '0.25' })).toBe(0.25);
+  expect(startingValue({ ...channel, precision: 2 })).toBe(0.01);
+  expect(startingValue({ ...channel, minimum: '-1', maximum: '0', step: '0.25' })).toBe(-0.25);
+  expect(valueError(channel, 0, 'Alpha')).toContain('more than 0');
+  expect(valueError(channel, 1, 'Alpha')).toContain('less than 1');
+  expect(valueError(channel, 0.75, 'Alpha')).toBeUndefined();
+  expect(valueError({ ...channel, special_values: { '0': 'Off' } }, 0, 'Alpha')).toBeUndefined();
+});
+
+test('colour previews use declared bounds and never infer colour from coordinates', () => {
+  const byte: Shape = { ...base, kind: 'int', minimum: '0', maximum: '255' };
+  const rgb: Shape = {
+    ...base,
+    kind: 'tuple',
+    editor: 'colour',
+    positions: [{ shape: byte }, { shape: byte }, { shape: byte, label: 'B' }],
+  };
+  const rgba: Shape = {
+    ...rgb,
+    positions: [
+      ...rgb.positions!,
+      { shape: { ...base, kind: 'float', minimum: '-1', maximum: '1' } },
+    ],
+  };
+  expect(positionLabel(rgb, 0)).toBe('Red');
+  expect(positionLabel(rgb, 2)).toBe('B');
+  expect(tupleColour(rgb, [255, 0, 0])).toBe('color(srgb 1 0 0 / 1)');
+  expect(tupleColour(rgba, [0, 255, 0, 0])).toBe('color(srgb 0 1 0 / 0.5)');
+  expect(tupleColour(rgba, [0, 255, 0, -1])).toBe('color(srgb 0 1 0 / 0)');
+  expect(tupleColour({ ...rgb, editor: 'coordinates' }, [1, 2, 3])).toBeUndefined();
+  expect(
+    tupleColour(
+      {
+        ...rgb,
+        positions: [{ shape: { ...byte, minimum: null } }, { shape: byte }, { shape: byte }],
+      },
+      [1, 2, 3],
+    ),
+  ).toBeUndefined();
+  for (const data of [
+    [255, 0],
+    [255, 0, 0, 1],
+    [0, 256, 1],
+    [NaN, 0, 0],
+    [0, null, 0],
+  ]) {
+    expect(tupleColour(rgb, data)).toBeUndefined();
+  }
+});
+
+test('server issues use tuple labels and retain the raw path for focus', () => {
+  const tuple: Shape = {
+    ...base,
+    kind: 'tuple',
+    positions: [
+      { shape: base, label: 'X' },
+      { shape: base, label: 'Y' },
+    ],
+  };
+  const field: StructuredSetting = {
+    ...metadata,
+    renderer: 'generic',
+    present: true,
+    value: [['a', 'b']],
+    shape: { ...base, kind: 'list', items: tuple, item_label: 'Waypoint' },
+  };
+  const issues = fieldProblems(
+    {
+      settings: [],
+      conditions: [],
+      structured: { version: 1, fields: [field] },
+      revision: 'test',
+      can_save: true,
+      can_reload: true,
+      pending_change_count: 0,
+    },
+    [{ path: ['structured', 'changes', field.key, 'value', 0, 1], message: 'Out of bounds.' }],
+    new Map(),
+  );
+  expect(issues.get(field.key)).toEqual({
+    path: [0, 1],
+    message: 'Waypoint 1 · Y · Out of bounds.',
+  });
+});
+
 test('variants retain compatible fields and forget the previous branch on each switch', () => {
   const branch = (mode: string, key: string): Shape => ({
     ...base,
@@ -157,6 +304,29 @@ test('variants retain compatible fields and forget the previous branch on each s
   expect(() => selectVariant(shape, { mode: 'unknown' }, 'fresh')).toThrow('Invalid variant');
 });
 
+test('variant switches keep compatible row metadata outside the editable controls', () => {
+  const branch = (mode: string): Shape => ({
+    ...base,
+    kind: 'object',
+    fields: { mode: { ...base, choices: [mode] } },
+    preserved_fields: { source_index: { ...base, kind: 'int', optional: true } },
+  });
+  const shape: Shape = {
+    ...base,
+    kind: 'variant',
+    discriminator: 'mode',
+    variants: [branch('allow'), branch('deny')],
+  };
+  const initial = { mode: 'deny', source_index: 0 };
+  expect(valueError(shape, initial, 'Rule')).toBeUndefined();
+  expect(valueError(shape, { ...initial, source_index: 'bad' }, 'Rule')).toContain(
+    'Rule.source_index',
+  );
+  expect(valueError(branch('deny'), { ...initial, unknown: 1 }, 'Rule')).toContain('outside');
+  expect(selectVariant(shape, initial, 'allow')).toEqual({ mode: 'allow', source_index: 0 });
+  expect(startingValue(shape)).toEqual({ mode: 'allow' });
+});
+
 test('compact rows validate hosts using the displayed rule number and allow inherited actions', () => {
   const item: Shape = {
     ...base,
@@ -169,15 +339,19 @@ test('compact rows validate hosts using the displayed rule number and allow inhe
         kind: 'int',
         minimum: '1',
         maximum: '65535',
+        keep_on_omit: true,
         nullable: true,
         optional: true,
         null_label: 'Any',
       },
     },
+    preserved_fields: {
+      source_index: { ...base, kind: 'int', minimum: '0', optional: true, nullable: true },
+    },
   };
   const list: Shape = { ...base, kind: 'list', item_label: 'Rule', items: item };
   const valid = { host: 'example.test', action: null, port: null, source_index: 1 };
-  expect(startingValue(item)).toEqual({ host: '', action: 'deny' });
+  expect(startingValue(item)).toEqual({ host: '', action: 'deny', port: null });
   expect(valueError(list, [valid], 'HTTP rules')).toBeUndefined();
   expect(valueError(list, [valid, { ...valid, host: 'bad host' }], 'HTTP rules')).toContain(
     'Rule 2.host',
@@ -192,6 +366,9 @@ test('new numeric fields start on the zero-based step inside either bound', () =
   const tenth: Shape = { ...base, kind: 'float', step: '1e-1' };
   expect(startingValue({ ...tenth, minimum: '0.3' })).toBe(0.3);
   expect(startingValue({ ...tenth, maximum: '-0.31' })).toBe(-0.4);
+  const quarters = { ...tenth, step: '0.25', precision: 1 };
+  expect(startingValue({ ...quarters, minimum: '0.1' })).toBe(0.5);
+  expect(startingValue({ ...quarters, maximum: '-0.1' })).toBe(-0.5);
 });
 
 test('numeric choices retain the schema spelling when read as JSON numbers', () => {

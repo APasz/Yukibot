@@ -48,23 +48,77 @@ Use [SettingHints](../apps/_setting_metadata.py) on a scalar spec or pass the sa
 
 Recent inputs belong to each user and instance. The dashboard and Discord share that user's history while the node keeps the instance loaded. Sensitive and hidden fields never record recent inputs or include values in confirmations.
 
-Adapters declare which selector values activate a field in `conditions`. Inactive fields stay visible with a reason. Switching away from a fresh world discards only the local edits that no longer apply. Minecraft accepts nested world folders inside the instance. Changing **Level Name** preserves ComputerCraft edits and blocks a mixed save. Undo the level change or discard the conflicting edits to continue. Pending node edits are resolved on the node at save time. Fields in a shared `swap_group` exchange choices, even across search results.
+Adapters declare which selector values activate a field in `conditions`. Inactive fields stay visible with a reason. Switching away from a fresh world discards only the local edits that no longer apply. Minecraft accepts nested world folders inside the instance. Changing **Level Name** preserves ComputerCraft edits and blocks a mixed save. Undo the level change or discard the conflicting edits to continue. For visible, non-sensitive pending fields, the node sends the loaded input separately from the pending value. When a fresh-world field becomes editable again, it starts from the loaded value. Fields in a shared `swap_group` exchange choices, even across search results.
 
-The versioned `structured` section carries typed values alongside the original scalar settings. A save sends only edited keys. An empty string, an explicit null and an unset field are distinct. Use `x-null-label` to name the null option, such as **Inherit**. The [recursive editor](src/lib/workspace/StructuredInput.svelte) handles objects, lists, maps and variants with distinct required string tags. Switching variants keeps compatible shared fields. Unknown shapes and ambiguous or unrecognised variants remain read-only. Use strings for large identifiers. The adapter validates the combined draft and writes it in one transaction.
+The versioned `structured` section carries typed values alongside the original scalar settings. A save sends only edited keys. An empty string, an explicit null and an unset field are distinct. Use `x-null-label` to name the null option, such as **Inherit**. The [recursive editor](src/lib/workspace/StructuredInput.svelte) handles objects, lists, fixed-length tuples, maps and variants with distinct required string tags. Switching variants keeps compatible shared fields. Unknown shapes and ambiguous or unrecognised variants remain read-only. Use strings for large identifiers. The node validates each edit against its projected schema, including map keys, required fields, choices and uniqueness. Use `x-preserve` for non-secret row metadata that needs validation without an editor control. Compatible metadata follows the row when switching variants. Use `x-keep-on-omit` on an optional, nullable member when omission retains the saved value. The editor then offers an explicit null to clear it and hides **Unset**. The adapter checks game-specific constraints on the combined draft and writes it in one transaction.
 
-On supported Undead Legacy installations, expand **Outdoor pools** beneath the family sliders. The [pool browser](src/lib/workspace/SpawnPools.svelte) keeps an independent draft for each installed biome and group. Changes to the underlying spawn XML invalidate the revision. See [outdoor enemy abundance](../apps/sevendays/spawn_abundance.md) for the weighting and replacement rules.
+On supported Undead Legacy installations, expand **Outdoor pools** beneath the family sliders. The [pool browser](src/lib/workspace/SpawnPools.svelte) keeps an independent draft for each installed biome and group. On save, the node combines family sliders with enemy overrides. If a replacement pool cannot receive the removed weight, the editor returns to that pool’s rule and marks the replacement selector. Changes to the underlying spawn XML invalidate the revision. See [outdoor enemy abundance](../apps/sevendays/spawn_abundance.md) for the weighting and replacement rules.
 
-**ComputerCraft → HTTP rules** uses the generic ordered list editor. Users with sudo access can add, remove and move rules in the current world. Earlier matches take priority. A blank port matches any port and **Inherit** leaves the action to subsequent matches. New rows start at **deny**. Other rule options move with their original TOML table. Save a world change and reload settings before editing its rules.
+**ComputerCraft → HTTP rules** uses the generic ordered list editor. Users with sudo access can add, remove and move rules in the current world. Earlier matches take priority. Clearing the port selects **Any** and removes the saved port restriction and **Inherit** leaves the action to subsequent matches. New rows start at **deny**. Other rule options move with their original TOML table. Save a world change and reload settings before editing its rules.
 
 Clearing the list writes a single `*` deny rule with a Yukibot marker on its action. The editor shows **No rules · All destinations denied** only for an empty list or that exact placeholder. If the marker is removed, the rule becomes visible. Adding the first rule replaces the placeholder. The HTTP Enabled switch stays independent.
 
-A rejected save keeps the draft. **Review invalid settings** clears filters that hide errors and focuses the first invalid control or its collapsed section. The node returns validation issues with a message and a location. Scalar paths start with `["values", key]`. Structured paths start with `["structured", "changes", key, "value"]`, followed by property names and zero-based list indices. A dotted key occupies one segment. Related fields can share a message. The next edit clears these snapshot-specific errors and the next save checks the full draft again.
+A rejected save keeps the draft. **Review invalid settings** clears filters that hide errors and focuses the first invalid control or its collapsed section. The node returns validation issues with a message and a location. Scalar paths start with `["values", key]`. Structured paths start with `["structured", "changes", key, "value"]`, followed by property names and zero-based list or tuple indices. A dotted key occupies one segment. Related fields can share a message. The next edit clears these snapshot-specific errors and the next save checks the full draft again.
 
 The Portal and node must both support the revision-checked settings endpoint. The revision covers loaded values, available choices and your pending changes. The node checks related fields together after applying swaps and forced values to a private draft. The save bar names fields the node adjusted. Rejected edits never enter the node's pending settings or recent inputs.
 
 If a settings file changes outside Yukibot, **Save** keeps your edits and asks you to **Reload** from disk. Copy any changes you want to keep before reloading. The same check protects Discord saves. A file rewritten with identical contents does not require a reload.
 
 Adapters implement `_load()` and commit through `_write_settings_files()`. Include every file rewritten from loaded values in `scalar_files`. For files merged at save time, validate the values being replaced against their loaded versions and leave unrelated entries untouched.
+
+### Numeric ranges
+
+Declare a fixed pair with [`MinMax`](../apps/_structured_settings.py). It projects to a two-position tuple with `x-range: true`. Constraints on the inner type apply to both endpoints. An ordinary two-number tuple keeps independent positions.
+
+```python
+from typing import Annotated
+
+from pydantic import BaseModel, Field
+
+from apps._structured_settings import MinMax
+
+
+class Encounter(BaseModel):
+    count: MinMax[Annotated[int, Field(ge=2, le=64)]]
+    delay: MinMax[Annotated[float, Field(ge=0, multiple_of=0.5)]] = Field(
+        json_schema_extra={"x-unit": "seconds"},
+    )
+```
+
+Editing **Minimum** above **Maximum** moves the maximum up to match. Lowering the maximum past the minimum does the reverse. Equal endpoints give a fixed value. The node rejects reversed pairs submitted directly and identifies the maximum in the error path.
+
+For existing integer settings stored as a base plus a random extra, set `SettingHints(random_extra_key="…")` on the base. Both settings need exact integer input, matching groups, units, edit permissions and activation conditions. The extra starts at zero. The editor uses the base limits for both endpoints and validates the difference against the extra setting. The adapter enforces any combined limit when validating the full draft.
+
+The [Undead Legacy settings](../apps/sevendays/overhaul_settings.py) pair wandering horde size and frequency this way. A range of 5–15 previews a base of 5 and an extra of 10. Changing the minimum to 8 saves 8 and 7. Search finds either key, Undo restores both values and the API still accepts the original scalar keys.
+
+### Fixed-length tuples
+
+Fixed-length tuples travel as JSON arrays. Specify each position with `tuple[float, float, float]` or use a `NamedTuple` for labels. Each position keeps its own schema, including nested values and nullability. Mark the entire tuple optional to allow unsetting it. A tuple with the wrong length stays read-only. Variable-length `tuple[T, ...]` values remain lists.
+
+To opt into a preview swatch, set `x-settings.editor` to `colour` on a three- or four-channel tuple in RGB or RGBA order. The swatch scales each channel using its declared bounds. Both the editor and the node enforce strict limits such as `gt` and `lt`. Missing bounds or invalid channels hide the preview. Editing and saving always use the original units. For example, this marker pairs XYZ coordinates with byte RGB and fractional alpha.
+
+```python
+from typing import Annotated, NamedTuple
+
+from pydantic import BaseModel, Field
+
+
+class Coordinates(NamedTuple):
+    x: float
+    y: float
+    z: float
+
+
+Byte = Annotated[int, Field(ge=0, le=255)]
+Alpha = Annotated[float, Field(ge=0, le=1)]
+
+
+class Marker(BaseModel):
+    position: Coordinates
+    tint: tuple[Byte, Byte, Byte, Alpha] = Field(json_schema_extra={"x-settings": {"editor": "colour"}})
+```
+
+Pass `Marker.model_json_schema()` to `project_setting_schema` and `marker.model_dump(mode="json")` as the field value. A position's JSON Schema `title` overrides the default channel name or item number. Use `Field(title="…")` on a position to customise it.
 
 ## Console
 

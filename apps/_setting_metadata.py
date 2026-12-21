@@ -99,6 +99,7 @@ class SettingHints(BaseModel):
 
     applies: ApplyTiming | None = None
     editor: EditorName | None = None
+    random_extra_key: str | None = Field(default=None, min_length=1, exclude_if=lambda key: key is None)
     step: str | None = None
     precision: StrictInt | None = Field(default=None, ge=0)
     special_values: dict[str, str] = Field(default_factory=dict)
@@ -128,6 +129,8 @@ class SettingHints(BaseModel):
         return self
 
     def check_kind(self, kind: str) -> None:
+        if self.random_extra_key is not None and kind != "int":
+            raise ValueError("A random extra requires an integer base setting.")
         if kind not in {"int", "float"}:
             if self.step is not None or self.precision is not None or self.special_values:
                 raise ValueError("Numeric constraints require a numeric setting.")
@@ -141,9 +144,16 @@ class SettingHints(BaseModel):
         elif self.special_values and any(Decimal(str(float(value))) != value for value in self._special):
             raise ValueError("Special values must round-trip as floating-point numbers.")
 
-    def check_number(self, value: int | float, minimum: int | float | None, maximum: int | float | None) -> None:
+    def check_number(
+        self, value: int | float, minimum: int | float | None, maximum: int | float | None, *,
+        exclusive_minimum: bool = False, exclusive_maximum: bool = False,
+    ) -> None:
         if self.special_values and Decimal(str(value)) in self._special:
             return
+        if exclusive_minimum and minimum is not None and value <= minimum:
+            raise ValueError(f"{value} must be greater than {minimum}")
+        if exclusive_maximum and maximum is not None and value >= maximum:
+            raise ValueError(f"{value} must be less than {maximum}")
         if minimum is not None and value < minimum:
             raise ValueError(f"{value} must be at least {minimum}")
         if maximum is not None and value > maximum:

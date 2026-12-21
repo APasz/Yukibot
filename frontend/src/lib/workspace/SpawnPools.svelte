@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { initialValue, type Setting, type Value } from './settings';
+  import { initialValue, type Setting, type EditValues } from './settings';
   import {
     indexByPool,
     installedPools,
@@ -15,13 +15,15 @@
 
   let {
     field,
+    invalidPath,
     settings,
     edits,
     update,
   }: {
     field: PoolsField;
+    invalidPath?: readonly (string | number)[];
     settings: ReadonlyMap<string, Setting>;
-    edits: ReadonlyMap<string, Value>;
+    edits: EditValues;
     update: (rules: Rule[]) => void;
   } = $props();
 
@@ -41,6 +43,13 @@
   });
   const disabled = $derived(!field.can_edit || !!field.unavailable);
   const issues = $derived(poolIssues(field));
+  const rejected = $derived(
+    typeof invalidPath?.[0] === 'number' ? field.value[invalidPath[0]] : undefined,
+  );
+
+  $effect(() => {
+    if (rejected) selected = poolId(rejected);
+  });
 
   function override(enemy: string, percent?: number) {
     if (pool && !disabled) update(setEnemy(field.value, pool, enemy, percent));
@@ -111,6 +120,7 @@
       >Pool replacement
       <select
         disabled={disabled || !rule}
+        aria-invalid={!!rejected && rejected === rule && invalidPath?.[1] === 'replacement_group'}
         value={rule ? (rule.replacement_group ?? '') : (pool.replacement ?? '')}
         onchange={(event) => {
           if (rule)

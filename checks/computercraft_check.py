@@ -49,14 +49,17 @@ def test_rules_reorder_duplicate_hosts_keep_comments_and_extra_options(tmp_path:
     assert isinstance(field, StructuredField) and field.can_edit and field.permission_level == "sudo"
     assert field.shape.ordered and field.shape.items and field.shape.item_label == "Rule"
     assert set(field.shape.items.fields) == {"host", "action", "port"}
+    assert field.shape.items.fields["port"].keep_on_omit
     assert isinstance(field.value, list)
     private, catch_all, filtered = field.value
     assert filtered == {"source_index": 2, "host": "*", "port": 443, "action": None}
-    assert isinstance(catch_all, dict)
+    assert isinstance(catch_all, dict) and isinstance(filtered, dict)
+    # Older clients leave port out of the edit to preserve the original filter.
+    without_port = {key: value for key, value in filtered.items() if key != "port"}
     edit = SettingsEdit.model_validate({
         "action": "save", "revision": listing.revision, "values": {"computercraft.http.enabled": "false"},
         "structured": {"version": 1, "changes": {RULES_KEY: {"op": "set", "value": [
-            filtered, private, {"host": "example.test", "action": "allow"}, {**catch_all, "host": "*.test"},
+            without_port, private, {"host": "example.test", "action": "allow"}, {**catch_all, "host": "*.test"},
         ]}}},
     })
     saved = asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=123, edit=edit))

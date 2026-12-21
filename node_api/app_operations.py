@@ -216,9 +216,7 @@ class NodeAppOperationsService:
                     raise ValueError("Unknown or unavailable structured setting.")
                 if change.op == "remove" and not field.shape.optional:
                     raise SettingValidationError.structured(key, f"{key} is required.")
-                if change.op == "set" and change.value is None and not field.shape.nullable:
-                    raise SettingValidationError.structured(key, f"{key} does not allow null.")
-                if change.op == "set" and field.renderer == "generic":
+                if change.op == "set":
                     field.shape.validate_value(change.value, field.key, field.label, editing=True)
             if edit.action == "reload":
                 manager.load(actor_user_id)
@@ -486,6 +484,7 @@ class NodeAppOperationsService:
         can_reveal = reveal_level is not None and acl.can(actor_user_id, reveal_level)
         hidden = reveal_level is not None
         value = snapshot.value_for(setting)
+        pending = setting.key in snapshot.pending_keys
         spec = setting.spec
         minimum = maximum = None
         if isinstance(spec, (IntSettingSpec, FloatSettingSpec)):
@@ -509,7 +508,8 @@ class NodeAppOperationsService:
             ),
             revealed_value_text=spec.label_text(value) if can_reveal else "",
             current_input_value="" if hidden else spec.input_text(value),
-            has_pending_value=setting.key in snapshot.pending_keys,
+            loaded_input_value=spec.input_text(setting.value) if pending and not setting.redact_value else None,
+            has_pending_value=pending,
             can_edit=can_edit,
             value_is_hidden=hidden,
             can_reveal_hidden_text=can_reveal,

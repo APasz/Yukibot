@@ -141,6 +141,7 @@ class AppSetting(WorkspaceModel):
     swap_group: str | None = None
     default_text: str
     current_input_value: str
+    loaded_input_value: str | None = Field(default=None, exclude_if=lambda value: value is None)
     has_pending_value: bool
     permission_level: str
     can_edit: bool

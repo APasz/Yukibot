@@ -53,6 +53,7 @@ class NodeSettingEntry:
     strict_choice: bool
     choices: tuple[NodeSettingChoice, ...]
     recent_inputs: tuple[str, ...]
+    loaded_input_value: str | None = None
     group_id: str | None = None
     group_label: str | None = None
     forced_states: tuple[NodeSettingForcedState, ...] = ()
@@ -67,6 +68,8 @@ class NodeSettingEntry:
 
     def __post_init__(self) -> None:
         self.hints.check_kind(self.type_name)
+        if self.loaded_input_value is not None and (self.value_is_hidden or self.is_sensitive or not self.has_pending_value):
+            raise ValueError("Loaded inputs require a visible, non-sensitive pending value.")
         if (self.group_id is None) != (self.group_label is None):
             raise ValueError("Node setting group id and label must either both be set or both be absent.")
         if not isinstance(self.uses_slider, bool):
@@ -89,6 +92,20 @@ class NodeSettingEntry:
                 int if self.type_name == "int" else float,
             )
             object.__setattr__(self, "_slider_values", values)
+
+    def check_random_extra(self, extra: NodeSettingEntry) -> None:
+        """Both keys must support exact integer input under the same access rules."""
+        if (
+            extra.group_id != self.group_id or extra.input_unit != self.input_unit
+            or extra.permission_level != self.permission_level or extra.min_value != "0"
+            or any(
+                item.type_name != "int" or item.is_sensitive or item.value_is_hidden
+                or item.strict_choice or not item.allows_text_input or item.allows_blank_input
+                or item.hints.special_values or item.swap_group or (item.choices and not item.uses_slider)
+                for item in (self, extra)
+            )
+        ):
+            raise ValueError(f"Incompatible random range: {self.key} -> {extra.key}.")
 
     @property
     def slider_values(self) -> tuple[int | float, ...]:
@@ -168,6 +185,9 @@ class NodeSettingEntry:
             value_text=_required_text(payload, "value_text"),
             revealed_value_text=_required_text(payload, "revealed_value_text"),
             current_input_value=_required_text(payload, "current_input_value"),
+            loaded_input_value=(
+                _required_text(payload, "loaded_input_value") if payload.get("loaded_input_value") is not None else None
+            ),
             has_pending_value=has_pending_value,
             can_edit=_required_bool(payload, "can_edit"),
             value_is_hidden=_required_bool(payload, "value_is_hidden"),
@@ -190,7 +210,7 @@ class NodeSettingEntry:
         )
 
     def to_mapping(self) -> dict[str, object]:
-        return {
+        entry: dict[str, object] = {
             "key": self.key,
             "label": self.label,
             "type_name": self.type_name,
@@ -223,6 +243,9 @@ class NodeSettingEntry:
             "max_length": self.max_length,
             "hints": self.hints.model_dump(mode="json", exclude_defaults=True),
         }
+        if self.loaded_input_value is not None:
+            entry["loaded_input_value"] = self.loaded_input_value
+        return entry
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,16 +265,25 @@ class NodeSettingList:
     conditions: tuple[SettingCondition, ...] = ()
 
     def __post_init__(self) -> None:
-        keys = {setting.key for setting in self.settings}
-        if len(keys) != len(self.settings) or (
-            self.structured and any(field.key in keys for field in self.structured.fields)
+        by_key = {setting.key: setting for setting in self.settings}
+        if len(by_key) != len(self.settings) or (
+            self.structured and any(field.key in by_key for field in self.structured.fields)
         ):
             raise ValueError("Node setting list contains duplicate setting keys.")
+        paired: dict[str, str] = {}
         for setting in self.settings:
+            if extra_key := setting.hints.random_extra_key:
+                extra = by_key.get(extra_key)
+                if extra is None or extra is setting or extra_key in paired or setting.key in paired:
+                    raise ValueError(f"Invalid random range: {setting.key} -> {extra_key}.")
+                setting.check_random_extra(extra)
+                paired[setting.key] = extra_key
+                paired[extra_key] = setting.key
             for state in setting.forced_states:
-                if state.setting_key not in keys or state.setting_key == setting.key:
+                if state.setting_key not in by_key or state.setting_key == setting.key:
                     raise ValueError(f"Invalid setting dependency: {setting.key} -> {state.setting_key}.")
         if self.conditions:
+            keys = set(by_key)
             sources = {item.key for item in self.settings if not item.is_sensitive and not item.value_is_hidden}
             if self.structured:
                 keys.update(field.key for field in self.structured.fields)
@@ -259,6 +291,8 @@ class NodeSettingList:
             for rule in self.conditions:
                 if rule.source not in sources or not keys.issuperset(rule.targets) or targets.intersection(rule.targets):
                     raise ValueError(f"Invalid setting condition for {rule.source}.")
+                if any(key in paired and paired[key] not in rule.targets for key in rule.targets):
+                    raise ValueError(f"Condition for {rule.source} must cover both keys of a random range.")
                 targets.update(rule.targets)
             if any(rule.source in targets for rule in self.conditions):
                 raise ValueError("Conditional settings cannot be selectors.")

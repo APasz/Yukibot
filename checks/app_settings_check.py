@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
@@ -18,7 +18,9 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from _security import Access_Control, Power_Level
 from apps._setting_metadata import SETTING_ISSUES, ApplyTiming, SettingHints, SettingValidationError
 from apps._setting_models import SettingCondition, SettingsEdit, StructuredSettings
-from apps._structured_settings import SetValue, StructuredEdits, StructuredField, project_setting_schema
+from apps._structured_settings import (
+    MinMax, SettingShape, SettingValue, SetValue, StructuredEdits, StructuredField, project_setting_schema,
+)
 from apps._settings import (
     BoolSettingSpec, ChoiceOption, ChoiceSpec, FloatSettingSpec, ForcedSettingState, IntSettingSpec,
     Setting, SettingStateForceRule, StringSettingSpec,
@@ -85,10 +87,262 @@ def test_structured_projection_stops_at_unknown_or_recursive_shapes() -> None:
     assert not schema.fields["cycle"].supported
     assert schema.fields["external"].kind == "unknown"
     assert not schema.fields["unrestricted"].supported
+    lookahead = project_setting_schema({"type": "string", "pattern": "(?=foo)foo"})
+    assert not lookahead.supported
+    with pytest.raises(SettingValidationError, match="Unsupported text constraints"):
+        lookahead.validate_value("foo", "example", "Example", editing=True)
     assert schema.fields["constant"].choices == ("false",)
     assert schema.fields["choice"].kind == "variant" and not schema.fields["choice"].supported
     rules = schema.fields["rules"]
     assert rules.supported and rules.ordered and rules.unique
+
+
+def test_structured_constraints_report_the_offending_member() -> None:
+    shape = project_setting_schema({
+        "type": "object", "required": ["enabled"],
+        "properties": {
+            "enabled": {"type": "boolean", "const": True},
+            "level": {"type": "number", "enum": [0.5, 1.0]},
+            "name": {"type": "string", "minLength": 2, "maxLength": 4, "pattern": "^[a-z]+$"},
+            "mode": {"anyOf": [{"type": "string", "enum": ["auto", "manual"]}, {"type": "null"}]},
+            "weights": {
+                "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": True,
+                "items": {
+                    "type": "object", "minProperties": 1, "maxProperties": 2,
+                    "propertyNames": {"pattern": "^[a-z]+$"}, "additionalProperties": {"type": "integer"},
+                },
+            },
+            "source": {"type": "integer", "minimum": 0, "x-preserve": True},
+        },
+    })
+    assert "source" not in shape.fields and "source" in shape.preserved_fields
+    shape = SettingShape.model_validate_json(shape.model_dump_json())
+    valid: dict[str, SettingValue] = {
+        "enabled": True, "level": 1, "name": "test", "mode": None, "weights": [{"a": 1, "b": 2}], "source": 0,
+    }
+    shape.validate_value(valid, "game", "Game", editing=True)
+    shape.validate_value({"enabled": True}, "game", "Game", editing=True)
+
+    invalid: tuple[tuple[dict[str, SettingValue], tuple[str | int, ...]], ...] = (
+        ({}, ("enabled",)), ({"enabled": False}, ("enabled",)), ({"enabled": 1}, ("enabled",)),
+        ({"enabled": True, "extra": 1}, ("extra",)), ({**valid, "level": 2}, ("level",)),
+        ({**valid, "name": None}, ("name",)), ({**valid, "name": "x"}, ("name",)),
+        ({**valid, "name": "longer"}, ("name",)), ({**valid, "name": "AB"}, ("name",)),
+        ({**valid, "mode": "other"}, ("mode",)), ({**valid, "source": -1}, ("source",)),
+        ({**valid, "weights": {}}, ("weights",)), ({**valid, "weights": []}, ("weights",)),
+        ({**valid, "weights": [{"a": 1}, {"b": 2}, {"c": 3}]}, ("weights",)),
+        ({**valid, "weights": [{}]}, ("weights", 0)), ({**valid, "weights": [[]]}, ("weights", 0)),
+        ({**valid, "weights": [{"a": 1, "b": 2, "c": 3}]}, ("weights", 0)),
+        ({**valid, "weights": [{"A": 1}]}, ("weights", 0, "A")),
+        ({**valid, "weights": [{"a": False}]}, ("weights", 0, "a")),
+        ({**valid, "weights": [{"a": 1, "b": 2}, {"b": 2, "a": 1}]}, ("weights", 1)),
+    )
+    for value, path in invalid:
+        with pytest.raises(SettingValidationError) as error:
+            shape.validate_value(value, "game", "Game", editing=True)
+        assert error.value.issues[0].loc == ("structured", "changes", "game", "value", *path)
+
+
+def _submit_structured(node: NodeApiService, app: _DummyApp, field: StructuredField, value: object) -> None:
+    assert app.settings
+    actor = USER.discord_id
+    change = SetValue.model_validate({"op": "set", "value": value})
+    edit = SettingsEdit(
+        action="save", revision=app.settings.revision(actor), values={},
+        structured=StructuredEdits(version=1, changes={field.key: change}),
+    )
+    asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
+
+
+def range_fixture() -> StructuredField:
+    schema = TypeAdapter(Annotated[
+        MinMax[Annotated[float, Field(ge=0, multiple_of=0.5)]],
+        Field(json_schema_extra={"x-unit": "seconds"}),
+    ]).json_schema()
+    return StructuredField(
+        key="timer", label="Delay", group_label="Timers", permission_level="user", can_edit=True,
+        description="Random delay", shape=project_setting_schema(schema), value=[1.5, 3],
+    )
+
+
+def test_range_projection_preserves_units_and_validates_order_only_for_ranges() -> None:
+    field = range_fixture()
+    shape = field.shape
+    assert shape.is_range and shape.input_unit == "seconds"
+    assert StructuredField.model_validate_json(field.model_dump_json()) == field
+    shape.validate_value([0, 0], field.key, field.label, editing=True)
+    invalid: tuple[tuple[SettingValue, int], ...] = (([2, 1], 1), ([-1, 0], 0), ([0, 1.25], 1))
+    for values, index in invalid:
+        with pytest.raises(SettingValidationError) as error:
+            shape.validate_value(values, field.key, field.label, editing=True)
+        assert error.value.issues[0].loc == ("structured", "changes", "timer", "value", index)
+
+    nested = project_setting_schema(TypeAdapter(list[MinMax[int] | None]).json_schema())
+    nested.validate_value([None, [2, 3]], "counts", "Counts", editing=True)
+    with pytest.raises(SettingValidationError, match="maximum") as error:
+        nested.validate_value([None, [3, 2]], "counts", "Counts", editing=True)
+    assert error.value.issues[0].loc[-2:] == (1, 1)
+    plain = project_setting_schema(TypeAdapter(tuple[int, int]).json_schema())
+    plain.validate_value([3, 2], "xy", "Coordinates", editing=True)
+
+
+def test_range_projection_rejects_ambiguous_endpoints() -> None:
+    for schema in (
+        TypeAdapter(list[int]).json_schema(), TypeAdapter(tuple[int, int, int]).json_schema(),
+        TypeAdapter(tuple[str, str]).json_schema(), TypeAdapter(tuple[int, float]).json_schema(),
+        TypeAdapter(tuple[int | None, int | None]).json_schema(),
+    ):
+        with pytest.raises(ValueError, match="(?i)range"):
+            project_setting_schema({**schema, "x-range": True})
+
+
+class _Coordinates(NamedTuple):
+    x: float
+    y: float
+    z: float
+
+
+_Byte = Annotated[int, Field(ge=0, le=255)]
+
+
+class _Marker(BaseModel):
+    position: _Coordinates
+    tint: tuple[_Byte, _Byte, _Byte, Annotated[float, Field(ge=0, le=1)]] = Field(
+        json_schema_extra={"x-settings": {"editor": "colour"}},
+    )
+    offset: _Coordinates | None = None
+
+
+def tuple_fixture() -> StructuredField:
+    marker = _Marker(position=_Coordinates(12.5, -2, 7), tint=(255, 0, 128, 0.5))
+    return StructuredField(
+        key="map.marker", label="Map marker", group_label="Map", permission_level="user", can_edit=True,
+        description="Position and tint", shape=project_setting_schema(_Marker.model_json_schema()),
+        value=marker.model_dump(mode="json", exclude_unset=True),
+    )
+
+
+def test_tuple_projection_round_trips_named_mixed_and_nullable_positions() -> None:
+    field = tuple_fixture()
+    assert StructuredField.model_validate_json(field.model_dump_json()) == field
+    position = field.shape.fields["position"]
+    assert position.kind == "tuple" and position.positions
+    assert [item.label for item in position.positions] == ["X", "Y", "Z"]
+    tint = field.shape.fields["tint"]
+    assert tint.editor == "colour" and tint.positions
+    assert [item.shape.maximum for item in tint.positions] == ["255", "255", "255", "1"]
+    offset = field.shape.fields["offset"]
+    assert offset.optional and offset.nullable and offset.positions == position.positions
+    field.shape.validate_value(field.value, field.key, field.label, editing=True)
+
+    nested = project_setting_schema(TypeAdapter(list[tuple[str, bool | None, _Coordinates]]).json_schema())
+    nested.validate_value([["Home", None, [0, 2, -1]]], "markers", "Markers", editing=True)
+    with pytest.raises(SettingValidationError) as error:
+        nested.validate_value([["Home", True, [0, False, -1]]], "markers", "Markers", editing=True)
+    assert error.value.issues[0].loc == ("structured", "changes", "markers", "value", 0, 2, 1)
+
+
+type _Limit = Annotated[int | None, Field(json_schema_extra={"x-null-label": "Any"})]
+type _Limits = list[_Limit]
+
+
+def test_reusable_shapes_keep_field_specific_labels_without_mutating_the_alias() -> None:
+    class Settings(BaseModel):
+        delays: Annotated[_Limits | None, Field(json_schema_extra={"x-item-label": "Timer"})] = None
+        retries: Annotated[_Limit, Field(json_schema_extra={"x-null-label": "Inherit"})]
+        count: _Limit
+
+    fields = project_setting_schema(Settings.model_json_schema()).fields
+    delays = fields["delays"]
+    assert delays.optional and delays.nullable and delays.item_label == "Timer"
+    assert delays.items and delays.items.null_label == "Any"
+    assert fields["retries"].null_label == "Inherit"
+    assert fields["count"].null_label == "Any"
+    with pytest.raises(ValueError, match="nullable"):
+        project_setting_schema({"type": "string", "x-null-label": "Unset"})
+
+
+def test_tuple_positions_enforce_strict_bounds_and_preserve_nullable_aliases() -> None:
+    schema = TypeAdapter(tuple[
+        Annotated[int, Field(gt=-2, lt=3)],
+        Annotated[float, Field(gt=0, lt=1, multiple_of=0.25)],
+        _Limit | None,
+    ]).json_schema()
+    shape = project_setting_schema(schema)
+    assert shape.positions
+    integer, fraction, limit = (position.shape for position in shape.positions)
+    assert (integer.minimum, integer.maximum) == ("-1", "2")
+    assert fraction.exclusive_minimum and fraction.exclusive_maximum
+    assert limit.nullable and limit.null_label == "Any"
+    shape.validate_value([-1, 0.25, None], "limits", "Limits", editing=True)
+    for index, value in ((0, -2), (0, 3), (1, 0), (1, 1), (1, 0.125)):
+        values: list[SettingValue] = [0, 0.5, 5]
+        values[index] = value
+        with pytest.raises(SettingValidationError) as error:
+            shape.validate_value(values, "limits", "Limits", editing=True)
+        assert error.value.issues[0].loc[-1] == index
+    tighter = project_setting_schema({
+        "type": "number", "minimum": 1, "exclusiveMinimum": 0, "maximum": 2, "exclusiveMaximum": 2,
+    })
+    tighter.validate_value(1, "rate", "Rate", editing=True)
+    with pytest.raises(SettingValidationError, match="less than"):
+        tighter.validate_value(2, "rate", "Rate", editing=True)
+
+
+def test_tuple_projection_preserves_lists_and_rejects_ambiguous_layouts() -> None:
+    fixed = {"type": "array", "prefixItems": [{"type": "integer"}], "minItems": 1, "items": False}
+    assert project_setting_schema(fixed).kind == "tuple"
+    assert project_setting_schema(TypeAdapter(tuple[int, ...]).json_schema()).kind == "list"
+    empty = project_setting_schema(TypeAdapter(tuple[()]).json_schema())
+    assert empty.kind == "tuple" and empty.positions == ()
+    empty.validate_value([], "empty", "Empty", editing=True)
+    for unsupported in (
+        dict(fixed, items=True), dict(fixed, minItems=0), dict(fixed, items={"type": "string"}),
+        dict(fixed, prefixItems=[{"type": "unknown"}]), dict(fixed, maxItems=0),
+    ):
+        assert not project_setting_schema(unsupported).supported
+    for malformed in (
+        {"kind": "tuple"}, {"kind": "tuple", "positions": [], "ordered": False},
+        {"kind": "tuple", "positions": [{"shape": {"kind": "int", "optional": True}}]},
+        {"kind": "str", "positions": []},
+    ):
+        with pytest.raises(ValidationError):
+            SettingShape.model_validate(malformed)
+
+
+def test_node_validates_tuple_positions_before_writing_and_keeps_bad_lengths_read_only() -> None:
+    field = tuple_fixture()
+    assert isinstance(field.value, dict)
+    node, app = settings_fixture()
+    manager = app.settings
+    assert manager
+    actor = USER.discord_id
+    with (
+        patch.object(manager.app, "structured_fields", return_value=(field,)) as fields,
+        patch.object(manager.app, "save_structured") as write,
+    ):
+        listing = node.build_setting_list(app=app, actor_user_id=actor)
+        assert listing.structured and listing.structured.fields[0].can_edit
+
+        for channels, path in (
+            ([0, 1, 2], ()), ([0, 1, 2, 1, 0], ()), ([0, 256, 2, 1], (1,)), ([0, 1, 2, 255], (3,)),
+        ):
+            with pytest.raises(HTTPException) as error:
+                _submit_structured(node, app, field, {**field.value, "tint": channels})
+            assert error.value.status_code == 400
+            issue, = SETTING_ISSUES.validate_python(error.value.detail)
+            assert issue.loc == ("structured", "changes", field.key, "value", "tint", *path)
+        write.assert_not_called()
+        _submit_structured(node, app, field, {
+            **field.value, "position": [0, -1.125, 4], "tint": [0, 255, 32, 0.75], "offset": None,
+        })
+        write.assert_called_once()
+        saved = _Marker.model_validate(write.call_args.args[0][field.key].value)
+        assert saved.position == (0, -1.125, 4) and saved.tint == (0, 255, 32, 0.75)
+        for bad in ([1, 2], [1, 2, 3, 4], None, "1,2,3"):
+            fields.return_value = (field.model_copy(update={"value": {**field.value, "position": bad}}),)
+            listing = node.build_setting_list(app=app, actor_user_id=actor)
+            assert listing.structured and not listing.structured.fields[0].can_edit
 
 
 def variant_fixture() -> StructuredField:
@@ -122,35 +376,27 @@ def test_tagged_variants_validate_the_selected_layout_before_writing() -> None:
         patch.object(manager.app, "structured_fields", return_value=(field,)),
         patch.object(manager.app, "save_structured") as write,
     ):
-        revision = manager.revision(actor)
-
-        def submit(row: dict[str, str]) -> None:
-            change = SetValue.model_validate({"op": "set", "value": [row]})
-            edit = SettingsEdit(
-                action="save", revision=revision, values={},
-                structured=StructuredEdits(version=1, changes={field.key: change}),
-            )
-            asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
-
         valid = {"mode": "generate", "name": "Test", "seed": "18446744073709551615"}
-        for row in (dict(valid, mode="unknown"), dict(valid, file="old.zip"), {"mode": "generate"}):
+        for row in (
+            dict(valid, mode="unknown"), dict(valid, file="old.zip"), {"mode": "generate"}, {**valid, "seed": 42},
+        ):
             with pytest.raises(HTTPException) as invalid:
-                submit(row)
+                _submit_structured(node, app, field, [row])
             assert invalid.value.status_code == 400
             assert SETTING_ISSUES.validate_python(invalid.value.detail)[0].loc[:5] == ("structured", "changes", "worlds", "value", 0)
         write.assert_not_called()
-        submit(valid)
+        _submit_structured(node, app, field, [valid])
         write.assert_called_once()
-        with patch.object(manager.app, "structured_fields", return_value=(
-            field.model_copy(update={"value": [{"mode": "future"}]}),
-        )):
-            listing = node.build_setting_list(app=app, actor_user_id=actor)
-            assert listing.structured and not listing.structured.fields[0].can_edit
+        for row in ({"mode": "future"}, {"mode": "generate"}, dict(valid, file="old.zip")):
+            malformed = field.model_copy(update={"value": [row]})
+            with patch.object(manager.app, "structured_fields", return_value=(malformed,)):
+                listing = node.build_setting_list(app=app, actor_user_id=actor)
+                assert listing.structured and not listing.structured.fields[0].can_edit
 
 
 def test_unknown_renderer_uses_generic_form_but_malformed_known_fields_fail() -> None:
     raw = {
-        "key": "mod.color", "label": "Color", "description": "Accent", "group_label": "Interface",
+        "key": "mod.color", "label": "Colour", "description": "Accent", "group_label": "Interface",
         "permission_level": "admin", "shape": {"kind": "str"}, "value": "blue", "renderer": "future-color",
     }
     listing = StructuredSettings.model_validate({"version": 1, "fields": [raw]})
@@ -239,6 +485,8 @@ def test_setting_notifications_respect_both_privacy_flags(sensitive: bool, hidde
         assert ("submitted" in message) is not private
     assert result.setting.recent_inputs == (() if private else ("submitted",))
     assert result.setting.current_input_value == ("" if hidden else "submitted")
+    assert result.setting.loaded_input_value == (None if private else "original")
+    assert ("loaded_input_value" in result.setting.to_mapping()) is not private
 
 
 def test_discord_modal_respects_separate_reveal_level() -> None:
@@ -457,6 +705,7 @@ def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
         assert "sample-secret" not in response.text
         fields = {field["key"]: field for field in response.json()["settings"]}
         assert fields["password"]["is_sensitive"] and fields["password"]["value_is_hidden"]
+        assert all("loaded_input_value" not in item for item in fields.values())
         assert fields["visible"]["current_input_value"] == fields["listing"]["current_input_value"] == "Public"
         assert fields["visible"]["choices"][0]["raw_value"] == "true"
         assert fields["listing"]["choices"][1]["raw_value"] == "2"

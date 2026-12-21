@@ -642,8 +642,7 @@
     height: 100%;
     width: 100%;
     background:
-      linear-gradient(var(--preview-color), var(--preview-color)),
-      repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
+      linear-gradient(var(--preview-color), var(--preview-color)), var(--transparency-grid);
   }
   .code-row {
     border-bottom: 1px solid var(--mod-border);

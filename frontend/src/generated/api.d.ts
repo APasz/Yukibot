@@ -1471,6 +1471,8 @@ export interface components {
             default_text: string;
             /** Current Input Value */
             current_input_value: string;
+            /** Loaded Input Value */
+            loaded_input_value?: string | null;
             /** Has Pending Value */
             has_pending_value: boolean;
             /** Permission Level */
@@ -4313,6 +4315,8 @@ export interface components {
         SettingHints: {
             applies?: components["schemas"]["ApplyTiming"] | null;
             editor?: components["schemas"]["EditorName"] | null;
+            /** Random Extra Key */
+            random_extra_key?: string | null;
             /** Step */
             step?: string | null;
             /** Precision */
@@ -4347,6 +4351,8 @@ export interface components {
         SettingShape: {
             applies?: components["schemas"]["ApplyTiming"] | null;
             editor?: components["schemas"]["EditorName"] | null;
+            /** Random Extra Key */
+            random_extra_key?: string | null;
             /** Step */
             step?: string | null;
             /** Precision */
@@ -4359,12 +4365,14 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "bool" | "int" | "float" | "str" | "object" | "list" | "map" | "variant" | "unknown";
+            kind: "bool" | "int" | "float" | "str" | "object" | "list" | "tuple" | "map" | "variant" | "unknown";
             /**
              * Optional
              * @default false
              */
             optional: boolean;
+            /** Keep On Omit */
+            keep_on_omit?: boolean;
             /**
              * Nullable
              * @default false
@@ -4376,7 +4384,17 @@ export interface components {
             fields?: {
                 [key: string]: components["schemas"]["SettingShape"];
             };
+            /** Preserved Fields */
+            preserved_fields?: {
+                [key: string]: components["schemas"]["SettingShape"];
+            };
             items?: components["schemas"]["SettingShape"] | null;
+            /** Positions */
+            positions?: components["schemas"]["TuplePosition"][] | null;
+            /** Is Range */
+            is_range?: boolean;
+            /** Input Unit */
+            input_unit?: string | null;
             keys?: components["schemas"]["SettingShape"] | null;
             /**
              * Variants
@@ -4396,6 +4414,10 @@ export interface components {
             minimum?: string | null;
             /** Maximum */
             maximum?: string | null;
+            /** Exclusive Minimum */
+            exclusive_minimum?: boolean;
+            /** Exclusive Maximum */
+            exclusive_maximum?: boolean;
             /** Min Length */
             min_length?: number | null;
             /** Max Length */
@@ -4729,6 +4751,15 @@ export interface components {
              */
             section: "thresholds";
             values: components["schemas"]["NodeThresholds"];
+        };
+        /**
+         * TuplePosition
+         * @description Position is the identity. Labels may repeat or be omitted.
+         */
+        TuplePosition: {
+            /** Label */
+            label?: string | null;
+            shape: components["schemas"]["SettingShape"];
         };
         /** UploadArchiveSource */
         UploadArchiveSource: {

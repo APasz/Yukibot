@@ -1617,7 +1617,19 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     edit = _submit_settings(page, save)
     assert edit.structured and edit.structured.changes[RULES_KEY].op == "set"
     expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
-    expect(second.get_by_label("port")).to_have_value("443")
+    port = second.get_by_label("port")
+    expect(port).to_have_value("443")
+    expect(second.get_by_role("button", name="Unset")).to_have_count(0)
+    port.fill("")
+    edit = _submit_settings(page, save)
+    assert edit.structured
+    change = edit.structured.changes[RULES_KEY]
+    assert change.op == "set" and isinstance(change.value, list)
+    rule = change.value[1]
+    assert isinstance(rule, dict) and rule["port"] is None
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(port).to_have_value("")
+    expect(port).to_have_attribute("placeholder", "Any")
     for row in (third, second, first):
         row.get_by_role("button", name="Remove rule").click()
     warning = editor.get_by_text("No rules · All destinations denied", exact=False)
@@ -1638,27 +1650,119 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     expect(warning).to_have_count(0)
 
 
-def test_app_settings_rejected_save_marks_related_fields(workspace_preview: str, page: Page) -> None:
+def test_rejected_spawn_replacement_returns_to_the_affected_pool(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?app_name=outdoor")
     editor = page.get_by_role("tabpanel", name="Settings")
-    count = editor.get_by_label("Wandering Horde Enemies numeric value")
-    spread = editor.get_by_label("Wandering Horde Enemy Range numeric value")
-    count.fill("64")
-    spread.fill("10")
+    editor.get_by_text("Outdoor pools", exact=True).click()
+    editor.get_by_role("combobox", name="Biome", exact=True).select_option("snow")
+    group = editor.get_by_role("combobox", name="Outdoor group")
+    group.select_option("snow/EnemyAnimalsSnow")
+    editor.get_by_label("Scorpion Frostbite retained percentage", exact=False).fill("0")
+    replacement = editor.get_by_role("combobox", name="Pool replacement")
+    replacement.select_option("ulmScorpions")
+    group.select_option("snow/ZombiesAll")
     save = editor.get_by_role("button", name="Save", exact=True)
     save.click()
-    expect(count).to_have_attribute("aria-invalid", "true")
-    expect(spread).to_have_attribute("aria-invalid", "true")
+    expect(group).to_have_value("snow/EnemyAnimalsSnow")
+    expect(replacement).to_have_attribute("aria-invalid", "true")
+    expect(editor.get_by_text("No eligible replacements for snow/EnemyAnimalsSnow", exact=False)).to_be_visible()
     expect(save).to_be_disabled()
-    expect(count).to_have_value("64")
+    replacement.select_option(label="No spawn")
+    save.click()
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_horde_ranges_round_trip_exact_inputs(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 860})
+    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
+    minimum = count.get_by_label("Minimum")
+    maximum = count.get_by_label("Maximum")
+    timer = editor.get_by_role("group", name="Wandering Horde Frequency", exact=True)
+    expect(minimum).to_have_value("5")
+    expect(maximum).to_have_value("15")
+    expect(timer.get_by_label("Minimum")).to_have_value("16")
+    expect(timer.get_by_label("Maximum")).to_have_value("24")
+    search = editor.get_by_label("Search settings")
+    search.fill("WanderingHordeEnemyRange")
+    expect(editor.get_by_role("slider")).to_have_count(0)
+    maximum.fill("")
+    maximum.press_sequentially("20")
+    expect(minimum).to_have_value("5")
+    expect(editor.get_by_text("Base 5 + extra 15", exact=True)).to_be_visible()
+    filtering = editor.get_by_label("Filter settings")
+    filtering.select_option("changed")
+    expect(maximum).to_have_value("20")
+    minimum.fill("21")
+    expect(maximum).to_have_value("21")
+    expect(editor.get_by_text("Base 21 + extra 0", exact=True)).to_be_visible()
+    maximum.fill("3")
+    expect(minimum).to_have_value("3")
+    editor.get_by_role("button", name="Undo Wandering Horde Enemies").click()
+    expect(count).to_have_count(0)
+    filtering.select_option("all")
+    expect(minimum).to_have_value("5")
+    expect(maximum).to_have_value("15")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    minimum.fill("65")
+    expect(maximum).to_have_value("15")
+    minimum.blur()
+    minimum.fill("5")
+    maximum.fill("65")
+    expect(save).to_be_disabled()
+    expect(editor.get_by_text("Maximum · Enter at most 64.")).to_be_visible()
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(maximum).to_be_focused()
+    filtering.select_option("all")
+    maximum.fill("64")
+    minimum.fill("60")
+    search.fill("")
+    timer.get_by_label("Minimum").fill("17")
+    timer.get_by_label("Maximum").fill("26")
+    expect(editor.get_by_text("2 unsaved")).to_be_visible()
+    expect(editor.get_by_text("Base 60 + extra 4", exact=True)).to_be_visible()
+    expect(editor.get_by_text("Base 17 + extra 9", exact=True)).to_be_visible()
+    assert _submit_settings(page, save).values == {
+        "WanderingHordeEnemyCount": "60", "WanderingHordeEnemyRange": "4",
+        "WanderingHordeFrequency": "17", "WanderingHordeRange": "9",
+    }
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="Reload", exact=True).click()
+    expect(editor.get_by_text("Reloaded from disk")).to_be_visible()
+    expect(minimum).to_have_value("60")
+    expect(maximum).to_have_value("64")
+    expect(timer.get_by_label("Maximum")).to_have_value("26")
+
+
+def test_app_settings_rejected_horde_extra_marks_range(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
+    minimum = count.get_by_label("Minimum")
+    maximum = count.get_by_label("Maximum")
+    maximum.fill("22")
+    issue = {"loc": ["values", "WanderingHordeEnemyRange"], "msg": "Extra rejected."}
+    page.route("**/settings", lambda route: route.fulfill(status=400, json={"detail": [issue]}))
+    save = editor.get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(minimum).to_have_attribute("aria-invalid", "true")
+    expect(maximum).to_have_attribute("aria-invalid", "true")
+    expect(save).to_be_disabled()
+    expect(maximum).to_have_value("22")
     editor.get_by_label("Search settings").fill("password")
     expect(count).to_have_count(0)
     editor.get_by_role("button", name="Review invalid settings").click()
-    expect(count).to_be_focused()
-    spread.fill("0")
-    expect(count).to_have_attribute("aria-invalid", "false")
+    expect(minimum).to_be_focused()
+    maximum.fill("20")
+    expect(minimum).to_have_attribute("aria-invalid", "false")
     expect(save).to_be_enabled()
 
 
@@ -1726,6 +1830,31 @@ def test_app_settings_conditions_drop_inactive_world_edits(workspace_preview: st
     expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
 
 
+def test_fresh_world_restores_the_loaded_name_after_a_pending_save_selection(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor&pending_save=1")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    world = editor.get_by_label("Active World Save", exact=True)
+    name = editor.get_by_label("Fresh Save Name", exact=True)
+    expect(name).to_have_value("Other")
+    expect(name).to_be_disabled()
+    world.select_option("new-rwg")
+    expect(name).to_have_value("Review")
+    name.fill("Other")
+    editor.get_by_role("button", name="Undo Fresh Save Name").click()
+    expect(name).to_have_value("Review")
+    world.select_option(label="Navezgane / Other")
+    expect(name).to_have_value("Other")
+    world.select_option("new-rwg")
+    edit = _submit_settings(page, editor.get_by_role("button", name="Save all", exact=True))
+    assert edit.values == {"GameWorld": "new-rwg"}
+    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="Reload").click()
+    expect(editor.get_by_text("Reloaded from disk", exact=True)).to_be_visible()
+    expect(name).to_have_value("Review")
+
+
 def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -1774,6 +1903,81 @@ def _open_structured_editor(workspace_preview: str, page: Page, field: Structure
     return editor
 
 
+@pytest.mark.parametrize("width", [360, 1280])
+def test_fixed_tuple_inputs_and_mixed_colour_ranges(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from checks.app_settings_check import tuple_fixture
+
+    page.set_viewport_size({"width": width, "height": 860})
+    field = tuple_fixture()
+    editor = _open_structured_editor(workspace_preview, page, field)
+    coordinates = editor.get_by_role("group", name="position", exact=True)
+    tint = editor.get_by_role("group", name="tint", exact=True)
+    preview = editor.get_by_role("img", name="tint preview")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    expect(coordinates.get_by_role("button")).to_have_count(0)
+    expect(tint.get_by_role("button")).to_have_count(0)
+    expect(coordinates.get_by_label("X", exact=True)).to_have_value("12.5")
+    assert coordinates.get_by_role("spinbutton").evaluate_all(
+        "inputs => new Set(inputs.map(input => input.getBoundingClientRect().top)).size === 1"
+    )
+    expect(preview).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    coordinates.get_by_label("Y", exact=True).fill("-3.125")
+    alpha = tint.get_by_label("Alpha", exact=True)
+    alpha.fill("2")
+    expect(save).to_be_disabled()
+    expect(preview).to_have_count(0)
+    expect(editor.get_by_role("alert")).to_contain_text("tint · Alpha")
+    alpha.fill("0.25")
+    tint.get_by_label("Blue", exact=True).fill("0")
+    expect(preview).to_have_css("--preview-color", "color(srgb 1 0 0 / 0.25)")
+    editor.get_by_role("button", name="Set value for offset").click()
+    offset = editor.get_by_role("group", name="offset", exact=True)
+    expect(offset.get_by_role("spinbutton")).to_have_count(3)
+    expect(offset.get_by_label("Z", exact=True)).to_have_value("0")
+    editor.get_by_role("button", name="Set null").click()
+    expect(offset).to_have_count(0)
+    edit = _submit_settings(page, save)
+    assert edit.structured and edit.structured.changes[field.key].model_dump() == {
+        "op": "set", "value": {"position": [12.5, -3.125, 7], "tint": [255, 0, 0, 0.25], "offset": None},
+    }
+
+
+def test_range_tuple_tracks_crossed_endpoints(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.app_settings_check import range_fixture
+
+    field = range_fixture()
+    editor = _open_structured_editor(workspace_preview, page, field)
+    timer = editor.get_by_role("group", name=field.label, exact=True)
+    minimum = timer.get_by_label("Minimum")
+    maximum = timer.get_by_label("Maximum")
+    expect(minimum).to_have_value("1.5")
+    expect(maximum).to_have_value("3")
+    expect(editor.get_by_text("seconds", exact=True)).to_be_visible()
+    save = editor.get_by_role("button", name="Save", exact=True)
+    minimum.fill("3.75")
+    expect(maximum).to_have_value("3")
+    expect(save).to_be_disabled()
+    minimum.blur()
+    minimum.fill("4.5")
+    expect(maximum).to_have_value("4.5")
+    minimum.press("ArrowDown")
+    expect(minimum).to_have_value("4")
+    expect(maximum).to_have_value("4.5")
+    maximum.fill("")
+    expect(save).to_be_disabled()
+    maximum.fill("0.5")
+    expect(minimum).to_have_value("0.5")
+    edit = _submit_settings(page, save)
+    assert edit.structured and edit.structured.changes[field.key].model_dump() == {
+        "op": "set", "value": [0.5, 0.5],
+    }
+
+
 def test_app_settings_tagged_variant_switch(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -1820,6 +2024,34 @@ def test_app_settings_named_null_keeps_empty_and_missing_values_distinct(workspa
     edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
     assert edit.structured and edit.structured.changes[field.key].model_dump() == {
         "op": "set", "value": {"prefix": None, "suffix": ""},
+    }
+
+
+def test_compact_rows_keep_unset_and_explicit_null_separate(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._structured_settings import StructuredField, project_setting_schema
+
+    field = StructuredField(
+        key="limits", label="Limits", group_label="Example", description="Per-player limits",
+        permission_level="admin", can_edit=True, value=[{"limit": 5}, {}],
+        shape=project_setting_schema({
+            "type": "array", "x-item-label": "Player",
+            "items": {"type": "object", "properties": {
+                "limit": {"anyOf": [{"type": "integer"}, {"type": "null"}], "x-null-label": "Unlimited"},
+            }},
+        }),
+    )
+    editor = _open_structured_editor(workspace_preview, page, field)
+    first = editor.get_by_role("group", name="Player 1")
+    second = editor.get_by_role("group", name="Player 2")
+    first.get_by_role("button", name="Unset").click()
+    expect(first.get_by_label("limit", exact=True)).to_have_attribute("placeholder", "Unset")
+    second.get_by_role("button", name="Set Unlimited").click()
+    expect(second.get_by_label("limit", exact=True)).to_have_attribute("placeholder", "Unlimited")
+    edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
+    assert edit.structured and edit.structured.changes[field.key].model_dump() == {
+        "op": "set", "value": [{}, {"limit": None}],
     }
 
 
@@ -2348,7 +2580,15 @@ def _serve_preview(port: int) -> None:
         elif app_name == outdoor.name:
             root = install_ul_fixture(Path(mkdtemp(dir=directory)))
             (root / "userdata" / "UndeadLegacy" / "GeneratedWorlds" / "Test World").mkdir(parents=True)
+            if request.query_params.get("pending_save"):
+                (root / "userdata/UndeadLegacy/Saves/Navezgane/Other").mkdir(parents=True)
             settings_node, settings_app = outdoor_fixture(root, user.discord_id, level=Power_Level.sudo)
+            if request.query_params.get("pending_save"):
+                manager = settings_app.settings
+                assert manager
+                world = manager.app.get_setting("GameWorld")
+                assert world
+                manager.update_setting(user.discord_id, world, "Navezgane / Other")
         elif app_name == minecraft.name:
             settings_node, settings_app, _ = minecraft_fixture(Path(mkdtemp(dir=directory)), user.discord_id)
         service._backend.user_settings_for = Mock(

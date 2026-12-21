@@ -2,6 +2,7 @@
 
 import asyncio
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from decimal import Decimal
 from threading import Lock
 from pathlib import Path
@@ -14,7 +15,7 @@ from pydantic import ValidationError
 
 from apps._config import AppVersion, Mod_Config, ModType
 from _security import Access_Control, Power_Level
-from apps._setting_metadata import SETTING_ISSUES
+from apps._setting_metadata import SETTING_ISSUES, SettingValidationError
 from apps._setting_models import SettingsEdit
 from apps._spawn_models import SpawnPoolsField
 from apps._settings import IntSettingSpec, Setting, Settings_Manager
@@ -152,6 +153,28 @@ def outdoor_fixture(
     return node, app
 
 
+def test_horde_range_keys_survive_transport_and_require_compatible_settings(ul_root: Path) -> None:
+    node, app = outdoor_fixture(ul_root, 123)
+    listing = NodeSettingList.from_mapping(node.build_setting_list(app=app, actor_user_id=123).to_mapping())
+    by_key = {item.key: item for item in listing.settings}
+    assert {item.key: item.hints.random_extra_key for item in listing.settings if item.hints.random_extra_key} == {
+        "WanderingHordeFrequency": "WanderingHordeRange", "WanderingHordeEnemyCount": "WanderingHordeEnemyRange",
+    }
+    base = by_key["WanderingHordeFrequency"]
+    extra = by_key["WanderingHordeRange"]
+    for pair in (
+        (base,), (base, replace(extra, input_unit="minutes")), (base, replace(extra, min_value="1")),
+        (base, replace(extra, is_sensitive=True, uses_slider=False)),
+        (base, extra, replace(base, key="duplicate")),
+    ):
+        with pytest.raises(ValueError, match="random range"):
+            replace(listing, settings=pair, conditions=())
+    rule = listing.conditions[0].model_copy(update={"targets": (extra.key,)})
+    with pytest.raises(ValueError, match="both keys"):
+        replace(listing, conditions=(rule,))
+    replace(listing, conditions=(rule.model_copy(update={"targets": (extra.key, base.key)}),))
+
+
 def test_outdoor_settings_contract_and_mixed_save(ul_root: Path) -> None:
     node, app = outdoor_fixture(ul_root, 123)
     listing = node.build_setting_list(app=app, actor_user_id=123)
@@ -259,6 +282,17 @@ def test_outdoor_edits_require_access_current_xml_and_valid_rules(ul_root: Path)
         asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
 
     valid = {"biome": "snow", "group": "ZombiesSnow", "enemies": {"zombieChuck": 0}}
+    scorpions = {
+        "biome": "snow", "group": "EnemyAnimalsSnow", "replacement_group": "ulmScorpions",
+        "enemies": {"ulmAnimalScorpionFrostbite": 0},
+    }
+    with pytest.raises(HTTPException) as incompatible:
+        submit([valid, scorpions])
+    assert incompatible.value.status_code == 400
+    issue, = SETTING_ISSUES.validate_python(incompatible.value.detail)
+    assert issue.loc == ("structured", "changes", SPAWN_POOLS_KEY, "value", 1, "replacement_group")
+    assert "snow/EnemyAnimalsSnow" in issue.msg and "ulmScorpions" in issue.msg
+    assert manager.revision(123) == revision and (ul_root / "serverconfig.xml").read_bytes() == original
     with pytest.raises(HTTPException) as denied:
         submit([valid], actor=124)
     assert denied.value.status_code == 403
@@ -511,6 +545,17 @@ def test_empty_replacement_mix_is_rejected(ul_root: Path) -> None:
     ),))
     with pytest.raises(ValueError, match="No eligible replacements"):
         spawn_abundance_files(ul_root, config)
+
+
+def test_replacement_requires_a_donor_only_when_the_merged_rule_removes_weight(ul_root: Path) -> None:
+    pin = SpawnPoolRule(
+        biome=SpawnBiome.SNOW, group="ZombiesSnow", replacement_group="ZombiesSnow", enemies={"zombieMoe": 100},
+    )
+    spawn_abundance_files(ul_root, SpawnAbundanceConfig(pools=(pin,)))
+    combined = SpawnAbundanceConfig(abundance={SpawnAbundanceKey.CHUCK: 0}, pools=(pin,))
+    with pytest.raises(SettingValidationError) as invalid:
+        spawn_abundance_files(ul_root, combined)
+    assert invalid.value.issues[0].loc == ("structured", "changes", SPAWN_POOLS_KEY, "value", 0, "replacement_group")
 
 
 def test_duplicate_rules_and_no_spawn_as_an_enemy_are_rejected() -> None:

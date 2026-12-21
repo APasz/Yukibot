@@ -3958,6 +3958,17 @@
             "type": "string",
             "title": "Current Input Value"
           },
+          "loaded_input_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded Input Value"
+          },
           "has_pending_value": {
             "type": "boolean",
             "title": "Has Pending Value"
@@ -12355,6 +12366,18 @@
               }
             ]
           },
+          "random_extra_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Random Extra Key"
+          },
           "step": {
             "anyOf": [
               {
@@ -12471,6 +12494,18 @@
               }
             ]
           },
+          "random_extra_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Random Extra Key"
+          },
           "step": {
             "anyOf": [
               {
@@ -12510,6 +12545,7 @@
               "str",
               "object",
               "list",
+              "tuple",
               "map",
               "variant",
               "unknown"
@@ -12520,6 +12556,10 @@
             "type": "boolean",
             "title": "Optional",
             "default": false
+          },
+          "keep_on_omit": {
+            "type": "boolean",
+            "title": "Keep On Omit"
           },
           "nullable": {
             "type": "boolean",
@@ -12544,6 +12584,13 @@
             "type": "object",
             "title": "Fields"
           },
+          "preserved_fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SettingShape"
+            },
+            "type": "object",
+            "title": "Preserved Fields"
+          },
           "items": {
             "anyOf": [
               {
@@ -12553,6 +12600,36 @@
                 "type": "null"
               }
             ]
+          },
+          "positions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TuplePosition"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Positions"
+          },
+          "is_range": {
+            "type": "boolean",
+            "title": "Is Range"
+          },
+          "input_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Unit"
           },
           "keys": {
             "anyOf": [
@@ -12623,6 +12700,14 @@
               }
             ],
             "title": "Maximum"
+          },
+          "exclusive_minimum": {
+            "type": "boolean",
+            "title": "Exclusive Minimum"
+          },
+          "exclusive_maximum": {
+            "type": "boolean",
+            "title": "Exclusive Maximum"
           },
           "min_length": {
             "anyOf": [
@@ -13597,6 +13682,32 @@
           "values"
         ],
         "title": "ThresholdEdit"
+      },
+      "TuplePosition": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "shape": {
+            "$ref": "#/components/schemas/SettingShape"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shape"
+        ],
+        "title": "TuplePosition",
+        "description": "Position is the identity. Labels may repeat or be omitted."
       },
       "UploadArchiveSource": {
         "properties": {

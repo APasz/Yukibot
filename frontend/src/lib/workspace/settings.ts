@@ -1,14 +1,18 @@
+import type { ScalarEdit } from './ranges';
 import type { components } from '../../generated/api';
-import type { ValidationIssue } from '../api';
 
 type Schemas = components['schemas'];
 type Hints = Schemas['SettingHints'];
+type NumericHints = Hints &
+  Pick<Schemas['SettingShape'], 'minimum' | 'maximum' | 'exclusive_minimum' | 'exclusive_maximum'>;
 
 export type Settings = Schemas['AppSettings'];
 export type Setting = Schemas['AppSetting'];
+export type ScalarField = Setting & { extra?: Setting };
 export type StructuredSetting = Schemas['StructuredSetting'];
 export type Condition = Schemas['SettingCondition'];
 export type Value = string | boolean;
+export type EditValues = Pick<ReadonlyMap<string, Value>, 'get'>;
 export type Filter = 'all' | 'changed' | 'editable' | 'restricted';
 
 const timingLabels = {
@@ -40,40 +44,6 @@ export function durationLabel(item: Setting, text: string): string | undefined {
     .join(' ');
 }
 
-/** Keep dotted adapter keys intact. Only array positions become one-based for display. */
-export function fieldProblems(
-  config: Settings,
-  issues: readonly ValidationIssue[],
-): Map<string, ValidationIssue> {
-  const problems = new Map<string, ValidationIssue>();
-  for (const { path, message } of issues) {
-    const [section, name, key, operation, ...parts] = path;
-    if (
-      section === 'values' &&
-      typeof name === 'string' &&
-      config.settings.some((item) => item.key === name)
-    ) {
-      problems.set(name, { path: [], message });
-    } else if (
-      section === 'structured' &&
-      name === 'changes' &&
-      typeof key === 'string' &&
-      operation === 'value'
-    ) {
-      const field = config.structured?.fields.find((item) => item.key === key);
-      if (!field) continue;
-      const location = parts
-        .map((part, index) =>
-          typeof part === 'number'
-            ? ((index === 0 && field.shape.item_label) || 'Row') + ' ' + (part + 1)
-            : part,
-        )
-        .join(' · ');
-      problems.set(key, { path: parts, message: location ? location + ' · ' + message : message });
-    }
-  }
-  return problems;
-}
 function booleanValue(raw: string): boolean {
   switch (raw.toLowerCase()) {
     case 'true':
@@ -113,8 +83,12 @@ export function initialValue(setting: Setting): Value {
   return setting.type_name === 'bool' && raw !== '' ? booleanValue(raw) : raw;
 }
 
+export function integerValue(text: string) {
+  return /^-?\d+$/.test(text) ? BigInt(text) : undefined;
+}
+
 function numericValue(setting: Setting, text: string): bigint | number | undefined {
-  if (setting.type_name === 'int') return /^-?\d+$/.test(text) ? BigInt(text) : undefined;
+  if (setting.type_name === 'int') return integerValue(text);
   if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return;
   const value = Number(text);
   return Number.isFinite(value) ? value : undefined;
@@ -126,7 +100,11 @@ export function sliderIndex(setting: Setting, input: string): number {
   return setting.choices.findIndex((item) => numericValue(setting, item.raw_value) === value);
 }
 
-export function validationError(setting: Setting, value: Value): string | undefined {
+export function validationError(
+  setting: Setting,
+  value: Value,
+  hints = setting.hints,
+): string | undefined {
   if (typeof value === 'boolean') return;
   const raw = submittedValue(setting, value);
   if (setting.value_is_hidden && setting.allows_blank_input && value && !raw)
@@ -144,7 +122,7 @@ export function validationError(setting: Setting, value: Value): string | undefi
   const number = numericValue(setting, raw);
   if (number === undefined)
     return setting.type_name === 'int' ? 'Enter a whole number.' : 'Enter a finite number.';
-  return numericError(number, setting.hints, setting.min_value, setting.max_value);
+  return numericError(number, hints, setting.min_value, setting.max_value);
 }
 
 /** Scale decimal coefficients to integers to avoid binary remainders such as 0.3 % 0.1. */
@@ -164,30 +142,51 @@ function stepParts(amount: ReturnType<typeof decimal>, rawStep: string) {
   return { value, increment, places, remainder: value % increment };
 }
 
+/** Smallest increment allowed by both multipleOf and decimal precision. */
+export function inputStep({ step, precision }: NumericHints): string | undefined {
+  if (precision == null) return step ?? undefined;
+  if (!step) return '1e-' + precision;
+  const { coefficient, places } = decimal(step);
+  if (places <= precision) return step;
+
+  // Express both increments in the same decimal units and take their least common multiple.
+  let divisor = coefficient;
+  let remainder = 10n ** BigInt(places - precision);
+  while (remainder) [divisor, remainder] = [remainder, divisor % remainder];
+  return coefficient / divisor + 'e-' + precision;
+}
+
 /** HTML steps start at min. JSON Schema multipleOf always starts at zero. */
 export function alignedBound(
-  raw: string | null | undefined,
-  step: string | null | undefined,
+  shape: NumericHints,
   side: 'min' | 'max',
+  step: string | undefined,
 ): number | undefined {
+  const raw = side === 'min' ? shape.minimum : shape.maximum;
   if (raw == null) return;
-  if (!step) return Number(raw);
+  const exclusive = side === 'min' ? shape.exclusive_minimum : shape.exclusive_maximum;
+  if (!step || Number(step) === 0) return Number(raw);
   const { value, increment, places, remainder } = stepParts(decimal(raw), step);
   let bound = value - remainder;
-  if (side === 'min' && remainder > 0n) bound += increment;
-  if (side === 'max' && remainder < 0n) bound -= increment;
+  const atLimit = exclusive && remainder === 0n;
+  if (side === 'min' && (remainder > 0n || atLimit)) bound += increment;
+  if (side === 'max' && (remainder < 0n || atLimit)) bound -= increment;
   return Number(bound + 'e' + -places);
 }
 
 export function numericError(
   value: number | bigint,
-  hints: Hints,
-  minimum?: string | null,
-  maximum?: string | null,
+  hints: NumericHints,
+  minimum = hints.minimum,
+  maximum = hints.maximum,
 ): string | undefined {
   const parse = typeof value === 'bigint' ? BigInt : Number;
   if (hints.special_values && Object.keys(hints.special_values).some((raw) => parse(raw) === value))
     return;
+  if (hints.exclusive_minimum && minimum != null && value <= parse(minimum))
+    return 'Enter more than ' + minimum + '.';
+  if (hints.exclusive_maximum && maximum != null && value >= parse(maximum))
+    return 'Enter less than ' + maximum + '.';
   if (minimum != null && value < parse(minimum)) return 'Enter at least ' + minimum + '.';
   if (maximum != null && value > parse(maximum)) return 'Enter at most ' + maximum + '.';
   if (!hints.step && hints.precision == null) return;
@@ -200,14 +199,18 @@ export function numericError(
 
 export function change(
   config: Settings,
-  edits: Map<string, Value>,
+  edits: Map<string, ScalarEdit>,
   setting: Setting,
-  next: Value,
+  next: ScalarEdit | undefined,
   clear = false,
 ): void {
   if (!setting.can_edit) throw new Error(`${setting.label} is read-only.`);
-  function set(field: Setting, value: Value) {
-    if (value === initialValue(field) && !clear) edits.delete(field.key);
+  function set(field: Setting, value: ScalarEdit | undefined) {
+    if (
+      value === undefined ||
+      (typeof value !== 'object' && value === initialValue(field) && !clear)
+    )
+      edits.delete(field.key);
     else edits.set(field.key, value);
   }
   if (setting.swap_group) {
@@ -223,7 +226,19 @@ export function change(
   set(setting, next);
 }
 
-function currentInput(item: Setting, edits: ReadonlyMap<string, Value>) {
+export function submittedValues(
+  fields: readonly Setting[],
+  edits: EditValues,
+): Record<string, string> {
+  const values: Record<string, string> = Object.create(null);
+  for (const field of fields) {
+    const input = edits.get(field.key);
+    if (input !== undefined) values[field.key] = submittedValue(field, input);
+  }
+  return values;
+}
+
+function currentInput(item: Setting, edits: EditValues) {
   const value = edits.get(item.key);
   if (value === undefined) return String(initialValue(item));
   return typeof value === 'boolean' ? String(value) : submittedValue(item, value);
@@ -240,7 +255,7 @@ function sameInput(item: Setting, left: string, right: string) {
 export function inactiveConditions(
   conditions: readonly Condition[],
   settings: ReadonlyMap<string, Setting>,
-  edits: ReadonlyMap<string, Value>,
+  edits: EditValues,
 ) {
   const inactive = new Map<string, Condition>();
   for (const rule of conditions) {
@@ -254,9 +269,29 @@ export function inactiveConditions(
   return inactive;
 }
 
+/** An inactive field can be showing a value derived from a pending selector on the node. */
+export function restoredFields(
+  fields: Setting[],
+  original: ReadonlyMap<string, Condition> | undefined,
+  inactive: ReadonlyMap<string, Condition>,
+): Setting[] {
+  if (
+    !original?.size ||
+    [...original].every(([key, rule]) => rule.on_inactive !== 'discard' || inactive.has(key))
+  )
+    return fields;
+  return fields.map((field) =>
+    field.loaded_input_value != null &&
+    original.get(field.key)?.on_inactive === 'discard' &&
+    !inactive.has(field.key)
+      ? { ...field, current_input_value: field.loaded_input_value }
+      : field,
+  );
+}
+
 export function discardEdits(
   keys: Iterable<string>,
-  edits: Map<string, Value>,
+  edits: Map<string, ScalarEdit>,
   nested: Map<string, StructuredSetting>,
 ) {
   for (const key of keys) {
@@ -266,16 +301,13 @@ export function discardEdits(
 }
 
 /** Preview forced values without turning them into independent edits. The node applies the rules. */
-export function dependencyNotices(
-  settings: ReadonlyMap<string, Setting>,
-  edits: ReadonlyMap<string, Value>,
-) {
+export function dependencyNotices(settings: ReadonlyMap<string, Setting>, edits: EditValues) {
   const notices: string[] = [];
-  if (!edits.size) return notices;
   for (const source of settings.values()) {
     if (source.value_is_hidden || source.is_sensitive) continue;
     for (const rule of source.forced_states) {
-      if (!edits.has(source.key) && !edits.has(rule.setting_key)) continue;
+      if (edits.get(source.key) === undefined && edits.get(rule.setting_key) === undefined)
+        continue;
       if (!sameInput(source, currentInput(source, edits), rule.when_value)) continue;
       const target = settings.get(rule.setting_key);
       if (
@@ -296,7 +328,7 @@ export function dependencyNotices(
 /** Compare the returned settings with the intended draft, including edits to dependent fields. */
 export function adjustedLabels(
   previous: ReadonlyMap<string, Setting>,
-  edits: ReadonlyMap<string, Value>,
+  edits: EditValues,
   saved: readonly Setting[],
 ): string[] {
   const labels: string[] = [];
@@ -310,8 +342,9 @@ export function adjustedLabels(
       item.value_is_hidden
     )
       continue;
-    if (!edits.has(item.key) && item.current_input_value === before.current_input_value) continue;
-    const intended = submittedValue(before, edits.get(item.key) ?? initialValue(before));
+    const edit = edits.get(item.key);
+    if (edit === undefined && item.current_input_value === before.current_input_value) continue;
+    const intended = submittedValue(before, edit ?? initialValue(before));
     const actual = submittedValue(item, initialValue(item));
     if (!sameInput(item, intended, actual)) labels.push(item.label);
   }
@@ -321,10 +354,12 @@ export function adjustedLabels(
 // Snapshots are immutable. A pool catalogue can contain thousands of enemy names.
 const searchIndex = new WeakMap<Setting | StructuredSetting, string>();
 
-function searchableText(item: Setting | StructuredSetting, group: string): string {
+function searchableText(item: ScalarField | StructuredSetting, group: string): string {
   const cached = searchIndex.get(item);
   if (cached !== undefined) return cached;
   const terms = [group, item.label, item.key, item.description];
+  if ('extra' in item && item.extra)
+    terms.push(item.extra.label, item.extra.key, item.extra.description);
   if ('pools' in item) {
     for (const pool of item.pools) terms.push(pool.biome, pool.group, ...pool.enemies);
   }

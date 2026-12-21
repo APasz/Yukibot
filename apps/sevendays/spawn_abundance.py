@@ -224,7 +224,9 @@ def _parse_weights(group: ET.Element) -> SpawnWeights:
     return weights
 
 
-def _retained_weights(original: SpawnWeights, rule: SpawnPoolRule, replacements: SpawnWeights | None) -> SpawnWeights:
+def _retained_weights(
+    original: SpawnWeights, rule: SpawnPoolRule, replacements: SpawnWeights | None, *, rule_index: int | None,
+) -> SpawnWeights:
     missing = rule.enemies.keys() - original.keys()
     if missing:
         raise ValueError(f"Enemies are absent from {rule.group}: {', '.join(sorted(missing))}")
@@ -243,7 +245,13 @@ def _retained_weights(original: SpawnWeights, rule: SpawnPoolRule, replacements:
             }
             total = sum(donors.values())
             if total <= 0:
-                raise ValueError(f"No eligible replacements for {rule.group}.")
+                message = (
+                    f"No eligible replacements for {rule.biome}/{rule.group} in {rule.replacement_group}. "
+                    "Choose a different pool or No spawn."
+                )
+                if rule_index is not None:
+                    raise SettingValidationError.structured(SPAWN_POOLS_KEY, message, rule_index, "replacement_group")
+                raise ValueError(message)
             for name, weight in donors.items():
                 result[name] = result.get(name, Decimal(0)) + removed * weight / total
     # The game classifies biome pools through their first entry, even at zero weight.
@@ -419,7 +427,8 @@ def _build_patches(directory: Path, configuration: SpawnAbundanceConfig) -> dict
             parsed[name] = _parse_weights(groups[name])
         return parsed[name]
 
-    rules: dict[tuple[SpawnBiome, str], SpawnPoolRule] = {}
+    # Keep the submitted position through the family merge and sorted XML output.
+    rules: dict[tuple[SpawnBiome, str], tuple[int | None, SpawnPoolRule]] = {}
     for definition in SPAWN_ABUNDANCE_DEFINITIONS:
         percentage = configuration.abundance.get(definition.key, DEFAULT_ABUNDANCE)
         if percentage == DEFAULT_ABUNDANCE:
@@ -428,33 +437,34 @@ def _build_patches(directory: Path, configuration: SpawnAbundanceConfig) -> dict
             targets = {name: percentage for name in definition.entity_names if name in weights(group)}
             if not targets:
                 raise ValueError(f"{definition.label} is unsupported by {group}.")
-            rules[definition.biome, group] = SpawnPoolRule(
+            rules[definition.biome, group] = None, SpawnPoolRule(
                 biome=definition.biome,
                 group=group,
                 replacement_group=replacement,
                 enemies=targets,
             )
-    for rule in configuration.pools:
-        previous = rules.get((rule.biome, rule.group))
-        rules[rule.biome, rule.group] = SpawnPoolRule(
-            biome=rule.biome,
-            group=rule.group,
-            replacement_group=rule.replacement_group,
-            enemies={**(previous.enemies if previous else {}), **rule.enemies},
-        )
+    for index, rule in enumerate(configuration.pools):
+        key = rule.biome, rule.group
+        if key in rules:
+            _, family = rules[key]
+            rule = SpawnPoolRule(
+                biome=rule.biome, group=rule.group, replacement_group=rule.replacement_group,
+                enemies=family.enemies | rule.enemies,
+            )
+        rules[key] = index, rule
 
     biomes = _stock_biomes(directory)
     classes = _stock_classes(directory)
     group_patch, spawn_patch = ET.Element("configs"), ET.Element("configs")
     append = ET.SubElement(group_patch, "append", xpath="/entitygroups")
-    for (biome, group), rule in sorted(rules.items()):
+    for (biome, group), (index, rule) in sorted(rules.items()):
         source = biomes.get(biome)
         matches = [] if source is None else source.findall(f"spawn[@entitygroup='{group}']")
         if not matches:
             raise ValueError(f"No UL outdoor spawner uses {group} in {biome}.")
         original = weights(group)
         replacements = None if rule.replacement_group is None else weights(rule.replacement_group)
-        result = _retained_weights(original, rule, replacements)
+        result = _retained_weights(original, rule, replacements, rule_index=index)
         unknown = (original.keys() | (replacements or {}).keys()) - classes - {"none"}
         if unknown:
             raise ValueError(f"Unknown spawn entities: {', '.join(sorted(unknown))}")

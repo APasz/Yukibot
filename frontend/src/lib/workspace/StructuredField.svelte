@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hintLabels, type Setting, type StructuredSetting, type Value } from './settings';
+  import { hintLabels, type Setting, type StructuredSetting, type EditValues } from './settings';
   import SpawnPools from './SpawnPools.svelte';
   import StructuredInput from './StructuredInput.svelte';
 
@@ -16,7 +16,7 @@
     item: StructuredSetting;
     draft?: StructuredSetting;
     settings: ReadonlyMap<string, Setting>;
-    edits: ReadonlyMap<string, Value>;
+    edits: EditValues;
     error?: string;
     invalidPath?: readonly (string | number)[];
     reason?: string;
@@ -68,6 +68,7 @@
       <fieldset disabled={!!reason}>
         <SpawnPools
           field={current}
+          {invalidPath}
           {settings}
           {edits}
           update={(value) => update({ ...current, value })}

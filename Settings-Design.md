@@ -4,7 +4,7 @@ Design reference for [Yukibot b2eb6bcc](https://github.com/APasz/Yukibot/commit/
 
 ## 1. Value types
 
-Keep the four scalar specs. Add three containers whose children can use any supported type. Give each field a stable identifier scoped to the app or mod, even when several mods use the same display name.
+Keep the four scalar specs. Add four containers whose children can use any supported type. Give each field a stable identifier scoped to the app or mod, even when several mods use the same display name.
 
 | Shape | Meaning | Useful editors |
 | --- | --- | --- |
@@ -13,12 +13,15 @@ Keep the four scalar specs. Add three containers whose children can use any supp
 | Float | Fractional number with stated precision or step where applicable | Decimal input, continuous or preset slider |
 | String | Text, identifiers, references and opaque values | Single line, paragraph, masked input, searchable picker |
 | Object | Fixed named fields, each with its own schema | Subform, compact row, min/max pair, XYZ coordinates |
+| Tuple | Fixed positions, each with its own schema | XYZ coordinates, RGB or RGBA channels with a preview swatch, numeric ranges |
 | List of T | Repeated items with optional ordering, uniqueness and length constraints | Chips, multiple selection, reorderable rows, table |
 | Map of K to V | Unique keys chosen at edit time, each with its own value | Key/value rows, sparse overrides, weight table |
 
-An object has known field names. A map lets the user choose the names. A list can contain objects or further lists. An unordered unique list covers sets. Use fixed length or per-position schemas for tuples when needed. For an adapter that stores a bitmask, expose the known flags as a multi-select and preserve unrecognised bits on write.
+An object has known field names. A map lets the user choose the names. A list can contain objects or further lists. An unordered unique list covers sets. Fixed tuples use JSON Schema `prefixItems` with an exact length. See the [adapter example](frontend/APP_SHELL.md#fixed-length-tuples) for labels and mixed channel ranges. For an adapter that stores a bitmask, expose the known flags as a multi-select and preserve unrecognised bits on write.
 
-Support **optional** fields, **nullable** values and **variants** alongside those seven shapes. A variant selects one valid layout, such as “existing save” or “new world with seed and size”. Add a discriminator when the branches need different fields. A group such as Undead Legacy organises the screen and need not introduce another object into the saved data.
+Support **optional** fields, **nullable** values and **variants** alongside those eight shapes. A variant selects one valid layout, such as “existing save” or “new world with seed and size”. Add a discriminator when the branches need different fields. A group such as Undead Legacy organises the screen and need not introduce another object into the saved data.
+
+Use a [numeric range](frontend/APP_SHELL.md#numeric-ranges) for a minimum and maximum. Crossing an endpoint moves the other endpoint to match. Equal values give a fixed count or delay. For games that store a base and random extra, show those values beneath the two inputs and keep the original keys on save.
 
 ## 2. Reproduce current behaviour
 

@@ -9,7 +9,6 @@ from typing import Annotated, Literal, cast
 
 import tomlkit
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
-from pydantic.json_schema import SkipJsonSchema
 from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import AoT, Array, InlineTable, String, Table
 from tomlkit.toml_document import TOMLDocument
@@ -35,8 +34,10 @@ class _Rule(BaseModel):
 
     host: str = Field(min_length=1, pattern=r"^\S+$")
     action: Literal["deny", "allow"] | None = Field(json_schema_extra={"x-null-label": "Inherit"})
-    port: int | None = Field(default=None, ge=1, le=65535, json_schema_extra={"x-null-label": "Any"})
-    source_index: SkipJsonSchema[Annotated[int, Field(ge=0)] | None] = None
+    port: int | None = Field(
+        default=None, ge=1, le=65535, json_schema_extra={"x-null-label": "Any", "x-keep-on-omit": True},
+    )
+    source_index: int | None = Field(default=None, ge=0, json_schema_extra={"x-preserve": True})
 
     @field_validator("action", mode="before")
     @classmethod

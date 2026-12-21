@@ -1,5 +1,13 @@
 import type { components } from '../../generated/api';
-import { alignedBound, numericError, type StructuredSetting } from './settings';
+import type { ValidationIssue } from '../api';
+import {
+  alignedBound,
+  inputStep,
+  numericError,
+  type Settings,
+  type StructuredSetting,
+} from './settings';
+import { endpointLabels } from './ranges';
 import { indexByPool, poolId, poolIssues } from './spawn-pools';
 
 type Schemas = components['schemas'];
@@ -8,6 +16,14 @@ export type Data = Schemas['SettingValue-Output'];
 
 export function objectValue(value: Data | undefined): value is Record<string, Data> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Object members can be absent. Only an explicit null should create a null member. */
+export function withEntry(entries: Record<string, Data>, name: string, next: Data | undefined) {
+  if (next !== undefined) return { ...entries, [name]: next };
+  const copy = { ...entries };
+  delete copy[name];
+  return copy;
 }
 
 export function sameValue(a: Data | undefined, b: Data | undefined): boolean {
@@ -88,6 +104,7 @@ function matchesKind(kind: Shape['kind'], value: Data) {
     case 'int':
     case 'float':
       return typeof value === 'number';
+    case 'tuple':
     case 'list':
       return Array.isArray(value);
     case 'map':
@@ -114,9 +131,11 @@ export function selectVariant(shape: Shape, value: Data, tag: string) {
   if (!previous || !next || !objectValue(value)) throw new Error('Invalid variant selection.');
   const result = startingValue(next);
   if (!objectValue(result)) throw new Error('Expected an object variant.');
-  for (const [name, child] of Object.entries(next.fields ?? {})) {
-    if (name !== key && Object.hasOwn(value, name) && sameValue(previous.fields?.[name], child))
-      result[name] = value[name]!;
+  for (const group of ['fields', 'preserved_fields'] as const) {
+    for (const [name, child] of Object.entries(next[group] ?? {})) {
+      if (name !== key && Object.hasOwn(value, name) && sameValue(previous[group]?.[name], child))
+        result[name] = value[name]!;
+    }
   }
   return result;
 }
@@ -141,6 +160,105 @@ export function choiceText(shape: Shape, value: Data) {
   return !shape.choices.length || shape.choices.includes(text) ? text : undefined;
 }
 
+const colourChannels = ['Red', 'Green', 'Blue', 'Alpha'];
+
+function colourTuple(shape: Shape) {
+  return (
+    shape.editor === 'colour' && (shape.positions?.length === 3 || shape.positions?.length === 4)
+  );
+}
+
+export function numericPair(values: Data[]): values is [number, number] {
+  return values.length === 2 && typeof values[0] === 'number' && typeof values[1] === 'number';
+}
+
+export function positionLabel(shape: Shape, index: number) {
+  return (
+    shape.positions?.[index]?.label ??
+    (shape.is_range ? endpointLabels[index] : undefined) ??
+    (colourTuple(shape) ? colourChannels[index] : undefined) ??
+    'Item ' + (index + 1)
+  );
+}
+
+/** Keep the wire path intact for focus, using the draft's labels for display. */
+export function fieldProblems(
+  config: Settings,
+  issues: readonly ValidationIssue[],
+  drafts: ReadonlyMap<string, StructuredSetting>,
+): Map<string, ValidationIssue> {
+  const problems = new Map<string, ValidationIssue>();
+  for (const { path, message } of issues) {
+    const [section, name, key, operation, ...parts] = path;
+    if (
+      section === 'values' &&
+      typeof name === 'string' &&
+      config.settings.some((item) => item.key === name)
+    ) {
+      problems.set(name, { path: [], message });
+    } else if (
+      section === 'structured' &&
+      name === 'changes' &&
+      typeof key === 'string' &&
+      operation === 'value'
+    ) {
+      const field = drafts.get(key) ?? config.structured?.fields.find((item) => item.key === key);
+      if (!field) continue;
+      let shape: Shape | undefined = field.shape;
+      let value = field.renderer === 'generic' ? field.value : undefined;
+      const location = parts
+        .map((part) => {
+          if (shape?.kind === 'variant') shape = variantBranch(shape, value);
+          if (typeof part === 'number') {
+            const title = shape?.positions
+              ? positionLabel(shape, part)
+              : (shape?.item_label ?? 'Row') + ' ' + (part + 1);
+            shape = shape?.positions?.[part]?.shape ?? shape?.items ?? undefined;
+            value = Array.isArray(value) ? value[part] : undefined;
+            return title;
+          }
+          shape = shape?.fields?.[part] ?? shape?.items ?? undefined;
+          value = objectValue(value) ? value[part] : undefined;
+          return part;
+        })
+        .join(' · ');
+      problems.set(key, { path: parts, message: location ? location + ' · ' + message : message });
+    }
+  }
+  return problems;
+}
+
+/** Convert only the preview. Stored channels retain their individual units and precision. */
+export function tupleColour(shape: Shape, values: Data[]): string | undefined {
+  const { positions } = shape;
+  if (!colourTuple(shape) || !positions || values.length !== positions.length) return;
+  const channels: number[] = [];
+  for (const [index, { shape: channel }] of positions.entries()) {
+    const value = values[index];
+    if (
+      (channel.kind !== 'int' && channel.kind !== 'float') ||
+      channel.minimum == null ||
+      channel.maximum == null ||
+      typeof value !== 'number'
+    )
+      return;
+    const low = Number(channel.minimum);
+    const high = Number(channel.maximum);
+    const span = high - low;
+    if (
+      !Number.isFinite(span) ||
+      span <= 0 ||
+      value < low ||
+      value > high ||
+      valueError(channel, value, '')
+    )
+      return;
+    channels.push((value - low) / span);
+  }
+  const [red, green, blue, alpha = 1] = channels;
+  return `color(srgb ${red} ${green} ${blue} / ${alpha})`;
+}
+
 export function valueError(
   shape: Shape,
   value: Data | undefined,
@@ -150,9 +268,7 @@ export function valueError(
   if (value === null) return shape.nullable ? undefined : path + ' cannot be null.';
   if (shape.kind === 'variant') {
     const branch = variantBranch(shape, value);
-    if (!branch || !objectValue(value)) return path + ' needs a valid variant.';
-    if (Object.keys(value).some((key) => !Object.hasOwn(branch.fields ?? {}, key)))
-      return path + ' has fields outside the selected variant.';
+    if (!branch) return path + ' needs a valid variant.';
     return valueError(branch, value, path);
   }
   if (!matchesKind(shape.kind, value)) return path + ' has the wrong type.';
@@ -163,7 +279,7 @@ export function valueError(
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || (shape.kind === 'int' && !Number.isSafeInteger(value)))
       return path + ' needs a valid number.';
-    const issue = numericError(value, shape, shape.minimum, shape.maximum);
+    const issue = numericError(value, shape);
     if (issue) return path + ' · ' + issue;
   }
   if (shape.min_length != null || shape.max_length != null) {
@@ -180,7 +296,13 @@ export function valueError(
     if (shape.max_length != null && size > shape.max_length)
       return path + ' allows at most ' + shape.max_length + '.';
   }
-  if (Array.isArray(value) && shape.items) {
+  if (Array.isArray(value)) {
+    const { positions } = shape;
+    if (shape.kind === 'tuple') {
+      if (!positions) return path + ' needs position schemas.';
+      if (value.length !== positions.length)
+        return path + ' requires exactly ' + positions.length + ' entries.';
+    }
     const seen = shape.unique ? new Set<string>() : undefined;
     for (const [index, entry] of value.entries()) {
       if (seen) {
@@ -188,21 +310,39 @@ export function valueError(
         if (seen.has(key)) return path + ' needs unique items.';
         seen.add(key);
       }
-      const location = shape.item_label
-        ? shape.item_label + ' ' + (index + 1)
-        : path + '[' + index + ']';
-      const issue = valueError(shape.items, entry, location);
+      const child = positions?.[index]?.shape ?? shape.items;
+      if (!child) return path + ' needs an item schema.';
+      const location = positions
+        ? path + ' · ' + positionLabel(shape, index)
+        : shape.item_label
+          ? shape.item_label + ' ' + (index + 1)
+          : path + '[' + index + ']';
+      const issue = valueError(child, entry, location);
       if (issue) return issue;
     }
+    if (shape.is_range && numericPair(value) && value[0] > value[1])
+      return path + ' maximum must be at least its minimum.';
   }
   if (objectValue(value)) {
-    for (const [key, child] of Object.entries(shape.fields ?? {})) {
-      const issue = valueError(
-        child,
-        Object.hasOwn(value, key) ? value[key] : undefined,
-        path + '.' + key,
-      );
-      if (issue) return issue;
+    if (shape.kind === 'object') {
+      for (const members of [shape.fields, shape.preserved_fields]) {
+        if (!members) continue;
+        for (const [key, child] of Object.entries(members)) {
+          const issue = valueError(
+            child,
+            Object.hasOwn(value, key) ? value[key] : undefined,
+            path + '.' + key,
+          );
+          if (issue) return issue;
+        }
+      }
+      for (const key of Object.keys(value)) {
+        if (
+          !Object.hasOwn(shape.fields ?? {}, key) &&
+          !Object.hasOwn(shape.preserved_fields ?? {}, key)
+        )
+          return path + ' has fields outside the selected layout.';
+      }
     }
     if (shape.keys && shape.items) {
       for (const [key, entry] of Object.entries(value)) {
@@ -222,13 +362,26 @@ export function startingValue(shape: Shape): Data {
     case 'str':
       return choice ?? '';
     case 'int':
-    case 'float':
-      return choice !== undefined
-        ? Number(choice)
-        : Math.max(
-            alignedBound(shape.minimum, shape.step, 'min') ?? -Infinity,
-            Math.min(0, alignedBound(shape.maximum, shape.step, 'max') ?? Infinity),
-          );
+    case 'float': {
+      if (choice !== undefined) return Number(choice);
+      const step = inputStep(shape);
+      const minimum = alignedBound(shape, 'min', step) ?? -Infinity;
+      const maximum = alignedBound(shape, 'max', step) ?? Infinity;
+      const start = Math.max(minimum, Math.min(0, maximum));
+      if (
+        (shape.exclusive_minimum && start === Number(shape.minimum)) ||
+        (shape.exclusive_maximum && start === Number(shape.maximum))
+      ) {
+        // An open interval without a step has no first value.
+        if (!Number.isFinite(maximum)) return minimum + 1;
+        if (!Number.isFinite(minimum)) return maximum - 1;
+        return minimum / 2 + maximum / 2;
+      }
+      return start;
+    }
+    case 'tuple':
+      if (!shape.positions) throw new Error('Missing tuple positions.');
+      return shape.positions.map(({ shape }) => startingValue(shape));
     case 'list':
       return [];
     case 'map':
@@ -241,8 +394,8 @@ export function startingValue(shape: Shape): Data {
     case 'object':
       return Object.fromEntries(
         Object.entries(shape.fields ?? {})
-          .filter(([, child]) => !child.optional)
-          .map(([key, child]) => [key, startingValue(child)]),
+          .filter(([, child]) => !child.optional || child.keep_on_omit)
+          .map(([key, child]) => [key, child.keep_on_omit ? null : startingValue(child)]),
       );
     default:
       throw new Error('Unsupported setting shape.');

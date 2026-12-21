@@ -1,5 +1,6 @@
 """7D2D setting groups and Undead Legacy server preferences."""
 
+from apps._setting_metadata import SettingHints
 from apps._settings import (
     BoolSettingSpec,
     ChoiceOption,
@@ -13,6 +14,8 @@ from apps._settings import (
 
 MIN_WANDERING_HORDE_ENEMIES = 2
 MAX_WANDERING_HORDE_ENEMIES = 64
+HORDE_TIME_EXTRA = "WanderingHordeRange"
+HORDE_ENEMY_EXTRA = "WanderingHordeEnemyRange"
 
 
 class SevenDaysSettingGroup(Setting_Group):
@@ -45,7 +48,10 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
             desc="Which recipes players can see.",
         ),
         Setting[int](
-            IntSettingSpec.with_slider((1, 4, 8, 12, 16, 24, 48, 72), min_value=1, input_unit="h"),
+            IntSettingSpec.with_slider(
+                (1, 4, 8, 12, 16, 24, 48, 72), min_value=1, input_unit="h",
+                hints=SettingHints(random_extra_key=HORDE_TIME_EXTRA),
+            ),
             "Wandering Horde Frequency",
             "WanderingHordeFrequency",
             [],
@@ -55,7 +61,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
         Setting[int](
             IntSettingSpec.with_slider((0, 2, 4, 8, 12, 16, 24, 48), min_value=0, input_unit="h"),
             "Wandering Horde Time Range",
-            "WanderingHordeRange",
+            HORDE_TIME_EXTRA,
             [],
             default=8,
             desc="Additional random in-game hours added to the wandering horde interval.",
@@ -63,6 +69,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
         Setting[int](
             IntSettingSpec.with_slider(
                 (MIN_WANDERING_HORDE_ENEMIES, 5, 10, 16, 24, 32, 48, MAX_WANDERING_HORDE_ENEMIES),
+                hints=SettingHints(random_extra_key=HORDE_ENEMY_EXTRA),
                 min_value=MIN_WANDERING_HORDE_ENEMIES,
                 max_value=MAX_WANDERING_HORDE_ENEMIES,
             ),
@@ -79,7 +86,7 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
                 max_value=max_enemy_range,
             ),
             "Wandering Horde Enemy Range",
-            "WanderingHordeEnemyRange",
+            HORDE_ENEMY_EXTRA,
             [],
             default=10,
             desc="Additional random zombies. Base plus random range must not exceed 64 zombies.",

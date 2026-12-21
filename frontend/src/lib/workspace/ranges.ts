@@ -1,0 +1,131 @@
+import {
+  initialValue,
+  integerValue,
+  validationError,
+  type EditValues,
+  type ScalarField,
+  type Setting,
+  type Value,
+} from './settings';
+
+export const endpointLabels = ['Minimum', 'Maximum'] as const;
+export type Endpoints<T> = readonly [T, T];
+
+function numeric(value: string | number) {
+  return typeof value === 'number' ? value : integerValue(value.trim());
+}
+
+/** Start from the pair at focus so typing 20 over 15 doesn't permanently pull 5 down to 2. */
+export function moveEndpoint<T extends string | number>(
+  original: Endpoints<T>,
+  index: number,
+  next: T,
+  canMatch?: (value: T) => boolean,
+): [T, T] {
+  if (index !== 0 && index !== 1) throw new RangeError('Expected an endpoint index.');
+  const values: [T, T] = [original[0], original[1]];
+  values[index] = next;
+  const lower = numeric(values[0]);
+  const upper = numeric(values[1]);
+  if (
+    lower !== undefined &&
+    upper !== undefined &&
+    lower > upper &&
+    (!canMatch || canMatch(next))
+  ) {
+    values[1 - index] = next;
+  }
+  return values;
+}
+
+export function indexRangeBases(fields: readonly Setting[]): ReadonlyMap<string, string> {
+  const rangeBases = new Map<string, string>();
+  for (const field of fields) {
+    const key = field.hints.random_extra_key;
+    if (key) rangeBases.set(key, field.key);
+  }
+  return rangeBases;
+}
+
+export function pairRanges(
+  fields: Setting[],
+  byKey: ReadonlyMap<string, Setting>,
+  rangeBases: ReadonlyMap<string, string>,
+): ScalarField[] {
+  if (!rangeBases.size) return fields;
+  const editors: ScalarField[] = [];
+  for (const base of fields) {
+    if (rangeBases.has(base.key)) continue;
+    const key = base.hints.random_extra_key;
+    if (!key) {
+      editors.push(base);
+      continue;
+    }
+    const extra = byKey.get(key);
+    if (!extra) throw new Error('Missing random extra setting ' + key);
+    editors.push({
+      ...base,
+      extra,
+      can_edit: base.can_edit && extra.can_edit,
+      has_pending_value: base.has_pending_value || extra.has_pending_value,
+    });
+  }
+  return editors;
+}
+
+export type RangeDraft = {
+  base: Setting;
+  extra: Setting;
+  values: Endpoints<string>;
+} & (
+  { spread: string; error?: never } | { error: string; invalidEndpoint?: number; spread?: never }
+);
+
+export type ScalarEdit = Value | RangeDraft;
+
+export function initialRange(base: Setting, extra: Setting): RangeDraft {
+  const minimum = String(initialValue(base));
+  const spread = String(initialValue(extra));
+  return { base, extra, values: [minimum, String(BigInt(minimum) + BigInt(spread))], spread };
+}
+
+const boundsOnly = {};
+
+export function rangeDraft(initial: RangeDraft, values: Endpoints<string>): RangeDraft | undefined {
+  if (values[0] === initial.values[0] && values[1] === initial.values[1]) return;
+  const { base, extra } = initial;
+  for (const [index, value] of values.entries()) {
+    // The base step applies to the stored minimum. The difference has its own step.
+    const error = validationError(base, value, index === 0 ? base.hints : boundsOnly);
+    if (error)
+      return {
+        base,
+        extra,
+        values,
+        invalidEndpoint: index,
+        error: endpointLabels[index] + ' · ' + error,
+      };
+  }
+  const spread = String(BigInt(values[1]) - BigInt(values[0]));
+  if (spread === initial.spread && BigInt(values[0]) === BigInt(initial.values[0])) return;
+  const error = validationError(extra, spread);
+  if (error) return { base, extra, values, error: 'Extra · ' + error };
+  return { base, extra, values, spread };
+}
+
+/** Read a single game key so reactive consumers only track their own dependencies. */
+export function nativeEdits(
+  drafts: ReadonlyMap<string, ScalarEdit>,
+  rangeBases: ReadonlyMap<string, string>,
+): EditValues {
+  return {
+    get(key) {
+      const owner = rangeBases.get(key);
+      const draft = drafts.get(owner ?? key);
+      if (typeof draft !== 'object') return draft;
+      if (draft.spread === undefined) return;
+      const value = owner ? draft.spread : draft.values[0];
+      if (value !== initialValue(owner ? draft.extra : draft.base)) return value;
+    },
+  };
+}

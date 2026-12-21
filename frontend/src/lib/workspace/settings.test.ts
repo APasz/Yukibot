@@ -1,5 +1,13 @@
 import { expect, test } from 'vitest';
 import {
+  indexRangeBases,
+  initialRange,
+  moveEndpoint,
+  nativeEdits,
+  pairRanges,
+  rangeDraft,
+} from './ranges';
+import {
   adjustedLabels,
   booleanChoice,
   change,
@@ -8,10 +16,13 @@ import {
   numericError,
   inactiveConditions,
   initialValue,
+  restoredFields,
   sliderIndex,
   submittedValue,
+  submittedValues,
   validationError,
   visibleGroups,
+  type Condition,
   type Setting,
   type Settings,
   type Value,
@@ -49,6 +60,70 @@ const slider: Setting = {
   forced_states: [],
   recent_inputs: [],
 };
+
+test('a paired range is one searchable field and writes only changed native integers', () => {
+  const extra: Setting = {
+    ...slider,
+    type_name: 'int',
+    key: 'jitter',
+    label: 'Extra delay',
+    min_value: '0',
+    max_value: '20',
+    current_input_value: '10 h',
+    choices: [{ label: '10 h', raw_value: '10' }],
+    has_pending_value: true,
+  };
+  const base: Setting = {
+    ...extra,
+    key: 'delay',
+    label: 'Delay',
+    hints: { random_extra_key: extra.key },
+    current_input_value: '5',
+    max_value: null,
+    has_pending_value: false,
+  };
+  const fields = [extra, base, slider];
+  const rangeBases = indexRangeBases(fields);
+  const editors = pairRanges(fields, new Map(fields.map((item) => [item.key, item])), rangeBases);
+  expect(rangeBases.get(extra.key)).toBe(base.key);
+  expect(editors.map((item) => item.key)).toEqual(['delay', 'scale']);
+  expect(visibleGroups(editors, new Map(), 'jitter', null, 'changed').get('General')).toEqual([
+    editors[0],
+  ]);
+  const original = initialRange(base, extra);
+  expect(original.values).toEqual(['5', '15']);
+  const changes = (minimum: string, maximum: string) => {
+    const draft = rangeDraft(original, [minimum, maximum])!;
+    return submittedValues(fields, nativeEdits(new Map([[base.key, draft]]), rangeBases));
+  };
+  expect(rangeDraft(original, ['5', '15'])).toBeUndefined();
+  expect(rangeDraft(original, ['5', '015'])).toBeUndefined();
+  const stepped = initialRange({ ...base, hints: { ...base.hints, step: '5' } }, extra);
+  expect(rangeDraft(stepped, ['5', '17'])?.spread).toBe('12');
+  expect(rangeDraft(stepped, ['6', '17'])?.error).toContain('multiples');
+  expect(changes('5', '5')).toEqual({ jitter: '0' });
+  expect(changes('8', '18')).toEqual({ delay: '8' });
+  expect(changes('8', '15')).toEqual({ delay: '8', jitter: '7' });
+  expect(changes('9007199254740992', '9007199254740993')).toEqual({
+    delay: '9007199254740992',
+    jitter: '1',
+  });
+  for (const invalid of ['', 'x', '1.5', '1e2', '26', '4']) {
+    expect(rangeDraft(original, ['5', invalid])?.error).toBeTruthy();
+    expect(changes('5', invalid)).toEqual({});
+  }
+});
+
+test('crossed endpoints follow the active input without rounding or coercing blanks', () => {
+  expect(moveEndpoint([0.5, 1.5], 0, 2.25)).toEqual([2.25, 2.25]);
+  expect(moveEndpoint([0.5, 1.5], 1, -0.25)).toEqual([-0.25, -0.25]);
+  expect(moveEndpoint(['5', '15'], 1, '')).toEqual(['5', '']);
+  expect(moveEndpoint(['5', '15'], 1, '20')).toEqual(['5', '20']);
+  expect(moveEndpoint(['9007199254740993', '9007199254740994'], 1, '9007199254740992')).toEqual([
+    '9007199254740992',
+    '9007199254740992',
+  ]);
+});
 
 test('custom slider values stay off the stops without rounding', () => {
   expect(initialValue(slider)).toBe('0.50');
@@ -222,6 +297,33 @@ test('conditions use canonical values even when the selector shows a label', () 
   expect([...inactiveConditions(conditions, fields, edits).keys()]).toEqual(['name', 'size']);
   edits.set(selector.key, 'fresh');
   expect(inactiveConditions(conditions, fields, edits).size).toBe(0);
+});
+
+test('reactivating a field restores even a blank loaded value and leaves blocked drafts alone', () => {
+  const field: Setting = {
+    ...slider,
+    key: 'name',
+    type_name: 'str',
+    choices: [],
+    uses_slider: false,
+    current_input_value: 'Other',
+    loaded_input_value: '',
+    has_pending_value: true,
+  };
+  const rule: Condition = {
+    source: 'world',
+    values: ['fresh'],
+    targets: ['name'],
+    reason: 'Fresh only',
+    on_inactive: 'discard',
+  };
+  const original = new Map([[field.key, rule]]);
+  const fields = [field];
+  expect(restoredFields(fields, original, original)).toBe(fields);
+  expect(restoredFields(fields, original, new Map())[0]?.current_input_value).toBe('');
+  original.set(field.key, { ...rule, on_inactive: 'block' });
+  expect(restoredFields(fields, original, new Map())[0]).toBe(field);
+  expect(field.current_input_value).toBe('Other');
 });
 
 test('numeric selectors match canonical values without rounding or equating invalid inputs', () => {

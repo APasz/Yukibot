@@ -2,14 +2,19 @@
   import { tick } from 'svelte';
   import StructuredInput from './StructuredInput.svelte';
   import Icon from '../Icon.svelte';
-  import { alignedBound } from './settings';
+  import { moveEndpoint, type Endpoints } from './ranges';
+  import { alignedBound, inputStep } from './settings';
   import {
     choiceText,
+    numericPair,
     objectValue,
+    positionLabel,
     selectVariant,
     startingValue,
+    tupleColour,
     valueError,
     variantBranch,
+    withEntry,
     type Data,
     type Shape,
   } from './structured';
@@ -42,26 +47,34 @@
     );
   }
 
+  function scalar(field: Shape) {
+    return ['int', 'str', 'bool', 'float'].includes(field.kind);
+  }
+
   let key = $state('');
   const entries = $derived(objectValue(value) ? value : {});
   const branch = $derived(shape.kind === 'variant' ? variantBranch(shape, value) : undefined);
   const list = $derived(Array.isArray(value) ? value : []);
   const length = $derived(Array.isArray(value) ? value.length : Object.keys(entries).length);
   const full = $derived(shape.max_length != null && length >= shape.max_length);
+  const inlineTuple = $derived(shape.positions?.every((position) => scalar(position.shape)));
+  const preview = $derived(shape.positions ? tupleColour(shape, list) : undefined);
   const columns = $derived(Object.entries(shape.items?.fields ?? {}));
   const compact = $derived(
     shape.item_label &&
       columns.length > 0 &&
       columns.every(
-        ([, child]) =>
-          ['int', 'str', 'bool', 'float'].includes(child.kind) &&
-          ((!child.optional && !child.nullable) || inlineNull(child)),
+        ([, child]) => scalar(child) && ((!child.optional && !child.nullable) || inlineNull(child)),
       ),
   );
   const itemName = $derived(shape.item_label ?? 'Item');
-  const namedNull = $derived(inlineNull(shape) && (inline || value !== undefined));
+  const inlineNumber = $derived(
+    inline && !shape.choices.length && (shape.kind === 'int' || shape.kind === 'float'),
+  );
+  const namedNull = $derived(inlineNull(shape) && (inlineNumber || value !== undefined));
   const rows: HTMLDivElement[] = [];
   const rejected = $derived(invalidPath?.length === 0);
+  const step = $derived(inputStep(shape));
   const specials = $derived(Object.entries(shape.special_values ?? {}));
   const special = $derived(specials.some(([raw]) => Number(raw) === value));
 
@@ -70,11 +83,7 @@
   }
 
   function setEntry(name: string, next: Data | undefined) {
-    if (next === undefined) {
-      const copy = { ...entries };
-      delete copy[name];
-      update(copy);
-    } else update({ ...entries, [name]: next });
+    update(withEntry(entries, name, next));
   }
 
   async function move(index: number, delta: -1 | 1) {
@@ -96,7 +105,24 @@
     rows[index]?.querySelector<HTMLElement>('input,select')?.focus();
   }
 
-  function replace(index: number, next: Data) {
+  let original: Endpoints<number> | undefined;
+
+  function beginRangeInput(event: Event) {
+    // Arrow keys and spinner clicks are independent edits even while the field retains focus.
+    if (!(event instanceof InputEvent)) original = undefined;
+    else if (!original && numericPair(list)) original = list;
+  }
+
+  function canMatch(value: number) {
+    return !!shape.positions?.every(({ shape }) => !valueError(shape, value, ''));
+  }
+
+  function replace(index: number, next: Data | undefined) {
+    if (next === undefined) throw new Error('Array positions cannot be unset.');
+    if (shape.is_range && typeof next === 'number' && numericPair(list)) {
+      update(moveEndpoint(original ?? list, index, next, canMatch));
+      return;
+    }
     const copy = [...list];
     copy[index] = next;
     update(copy);
@@ -107,6 +133,15 @@
   {#if !compact || value == null || shape.optional || shape.nullable}
     <div class="line">
       <strong>{label}</strong>
+      {#if shape.input_unit}<span class="muted">{shape.input_unit}</span>{/if}
+      {#if preview}
+        <span
+          class="swatch"
+          role="img"
+          aria-label={label + ' preview'}
+          style:--preview-color={preview}
+        ></span>
+      {/if}
       {#if value == null && !namedNull}
         <span class="muted">{value === undefined ? 'Unset' : (shape.null_label ?? 'Null')}</span>
         <button aria-label={'Set value for ' + label} onclick={() => update(startingValue(shape))}
@@ -170,11 +205,11 @@
           type="number"
           aria-label={label}
           value={typeof value === 'number' && Number.isFinite(value) ? value : ''}
-          placeholder={shape.null_label ?? undefined}
+          placeholder={value === undefined ? 'Unset' : (shape.null_label ?? undefined)}
           aria-invalid={rejected || !!valueError(shape, value, label)}
-          min={special ? undefined : alignedBound(shape.minimum, shape.step, 'min')}
-          max={special ? undefined : alignedBound(shape.maximum, shape.step, 'max')}
-          step={special ? 'any' : (shape.step ?? (shape.kind === 'int' ? 1 : 'any'))}
+          min={special ? undefined : alignedBound(shape, 'min', step)}
+          max={special ? undefined : alignedBound(shape, 'max', step)}
+          step={special ? 'any' : (step ?? (shape.kind === 'int' ? 1 : 'any'))}
           oninput={(e) => {
             const input = e.currentTarget;
             update(
@@ -188,10 +223,10 @@
           >
         {/each}
       {/if}
-      {#if shape.nullable && !namedNull && value !== null}<button onclick={() => update(null)}
-          >Set {shape.null_label ?? 'null'}</button
+      {#if shape.nullable && (!namedNull || value === undefined) && value !== null}<button
+          onclick={() => update(null)}>Set {shape.null_label ?? 'null'}</button
         >{/if}
-      {#if shape.optional && !inline && value !== undefined}<button
+      {#if shape.optional && !shape.keep_on_omit && value !== undefined}<button
           onclick={() => update(undefined)}>Unset</button
         >{/if}
     </div>
@@ -244,6 +279,31 @@
         }}>Add entry</button
       >
     </div>
+  {:else if shape.positions && value != null}
+    {#if !Array.isArray(value) || value.length !== shape.positions.length}
+      <pre>{JSON.stringify(value, null, 2)}</pre>
+    {:else}
+      <div
+        oninputcapture={shape.is_range ? beginRangeInput : undefined}
+        onfocusout={() => (original = undefined)}
+        class:tuple={inlineTuple}
+        class:triple={shape.positions.length === 3}
+        style:--positions={shape.positions.length}
+        role="group"
+        aria-label={label}
+      >
+        {#each shape.positions as position, index}
+          <StructuredInput
+            inline={inlineTuple}
+            label={positionLabel(shape, index)}
+            shape={position.shape}
+            invalidPath={childError(index)}
+            value={list[index]}
+            update={(next) => replace(index, next)}
+          />
+        {/each}
+      </div>
+    {/if}
   {:else if Array.isArray(value) && shape.items}
     {@const item = shape.items}
     {#each list as data, i}
@@ -259,8 +319,8 @@
                 : undefined}
               label={name}
               shape={child}
-              value={data[name]}
-              update={(next) => replace(i, { ...data, [name]: next ?? null })}
+              value={Object.hasOwn(data, name) ? data[name] : undefined}
+              update={(next) => replace(i, withEntry(data, name, next))}
             />
           {/each}
         {:else}
@@ -269,7 +329,7 @@
             invalidPath={childError(i)}
             shape={item}
             value={data}
-            update={(next) => replace(i, next ?? null)}
+            update={(next) => replace(i, next)}
           />
         {/if}
         <div class="action-group">
@@ -323,6 +383,22 @@
   .compact {
     border: 0;
     padding: 0 14px 12px;
+  }
+  .tuple {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--column-min, 6.5rem)), 1fr));
+    max-width: calc(var(--positions) * 12rem);
+    gap: 8px;
+  }
+  .tuple.triple {
+    --column-min: 5.25rem;
+  }
+  .swatch {
+    width: 3rem;
+    height: 1.25rem;
+    border: 1px solid var(--mod-border-hot);
+    background:
+      linear-gradient(var(--preview-color), var(--preview-color)), var(--transparency-grid);
   }
   .entry {
     display: flex;
