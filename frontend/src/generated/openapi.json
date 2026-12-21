@@ -1984,6 +1984,67 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/settings/references": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Setting References",
+        "operationId": "workspace_setting_references",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingReferenceQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingReferencePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/settings/reveal": {
       "post": {
         "tags": [
@@ -12124,6 +12185,11 @@
         ],
         "title": "RecordedContext"
       },
+      "ReferenceSourceName": {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
       "RemoveValue": {
         "properties": {
           "op": {
@@ -12306,7 +12372,6 @@
               "minLength": 1
             },
             "type": "array",
-            "minItems": 1,
             "title": "Values"
           },
           "targets": {
@@ -12360,6 +12425,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/EditorName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingReference"
               },
               {
                 "type": "null"
@@ -12453,6 +12528,88 @@
         "type": "array",
         "minItems": 1
       },
+      "SettingReference": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ReferenceSourceName"
+          },
+          "strict": {
+            "type": "boolean",
+            "title": "Strict",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "title": "SettingReference",
+        "description": "A named instance catalogue. Stored identifiers are always strings."
+      },
+      "SettingReferencePage": {
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/NodeSettingChoice"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Choices"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "choices",
+          "has_more"
+        ],
+        "title": "SettingReferencePage"
+      },
+      "SettingReferenceQuery": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Key"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ReferenceSourceName"
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Search",
+            "default": ""
+          },
+          "offset": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 25
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "source"
+        ],
+        "title": "SettingReferenceQuery",
+        "description": "Select one of the sources declared by a visible field, including nested members."
+      },
       "SettingReveal": {
         "properties": {
           "revision": {
@@ -12472,6 +12629,27 @@
         ],
         "title": "SettingReveal"
       },
+      "SettingScalar": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": -9007199254740991.0
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "SettingShape": {
         "properties": {
           "applies": {
@@ -12488,6 +12666,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/EditorName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingReference"
               },
               {
                 "type": "null"
@@ -12583,6 +12771,13 @@
             },
             "type": "object",
             "title": "Fields"
+          },
+          "conditions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SiblingCondition"
+            },
+            "type": "object",
+            "title": "Conditions"
           },
           "preserved_fields": {
             "additionalProperties": {
@@ -12764,18 +12959,7 @@
       "SettingValue-Input": {
         "anyOf": [
           {
-            "type": "string"
-          },
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": -9007199254740991.0
-          },
-          {
-            "type": "number"
+            "$ref": "#/components/schemas/SettingScalar"
           },
           {
             "items": {
@@ -12788,27 +12972,13 @@
               "$ref": "#/components/schemas/SettingValue-Input"
             },
             "type": "object"
-          },
-          {
-            "type": "null"
           }
         ]
       },
       "SettingValue-Output": {
         "anyOf": [
           {
-            "type": "string"
-          },
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": -9007199254740991.0
-          },
-          {
-            "type": "number"
+            "$ref": "#/components/schemas/SettingScalar"
           },
           {
             "items": {
@@ -12821,9 +12991,6 @@
               "$ref": "#/components/schemas/SettingValue-Output"
             },
             "type": "object"
-          },
-          {
-            "type": "null"
           }
         ]
       },
@@ -12889,6 +13056,31 @@
         ],
         "title": "SettingsEdit",
         "description": "Save changed inputs together, or explicitly reload the caller's settings from disk."
+      },
+      "SiblingCondition": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/SettingScalar"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "values"
+        ],
+        "title": "SiblingCondition",
+        "description": "An omitted selector never matches, even when null is an allowed value."
       },
       "SignInAdministrator": {
         "properties": {

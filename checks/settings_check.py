@@ -36,7 +36,6 @@ from apps.minecraft import Minecraft_Settings
 from apps.sevendays import SevenDays_Settings
 from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UNDEAD_LEGACY_RELEASE, UndeadLegacyInstallation
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
-from cmd_app_manage import AppManageMode, AppManageState, _state_from_value, _state_value
 from node_api.app_operations import NodeAppOperationsService
 from node_api.settings import NodeSettingEntry
 
@@ -1672,7 +1671,7 @@ class SettingTests(unittest.TestCase):
             userdata = root / "userdata"
             with (
                 patch.object(settings, "_world_directories", wraps=settings._world_directories) as scan,
-                patch.object(settings, "_set_world_choices", wraps=settings._set_world_choices) as rebuild,
+                patch.object(settings, "_build_world_catalogue", wraps=settings._build_world_catalogue) as rebuild,
                 patch("apps.sevendays.ET.parse", side_effect=AssertionError("Unexpected serverconfig read")),
             ):
                 snapshot = manager.snapshot(42)
@@ -2376,34 +2375,6 @@ class SettingTests(unittest.TestCase):
                 self.assertFalse(cfg.factorio_create_fresh_world)
                 self.assertEqual(cfg.factorio_fresh_save_file, "New World.zip")
                 self.assertEqual(manager.pending_change_count(42), 3)
-
-    def test_settings_state_round_trips(self) -> None:
-        state: AppManageState = AppManageState(
-            mode=AppManageMode.SETTINGS,
-            page=2,
-            app_name="factorio",
-            selected_setting_index=4,
-        )
-
-        encoded: str = _state_value(state)
-
-        self.assertEqual(_state_from_value(encoded, 2), state)
-
-    def test_settings_state_requires_app_name(self) -> None:
-        encoded: str = _state_value(AppManageState(mode=AppManageMode.SETTINGS, page=0))
-
-        self.assertIsNone(_state_from_value(encoded, 0))
-
-    def test_setting_choices_state_requires_selected_setting_index(self) -> None:
-        encoded: str = _state_value(
-            AppManageState(
-                mode=AppManageMode.SETTING_CHOICES,
-                page=0,
-                app_name="factorio",
-            )
-        )
-
-        self.assertIsNone(_state_from_value(encoded, 0))
 
 
 class UndeadLegacySettingTests(unittest.TestCase):

@@ -1043,7 +1043,6 @@ class NodeApiTests(unittest.TestCase):
             max_length=64,
             multiline=True,
         )
-        parameter.remember_input("Hello world")
         action = ConsoleAction(
             key="say",
             label="Say",
@@ -1093,7 +1092,7 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertTrue(result.actions[0].runtime_running)
 
-    def test_build_console_action_list_never_exposes_discord_inputs(
+    def test_console_action_list_round_trips_hints_and_defaults_legacy_actions_to_private(
         self,
     ) -> None:
         parameter = ConsoleActionParameter[str](
@@ -1101,7 +1100,6 @@ class NodeApiTests(unittest.TestCase):
             label="Message",
             value_type=str,
         )
-        parameter.remember_input("Hello world")
         action = ConsoleAction(
             key="say",
             label="Say",
@@ -1241,7 +1239,7 @@ class NodeApiTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_execute_console_action_keeps_web_inputs_out_of_discord_history(
+    def test_execute_console_action_does_not_share_inputs_with_other_viewers(
         self,
     ) -> None:
         parameter = ConsoleActionParameter[str](
@@ -1276,7 +1274,10 @@ class NodeApiTests(unittest.TestCase):
 
         acl.perm_check.assert_awaited_once_with(42, Power_Level.user)
         execute.assert_awaited_once_with(app, "Hello")
-        self.assertEqual(parameter.recent_inputs, ())
+        other_view = service.build_console_action_list(app=app, actor_user_id=43)
+        other_parameter = other_view.actions[0].parameter
+        assert other_parameter is not None
+        self.assertEqual(other_parameter.recent_inputs, ())
         self.assertEqual(result.action_key, "say")
         self.assertEqual(result.summary, "Minecraft Alpha: broadcast sent.")
         self.assertEqual(result.text, "[Server] hi")
@@ -1304,7 +1305,6 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 400)
         self.assertEqual(raised.exception.detail, "Day must be at most 3 characters.")
         execute.assert_not_awaited()
-        self.assertEqual(parameter.recent_inputs, ())
 
     def test_execute_console_action_skips_player_gate_for_manual_rcon_action(
         self,

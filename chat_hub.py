@@ -633,39 +633,40 @@ class ChatHub(metaclass=Singleton):
         self._lock = threading.RLock()
 
     def bind(self, room_id: str, endpoint: ChatEndpoint) -> None:
+        self.bind_many(room_id, (endpoint,))
+
+    def bind_many(self, room_id: str, endpoints: Iterable[ChatEndpoint], *, replace: bool = False) -> None:
+        """Update routes in one step without losing chat history or reply references."""
         if not room_id.strip():
             raise ValueError("Chat room id must not be empty.")
+        bindings = {endpoint.id.stable_key: endpoint for endpoint in endpoints}
+        if not bindings and not replace:
+            return
         with self._lock:
-            room = self._room_endpoints.setdefault(room_id, {})
-            room[endpoint.id.stable_key] = endpoint
-            self._endpoint_rooms.setdefault(endpoint.id, set()).add(room_id)
+            if replace:
+                self._unbind_room(room_id)
+            if bindings:
+                self._room_endpoints.setdefault(room_id, {}).update(bindings)
+                for endpoint in bindings.values():
+                    self._endpoint_rooms.setdefault(endpoint.id, set()).add(room_id)
             self._increment_room_revision(room_id)
-        log.debug("Chat endpoint bound: room=%s endpoint=%s", room_id, endpoint.id.stable_key)
+        log.debug("Chat endpoints bound: room=%s endpoints=%s", room_id, len(bindings))
         self._notify_room_subscribers(room_id)
 
-    def bind_many(self, room_id: str, endpoints: Iterable[ChatEndpoint]) -> None:
-        for endpoint in endpoints:
-            self.bind(room_id, endpoint)
+    def _unbind_room(self, room_id: str) -> None:
+        for endpoint in self._room_endpoints.pop(room_id, {}).values():
+            rooms = self._endpoint_rooms[endpoint.id]
+            rooms.remove(room_id)
+            if not rooms:
+                del self._endpoint_rooms[endpoint.id]
 
     def clear_room(self, room_id: str) -> None:
         with self._lock:
-            endpoints = self._room_endpoints.pop(room_id, {})
+            self._unbind_room(room_id)
             history = self._history.pop(room_id, ())
             self._discord_source_events.pop(room_id, None)
             self._increment_room_revision(room_id)
-            for endpoint in endpoints.values():
-                rooms = self._endpoint_rooms.get(endpoint.id)
-                if rooms is None:
-                    continue
-                rooms.discard(room_id)
-                if not rooms:
-                    self._endpoint_rooms.pop(endpoint.id, None)
-        log.debug(
-            "Chat room bindings cleared: room=%s endpoints=%s history=%s",
-            room_id,
-            len(endpoints),
-            len(tuple(history)),
-        )
+        log.debug("Chat room cleared: room=%s history=%s", room_id, len(history))
         self._notify_room_subscribers(room_id)
 
     def bound_room_ids(self) -> tuple[str, ...]:

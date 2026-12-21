@@ -18,12 +18,48 @@ export function objectValue(value: Data | undefined): value is Record<string, Da
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function fieldActive(shape: Shape, name: string, entries: Record<string, Data>) {
+  if (!shape.conditions || !Object.hasOwn(shape.conditions, name)) return true;
+  const rule = shape.conditions[name]!;
+  if (!Object.hasOwn(entries, rule.source)) return false;
+  const selector = entries[rule.source];
+  return rule.values.some((v) => v === selector);
+}
+
+/** JSON member names such as __proto__ must always create an own data property. */
+function setMember(draft: Record<string, Data>, name: string, value: Data) {
+  Object.defineProperty(draft, name, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/** Operate on a fresh draft after its independent selectors have settled. */
+function applyConditions(shape: Shape, draft: Record<string, Data>) {
+  if (!shape.conditions) return draft;
+  for (const name of Object.keys(shape.conditions)) {
+    if (!fieldActive(shape, name, draft)) {
+      delete draft[name];
+    } else if (!Object.hasOwn(draft, name)) {
+      const field = shape.fields![name]!;
+      if (!field.optional) setMember(draft, name, startingValue(field));
+    }
+  }
+  return draft;
+}
+
 /** Object members can be absent. Only an explicit null should create a null member. */
-export function withEntry(entries: Record<string, Data>, name: string, next: Data | undefined) {
-  if (next !== undefined) return { ...entries, [name]: next };
-  const copy = { ...entries };
-  delete copy[name];
-  return copy;
+export function withEntry(
+  entries: Record<string, Data>,
+  name: string,
+  next: Data | undefined,
+  shape?: Shape,
+) {
+  const copy = next === undefined ? { ...entries } : { ...entries, [name]: next };
+  if (next === undefined) delete copy[name];
+  return shape ? applyConditions(shape, copy) : copy;
 }
 
 export function sameValue(a: Data | undefined, b: Data | undefined): boolean {
@@ -134,10 +170,10 @@ export function selectVariant(shape: Shape, value: Data, tag: string) {
   for (const group of ['fields', 'preserved_fields'] as const) {
     for (const [name, child] of Object.entries(next[group] ?? {})) {
       if (name !== key && Object.hasOwn(value, name) && sameValue(previous[group]?.[name], child))
-        result[name] = value[name]!;
+        setMember(result, name, value[name]!);
     }
   }
-  return result;
+  return applyConditions(next, result);
 }
 
 /** Compare unique items independently of object insertion order, including nested maps. */
@@ -328,6 +364,10 @@ export function valueError(
       for (const members of [shape.fields, shape.preserved_fields]) {
         if (!members) continue;
         for (const [key, child] of Object.entries(members)) {
+          if (!fieldActive(shape, key, value)) {
+            if (Object.hasOwn(value, key)) return path + '.' + key + ' is unavailable.';
+            continue;
+          }
           const issue = valueError(
             child,
             Object.hasOwn(value, key) ? value[key] : undefined,
@@ -392,10 +432,17 @@ export function startingValue(shape: Shape): Data {
       return startingValue(first);
     }
     case 'object':
-      return Object.fromEntries(
-        Object.entries(shape.fields ?? {})
-          .filter(([, child]) => !child.optional || child.keep_on_omit)
-          .map(([key, child]) => [key, child.keep_on_omit ? null : startingValue(child)]),
+      return applyConditions(
+        shape,
+        Object.fromEntries(
+          Object.entries(shape.fields ?? {})
+            .filter(
+              ([key, child]) =>
+                (!child.optional || child.keep_on_omit) &&
+                !(shape.conditions && Object.hasOwn(shape.conditions, key)),
+            )
+            .map(([key, child]) => [key, child.keep_on_omit ? null : startingValue(child)]),
+        ),
       );
     default:
       throw new Error('Unsupported setting shape.');

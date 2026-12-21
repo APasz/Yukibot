@@ -860,6 +860,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/settings/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Setting References */
+        post: operations["workspace_setting_references"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/settings/reveal": {
         parameters: {
             query?: never;
@@ -4225,6 +4242,7 @@ export interface components {
             /** Error */
             error?: "unavailable" | null;
         };
+        ReferenceSourceName: string;
         /** RemoveValue */
         RemoveValue: {
             /**
@@ -4315,6 +4333,7 @@ export interface components {
         SettingHints: {
             applies?: components["schemas"]["ApplyTiming"] | null;
             editor?: components["schemas"]["EditorName"] | null;
+            reference?: components["schemas"]["SettingReference"] | null;
             /** Random Extra Key */
             random_extra_key?: string | null;
             /** Step */
@@ -4337,6 +4356,49 @@ export interface components {
             msg: string;
         };
         SettingIssues: components["schemas"]["SettingIssue"][];
+        /**
+         * SettingReference
+         * @description A named instance catalogue. Stored identifiers are always strings.
+         */
+        SettingReference: {
+            source: components["schemas"]["ReferenceSourceName"];
+            /**
+             * Strict
+             * @default true
+             */
+            strict: boolean;
+        };
+        /** SettingReferencePage */
+        SettingReferencePage: {
+            /** Choices */
+            choices: components["schemas"]["NodeSettingChoice"][];
+            /** Has More */
+            has_more: boolean;
+        };
+        /**
+         * SettingReferenceQuery
+         * @description Select one of the sources declared by a visible field, including nested members.
+         */
+        SettingReferenceQuery: {
+            /** Key */
+            key: string;
+            source: components["schemas"]["ReferenceSourceName"];
+            /**
+             * Search
+             * @default
+             */
+            search: string;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /**
+             * Limit
+             * @default 25
+             */
+            limit: number;
+        };
         /** SettingReveal */
         SettingReveal: {
             /** Revision */
@@ -4344,6 +4406,7 @@ export interface components {
             /** Key */
             key: string;
         };
+        SettingScalar: string | boolean | number | null;
         /**
          * SettingShape
          * @description Supported JSON Schema subset. Unsupported branches remain readable but cannot be edited.
@@ -4351,6 +4414,7 @@ export interface components {
         SettingShape: {
             applies?: components["schemas"]["ApplyTiming"] | null;
             editor?: components["schemas"]["EditorName"] | null;
+            reference?: components["schemas"]["SettingReference"] | null;
             /** Random Extra Key */
             random_extra_key?: string | null;
             /** Step */
@@ -4383,6 +4447,10 @@ export interface components {
             /** Fields */
             fields?: {
                 [key: string]: components["schemas"]["SettingShape"];
+            };
+            /** Conditions */
+            conditions?: {
+                [key: string]: components["schemas"]["SiblingCondition"];
             };
             /** Preserved Fields */
             preserved_fields?: {
@@ -4435,12 +4503,12 @@ export interface components {
             /** Item Label */
             item_label?: string | null;
         };
-        "SettingValue-Input": string | boolean | number | components["schemas"]["SettingValue-Input"][] | {
+        "SettingValue-Input": components["schemas"]["SettingScalar"] | components["schemas"]["SettingValue-Input"][] | {
             [key: string]: components["schemas"]["SettingValue-Input"];
-        } | null;
-        "SettingValue-Output": string | boolean | number | components["schemas"]["SettingValue-Output"][] | {
+        };
+        "SettingValue-Output": components["schemas"]["SettingScalar"] | components["schemas"]["SettingValue-Output"][] | {
             [key: string]: components["schemas"]["SettingValue-Output"];
-        } | null;
+        };
         /** SettingsBadRequest */
         SettingsBadRequest: {
             /** Detail */
@@ -4463,6 +4531,16 @@ export interface components {
                 [key: string]: string;
             };
             structured?: components["schemas"]["StructuredEdits"] | null;
+        };
+        /**
+         * SiblingCondition
+         * @description An omitted selector never matches, even when null is an allowed value.
+         */
+        SiblingCondition: {
+            /** Source */
+            source: string;
+            /** Values */
+            values: components["schemas"]["SettingScalar"][];
         };
         /** SignInAdministrator */
         SignInAdministrator: {
@@ -6463,6 +6541,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsBadRequest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_setting_references: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingReferenceQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingReferencePage"];
                 };
             };
             /** @description Validation Error */

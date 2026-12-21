@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request, Response
 
 from _async_utils import run_blocking
 from _security import LOG_ACCESS, Access_Control, Power_Level
-from apps._setting_models import SettingsEdit
+from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
 from apps._logs import LogListing, LogPreview
 from node_auth import NodeApiScope
@@ -364,12 +364,30 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
             )
 
-    async def _workspace_setting_list(
-        self, request: Request, node_name: str, app_name: str, edit: SettingsEdit | None = None,
-    ) -> tuple[ModWebUser, NodeSettingList]:
+    async def _settings_access(
+        self, request: Request, node_name: str, app_name: str,
+    ) -> tuple[ModWebUser, ModWebNodeLink, NodeAppEntry]:
         user, node, entry = await self._workspace_entry(request, node_name, app_name, level=_CONTROL_LEVEL)
         if not entry.supports_settings:
             raise HTTPException(404, "This app does not support settings.")
+        return user, node, entry
+
+    async def workspace_setting_references(
+        self, request: Request, node_name: str, app_name: str, query: SettingReferenceQuery,
+    ) -> SettingReferencePage:
+        user, node, entry = await self._settings_access(request, node_name, app_name)
+        with node_request():
+            payload = await self._remote_json_async(
+                node=node, user=user, app_name=entry.name, method="POST",
+                path=f"/apps/{quote(entry.name, safe='')}/settings/references",
+                scopes=(NodeApiScope.SETTINGS_READ,), json_payload=query.model_dump(exclude_unset=True),
+            )
+            return SettingReferencePage.model_validate(payload)
+
+    async def _workspace_setting_list(
+        self, request: Request, node_name: str, app_name: str, edit: SettingsEdit | None = None,
+    ) -> tuple[ModWebUser, NodeSettingList]:
+        user, node, entry = await self._settings_access(request, node_name, app_name)
         with node_request():
             if edit is None:
                 listing = await self._remote_setting_list_async(node, entry.name, user)

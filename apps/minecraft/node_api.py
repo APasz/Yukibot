@@ -229,10 +229,7 @@ def build_minecraft_recipe_workspace_state(app: Minecraft) -> NodeMinecraftRecip
         recipe_book_payload = None
         recipe_book_load_error = str(xcp) or type(xcp).__name__
     item_registry_data_path = ".yukibot/registries/items.json"
-    item_registry_file_exists: bool = app._resolve_existing_yukibot_data_path(
-        current_path=app._yukibot_item_registry_path(),
-        legacy_path=app._legacy_yukibot_item_registry_path(),
-    ).exists()
+    item_registry_file_exists = app._existing_item_registry_path().exists()
     try:
         item_registry: MinecraftItemRegistrySnapshot = app.load_kubejs_item_registry()
         item_registry_payload: dict[str, JsonValue] | None = cast(dict[str, JsonValue], item_registry.to_mapping())

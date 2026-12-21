@@ -35,11 +35,16 @@ def current_node_app_url(app_name: str) -> str:
     return f"{config.MOD_WEB_SERVER.public_base_url.rstrip('/')}{mod_web_node_app_path(config.MOD_WEB_SERVER.node_name, app_name)}"
 
 
+def current_node_app_mods_url(app_name: str) -> str:
+    return f"{current_node_app_url(app_name)}?tab=mods"
+
+
 def current_node_chat_url(app_name: str) -> str:
     return f"{config.MOD_WEB_SERVER.public_base_url.rstrip('/')}{mod_web_node_chat_path(config.MOD_WEB_SERVER.node_name, app_name)}"
 
 
 __all__: tuple[str, ...] = (
+    "current_node_app_mods_url",
     "current_node_app_url",
     "current_node_chat_url",
     "mod_web_node_app_path",

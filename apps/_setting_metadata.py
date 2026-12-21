@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable, Mapping
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from functools import cached_property
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, TypeAdapter, model_validator
 
 
 class ApplyTiming(StrEnum):
@@ -18,8 +19,29 @@ class ApplyTiming(StrEnum):
     NEW_WORLD = "new-world"
 
 
+_NAME_PATTERN = r"^[a-z][a-z0-9-]*$"
 type SettingPath = tuple[str | int, ...]
-type EditorName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$")]
+type EditorName = Annotated[str, Field(pattern=_NAME_PATTERN)]
+type ReferenceSourceName = Annotated[str, Field(pattern=_NAME_PATTERN, max_length=64)]
+type ReferenceOptions = Mapping[str, str]
+type ReferenceResolver = Callable[[str], ReferenceOptions]
+
+
+class SettingReference(BaseModel):
+    """A named instance catalogue. Stored identifiers are always strings."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: ReferenceSourceName
+    strict: StrictBool = True
+
+    def check_value(self, value: str, resolve: ReferenceResolver | None) -> None:
+        if not self.strict:
+            return
+        if resolve is None:
+            raise ValueError("Checking a strict reference requires its instance catalogue.")
+        if value not in resolve(self.source):
+            raise ValueError("Choose an available reference.")
 
 
 class SettingIssue(BaseModel):
@@ -99,10 +121,19 @@ class SettingHints(BaseModel):
 
     applies: ApplyTiming | None = None
     editor: EditorName | None = None
+    reference: SettingReference | None = Field(default=None, exclude_if=lambda value: value is None)
     random_extra_key: str | None = Field(default=None, min_length=1, exclude_if=lambda key: key is None)
     step: str | None = None
     precision: StrictInt | None = Field(default=None, ge=0)
     special_values: dict[str, str] = Field(default_factory=dict)
+
+    @classmethod
+    def for_reference(cls, source: str, *, strict: bool = True) -> Self:
+        return cls(reference=SettingReference(source=source, strict=strict))
+
+    def submitted_text(self, value: str) -> str:
+        """Trimming an exact identifier could silently select a different entry."""
+        return value if self.reference is not None else value.strip()
 
     @cached_property
     def increment(self) -> Decimal | None:
@@ -129,6 +160,8 @@ class SettingHints(BaseModel):
         return self
 
     def check_kind(self, kind: str) -> None:
+        if self.reference is not None and kind != "str":
+            raise ValueError("References require string identifiers.")
         if self.random_extra_key is not None and kind != "int":
             raise ValueError("A random extra requires an integer base setting.")
         if kind not in {"int", "float"}:

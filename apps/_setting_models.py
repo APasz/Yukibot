@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import islice
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidatorFunctionWrapHandler, WrapValidator, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError,
+    ValidatorFunctionWrapHandler, WrapValidator, model_validator,
+)
 
 from apps._node_api import required_string, required_text
+from apps._setting_metadata import ReferenceResolver, ReferenceSourceName, SettingValidationError
 from apps._spawn_models import SpawnPoolsField
-from apps._structured_settings import StructuredEdits, StructuredField, StructuredVersion
+from apps._structured_settings import SettingChange, StructuredEdits, StructuredField, StructuredVersion
 
 
 def _read_renderer(value: object, validate: ValidatorFunctionWrapHandler) -> StructuredField | SpawnPoolsField:
@@ -29,6 +34,30 @@ def _read_renderer(value: object, validate: ValidatorFunctionWrapHandler) -> Str
 type StructuredSetting = Annotated[
     StructuredField | SpawnPoolsField, Field(discriminator="renderer"), WrapValidator(_read_renderer),
 ]
+
+
+def supports_edit(field: StructuredSetting) -> bool:
+    if field.unavailable or not field.shape.supported:
+        return False
+    if field.renderer == "generic" and field.present:
+        try:
+            field.shape.validate_value(field.value, field.key, field.label, editing=False)
+        except ValueError:
+            return False
+    return True
+
+
+def validate_change(field: StructuredSetting, change: SettingChange, resolve: ReferenceResolver) -> None:
+    if not supports_edit(field):
+        raise ValueError("Unknown or unavailable structured setting.")
+    if change.op == "remove":
+        if not field.shape.optional:
+            raise SettingValidationError.structured(field.key, f"{field.key} is required.")
+        return
+    field.shape.validate_value(
+        change.value, field.key, field.label, editing=True, resolve=resolve,
+        previous=field.value if field.renderer == "generic" and field.present else None,
+    )
 
 
 class StructuredSettings(BaseModel):
@@ -50,7 +79,8 @@ class SettingCondition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_min_length=1)
 
     source: str
-    values: tuple[str, ...] = Field(min_length=1)
+    # Empty when the actor cannot select any activating value.
+    values: tuple[str, ...]
     targets: tuple[str, ...] = Field(min_length=1)
     reason: str
     on_inactive: Literal["discard", "block"] = "discard"
@@ -98,6 +128,41 @@ class NodeSettingChoice:
             "label": self.label,
             "raw_value": self.raw_value,
         }
+
+
+_MAX_REFERENCE_PAGE = 100
+
+
+class SettingReferenceQuery(BaseModel):
+    """Select one of the sources declared by a visible field, including nested members."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: str = Field(min_length=1)
+    source: ReferenceSourceName
+    search: str = Field(default="", max_length=256)
+    offset: StrictInt = Field(default=0, ge=0, le=2**31 - 1)
+    limit: StrictInt = Field(default=25, ge=1, le=_MAX_REFERENCE_PAGE)
+
+
+class SettingReferencePage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    choices: tuple[NodeSettingChoice, ...] = Field(max_length=_MAX_REFERENCE_PAGE)
+    has_more: StrictBool
+
+    @classmethod
+    def search(cls, query: SettingReferenceQuery, options: Iterable[tuple[str, str]]) -> Self:
+        """Keep provider order and stop after one lookahead, even for large registries."""
+        needle = query.search.strip().casefold()
+        if needle:
+            options = (
+                (raw, label) for raw, label in options
+                if needle in raw.casefold() or (label != raw and needle in label.casefold())
+            )
+        matches = islice(options, query.offset, query.offset + query.limit + 1)
+        choices = tuple(NodeSettingChoice(label, raw) for raw, label in islice(matches, query.limit))
+        return cls(choices=choices, has_more=next(matches, None) is not None)
 
 
 @dataclass(frozen=True, slots=True)

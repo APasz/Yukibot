@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import uuid
@@ -12,8 +11,6 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Never, Protocol
-
-import hikari
 
 import config
 from _async_utils import run_blocking_cancellable
@@ -30,6 +27,7 @@ from apps._config import (
     ModType,
 )
 from apps._mod import Mod, Mod_Manager
+
 
 @dataclass(frozen=True, slots=True)
 class ModMutationResult:
@@ -315,25 +313,6 @@ class RunningAppModMutationError(RuntimeError):
 def require_app_stopped_for_mod_mutation(app: App) -> None:
     if app.check_running():
         raise RunningAppModMutationError(app)
-
-
-async def install_attachments(
-    manager: Mod_Manager,
-    attachments: Collection[hikari.Attachment],
-    *,
-    atomic: bool,
-) -> tuple[Mod, ...]:
-    ordered_attachments = tuple(sorted(attachments, key=lambda attachment: attachment.filename.casefold()))
-    download_paths = await asyncio.gather(*(File_Utils.download_temp(attachment) for attachment in ordered_attachments))
-    installed: list[Mod] = []
-    for path in download_paths:
-        installed.append(await manager.add(path, atomic=atomic))
-    return tuple(installed)
-
-
-async def refresh_mod_index(manager: Mod_Manager) -> tuple[Mod, ...]:
-    await manager.reload_mods()
-    return tuple(manager.list_mods())
 
 
 def download_entries(

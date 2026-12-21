@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterator
 from functools import cached_property
 from math import ceil, floor
 from typing import Annotated, Literal, Self
@@ -11,7 +11,9 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, 
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
-from apps._setting_metadata import NumericBounds, SettingHints, SettingPath, SettingValidationError, numeric_bounds
+from apps._setting_metadata import (
+    NumericBounds, ReferenceResolver, SettingHints, SettingPath, SettingsConflictError, SettingValidationError, numeric_bounds,
+)
 
 
 class _Contract(BaseModel):
@@ -41,11 +43,11 @@ StructuredVersion = Annotated[Literal[1], BeforeValidator(_require_version)]
 type MinMax[T: (int, float)] = Annotated[tuple[T, T], Field(json_schema_extra={"x-range": True})]
 
 
-type SettingValue = (
+type SettingScalar = (
     StrictStr | StrictBool | Annotated[int, Field(strict=True, ge=-_SAFE_INTEGER, le=_SAFE_INTEGER)]
     | Annotated[float, BeforeValidator(_require_float)] | None
-    | list[SettingValue] | dict[str, SettingValue]
 )
+type SettingValue = SettingScalar | list[SettingValue] | dict[str, SettingValue]
 
 
 def _unique_key(value: SettingValue) -> Hashable:
@@ -83,6 +85,23 @@ class TuplePosition(_Contract):
     shape: SettingShape
 
 
+class SiblingCondition(_Contract):
+    """An omitted selector never matches, even when null is an allowed value."""
+
+    source: str = Field(min_length=1)
+    values: tuple[SettingScalar, ...] = Field(min_length=1)
+
+    @cached_property
+    def accepted(self) -> frozenset[Hashable]:
+        return frozenset(map(_unique_key, self.values))
+
+    def matches(self, members: dict[str, SettingValue]) -> bool:
+        if self.source not in members:
+            return False
+        value = members[self.source]
+        return not isinstance(value, list | dict) and _unique_key(value) in self.accepted
+
+
 class SettingShape(SettingHints):
     """Supported JSON Schema subset. Unsupported branches remain readable but cannot be edited."""
 
@@ -92,6 +111,7 @@ class SettingShape(SettingHints):
     nullable: bool = False
     null_label: str | None = None
     fields: dict[str, SettingShape] = Field(default_factory=dict)
+    conditions: dict[str, SiblingCondition] = Field(default_factory=dict, exclude_if=lambda rules: not rules)
     # Round-trip metadata such as a row's original position is validated but has no editor control.
     preserved_fields: dict[str, SettingShape] = Field(default_factory=dict, exclude_if=lambda fields: not fields, repr=False)
     items: SettingShape | None = None
@@ -116,6 +136,8 @@ class SettingShape(SettingHints):
     @model_validator(mode="after")
     def check_children(self) -> Self:
         self.check_kind(self.kind)
+        if self.reference is not None and self.choices:
+            raise ValueError("A reference cannot also declare a fixed enumeration.")
         if (self.exclusive_minimum and self.minimum is None) or (self.exclusive_maximum and self.maximum is None):
             raise ValueError("Exclusive limits require the corresponding numeric bound.")
         if self.minimum is not None or self.maximum is not None:
@@ -157,6 +179,17 @@ class SettingShape(SettingHints):
             raise ValueError("Only objects have named fields.")
         if self.preserved_fields and not self.fields.keys().isdisjoint(self.preserved_fields):
             raise ValueError("A field cannot be both editable and preserved.")
+        for name, rule in self.conditions.items():
+            target = self.fields.get(name)
+            source = self.fields.get(rule.source)
+            if target is None or target.keep_on_omit:
+                raise ValueError(f"Conditional member {name!r} must be editable and removable.")
+            if source is None or source.kind not in {"bool", "int", "float", "str"} or rule.source in self.conditions:
+                raise ValueError(f"Expected an independent scalar sibling for {name!r}.")
+            if len(rule.accepted) != len(rule.values):
+                raise ValueError(f"Duplicate condition values for {name!r}.")
+            for value in rule.values:
+                source._validate_scalar(value)
         return self
 
     @cached_property
@@ -172,12 +205,29 @@ class SettingShape(SettingHints):
         for branch in self.variants:
             tag = branch.fields.get(self.discriminator)
             if (
-                tag is None or tag.kind != "str" or tag.optional or tag.nullable
+                tag is None or tag.kind != "str" or tag.optional or tag.nullable or self.discriminator in branch.conditions
                 or len(tag.choices) != 1 or not tag.choices[0] or tag.choices[0] in branches
             ):
                 return {}
             branches[tag.choices[0]] = branch
         return branches
+
+    def _editable_children(self) -> Iterator[SettingShape]:
+        yield from self.fields.values()
+        if self.keys is not None:
+            yield self.keys
+        if self.items is not None:
+            yield self.items
+        yield from self.variants
+        for position in self.positions or ():
+            yield position.shape
+
+    @cached_property
+    def reference_sources(self) -> frozenset[str]:
+        """Preserved metadata is never an entry point for browsing a catalogue."""
+        if self.reference is not None:
+            return frozenset((self.reference.source,))
+        return frozenset(source for child in self._editable_children() for source in child.reference_sources)
 
     @cached_property
     def supported(self) -> bool:
@@ -185,22 +235,29 @@ class SettingShape(SettingHints):
             return False
         if self.kind == "str" and self.pattern is not None and self._text is None:
             return False
-        children = (*self._members.values(), self.keys, self.items, *self.variants)
-        return all(child.supported for child in children if child is not None) and all(
-            position.shape.supported for position in self.positions or ()
+        return all(child.supported for child in self._editable_children()) and all(
+            child.supported for child in self.preserved_fields.values()
         )
 
     @cached_property
     def _requires_layout_check(self) -> bool:
         return (
-            self.kind in {"tuple", "variant"}
+            self.kind in {"tuple", "variant"} or bool(self.conditions)
             or (self.items is not None and self.items._requires_layout_check)
             or any(child._requires_layout_check for child in self._members.values())
         )
 
     @cached_property
+    def _selectors(self) -> frozenset[str]:
+        return frozenset(rule.source for rule in self.conditions.values())
+
+    @cached_property
     def _members(self) -> dict[str, SettingShape]:
-        return self.fields | self.preserved_fields if self.preserved_fields else self.fields
+        members = self.fields | self.preserved_fields if self.preserved_fields else self.fields
+        if not self.conditions:
+            return members
+        # Diagnose invalid selectors before interpreting their dependent members.
+        return {name: members[name] for name in members if name in self._selectors} | members
 
     @cached_property
     def _text(self) -> SchemaValidator | None:
@@ -221,6 +278,8 @@ class SettingShape(SettingHints):
         return frozenset(self.choices)
 
     def _validate_scalar(self, value: SettingValue) -> None:
+        if value is None and self.nullable:
+            return
         if self.kind == "str" and isinstance(value, str):
             if self.pattern is not None or self.min_length is not None or self.max_length is not None:
                 if self._text is None:
@@ -244,6 +303,7 @@ class SettingShape(SettingHints):
 
     def validate_value(
         self, value: SettingValue, key: str, label: str, *, editing: bool, path: SettingPath = (),
+        previous: SettingValue = None, resolve: ReferenceResolver | None = None,
     ) -> None:
         """Check fixed layouts on read. Validate projected constraints before adapter writes."""
         if not editing and not self._requires_layout_check:
@@ -259,17 +319,24 @@ class SettingShape(SettingHints):
                 raise SettingValidationError.structured(
                     key, f"{label} requires a known {self.discriminator} variant.", *path, self.discriminator or "",
                 )
-            branch._validate_container(value, key, label, editing=editing, path=path)
+            if not isinstance(previous, dict) or not self.discriminator or previous.get(self.discriminator) != tag:
+                previous = None
+            branch._validate_container(value, key, label, editing=editing, path=path, previous=previous, resolve=resolve)
         elif self.kind in {"list", "tuple", "map", "object"}:
-            self._validate_container(value, key, label, editing=editing, path=path)
+            self._validate_container(value, key, label, editing=editing, path=path, previous=previous, resolve=resolve)
         else:
             try:
                 self._validate_scalar(value)
+                if self.reference is not None and isinstance(value, str) and value != previous:
+                    self.reference.check_value(value, resolve)
+            except SettingsConflictError:
+                raise
             except ValueError as error:
                 raise SettingValidationError.structured(key, f"{label} · {error}", *path) from None
 
     def _validate_container(
         self, value: SettingValue, key: str, label: str, *, editing: bool, path: SettingPath,
+        previous: SettingValue, resolve: ReferenceResolver | None,
     ) -> None:
         if not isinstance(value, list | dict) or (self.kind in {"list", "tuple"}) != isinstance(value, list):
             raise SettingValidationError.structured(key, f"{label} requires a value of type {self.kind}.", *path)
@@ -287,7 +354,8 @@ class SettingShape(SettingHints):
                 location = (*path, index)
                 child = self.positions[index].shape if self.positions is not None else self.items
                 assert child is not None
-                child.validate_value(item, key, label, editing=editing, path=location)
+                old = previous[index] if isinstance(previous, list) and index < len(previous) else None
+                child.validate_value(item, key, label, editing=editing, path=location, previous=old, resolve=resolve)
                 if seen is not None:
                     identity = _unique_key(item)
                     if identity in seen:
@@ -302,13 +370,29 @@ class SettingShape(SettingHints):
             assert self.keys is not None and self.items is not None
             for name, item in value.items():
                 location = (*path, name)
-                self.keys.validate_value(name, key, label, editing=editing, path=location)
-                self.items.validate_value(item, key, label, editing=editing, path=location)
+                old_key = name if isinstance(previous, dict) and name in previous else None
+                old = previous.get(name) if isinstance(previous, dict) else None
+                self.keys.validate_value(name, key, label, editing=editing, path=location, previous=old_key, resolve=resolve)
+                self.items.validate_value(item, key, label, editing=editing, path=location, previous=old, resolve=resolve)
         else:
             members = self._members
             for name, child in members.items():
+                if (rule := self.conditions.get(name)) and not rule.matches(value):
+                    if name in value:
+                        raise SettingValidationError.structured(
+                            key, f"{label}.{name} is unavailable for the selected {rule.source}.", *path, name,
+                        )
+                    continue
                 if name in value:
-                    child.validate_value(value[name], key, label, editing=editing, path=(*path, name))
+                    if not editing and self.conditions and name in self._selectors:
+                        # A selector defines the stored layout. Never resolve a catalogue on read.
+                        child._validate_scalar(value[name])
+                        continue
+                    old = previous.get(name) if isinstance(previous, dict) else None
+                    child.validate_value(
+                        value[name], key, label, editing=editing, path=(*path, name), previous=old,
+                        resolve=None if name in self.preserved_fields else resolve,
+                    )
                 elif not child.optional:
                     raise SettingValidationError.structured(key, f"{label}.{name} is required.", *path, name)
             for name in value:
@@ -333,6 +417,7 @@ def _project_bound(node: JsonSchemaValue, name: Literal["minimum", "maximum"]) -
 
 
 _SHAPE_EXTENSIONS = {
+    "x-conditions": "conditions",
     "x-item-label": "item_label",
     "x-keep-on-omit": "keep_on_omit",
     "x-null-label": "null_label",

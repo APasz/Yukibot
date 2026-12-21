@@ -2406,15 +2406,18 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         setattr(cast(Any, relay), "names", _NamesStub())
         cast(Any, relay)._chat_author_color = AsyncMock(return_value=None)
         cast(Any, relay)._owns_shared_relay_channel = Mock(return_value=True)
-        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(return_value=True)
+        cast(Any, relay)._is_active_app_chat_channel = AsyncMock(side_effect=[False, True, True])
         cast(Any, relay)._deliver_chat_event = AsyncMock()
         cast(Any, relay)._record_chat_event = Mock()
         source_channel = _make_textable_channel(channel_id=hikari.Snowflake(101), name="relay-a")
         cast(Any, relay).resolve_channel = AsyncMock(return_value=source_channel)
         channel_id = hikari.Snowflake(101)
+        inactive = Mock(chat_channel_source=SimpleNamespace(value="default"))
+        inactive.name = "factorio"
         first_app = Mock()
         first_app.name = "minecraft_alpha"
-        first_app.chat_channel_source = SimpleNamespace(value="default")
+        first_app.chat_channel_source = SimpleNamespace(value="instance")
+        first_app.chat_channel_overrides = (hikari.Snowflake(202),)
         first_app._running = False
         first_app.am_receiver = None
         second_app = Mock()
@@ -2422,7 +2425,7 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         second_app.chat_channel_source = SimpleNamespace(value="default")
         second_app._running = False
         second_app.am_receiver = None
-        DC_Relay._chat_channels = {channel_id: {cast(Any, second_app), cast(Any, first_app)}}
+        DC_Relay._chat_channels = {channel_id: {inactive, first_app, second_app}}
 
         ctx = SimpleNamespace(
             is_human=True,
@@ -2448,7 +2451,7 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         finally:
             DC_Relay._chat_channels.clear()
 
-        self.assertEqual(cast(Any, relay)._is_active_app_chat_channel.await_count, 2)
+        self.assertEqual(cast(Any, relay)._is_active_app_chat_channel.await_count, 3)
         cast(Any, relay)._deliver_chat_event.assert_awaited_once()
         event = cast(Any, relay)._deliver_chat_event.await_args.args[0]
         self.assertEqual(event.room_id, "minecraft_alpha")

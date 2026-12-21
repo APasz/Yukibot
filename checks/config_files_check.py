@@ -6,6 +6,7 @@ from threading import Lock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from _security import Power_Level
 from apps._config_files import (
@@ -487,16 +488,10 @@ class ConfigFileTests(unittest.TestCase):
             [("server", "serverconfig.xml"), ("platform", "platform.cfg"), ("rwg-mixer", "rwgmixer.xml")],
         )
 
+    @patch.object(Factorio, "highest_setting_power_level", Power_Level.root)
     def test_factorio_lowest_config_read_level_uses_sudo_map_root_overrides(self) -> None:
         app = object.__new__(Factorio)
         app.directory = Path("/srv/factorio")
-        app.settings = SimpleNamespace(
-            app=SimpleNamespace(
-                options=(
-                    SimpleNamespace(power_level=Power_Level.root),
-                )
-            )
-        )
 
         self.assertEqual(app.config_file_read_level, Power_Level.root)
         self.assertEqual(app.lowest_config_file_read_level, Power_Level.sudo)
@@ -504,16 +499,10 @@ class ConfigFileTests(unittest.TestCase):
         self.assertEqual(app.config_file_read_level_for_root("map-settings"), Power_Level.sudo)
         self.assertEqual(app.config_file_read_level_for_root("map-gen-settings"), Power_Level.sudo)
 
+    @patch.object(ETS, "highest_setting_power_level", Power_Level.sudo)
     def test_ets_server_config_root_remains_root_only_when_settings_are_less_restricted(self) -> None:
         app = object.__new__(ETS)
         app.directory = Path("/srv/ets")
-        app.settings = SimpleNamespace(
-            app=SimpleNamespace(
-                options=(
-                    SimpleNamespace(power_level=Power_Level.sudo),
-                )
-            )
-        )
         app.config_file_read_level_override = None
         app.config_file_write_level_override = None
 

@@ -41,7 +41,6 @@ from _sys import Stats_System
 from _utils import File_Cleaner, Utilities
 from cmd_alias import AliasEditorService, CMD_Alias
 from cmd_app import group_app
-from cmd_app_console import AppConsoleService
 from cmd_app_manage import AppManageService
 from cmd_dashboard import CMD_Dashboard, DashboardEditorService
 from cmd_misc import group_misc
@@ -546,7 +545,6 @@ def main() -> None:
     name_cache = Name_Cache()
     alias_editor = AliasEditorService()
     app_editor = AppManageService()
-    app_console = AppConsoleService()
     dashboard_editor = DashboardEditorService()
     online_editor = OnlineEditorService()
     voice_admin_editor = VoiceAdminEditorService()
@@ -657,7 +655,6 @@ def main() -> None:
     registry.register_value(Name_Cache, name_cache)
     registry.register_value(AliasEditorService, alias_editor)
     registry.register_value(AppManageService, app_editor)
-    registry.register_value(AppConsoleService, app_console)
     registry.register_value(DashboardEditorService, dashboard_editor)
     registry.register_value(OnlineEditorService, online_editor)
     registry.register_value(VoiceAdminEditorService, voice_admin_editor)
@@ -1139,14 +1136,6 @@ def main() -> None:
             )
             if handled:
                 return
-            handled = await app_console.route_component(
-                interaction,
-                bot=bot,
-                acl=acl,
-                manager=app_manager,
-            )
-            if handled:
-                return
             handled = await dashboard_editor.route_component(
                 interaction,
                 acl=acl,
@@ -1191,22 +1180,6 @@ def main() -> None:
             )
             if handled:
                 return
-            handled = await app_editor.route_modal(
-                interaction,
-                bot=bot,
-                acl=acl,
-                manager=app_manager,
-            )
-            if handled:
-                return
-            handled = await app_console.route_modal(
-                interaction,
-                bot=bot,
-                acl=acl,
-                manager=app_manager,
-            )
-            if handled:
-                return
             handled = await dashboard_editor.route_modal(
                 interaction,
                 acl=acl,
@@ -1241,17 +1214,6 @@ def main() -> None:
                     acl=acl,
                     voice_tts=voice_tts,
                 )
-
-    @bot.listen(hikari.MessageCreateEvent)
-    async def _route_app_editor_uploads(event: hikari.MessageCreateEvent | hikari.GuildMessageCreateEvent):
-        if event.author.is_bot:
-            return
-        await app_editor.route_message(
-            event.message,
-            bot=bot,
-            acl=acl,
-            manager=app_manager,
-        )
 
     @bot.listen(hikari.MessageCreateEvent)
     async def _add_names(event: hikari.MessageCreateEvent | hikari.GuildMessageCreateEvent):

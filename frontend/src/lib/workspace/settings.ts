@@ -72,12 +72,14 @@ function choiceValue(setting: Setting, text: string): string {
 
 export function submittedValue(setting: Setting, value: Value): string {
   if (typeof value === 'boolean') return booleanChoice(setting, value)?.raw_value ?? String(value);
+  if (setting.hints.reference) return value;
   const text = value.trim();
   return setting.allows_text_input && !setting.uses_slider ? choiceValue(setting, text) : text;
 }
 
 export function initialValue(setting: Setting): Value {
   if (setting.value_is_hidden) return '';
+  if (setting.hints.reference) return setting.current_input_value;
   const raw = choiceValue(setting, setting.current_input_value);
   // Optional game booleans remain unset until the user explicitly picks a value.
   return setting.type_name === 'bool' && raw !== '' ? booleanValue(raw) : raw;
@@ -109,7 +111,7 @@ export function validationError(
   const raw = submittedValue(setting, value);
   if (setting.value_is_hidden && setting.allows_blank_input && value && !raw)
     return 'Use Clear on save to remove this value.';
-  if (!raw) return setting.allows_blank_input ? undefined : 'Value required.';
+  if (!raw.trim()) return setting.allows_blank_input ? undefined : 'Value required.';
   if (setting.strict_choice) {
     const valid = setting.uses_slider
       ? sliderIndex(setting, raw) >= 0

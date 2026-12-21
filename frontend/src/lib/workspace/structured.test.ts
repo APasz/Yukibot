@@ -10,6 +10,7 @@ import {
 } from './spawn-pools';
 import {
   fieldProblems,
+  fieldActive,
   positionLabel,
   sameValue,
   selectVariant,
@@ -137,6 +138,78 @@ test('recursive defaults keep optional values absent and validate the edited pat
   expect(startingValue({ ...base, kind: 'int', maximum: '-1' })).toBe(-1);
   expect(sameValue([draft, changed], [changed, draft])).toBe(false);
   expect(sameValue(draft, { action: 'allow', host: '' })).toBe(true);
+});
+
+test('conditional defaults use typed siblings and distinguish missing from null', () => {
+  const shape: Shape = {
+    ...base,
+    kind: 'object',
+    fields: {
+      count: { ...base, kind: 'int', minimum: '2' },
+      mode: { ...base, choices: ['manual', 'shared', 'auto'] },
+      flag: { ...base, kind: 'bool', optional: true, nullable: true },
+      note: base,
+      extra: { ...base, optional: true },
+    },
+    conditions: {
+      count: { source: 'mode', values: ['manual', 'shared'] },
+      note: { source: 'flag', values: [false, null] },
+      extra: { source: 'flag', values: [true] },
+    },
+  };
+  expect(startingValue(shape)).toEqual({ mode: 'manual', count: 2 });
+  expect(fieldActive(shape, 'note', { flag: 0 })).toBe(false);
+  const original = { mode: 'manual', count: 6 };
+  const shared = withEntry(original, 'mode', 'shared', shape);
+  expect(shared.count).toBe(6);
+  const auto = withEntry(shared, 'mode', 'auto', shape);
+  expect(auto).toEqual({ mode: 'auto' });
+  expect(valueError(shape, auto, 'Rule')).toBeUndefined();
+  expect(valueError(shape, { ...auto, count: 6 }, 'Rule')).toContain('Rule.count');
+  expect(valueError(shape, { ...auto, flag: false }, 'Rule')).toContain('Rule.note');
+  const inherited = withEntry(auto, 'flag', null, shape);
+  expect(inherited).toEqual({ mode: 'auto', flag: null, note: '' });
+  expect(withEntry(inherited, 'flag', undefined, shape)).toEqual(auto);
+  expect(withEntry(inherited, 'flag', true, shape)).toEqual({ mode: 'auto', flag: true });
+  expect(withEntry(auto, 'mode', 'manual', shape)).toEqual(startingValue(shape));
+  expect(original).toEqual({ mode: 'manual', count: 6 });
+});
+
+test('conditional properties with inherited names round-trip as ordinary JSON', () => {
+  const name = '__proto__';
+  const shape: Shape = {
+    ...base,
+    kind: 'object',
+    fields: { mode: { ...base, choices: ['on', 'off'] }, [name]: { ...base, kind: 'map' } },
+    conditions: { [name]: { source: 'mode', values: ['on'] } },
+  };
+  const draft = withEntry({ mode: 'off' }, 'mode', 'on', shape);
+  expect(Object.getPrototypeOf(draft)).toBe(Object.prototype);
+  expect(Object.hasOwn(draft, name)).toBe(true);
+  expect(JSON.parse(JSON.stringify(draft))).toStrictEqual({ mode: 'on', [name]: {} });
+  expect(withEntry(draft, 'mode', 'off', shape)).toStrictEqual({ mode: 'off' });
+});
+
+test('switching variants re-evaluates conditions after restoring shared selectors', () => {
+  const branch = (mode: string, enabled: boolean): Shape => ({
+    ...base,
+    kind: 'object',
+    fields: {
+      mode: { ...base, choices: [mode] },
+      enabled: { ...base, kind: 'bool' },
+      label: base,
+    },
+    conditions: { label: { source: 'enabled', values: [enabled] } },
+  });
+  const shape: Shape = {
+    ...base,
+    kind: 'variant',
+    discriminator: 'mode',
+    variants: [branch('a', true), branch('b', false)],
+  };
+  const changed = selectVariant(shape, { mode: 'a', enabled: true, label: 'old' }, 'b');
+  expect(changed).toEqual({ mode: 'b', enabled: true });
+  expect(selectVariant(shape, changed, 'a')).toEqual({ mode: 'a', enabled: true, label: '' });
 });
 
 test('tuple positions have independent defaults, exact lengths and stable indices', () => {

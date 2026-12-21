@@ -46,7 +46,9 @@ File-backed settings apply on restart by default. Adapters override that timing 
 
 Use [SettingHints](../apps/_setting_metadata.py) on a scalar spec or pass the same fields in the `x-settings` JSON Schema extension for a structured value. `step` is a positive decimal string and follows JSON Schema `multipleOf`, measured from zero. `precision` limits decimal places in the parsed number. Named `special_values` map numeric strings to labels and bypass range, step and precision checks. They supply their own scalar choices and require distinct labels without surrounding whitespace. An optional `editor` name suggests presentation. For example, `duration` adds a readable conversion for integer seconds or minutes. Unknown names keep the ordinary controls for that shape.
 
-Recent inputs belong to each user and instance. The dashboard and Discord share that user's history while the node keeps the instance loaded. Sensitive and hidden fields never record recent inputs or include values in confirmations.
+In Discord, open `/app manage`, select an app and choose **Settings in Portal**. The link opens that instance's workspace. The Portal checks your access before showing the editor.
+
+Recent inputs belong to each user and instance while the node keeps the instance loaded. Sensitive and hidden fields never record recent inputs or include values in confirmations.
 
 Adapters declare which selector values activate a field in `conditions`. Inactive fields stay visible with a reason. Switching away from a fresh world discards only the local edits that no longer apply. Minecraft accepts nested world folders inside the instance. Changing **Level Name** preserves ComputerCraft edits and blocks a mixed save. Undo the level change or discard the conflicting edits to continue. For visible, non-sensitive pending fields, the node sends the loaded input separately from the pending value. When a fresh-world field becomes editable again, it starts from the loaded value. Fields in a shared `swap_group` exchange choices, even across search results.
 
@@ -62,9 +64,70 @@ A rejected save keeps the draft. **Review invalid settings** clears filters that
 
 The Portal and node must both support the revision-checked settings endpoint. The revision covers loaded values, available choices and your pending changes. The node checks related fields together after applying swaps and forced values to a private draft. The save bar names fields the node adjusted. Rejected edits never enter the node's pending settings or recent inputs.
 
-If a settings file changes outside Yukibot, **Save** keeps your edits and asks you to **Reload** from disk. Copy any changes you want to keep before reloading. The same check protects Discord saves. A file rewritten with identical contents does not require a reload.
+If a settings file changes outside Yukibot, **Save** keeps your edits and asks you to **Reload** from disk. Copy any changes you want to keep before reloading. A file rewritten with identical contents does not require a reload.
 
 Adapters implement `_load()` and commit through `_write_settings_files()`. Include every file rewritten from loaded values in `scalar_files`. For files merged at save time, validate the values being replaced against their loaded versions and leave unrelated entries untouched.
+
+### Conditional object fields
+
+Add `x-conditions` to an object's JSON Schema or its Pydantic `json_schema_extra`. Each key names a property in that object. Its rule compares one independent scalar sibling with one or more typed values.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mode": {"type": "string", "enum": ["automatic", "manual", "shared"]},
+    "count": {"type": "integer", "minimum": 1}
+  },
+  "required": ["mode", "count"],
+  "x-conditions": {
+    "count": {"source": "mode", "values": ["manual", "shared"]}
+  }
+}
+```
+
+The editor reads `shape.conditions` separately for each object, including rows and variant branches. Here, changing to **automatic** removes `count` from the draft. Changing back initializes it to 1. Moving between **manual** and **shared** keeps the current count. Optional properties stay absent until set.
+
+An omitted selector never matches. Explicit `null` matches only a listed `null` on a nullable selector. Booleans, numbers and strings are distinct. Selectors must be editable, unconditional siblings. Targets cannot use `x-preserve` or `x-keep-on-omit`. The node rejects submitted inactive properties and requires active properties listed in `required`. Adapters should accept omission of inactive properties when validating and writing the resulting object. Incompatible stored layouts stay read-only.
+
+### Dynamic references
+
+Use `SettingHints.for_reference("items")` on a string spec for an exact ID or `SettingHints.for_reference("players", strict=False)` for suggestions. The latter still applies the field's ordinary constraints. Structured strings use the same `reference` metadata, including list elements, tuple positions and map keys.
+
+```python
+from typing import Annotated
+
+from pydantic import BaseModel, Field
+
+ItemId = Annotated[str, Field(json_schema_extra={"x-settings": {"reference": {"source": "items"}}})]
+
+
+class Rewards(BaseModel):
+    counts: dict[ItemId, int]
+```
+
+Read `hints.reference` on a scalar or `reference` on a nested shape. Send the owning setting key and the declared source to `POST /api/workspace/{node_name}/{app_name}/settings/references`. The node checks the field's edit permission. Registering a source alone gives no browsing access. A request for Minecraft worlds looks like this.
+
+```json
+{"key": "level-name", "source": "worlds", "search": "sky", "offset": 0, "limit": 25}
+```
+
+Search matches part of the label or ID without regard to case. The response holds `choices` with `label` and `raw_value`, plus `has_more`. Reference fields use the raw ID for both `current_input_value` and submission. Advance the offset by the number returned. The default limit is 25 and the maximum is 100. Each request reads the current catalogue, so restart pagination after a change.
+
+| Adapter | Source | Contents |
+| --- | --- | --- |
+| BeamMP | `maps` | Built-in levels and maps from client ZIPs |
+| Factorio and 7 Days to Die | `saves` | Existing save selectors, including fresh-world actions |
+| Garry's Mod | `maps`, `gamemodes` | Loose BSP files and gamemode folders. Workshop names can still be entered manually. |
+| Minecraft | `worlds`, `items` | Top-level folders with `level.dat` and the KubeJS item registry |
+| 7 Days to Die | `items`, `factions` | Base definitions in `Data/Config/items.xml` and `npc.xml` before mod patches |
+| Apps with the corresponding data | `mods`, `players` | Source-qualified managed mod IDs and connected player names |
+
+To add a source, call `settings.register_reference_source("vehicles", provider)` on the instance's `App_Settings`. The provider returns an ordered mapping of exact string IDs to display labels. Use `file_reference_source` for an index that refreshes when its file changes.
+
+For inline map and save choices, pass `discover_choices` to `StringSettingSpec`. It returns a `ChoiceSpec` with the same strictness as the field. Search runs discovery on a worker, so the callback must leave live settings and conditions untouched. The next settings snapshot refreshes the editor's choices and includes them in its revision. A field's inline choices take precedence over a provider with the same source name.
+
+On-demand catalogues stay out of the settings response and revision. The node checks changed strict IDs and pending values against current data before writing. Unchanged IDs at the same location survive removal from the catalogue. Moving a list entry to a new index or switching variant counts as an edit. An unavailable catalogue blocks strict edits and leaves unrelated settings usable.
 
 ### Numeric ranges
 

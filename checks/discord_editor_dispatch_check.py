@@ -9,13 +9,14 @@ import hikari
 import pytest
 from hikari_ui import EditorRequest, EditorResponse
 
+from _manager import App_Manager
+from _security import Access_Control
 from apps._app import App
 from cmd_app_manage import (
     AppManageActionKind,
     AppManageMode,
     AppManageService,
     AppManageState,
-    _state_value,
 )
 from cmd_voice import (
     VoiceAdminActionKind,
@@ -133,114 +134,165 @@ def test_personal_entry_selection_resolves_bounded_values_and_rejects_removed_en
         assert "no longer exists" in result.content
 
 
-@pytest.mark.parametrize("mode", [AppManageMode.SETTINGS, AppManageMode.SETTING_CHOICES])
-@pytest.mark.parametrize("setting_exists", [False, True])
-def test_refresh_returns_reloaded_settings_state_and_status(mode: AppManageMode, setting_exists: bool) -> None:
+@pytest.mark.parametrize("mode", ["st", "sc", "md", "ct"])
+def test_retired_app_views_cannot_be_refreshed(mode: str) -> None:
     service = AppManageService()
-    app = Mock(spec=App, name="test-app")
-    app.name = "test-app"
-    app.friendly = "Test App"
-    app.settings = Mock()
-    setting = Mock(key="difficulty")
-    app.settings.app.settings_page_options = (setting,)
-    manager = Mock()
-    manager.get.return_value = app
-    state = AppManageState(mode=mode, page=3, app_name=app.name, selected_setting_index=0)
-    req = _request(service._action_codec.build(AppManageActionKind.REFRESH, page=state.page, value=_state_value(state)))
-    expected = EditorResponse.update("settings")
-    with (
-        patch.object(service, "_require_manager", return_value=manager),
-        patch.object(service, "_require_acl", return_value=Mock()),
-        patch.object(service, "_require_bot", return_value=Mock()),
-        patch.object(service, "_selected_setting", return_value=setting if setting_exists else None),
-        patch.object(service, "_build_editor_response", return_value=expected) as render,
-    ):
-        result = asyncio.run(service._on_editor_action(req, {}))
-
-    assert result is expected
-    app.settings.load.assert_called_once_with(123)
-    assert render.call_count == 1
-    assert render.call_args.kwargs["status"] == "Test App settings reloaded from disk."
-    assert render.call_args.kwargs["current_guild_id"] == 100
-    next_state = render.call_args.kwargs["state"]
-    missing_choice = mode is AppManageMode.SETTING_CHOICES and not setting_exists
-    assert next_state.mode is (AppManageMode.SETTINGS if missing_choice else mode)
-    assert next_state.page == (0 if missing_choice else 3)
-
-
-def test_close_app_editor_releases_its_lock_without_resolving_an_app() -> None:
-    service = AppManageService()
-    manager = Mock()
-    req = _request(
-        service._action_codec.build(
-            AppManageActionKind.CLOSE, value=_state_value(AppManageState(mode=AppManageMode.LANDING, page=0))
-        )
-    )
-    with (
-        patch.object(service, "_require_manager", return_value=manager),
-        patch.object(service, "_require_acl", return_value=Mock()),
-        patch.object(service, "_require_bot", return_value=Mock()),
-        patch.object(service, "_release_app_lock") as release,
-        patch.object(service, "_clear_pending_upload_request") as clear,
-    ):
-        result = asyncio.run(service._on_editor_action(req, {}))
-
-    assert result is not None
-    assert result.content == "App manager closed."
-    release.assert_called_once_with(message_id=hikari.Snowflake(456))
-    clear.assert_called_once_with(channel_id=hikari.Snowflake(789), user_id=hikari.Snowflake(123))
-    manager.get.assert_not_called()
-
-
-def test_app_creation_opens_modal_before_an_instance_exists() -> None:
-    service = AppManageService()
-    manager = Mock()
-    manager.list_create_scopes.return_value = ("minecraft",)
-    state = AppManageState(mode=AppManageMode.CREATE, page=0)
-    req = _request(
-        service._action_codec.build(AppManageActionKind.SELECT_CREATE_SCOPE, value=_state_value(state)),
-        values=("minecraft",),
-    )
-    with (
-        patch.object(service, "_require_manager", return_value=manager),
-        patch.object(service, "_require_acl", return_value=Mock()),
-        patch.object(service, "_require_bot", return_value=Mock()),
-        patch.object(service, "_open_create_modal", new_callable=AsyncMock) as open_modal,
-    ):
-        assert asyncio.run(service._on_editor_action(req, {})) is None
-
-    assert open_modal.await_args is not None
-    assert open_modal.await_args.kwargs["state"].app_name == "minecraft"
-    manager.get.assert_not_called()
+    req = _request(service._action_codec.build(AppManageActionKind.REFRESH, value=f"{mode}~test-app"))
+    result = asyncio.run(service._on_editor_action(req, {}))
+    assert result is not None and result.content == "App manager state is invalid."
 
 
 @pytest.mark.parametrize(
-    "kind",
+    ("mode", "actions"),
     [
-        AppManageActionKind.OPEN_RELAY,
-        AppManageActionKind.SAVE_RELAY_CHANNEL,
-        AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL,
-        AppManageActionKind.CLEAR_RELAY_CHANNEL,
-        AppManageActionKind.TOGGLE_RELAY_ADVANCEMENTS,
+        ("ld", ("ca",)),
+        ("hm", ("da", "om", "os", "ua")),
+        ("ct", ("cs", "cm", "ci")),
+        ("st", ("ss", "ws", "us", "rv", "oc", "sa", "bs")),
+        ("md", ("dm", "mw", "rm", "ru", "sm", "tc", "td", "tm")),
     ],
 )
-def test_relay_actions_report_an_app_removed_while_the_editor_was_open(kind: AppManageActionKind) -> None:
+def test_retired_app_buttons_are_rejected_before_dispatch(mode: str, actions: tuple[str, ...]) -> None:
     service = AppManageService()
-    manager = Mock()
-    manager.get.side_effect = ValueError("App no longer exists.")
-    mode = AppManageMode.HOME if kind is AppManageActionKind.OPEN_RELAY else AppManageMode.RELAY
-    state = AppManageState(mode=mode, page=0, app_name="removed-app")
-    req = _request(service._action_codec.build(kind, value=_state_value(state)), values=("789",))
-    with (
-        patch.object(service, "_require_manager", return_value=manager),
-        patch.object(service, "_require_acl", return_value=Mock()),
-        patch.object(service, "_require_bot", return_value=Mock()),
-    ):
-        result = asyncio.run(service._on_editor_action(req, {}))
+    app_name = "" if mode == "ld" else "test-app"
+    for action in actions:
+        req = _request(f"{action}|0|{mode}~{app_name}")
+        assert not asyncio.run(service._authorise_editor_action(req, {})), action
 
-    assert result is not None
-    assert result.content == "App no longer exists."
-    manager.get.assert_called_once_with("removed-app")
+
+def _app_component(service: AppManageService, action: str, *, expired: bool = False) -> Mock:
+    editor = service._editor
+    created_at = editor.clock()
+    if expired:
+        assert editor.timeout is not None
+        created_at -= editor.timeout
+    return Mock(
+        spec=hikari.ComponentInteraction,
+        custom_id=editor.codec.build(action, scope_id=123, user_id=123),
+        user=SimpleNamespace(id=hikari.Snowflake(123)),
+        member=None,
+        message=SimpleNamespace(id=hikari.Snowflake(456), created_at=created_at),
+        locale=hikari.Locale.EN_GB,
+        values=(),
+        create_initial_response=AsyncMock(),
+        edit_initial_response=AsyncMock(),
+    )
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_app_editor_closes_or_expires_without_resolving_an_app(expired: bool) -> None:
+    service = AppManageService()
+    manager = Mock(spec=App_Manager)
+    acl = Mock(spec=Access_Control)
+    acl.can.return_value = True
+    action = service._action_codec.build(AppManageActionKind.CLOSE)
+    interaction = _app_component(service, action, expired=expired)
+    assert asyncio.run(service.route_component(interaction, bot=Mock(), acl=acl, manager=manager))
+    editor = service._editor
+    expected = editor.strings_for_locale(hikari.Locale.EN_GB).expired if expired else "App manager closed."
+    assert interaction.create_initial_response.await_args.args == (hikari.ResponseType.MESSAGE_UPDATE, expected)
+    assert interaction.create_initial_response.await_args.kwargs["components"] == []
+    assert editor.session_store.get_session_deadline(interaction.message.id) is None
+    manager.get.assert_not_called()
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_discord_app_toggle_checks_permissions_before_mutating_the_app(allowed: bool) -> None:
+    service = AppManageService()
+    app = SimpleNamespace(name="test", friendly="Test", cfg=SimpleNamespace(enabled=True))
+    manager = Mock(spec=App_Manager, apps={app.name: app})
+    acl = Mock(spec=Access_Control)
+    acl.can.return_value = allowed
+    state = AppManageState(mode=AppManageMode.HOME, page=0, app_name=app.name)
+    interaction = _app_component(service, service._build_state_action(AppManageActionKind.TOGGLE_APP, state))
+    with patch.object(service, "_action_response", return_value=EditorResponse.update("Disabled.")) as render:
+        assert asyncio.run(service.route_component(interaction, bot=Mock(), acl=acl, manager=manager))
+
+    acl.can.assert_called_once_with(123, Access_Control.LvL.sudo)
+    if allowed:
+        manager.toggle.assert_called_once_with(app.name, False)
+        assert render.call_args.kwargs["status"] == "Test: Disabled."
+    else:
+        manager.toggle.assert_not_called()
+        render.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("mode", "kind"),
+    [
+        (AppManageMode.HOME, AppManageActionKind.REFRESH),
+        (AppManageMode.HOME, AppManageActionKind.TOGGLE_APP),
+        (AppManageMode.HOME, AppManageActionKind.OPEN_RELAY),
+        (AppManageMode.RELAY, AppManageActionKind.REFRESH),
+        (AppManageMode.RELAY, AppManageActionKind.SAVE_RELAY_CHANNEL),
+        (AppManageMode.RELAY, AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL),
+        (AppManageMode.RELAY, AppManageActionKind.CLEAR_RELAY_CHANNEL),
+        (AppManageMode.RELAY, AppManageActionKind.TOGGLE_RELAY_ADVANCEMENTS),
+    ],
+)
+def test_removed_app_closes_without_following_a_lookup_alias(mode: AppManageMode, kind: AppManageActionKind) -> None:
+    service = AppManageService()
+    manager = Mock(spec=App_Manager, apps={})
+    state = AppManageState(mode=mode, page=0, app_name="removed")
+    req = _request(service._build_state_action(kind, state), values=("789",))
+    result = asyncio.run(service._on_editor_action(req, {"manager": manager, "acl": Mock(spec=Access_Control)}))
+    assert result is not None and result.components == []
+    assert result.content == "This app is no longer available."
+    manager.get.assert_not_called()
+    manager.toggle.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", [
+    AppManageActionKind.SAVE_RELAY_CHANNEL,
+    AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL,
+    AppManageActionKind.CLEAR_RELAY_CHANNEL,
+])
+def test_relay_lookup_does_not_modify_a_replaced_instance(kind: AppManageActionKind) -> None:
+    service = AppManageService()
+    voice = Mock()
+    service.set_voice_target_service(voice)
+    channels = (hikari.Snowflake(101),)
+    app = Mock(spec=App, supports_chat_relay=True, chat_channels=channels, chat_channel_overrides=channels)
+    app.name = "example"
+    manager = Mock(spec=App_Manager, apps={app.name: app}, default_chat_channels=(), default_chat_channel=None)
+    state = AppManageState(mode=AppManageMode.RELAY, page=0, app_name=app.name)
+    req = _request(service._build_state_action(kind, state), values=("202",))
+
+    async def resolve(*, bot: hikari.GatewayBot, channel_id: hikari.Snowflake) -> hikari.GuildChannel:
+        if channel_id == 101:
+            manager.apps[app.name] = Mock(spec=App)
+        elif kind is AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL:
+            return Mock(spec=hikari.GuildVoiceChannel, guild_id=req.interaction.guild_id, type=hikari.ChannelType.GUILD_VOICE)
+        return Mock(spec=hikari.GuildTextChannel, guild_id=req.interaction.guild_id, type=hikari.ChannelType.GUILD_TEXT)
+
+    with patch.object(AppManageService, "_resolve_channel", side_effect=resolve):
+        result = asyncio.run(service._on_editor_action(req, {
+            "manager": manager, "acl": Mock(spec=Access_Control), "bot": Mock(spec=hikari.GatewayBot),
+        }))
+    assert result is not None and result.content == "This app is no longer available."
+    manager.set_app_chat_channels.assert_not_called()
+    voice.set_voice_target_config.assert_not_called()
+
+
+@pytest.mark.parametrize(("kind", "channel_type"), [
+    (AppManageActionKind.SAVE_RELAY_CHANNEL, hikari.ChannelType.GUILD_VOICE),
+    (AppManageActionKind.SAVE_RELAY_VOICE_CHANNEL, hikari.ChannelType.GUILD_TEXT),
+])
+def test_relay_channel_type_must_match_the_picker(kind: AppManageActionKind, channel_type: hikari.ChannelType) -> None:
+    service = AppManageService()
+    voice = Mock()
+    service.set_voice_target_service(voice)
+    manager = Mock(spec=App_Manager, default_chat_channels=(), default_chat_channel=None)
+    state = AppManageState(mode=AppManageMode.RELAY, page=0)
+    req = _request(service._build_state_action(kind, state), values=("202",))
+    channel = Mock(spec=hikari.GuildChannel, guild_id=req.interaction.guild_id, type=channel_type)
+    with patch.object(service, "_resolve_channel", return_value=channel):
+        result = asyncio.run(service._on_editor_action(req, {
+            "manager": manager, "acl": Mock(spec=Access_Control), "bot": Mock(spec=hikari.GatewayBot),
+        }))
+    assert result is not None and "channel from this server" in str(result.content)
+    manager.set_default_chat_channels.assert_not_called()
+    voice.set_voice_target_config.assert_not_called()
 
 
 def test_voice_admin_permission_failure_precedes_modal_or_service_mutations() -> None:
@@ -303,81 +355,3 @@ def test_clearing_required_voice_channels_discards_pending_configuration(kind: V
     assert selection.pending_voice_channel_id is None
     assert selection.pending_primary_tts_channel_id is None
     assert selection.pending_secondary_tts_channel_id is None
-
-
-@pytest.mark.parametrize(
-    ("kind", "operation_name", "requires_stopped_app"),
-    [
-        (AppManageActionKind.TOGGLE_MOD, "toggle_mod", True),
-        (AppManageActionKind.TOGGLE_COREMOD, "toggle_coremod", False),
-        (AppManageActionKind.TOGGLE_DOWNLOADABLE, "toggle_downloadable", False),
-    ],
-)
-def test_mod_toggles_preserve_mutation_guards(
-    kind: AppManageActionKind, operation_name: str, requires_stopped_app: bool
-) -> None:
-    service = AppManageService()
-    app = Mock(spec=App)
-    app.name = "test-app"
-    app.friendly = "Test App"
-    mod = Mock()
-    mod.name = "mod"
-    mod.friendly = "Mod"
-    app.has_mod_manager = Mock()
-    app.mods = Mock()
-    manager = Mock()
-    manager.get.return_value = app
-    acl = Mock()
-    state = AppManageState(mode=AppManageMode.MODS, page=0, app_name=app.name)
-    req = _request(service._action_codec.build(kind, value=_state_value(state)))
-    with (
-        patch.object(service, "_require_manager", return_value=manager),
-        patch.object(service, "_require_acl", return_value=acl),
-        patch.object(service, "_require_bot", return_value=Mock()),
-        patch.object(service, "manage_lock_reason", return_value=None),
-        patch.object(service, "_build_mods_view", return_value=SimpleNamespace(selected_mod=mod)),
-        patch.object(service, "_build_editor_response", return_value=EditorResponse.update("toggled")),
-        patch("cmd_app_manage.require_app_stopped_for_mod_mutation") as require_stopped,
-        patch(f"cmd_app_manage.{operation_name}", new_callable=AsyncMock, return_value=mod) as operation,
-    ):
-        result = asyncio.run(service._on_editor_action(req, {}))
-
-    assert result is not None
-    assert require_stopped.call_count == int(requires_stopped_app)
-    operation.assert_awaited_once_with(app.has_mod_manager, "mod", acl=acl, actor_user_id=123)
-
-
-@pytest.mark.parametrize("kind", [AppManageActionKind.UPDATE_SETTING, AppManageActionKind.REUSE_SETTING])
-def test_setting_updates_preserve_recent_values_and_public_notices(kind: AppManageActionKind) -> None:
-    service = AppManageService()
-    app = Mock(spec=App)
-    app.name = "test-app"
-    app.friendly = "Test App"
-    app.settings = Mock()
-    setting = Mock(label="Difficulty")
-    view = SimpleNamespace(selected_setting=setting)
-    manager = Mock()
-    manager.get.return_value = app
-    state = AppManageState(mode=AppManageMode.SETTINGS, page=0, app_name=app.name, selected_setting_index=0)
-    req = _request(service._action_codec.build(kind, value=_state_value(state)), values=("choice",))
-    with (
-        patch.object(service, "_require_manager", return_value=manager),
-        patch.object(service, "_require_acl", return_value=Mock()),
-        patch.object(service, "_require_bot", return_value=Mock()),
-        patch.object(service, "_build_settings_view", return_value=view),
-        patch.object(service, "_state_for_setting", return_value=state),
-        patch.object(service, "_build_editor_response", return_value=EditorResponse.update("updated")),
-        patch("cmd_app_manage._setting_can_edit", return_value=True),
-        patch("cmd_app_manage._setting_recent_value_at", return_value="recent choice"),
-        patch("cmd_app_manage._setting_display_value", return_value="selected choice"),
-        patch("cmd_app_manage._public_setting_update_text", return_value="notice"),
-        patch("cmd_app_manage._send_public_action_notice", new_callable=AsyncMock) as notice,
-    ):
-        result = asyncio.run(service._on_editor_action(req, {}))
-
-    assert result is not None
-    reuse_recent = kind is AppManageActionKind.REUSE_SETTING
-    app.settings.update_setting.assert_called_once_with(
-        123, setting, "recent choice" if reuse_recent else "choice", remember_input=True
-    )
-    assert notice.await_count == int(reuse_recent)

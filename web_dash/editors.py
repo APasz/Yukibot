@@ -2444,9 +2444,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                         if not isinstance(draft_value, str):
                             raise TypeError(f"Choice setting {setting.key!r} requires a string draft value.")
                         is_editable_choice = control_kind is ModWebSettingControlKind.EDITABLE_CHOICE_SELECT
-                        choice_options = [choice.label for choice in setting.choices]
-                        if is_editable_choice and draft_value and draft_value not in choice_options:
-                            choice_options.append(draft_value)
+                        choice_options = self._setting_choice_options(setting, draft_value)
                         choice_props: str = (
                             self._setting_select_props()
                             if is_editable_choice
@@ -4567,7 +4565,22 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         raise ValueError(f"Unsupported mod sort order: {order!r}")
 
     @staticmethod
+    def _setting_choice_options(setting: NodeSettingEntry, draft: str) -> list[str] | dict[str, str]:
+        """Keep raw reference IDs distinct from labels, including retired selections."""
+        if setting.hints.reference is None:
+            labels = [choice.label for choice in setting.choices]
+            if setting.allows_text_input and draft and draft not in labels:
+                labels.append(draft)
+            return labels
+        options = {choice.raw_value: choice.label for choice in setting.choices}
+        if draft and draft not in options:
+            options[draft] = f"{draft} (unavailable)" if setting.strict_choice else draft
+        return options
+
+    @staticmethod
     def _setting_choice_for_value(setting: NodeSettingEntry, value: str) -> NodeSettingChoice | None:
+        if setting.hints.reference:
+            return next((choice for choice in setting.choices if choice.raw_value == value), None)
         target: str = value.strip()
         if not target:
             return None
@@ -4623,7 +4636,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             raise TypeError(f"Setting {setting.key!r} requires a string value.")
         if setting.uses_slider:
             return setting.slider_input_value(value)
-        return value.strip()
+        return setting.hints.submitted_text(value)
 
     @staticmethod
     def _console_card_description(*, action_count: int) -> str:
@@ -5078,6 +5091,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
     @classmethod
     def _setting_dependency_input_value(cls, setting: NodeSettingEntry, raw_value: str) -> SettingStateValue | None:
+        if setting.hints.reference:
+            return raw_value
         raw_value = next((choice.raw_value for choice in setting.choices if choice.label == raw_value), raw_value)
         try:
             match setting.type_name.casefold():

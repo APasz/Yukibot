@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import enum
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Generic, TypeVar, cast
 
 from _security import Power_Level
@@ -41,7 +41,6 @@ class ConsoleActionParameter(Generic[T_co]):
     desc: str | None = None
     max_length: int = 200
     multiline: bool = False
-    _recent_inputs: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
 
     @property
     def choice_spec(self) -> ChoiceSpec | None:
@@ -83,26 +82,8 @@ class ConsoleActionParameter(Generic[T_co]):
         return self._cast_value(value)
 
     @property
-    def recent_inputs(self) -> tuple[str, ...]:
-        return tuple(self._recent_inputs)
-
-    @property
-    def supports_recent_inputs(self) -> bool:
-        return self.value_type in {str, int} and (self.choice_spec is None or not self.strict_choice)
-
-    @property
     def value_type_name(self) -> str:
         return getattr(self.value_type, "__name__", type(self.value_type).__name__)
-
-    def remember_input(self, raw_value: str) -> None:
-        if not self.supports_recent_inputs:
-            return
-        value = self.normalise_input(raw_value.strip())
-        if not value:
-            return
-        self._recent_inputs[:] = [item for item in self._recent_inputs if item != value]
-        self._recent_inputs.insert(0, value)
-        del self._recent_inputs[25:]
 
     def display_value(self, value: object) -> str:
         for label, raw_value in self.choice_items():
@@ -164,7 +145,6 @@ async def execute_console_action(
     is_running: Callable[[], bool],
     action: ConsoleAction,
     raw_value: str | None,
-    remember_input: bool = True,
 ) -> ConsoleActionResult:
     if action.requires_running and not is_running():
         app_friendly = getattr(app, "friendly", "App")
@@ -175,6 +155,4 @@ async def execute_console_action(
         if raw_value is None or not raw_value.strip():
             raise ValueError(f"{parameter.label} must not be empty.")
         parsed_value = parameter.parse(raw_value)
-        if remember_input:
-            parameter.remember_input(raw_value)
     return await action.execute(app, parsed_value)

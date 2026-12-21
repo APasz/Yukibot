@@ -79,7 +79,7 @@ from apps._save_files import (
     get_app_save_root,
     normalise_app_save_relative_path,
 )
-from apps._setting_metadata import NEW_WORLD_HINTS
+from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints
 from apps._setting_models import SettingCondition
 from apps._settings import (
     App_Settings,
@@ -1414,9 +1414,9 @@ class Factorio_Settings(App_Settings):
         self._definitions: tuple[_FactorioSettingDefinitionItem, ...] = _FACTORIO_SETTING_DEFINITIONS
         self._saves_directory = saves_directory or pointer.parent.parent / "saves"
         self._cfg = cfg
-        self._save_catalogue: tuple[set[str], str | None] = (set(), None)
+        self._save_catalogue: tuple[set[str], str | None, ChoiceSpec] | None = None
         self._save_selection_setting = Setting[str](
-            StringSettingSpec(ChoiceSpec(*_FACTORIO_SAVE_MODES)),
+            StringSettingSpec(hints=SettingHints.for_reference("saves"), discover_choices=self._save_choices),
             "Save To Load",
             "factorio_save_selection",
             [],
@@ -1452,12 +1452,7 @@ class Factorio_Settings(App_Settings):
             version_getter=version_getter,
         )
 
-    @property
-    def options(self) -> list[Setting[object]]:
-        self._refresh_save_selection_choices()
-        return super().options
-
-    def _refresh_save_selection_choices(self) -> None:
+    def _save_choices(self) -> ChoiceSpec:
         configured_filename = self._cfg.factorio_save_file if self._cfg is not None else None
         filenames = {
             path.name
@@ -1470,17 +1465,16 @@ class Factorio_Settings(App_Settings):
             if filename not in filenames:
                 missing = filename
                 filenames.add(filename)
-        if self._save_catalogue == (filenames, missing):
-            return
+        cached = self._save_catalogue
+        if cached is not None and cached[0] == filenames and cached[1] == missing:
+            return cached[2]
         choices = list(_FACTORIO_SAVE_MODES)
         for filename in sorted(filenames, key=lambda name: (name.casefold(), name)):
             label = f"{filename} (missing)" if filename == missing else filename
             choices.append(ChoiceOption(_factorio_save_selection(filename), label))
-        spec = self._save_selection_setting.spec
-        if not isinstance(spec, StringSettingSpec):
-            raise TypeError("Factorio save selection must use a string setting specification.")
-        spec.choice_spec = ChoiceSpec.discovered(*choices)
-        self._save_catalogue = filenames, missing
+        catalogue = ChoiceSpec.discovered(*choices)
+        self._save_catalogue = filenames, missing, catalogue
+        return catalogue
 
     def _apply_descriptions(self, data: dict[str, object]) -> None:
         for definition in self._definitions:
@@ -1508,7 +1502,7 @@ class Factorio_Settings(App_Settings):
 
     def load_save_selection(self) -> None:
         """Synchronise the launch target without reloading unrelated game settings or drafts."""
-        self._refresh_save_selection_choices()
+        self.refresh_choices()
         selection = (
             _FACTORIO_CREATE_FRESH_WORLD_SELECTION
             if self._cfg is not None and self._cfg.factorio_create_fresh_world

@@ -29,6 +29,7 @@ from apps._config import App_Config, AppVersion, SteamUpdatePreset
 from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfigFileRoot
 from apps._installation_models import AppInstallInput, AppInstanceCreateRequest, AppInstanceTemplate
 from apps._registry import AppRegistration
+from apps._setting_metadata import SettingHints
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
@@ -37,6 +38,7 @@ from apps._settings import (
     Setting_Label,
     SettingSpec,
     StringSettingSpec,
+    reference_ids,
 )
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._updater import SteamCmd_Update_Manager
@@ -698,12 +700,17 @@ class Gmod_Settings(App_Settings):
     """Yukibot-owned startup and Workshop content-delivery settings."""
 
     def __init__(self, pointer: Path) -> None:
-        launch_name = StringSettingSpec(raw_validator=lambda value: _GMOD_LAUNCH_NAME_RE.fullmatch(value) is not None)
+        def launch_name(source: str) -> StringSettingSpec:
+            return StringSettingSpec(
+                raw_validator=lambda value: _GMOD_LAUNCH_NAME_RE.fullmatch(value) is not None,
+                hints=SettingHints.for_reference(source, strict=False),
+            )
+
         super().__init__(
             pointer,
             [
                 Setting[str](
-                    launch_name,
+                    launch_name("maps"),
                     Setting_Label.map_name,
                     "startup_map",
                     (),
@@ -712,7 +719,7 @@ class Gmod_Settings(App_Settings):
                     desc="Map to load when the server next starts.",
                 ),
                 Setting[str](
-                    launch_name,
+                    launch_name("gamemodes"),
                     "Gamemode",
                     "gamemode",
                     (),
@@ -767,6 +774,16 @@ class Gmod_Settings(App_Settings):
                 ),
             ],
         )
+
+        game = pointer.parent.parent / "garrysmod"
+        self.register_reference_source("maps", lambda: reference_ids(
+            path.stem for path in (game / "maps").glob("*.bsp", case_sensitive=False)
+            if path.is_file(follow_symlinks=False) and _GMOD_LAUNCH_NAME_RE.fullmatch(path.stem)
+        ))
+        self.register_reference_source("gamemodes", lambda: reference_ids(
+            path.name for path in (game / "gamemodes").glob("*")
+            if path.is_dir(follow_symlinks=False) and _GMOD_LAUNCH_NAME_RE.fullmatch(path.name)
+        ))
 
     def _load(self) -> None:
         payload = _load_gmod_settings_payload(self.pointer)

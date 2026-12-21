@@ -77,7 +77,6 @@ from apps._settings import (
     ChoiceSpec,
     IntSettingSpec,
     Setting,
-    Settings_Manager,
     StringSettingSpec,
 )
 from apps._tailer import Tailer
@@ -1895,7 +1894,7 @@ class Satisfactory(App[Satisfactory_Config]):
             self.file_instances,
             version_getter=lambda: cfg.version,
         )
-        self.settings = Settings_Manager(cfg, self._settings)
+        self.settings = self._settings_manager(self._settings)
         self.act_err_threshold = 50
         self.apply_version(
             detect_satisfactory_version(directory=cfg.directory, server_log=cfg.server_log_file),

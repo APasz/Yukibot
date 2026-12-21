@@ -6,6 +6,7 @@
   import { alignedBound, inputStep } from './settings';
   import {
     choiceText,
+    fieldActive,
     numericPair,
     objectValue,
     positionLabel,
@@ -62,6 +63,7 @@
   const columns = $derived(Object.entries(shape.items?.fields ?? {}));
   const compact = $derived(
     shape.item_label &&
+      !shape.items?.conditions &&
       columns.length > 0 &&
       columns.every(
         ([, child]) => scalar(child) && ((!child.optional && !child.nullable) || inlineNull(child)),
@@ -83,7 +85,7 @@
   }
 
   function setEntry(name: string, next: Data | undefined) {
-    update(withEntry(entries, name, next));
+    update(withEntry(entries, name, next, branch ?? shape));
   }
 
   async function move(index: number, delta: -1 | 1) {
@@ -234,7 +236,7 @@
 
   {#if objectValue(value) && (shape.kind === 'object' || branch)}
     {#each Object.entries((branch ?? shape).fields ?? {}) as [name, child] (name)}
-      {#if name !== shape.discriminator}
+      {#if name !== shape.discriminator && fieldActive(branch ?? shape, name, entries)}
         <StructuredInput
           label={name}
           shape={child}

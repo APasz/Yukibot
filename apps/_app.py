@@ -62,7 +62,7 @@ from apps._mod_catalog import LocalModSource, ModCatalog, ModInventorySource
 from apps._names import NameGroup
 from apps._platform import AppPlatform, LINUX_X86_64
 from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files, resolve_app_save_path
-from apps._settings import App_Settings, Settings_Manager
+from apps._settings import App_Settings, Settings_Manager, reference_ids
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._updater import AppUpdateInfo, AppUpdateStatus, SteamCmd_Update_Manager, Update_Manager
 from config import Activity_Manager
@@ -469,10 +469,7 @@ class App(Generic[ConfigT], ABC):
             else:
                 self.mods = Mod_Manager(cfg, mod_cls)
             self.add_mod_source(LocalModSource(self.mods))
-        if stg:
-            self.settings = Settings_Manager(cfg, stg)
-        else:
-            self.settings = None
+        self.settings = self._settings_manager(stg) if stg else None
         self.activity_manager = activity_manager
 
         self.providers = []
@@ -496,6 +493,20 @@ class App(Generic[ConfigT], ABC):
         self.save_file_write_level_override = cfg.save_file_write_level_override
 
         log.debug(f"{__name__} | {self.cmd_start=} @ {self.cmd_cwd=}")
+
+    def _settings_manager(self, settings: App_Settings) -> Settings_Manager:
+        settings.register_reference_source("players", lambda: reference_ids(self.connected_player_names()))
+        settings.register_reference_source("mods", self._mod_references)
+        return Settings_Manager(self.cfg, settings)
+
+    def _mod_references(self) -> Mapping[str, str]:
+        # Some adapters add inventory sources after constructing their settings.
+        if self.mod_catalog is None:
+            raise ValueError("This instance has no mod inventory.")
+        return {
+            entry.reference.id: entry.friendly if entry.friendly == entry.name else f"{entry.friendly} ({entry.name})"
+            for entry in self.mod_catalog.list_entries()
+        }
 
     async def post_init(self) -> None:
         if self.mod_catalog is not None:
@@ -1209,7 +1220,7 @@ class App(Generic[ConfigT], ABC):
     def highest_setting_power_level(self) -> Power_Level | None:
         if self.settings is None:
             return None
-        return max((setting.power_level for setting in self.settings.app.options), default=None)
+        return max((setting.power_level for setting in self.settings.app.available_options), default=None)
 
     @property
     def config_file_read_level(self) -> Power_Level:
@@ -1256,16 +1267,6 @@ class App(Generic[ConfigT], ABC):
     def config_file_write_level_for_root(self, root_id: str) -> Power_Level:
         root = self.resolve_config_root(root_id)
         return effective_config_root_write_level(root=root, default=self.config_file_write_level)
-
-    def settings_save_level(self, actor_user_id: int) -> Power_Level:
-        if self.settings is None:
-            return Power_Level.user
-        return self.settings.required_save_level(actor_user_id)
-
-    def settings_reload_level(self, actor_user_id: int) -> Power_Level:
-        if self.settings is None:
-            return Power_Level.user
-        return self.settings.required_reload_level(actor_user_id)
 
     @property
     def save_file_roots(self) -> tuple[AppSaveRoot, ...]:

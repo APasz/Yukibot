@@ -61,6 +61,27 @@ const slider: Setting = {
   recent_inputs: [],
 };
 
+test('stored reference IDs can outlive a choice and match another choice label', () => {
+  const field: Setting = {
+    ...slider,
+    type_name: 'str',
+    uses_slider: false,
+    strict_choice: true,
+    allows_text_input: false,
+    hints: { reference: { source: 'maps', strict: true } },
+  };
+  expect(initialValue(field)).toBe('Small');
+  expect(submittedValue(field, ' id ')).toBe(' id ');
+  const suggestions = {
+    ...field,
+    allows_text_input: true,
+    strict_choice: false,
+    hints: { reference: { source: 'maps', strict: false } },
+  };
+  expect(submittedValue(suggestions, initialValue(suggestions))).toBe('Small');
+  expect(validationError(suggestions, '  ')).toBe('Value required.');
+});
+
 test('a paired range is one searchable field and writes only changed native integers', () => {
   const extra: Setting = {
     ...slider,

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
 
-from _manager import AppInstallInput, App_Manager
+from _manager import AppInstallInput, AppSteamInstallRecipe, App_Manager
 from apps._app import AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateConfig
 from apps._mod_catalog import ModSourceKind
@@ -50,8 +50,6 @@ from apps.gmod import (
     resolve_gmod_game_port,
     sync_gmod_workshop_manifest,
 )
-from cmd_app_manage import AppManageMode, AppManageState
-from cmd_app_manage_render import build_settings_view
 from node_api.app_installer import NodeAppInstallInputKind, NodeAppInstallRequest, NodeAppInstallerService
 from node_api.service import NodeApiService
 
@@ -452,7 +450,7 @@ class GmodIntegrationTests(unittest.TestCase):
                 instance_key="alpha",
                 friendly_name="GMod Alpha",
                 subfolder="gmod-alpha",
-                steam_branch_id=GMOD_X64_STEAM_BRANCH,
+                branch_id=GMOD_X64_STEAM_BRANCH,
                 inputs={AppInstallInput.GAME_SERVER_LOGIN_TOKEN: token},
             )
         )
@@ -575,20 +573,10 @@ class GmodIntegrationTests(unittest.TestCase):
             assert settings_manager is not None
 
             setting_keys = tuple(setting.key for setting in settings_manager.app.settings_page_options)
-            management_view = build_settings_view(
-                app=app,
-                state=AppManageState(mode=AppManageMode.SETTINGS, page=0, app_name=app.name),
-                acl=cast(Any, Mock()),
-                actor_user_id=42,
-            )
-            management_setting_keys = tuple(setting.key for setting in management_view.settings.visible)
 
         self.assertNotIn("workshop_collection_id", setting_keys)
         self.assertNotIn("workshop_auto_update", setting_keys)
         self.assertNotIn("client_content_workshop_ids", setting_keys)
-        self.assertNotIn("workshop_collection_id", management_setting_keys)
-        self.assertNotIn("workshop_auto_update", management_setting_keys)
-        self.assertNotIn("client_content_workshop_ids", management_setting_keys)
 
     def test_workshop_source_mutations_persist_and_regenerate_client_manifest(self) -> None:
         with TemporaryDirectory() as temporary_directory:
@@ -856,7 +844,6 @@ class GmodIntegrationTests(unittest.TestCase):
                 process = _ExitedProcess()
                 manager = object.__new__(App_Manager)
                 manager.apps = {app.name: app}
-                manager.current = None
                 notices: list[str] = []
 
                 async def launch() -> None:
@@ -932,7 +919,6 @@ class GmodIntegrationTests(unittest.TestCase):
                 app.set_steam_game_server_login_token(token)
                 manager = object.__new__(App_Manager)
                 manager.apps = {app.name: app}
-                manager.current = None
                 notices: list[str] = []
 
                 def capture_notice(bound: object) -> None:
@@ -1587,6 +1573,7 @@ class GmodInstallerTests(unittest.TestCase):
                 recipes = manager.list_install_recipes()
                 self.assertEqual(len(recipes), 1)
                 recipe = recipes[0]
+                assert isinstance(recipe, AppSteamInstallRecipe)
                 self.assertEqual(recipe.scope, "gmod")
                 self.assertEqual(recipe.label, "Garry's Mod")
                 self.assertEqual(recipe.default_port, GMOD_DEFAULT_PORT)
@@ -1624,7 +1611,7 @@ class GmodInstallerTests(unittest.TestCase):
                     friendly_name="GMod Alpha",
                     subfolder="gmod-alpha",
                     port=27031,
-                    steam_branch_id=GMOD_X64_STEAM_BRANCH,
+                    branch_id=GMOD_X64_STEAM_BRANCH,
                     inputs={AppInstallInput.GAME_SERVER_LOGIN_TOKEN: token},
                 )
                 self.assertNotIn(token, repr(request))

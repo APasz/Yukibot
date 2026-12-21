@@ -75,7 +75,7 @@ from apps._save_files import (
     get_app_save_root,
     replace_directory_from_zip,
 )
-from apps._setting_metadata import NEW_WORLD_HINTS
+from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints
 from apps._setting_models import SettingCondition
 from apps._settings import (
     App_Settings,
@@ -89,6 +89,8 @@ from apps._settings import (
     SettingsConflictError,
     SettingsSnapshot,
     StringSettingSpec,
+    file_reference_source,
+    reference_ids,
 )
 from apps._structured_settings import SettingChange, StructuredField
 from apps._tailer import Tailer
@@ -1318,6 +1320,16 @@ class MinecraftItemRegistrySnapshot:
     @classmethod
     def empty(cls) -> "MinecraftItemRegistrySnapshot":
         return cls()
+
+    @classmethod
+    def read(cls, path: Path) -> "MinecraftItemRegistrySnapshot":
+        try:
+            raw_payload: object = json.loads(path.read_text(config.STR_ENCODE))
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid Minecraft item registry JSON at {path}: {error}") from error
+        except OSError as error:
+            raise ValueError(f"Unable to read Minecraft item registry at {path}: {error}") from error
+        return cls.from_mapping(_recipe_mapping(raw_payload, label="Minecraft item registry"))
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "MinecraftItemRegistrySnapshot":
@@ -3021,7 +3033,7 @@ class Minecraft_Settings(App_Settings):
                 power_level=Power_Level.sudo,
             ),
             Setting[str](
-                StringSettingSpec(raw_validator=_valid_world_name),
+                StringSettingSpec(raw_validator=_valid_world_name, hints=SettingHints.for_reference("worlds", strict=False)),
                 "Level Name",
                 "level-name",
                 [],
@@ -3095,10 +3107,18 @@ class Minecraft_Settings(App_Settings):
         self._server_setting_keys = frozenset(setting.key for setting in options)
         options.extend(self._computer_craft.values())
         super().__init__(pointer, options, version_getter=version_getter)
+        self.register_reference_source("worlds", self._world_references)
+
+    def _world_references(self) -> Mapping[str, str]:
+        return reference_ids(
+            path.name for path in self.pointer.parent.iterdir()
+            if path.info.is_dir(follow_symlinks=False) and path.name == path.name.strip() and _valid_world_name(path.name)
+            and (path / "level.dat").is_file(follow_symlinks=False)
+        )
 
     @property
-    def options(self) -> list[Setting]:
-        options = super().options
+    def available_options(self) -> list[Setting]:
+        options = super().available_options
         if self._computer_craft_available:
             return options
         return [option for option in options if option.key not in self._computer_craft]
@@ -3310,7 +3330,12 @@ class Minecraft(App[Minecraft_Config]):
         file_settings: Path = cfg.directory.absolute() / "server.properties"
         self.cmd_start = ["bash", "run.sh"]
         self.process = None
-        super().__init__(bot, am, cfg, Minecraft_Settings(file_settings, version_getter=lambda: cfg.version), Mod_MC)
+        settings = Minecraft_Settings(file_settings, version_getter=lambda: cfg.version)
+        settings.register_reference_source("items", file_reference_source(
+            self._existing_item_registry_path,
+            lambda path: {item: item for item in MinecraftItemRegistrySnapshot.read(path).item_ids},
+        ))
+        super().__init__(bot, am, cfg, settings, Mod_MC)
 
         self._file_settings: Path = file_settings
         self._server_properties: MinecraftServerPropertiesSnapshot | None = _load_server_properties_snapshot(
@@ -3686,20 +3711,15 @@ class Minecraft(App[Minecraft_Config]):
         except OSError as xcp:
             raise ValueError(f"Unable to write Minecraft recipe book at {recipe_book_path}: {xcp}") from xcp
 
-    def load_kubejs_item_registry(self) -> MinecraftItemRegistrySnapshot:
-        item_registry_path = self._resolve_existing_yukibot_data_path(
+    def _existing_item_registry_path(self) -> Path:
+        return self._resolve_existing_yukibot_data_path(
             current_path=self._yukibot_item_registry_path(),
             legacy_path=self._legacy_yukibot_item_registry_path(),
         )
-        if not item_registry_path.exists():
-            return MinecraftItemRegistrySnapshot.empty()
-        try:
-            raw_payload: object = json.loads(item_registry_path.read_text(config.STR_ENCODE))
-        except json.JSONDecodeError as xcp:
-            raise ValueError(f"Invalid Minecraft item registry JSON at {item_registry_path}: {xcp}") from xcp
-        except OSError as xcp:
-            raise ValueError(f"Unable to read Minecraft item registry at {item_registry_path}: {xcp}") from xcp
-        return MinecraftItemRegistrySnapshot.from_mapping(_recipe_mapping(raw_payload, label="Minecraft item registry"))
+
+    def load_kubejs_item_registry(self) -> MinecraftItemRegistrySnapshot:
+        path = self._existing_item_registry_path()
+        return MinecraftItemRegistrySnapshot.read(path) if path.exists() else MinecraftItemRegistrySnapshot.empty()
 
     def resolve_minecraft_item_icon_path(self, item_id: str) -> Path | None:
         normalised_item_id = _normalise_minecraft_resource_location(item_id, field_name="minecraft item icon id")

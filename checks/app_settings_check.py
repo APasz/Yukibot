@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from _security import Access_Control, Power_Level
 from apps._setting_metadata import SETTING_ISSUES, ApplyTiming, SettingHints, SettingValidationError
-from apps._setting_models import SettingCondition, SettingsEdit, StructuredSettings
+from apps._setting_models import SettingCondition, SettingsEdit, StructuredSettings, supports_edit
 from apps._structured_settings import (
     MinMax, SettingShape, SettingValue, SetValue, StructuredEdits, StructuredField, project_setting_schema,
 )
@@ -28,9 +28,6 @@ from apps._settings import (
 from apps.minecraft import Minecraft_Setting_Group
 from checks.node_api_check import _attach_settings, _build_app, _DummyApp, _DummySettingsApp, _setting
 from checks.workspace_shell_check import BASE, NODE, USER
-from cmd_app_common import recent_value_at
-from cmd_app_manage import _public_setting_update_text, _setting_current_input_value
-from cmd_app_manage_render import recent_options
 from node_api.app_state import NodeAppEntry
 from node_api.service import NodeApiService
 from node_api.settings_routes import register_settings_routes
@@ -345,6 +342,91 @@ def test_node_validates_tuple_positions_before_writing_and_keeps_bad_lengths_rea
             assert listing.structured and not listing.structured.fields[0].can_edit
 
 
+def conditional_fixture() -> StructuredField:
+    row = {
+        "type": "object", "required": ["item", "count", "enabled", "message"],
+        "properties": {
+            "item": {"type": "string", "x-settings": {"reference": {"source": "items"}}},
+            "count": {"type": "integer", "minimum": 1},
+            "enabled": {"type": "boolean"},
+            "message": {"type": "string"},
+        },
+        "x-conditions": {
+            "item": {"source": "enabled", "values": [True]},
+            "count": {"source": "enabled", "values": [True]},
+            "message": {"source": "enabled", "values": [False]},
+        },
+    }
+    return StructuredField(
+        key="rewards", label="Rewards", group_label="Example", permission_level="user", can_edit=True,
+        description="", shape=project_setting_schema({"type": "array", "items": row, "x-item-label": "Rule"}),
+        value=[{"enabled": True, "item": "retired", "count": 2}, {"enabled": False, "message": "None"}],
+    )
+
+
+def test_conditional_members_follow_each_row_before_validation_and_write() -> None:
+    node, app = settings_fixture()
+    assert app.settings
+    settings = app.settings.app
+    field = conditional_fixture()
+    provider = Mock(return_value={"stone": "Stone"})
+    settings.register_reference_source("items", provider)
+    with (
+        patch.object(settings, "structured_fields", return_value=(field,)),
+        patch.object(settings, "save_structured") as write,
+    ):
+        listing = node.build_setting_list(app=app, actor_user_id=USER.discord_id)
+        assert listing.structured and listing.structured.fields[0].can_edit
+        assert StructuredSettings.model_validate_json(listing.structured.model_dump_json()) == listing.structured
+        valid = {"enabled": True, "item": "retired", "count": 4}
+        disabled = {"enabled": False, "message": "Off"}
+        for row, member in (
+            ({**disabled, "item": "stone"}, "item"), ({"enabled": False}, "message"),
+            ({"enabled": True, "count": 1}, "item"), ({**disabled, "count": None}, "count"),
+            ({**disabled, "enabled": 0}, "enabled"), ({"item": "stone"}, "enabled"),
+        ):
+            with pytest.raises(HTTPException) as error:
+                _submit_structured(node, app, field, [valid, row])
+            issue, = SETTING_ISSUES.validate_python(error.value.detail)
+            assert issue.loc == ("structured", "changes", "rewards", "value", 1, member)
+        write.assert_not_called()
+        _submit_structured(node, app, field, [valid, disabled])
+        provider.assert_not_called()
+        changed = [disabled, {**valid, "item": "stone"}]
+        _submit_structured(node, app, field, changed)
+        provider.assert_called_once()
+        assert write.call_args.args[0]["rewards"].value == changed
+
+
+def test_sibling_conditions_distinguish_absent_null_and_typed_values() -> None:
+    schema = {
+        "type": "object", "required": ["note"],
+        "properties": {
+            "mode": {"anyOf": [{"type": "integer", "enum": [0, 1, 2]}, {"type": "null"}]},
+            "note": {"type": "string"},
+            "internal": {"type": "boolean", "x-preserve": True},
+        },
+    }
+    rule = {"source": "mode", "values": [0, 2, None]}
+    shape = project_setting_schema({**schema, "x-conditions": {"note": rule}})
+    valid: tuple[SettingValue, ...] = (
+        {}, {"mode": 1}, {"mode": 0, "note": ""}, {"mode": 2, "note": ""}, {"mode": None, "note": ""},
+    )
+    for value in valid:
+        shape.validate_value(value, "example", "Example", editing=True)
+    for invalid in (False, "0", 3):
+        field = conditional_fixture().model_copy(update={"shape": shape, "value": {"mode": invalid}})
+        assert not supports_edit(field)
+    for conditions in (
+        {"missing": rule}, {"internal": rule}, {"note": {**rule, "source": "missing"}},
+        {"note": {**rule, "source": "internal"}}, {"mode": rule},
+        {"note": rule, "mode": {"source": "note", "values": ["on"]}},
+        *({"note": {**rule, "values": values}} for values in ([], [0, 0], [False], ["0"], [3], [0.5], [{}])),
+    ):
+        with pytest.raises(ValueError):
+            project_setting_schema({**schema, "x-conditions": conditions})
+
+
 def variant_fixture() -> StructuredField:
     class Existing(BaseModel):
         mode: Literal["existing"]
@@ -478,28 +560,13 @@ def test_setting_notifications_respect_both_privacy_flags(sensitive: bool, hidde
     _attach_settings(app, _DummySettingsApp(Path(__file__), [item]))
     actor = USER.discord_id
     result = asyncio.run(node.update_setting(app=app, actor_user_id=actor, setting_key=item.key, value="submitted"))
-    public = _public_setting_update_text(app=app, setting=item, actor_user_id=actor)
     private = sensitive or hidden
-    for message in (result.message, public):
-        assert item.label in message
-        assert ("submitted" in message) is not private
+    assert item.label in result.message
+    assert ("submitted" in result.message) is not private
     assert result.setting.recent_inputs == (() if private else ("submitted",))
     assert result.setting.current_input_value == ("" if hidden else "submitted")
     assert result.setting.loaded_input_value == (None if private else "original")
     assert ("loaded_input_value" in result.setting.to_mapping()) is not private
-
-
-def test_discord_modal_respects_separate_reveal_level() -> None:
-    _, app = settings_fixture()
-    assert app.settings
-    item = app.settings.app.get_setting("password")
-    assert item
-    acl = Mock(spec=Access_Control)
-    for allowed in (False, True):
-        acl.can.return_value = allowed
-        initial = _setting_current_input_value(item, settings_manager=app.settings, acl=acl, actor_user_id=77)
-        acl.can.assert_called_with(77, item.do_hide)
-        assert initial == ("sample-secret" if allowed else "")
 
 
 def test_hidden_input_and_load_errors_do_not_echo_values() -> None:
@@ -578,7 +645,7 @@ def test_forced_dependencies_retract_and_preserve_another_users_masked_edit() ->
     assert manager.value_for(last, 2) is True
 
 
-def test_history_is_scoped_to_actor_and_instance_across_discord_and_web() -> None:
+def test_history_is_scoped_to_actor_and_instance_across_drafts_and_saves() -> None:
     node, app = settings_fixture()
     _, other = settings_fixture()
     actor = USER.discord_id
@@ -586,17 +653,13 @@ def test_history_is_scoped_to_actor_and_instance_across_discord_and_web() -> Non
     assert manager
     name = manager.app.get_setting("name")
     assert name
-    manager.update_setting(actor, name, "Discord", remember_input=True)
+    manager.update_setting(actor, name, "Draft", remember_input=True)
     manager.update_setting(77, name, "Independent", remember_input=True)
     saved = asyncio.run(node._app_operations.edit_settings(
         app=app, actor_user_id=actor,
         edit=SettingsEdit(action="save", revision=manager.revision(actor), values={"name": "Web"}),
     ))
-    assert next(item for item in saved.settings if item.key == "name").recent_inputs == ("Web", "Discord")
-    assert [option.label for option in recent_options(name, actor_user_id=actor)] == ["Web", "Discord"]
-    assert recent_value_at(name, "0", actor_user_id=actor) == "Web"
-    assert recent_value_at(name, "0", actor_user_id=77) == "Independent"
-    assert recent_value_at(name, "1", actor_user_id=77) is None
+    assert next(item for item in saved.settings if item.key == "name").recent_inputs == ("Web", "Draft")
     assert not name.recent_inputs
     for instance, user, expected in ((app, 77, ("Independent",)), (other, actor, ())):
         listing = node.build_setting_list(app=instance, actor_user_id=user)

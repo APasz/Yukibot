@@ -952,16 +952,17 @@ def test_runtime_change_during_properties_load_blocks_migration(
 ) -> None:
     from playwright.sync_api import expect
 
-    pending: list[Route] = []
-    page.route("**/api/workspace/*/*/properties", lambda route: pending.append(route))
+    def start_before_reply(route: Route) -> None:
+        stopped = route.fetch()
+        assert page.request.post(f"{workspace_preview}/running").ok
+        expect(page.get_by_title("Live activity")).to_contain_text("Day 42")
+        route.fulfill(response=stopped)
+
+    properties = "**/api/workspace/*/*/properties"
+    page.route(properties, start_before_reply, times=1)
     page.goto(workspace_preview)
-    with page.expect_request("**/api/workspace/*/*/properties"):
+    with page.expect_response(properties):
         page.get_by_role("button", name="Properties", exact=True).click()
-    (route,) = pending
-    stopped = route.fetch()
-    assert page.request.post(f"{workspace_preview}/running").ok
-    expect(page.get_by_title("Live activity")).to_contain_text("Day 42")
-    route.fulfill(response=stopped)
     page.get_by_role("button", name="Instance actions").click()
     expect(page.get_by_role("button", name="Migrate player profiles")).to_be_disabled()
 
@@ -1975,6 +1976,27 @@ def test_range_tuple_tracks_crossed_endpoints(workspace_preview: str, page: Page
     edit = _submit_settings(page, save)
     assert edit.structured and edit.structured.changes[field.key].model_dump() == {
         "op": "set", "value": [0.5, 0.5],
+    }
+
+
+def test_conditional_properties_change_only_their_own_row(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.app_settings_check import conditional_fixture
+
+    editor = _open_structured_editor(workspace_preview, page, conditional_fixture())
+    first = editor.get_by_role("group", name="Rule 1", exact=True)
+    second = editor.get_by_role("group", name="Rule 2", exact=True)
+    first.get_by_label("enabled").uncheck()
+    expect(first.get_by_label("item", exact=True)).to_have_count(0)
+    first.get_by_label("message").fill("Disabled")
+    expect(second.get_by_label("message")).to_have_value("None")
+    second.get_by_label("enabled").check()
+    expect(second.get_by_label("count")).to_have_value("1")
+    second.get_by_label("item", exact=True).fill("stone")
+    edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
+    assert edit.structured and edit.structured.changes["rewards"].model_dump() == {
+        "op": "set", "value": [{"enabled": False, "message": "Disabled"}, {"enabled": True, "item": "stone", "count": 1}],
     }
 
 

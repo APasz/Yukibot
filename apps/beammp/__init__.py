@@ -4,11 +4,12 @@ import logging
 import re
 import tomllib
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from logging import Logger
 from pathlib import Path
 from re import Match
+from threading import Lock
 from typing import Any, Final, cast
 
 import hikari
@@ -32,15 +33,18 @@ from apps._config_files import AppConfigFileKind, AppConfigFileRoot
 from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
 from apps._registry import AppRegistration
+from apps._setting_metadata import SettingHints
 from apps._settings import (
     App_Settings,
     BoolSettingSpec,
     ChoiceOption,
     ChoiceSpec,
+    FileStamp,
     IntSettingSpec,
     Setting,
     Setting_Label,
     StringSettingSpec,
+    file_stamp,
 )
 from apps._tailer import Tailer
 from config import Activity_Manager
@@ -280,66 +284,54 @@ class Mod_BeamMP(Mod):
         await self._handle_drop(src, atomic)
 
 
+_BUILTIN_LEVELS = frozenset({
+    "gridmap_v2", "johnson_valley", "automation_test_track", "east_coast_usa", "hirochi_raceway",
+    "driver_training", "west_coast_usa", "utah", "smallgrid", "derby", "small_island", "industrial",
+    "jungle_rock_island", "italy",
+})
+_LEVEL_ACRONYMS = frozenset({"usa", "us", "jp", "au", "uk", "eu", "cn", "ru", "kr", "fr", "it", "de"})
+_LEVEL_PATH = re.compile(r"/levels/([^\\\0]+)/info\.json", re.IGNORECASE)
+
+
+def _level_name(value: str) -> str | None:
+    match = _LEVEL_PATH.fullmatch(value)
+    if match is None or any(part in {"", ".", ".."} for part in match[1].split("/")):
+        return None
+    return match[1]
+
+
+def _client_archives(directory: Path) -> Iterator[Path]:
+    try:
+        for path in directory.iterdir():
+            if path.suffix.casefold() == ".zip" and path.info.is_file(follow_symlinks=False):
+                yield path
+    except FileNotFoundError:
+        # The client resource directory is optional and can disappear during an update.
+        return
+
+
+def _archive_levels(path: Path) -> tuple[str, ...]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return tuple(
+                name.lower() for entry in archive.infolist()
+                if (name := _level_name("/" + entry.filename.lstrip("/")))
+            )
+    except (zipfile.BadZipFile, UnicodeError, NotImplementedError):
+        log.warning("Invalid BeamMP archive: %s", path)
+        return ()
+
+
+def _level_choice(level: str) -> ChoiceOption:
+    label = " ".join(word.upper() if word in _LEVEL_ACRONYMS else word.title() for word in level.split("_"))
+    return ChoiceOption(f"/levels/{level}/info.json", label.strip())
+
+
 class BeamMP_Settings(App_Settings):
     def __init__(self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None) -> None:
-        builtin_maps: set[str] = {
-            "levels/gridmap_v2/info.json",
-            "levels/johnson_valley/info.json",
-            "levels/automation_test_track/info.json",
-            "levels/east_coast_usa/info.json",
-            "levels/hirochi_raceway/info.json",
-            "levels/driver_training/info.json",
-            "levels/west_coast_usa/info.json",
-            "levels/utah/info.json",
-            "levels/smallgrid/info.json",
-            "levels/derby/info.json",
-            "levels/small_island/info.json",
-            "levels/industrial/info.json",
-            "levels/jungle_rock_island/info.json",
-            "levels/italy/info.json",
-        }
-
-        def normalise_member(p: str) -> str | None:
-            p = p.lstrip("/").lower()
-            if not (p.startswith("levels/") and p.endswith("/info.json")):
-                return None
-            return p
-
-        def find_levels(levels: set[str] | None = None) -> list[str]:
-            found: set[str] = set[str](levels or set[str]())
-            mods_dir: Path = pointer.parent / "Resources" / "Client"
-            if not mods_dir.is_dir():
-                return sorted(found)
-
-            for file in mods_dir.glob("*.zip"):
-                try:
-                    with zipfile.ZipFile(file, "r") as zf:
-                        for name in zf.namelist():
-                            norm: str | None = normalise_member(name)
-                            if norm:
-                                found.add(norm)
-                except zipfile.BadZipFile:
-                    log.error(f"BadZip @ {file}")
-                    continue
-            return sorted(found)
-
-        def extract_map_name(name: str) -> str | None:
-            mapname: str = name.strip().lstrip("/").lower()
-            if not (mapname.startswith("levels/") and mapname.endswith("/info.json")):
-                return None
-            core: str = mapname.removeprefix("levels/").removesuffix("/info.json")
-
-            acronyms: set[str] = {"usa", "us", "jp", "au", "uk", "eu", "cn", "ru", "kr", "fr", "it", "de"}
-            words: list[str] = core.split("_")
-            pretty_words: list[str] = [w.upper() if w in acronyms else w.title() for w in words]
-            return " ".join(pretty_words)
-
-        all_levels: list[str] = find_levels(builtin_maps)
-
-        map_choices = ChoiceSpec.discovered(
-            *(ChoiceOption(f"/{lvl}", name) for lvl in all_levels if (name := extract_map_name(lvl)))
-        )
-
+        self._map_lock = Lock()
+        self._archives: dict[Path, tuple[FileStamp, tuple[str, ...]]] = {}
+        self._map_catalogue: ChoiceSpec | None = None
         options = [
             Setting[str](
                 StringSettingSpec(allow_blank=True),
@@ -386,7 +378,10 @@ class BeamMP_Settings(App_Settings):
                 default=True,
             ),
             Setting[str](
-                StringSettingSpec(map_choices),
+                StringSettingSpec(
+                    hints=SettingHints.for_reference("maps"), discover_choices=self._map_choices,
+                    raw_validator=lambda value: _level_name(value) is not None,
+                ),
                 Setting_Label.map_name,
                 "Map",
                 ["General"],
@@ -396,6 +391,30 @@ class BeamMP_Settings(App_Settings):
         ]
         super().__init__(pointer, options, version_getter=version_getter)
 
+    def _map_choices(self) -> ChoiceSpec:
+        # Concurrent searches share archive reads without changing the editor's selected choices.
+        with self._map_lock:
+            return self._scan_maps()
+
+    def _scan_maps(self) -> ChoiceSpec:
+        """Only reopen changed mod archives and drop removed maps from the next snapshot."""
+        archives: dict[Path, tuple[FileStamp, tuple[str, ...]]] = {}
+        directory = self.pointer.parent / "Resources" / "Client"
+        for path in _client_archives(directory):
+            try:
+                stamp = file_stamp(path)
+                cached = self._archives.get(path)
+                archives[path] = cached if cached and cached[0] == stamp else (stamp, _archive_levels(path))
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                log.warning("Cannot read BeamMP archive %s: %s", path, error)
+        if self._map_catalogue is None or archives != self._archives:
+            levels = _BUILTIN_LEVELS.union(*(names for _, names in archives.values()))
+            self._map_catalogue = ChoiceSpec.discovered(*map(_level_choice, sorted(levels)))
+            self._archives = archives
+        return self._map_catalogue
+
     def _load(self) -> None:
         data: dict[str, object] = tomllib.loads(self.pointer.read_text(config.STR_ENCODE))
         for opt in self.options:
@@ -403,7 +422,7 @@ class BeamMP_Settings(App_Settings):
 
     def save(self) -> dict[str, object]:
         data: dict[str, object] = tomllib.loads(self.pointer.read_text(config.STR_ENCODE))
-        for opt in self.options:
+        for opt in self.available_options:
             opt.set(data)
 
         string: str = tomli_w.dumps(data)

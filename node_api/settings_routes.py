@@ -9,7 +9,7 @@ from fastapi import APIRouter, FastAPI, Request
 
 from _api_forms import PrivateFormRoute
 from apps._setting_metadata import SettingsBadRequest
-from apps._setting_models import SettingsEdit
+from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._app import App
 from .app_operations import NodeAppOperationsService
 from .route_contracts import NodeAuthenticatedRouteService
@@ -42,6 +42,17 @@ def register_settings_routes(
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
         return operations.build_setting_list(app=app, actor_user_id=actor_user_id).to_mapping()
+
+    @router.post("/references")
+    async def _setting_references(
+        app_name: str, payload: SettingReferenceQuery, request: Request, access_token: str | None = None,
+    ) -> SettingReferencePage:
+        context = auth.require_access(
+            request, access_token, app_name=app_name, scopes=(NodeApiScope.SETTINGS_READ,),
+        )
+        return await operations.setting_references(
+            app=resolve_app(app_name), actor_user_id=auth.require_actor(context).require_actor_user_id(), query=payload,
+        )
 
     @router.post("", responses={400: {"model": SettingsBadRequest}})
     async def _edit_settings(

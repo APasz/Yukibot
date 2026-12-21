@@ -102,6 +102,21 @@ def format_enabled_app_dump(apps: Sequence[ManagedApp]) -> str:
     return "\n".join(f"{app.name}: {app.cfg.enabled_txt}" for app in ordered_apps) + "\n"
 
 
+def _configured_channel_ids(channels: object, legacy_channel: object) -> tuple[str, ...]:
+    """Use the legacy single channel only when no channel list is configured."""
+    if configured := normalise_optional_channel_ids(channels):
+        return configured
+    single = normalise_optional_channel_id(legacy_channel)
+    return (single,) if single is not None else ()
+
+
+def manager_default_chat_channels(manager: "App_Manager") -> tuple[hikari.Snowflake, ...]:
+    if channels := manager.default_chat_channels:
+        return channels
+    channel = manager.default_chat_channel
+    return (channel,) if channel is not None else ()
+
+
 class App_Manager(metaclass=config.Singleton):
     _BOT_CONFIGURATION_PATH = config.BOT_CONFIGURATION_PATH
     _load_scope_types = staticmethod(load_app_types)
@@ -112,6 +127,9 @@ class App_Manager(metaclass=config.Singleton):
     activity_manager: "Activity_Manager | None" = None
     bot: hikari.GatewayBot | None = None
     _runtime_loop: asyncio.AbstractEventLoop | None = None
+    default_chat_channels: tuple[hikari.Snowflake, ...] = ()
+    default_chat_channel: hikari.Snowflake | None = None
+    default_chat_channel_source = RelayChannelSource.NONE
 
     def __init__(self) -> None:
         self.apps: dict[str, ManagedApp] = {}
@@ -121,9 +139,6 @@ class App_Manager(metaclass=config.Singleton):
         self._lookup: dict[str, str] = {}
         self._managed_shutdown_names: set[str] = set()
         self._notified_runtime_fault_names: set[str] = set()
-        self.default_chat_channels: tuple[hikari.Snowflake, ...] = ()
-        self.default_chat_channel: hikari.Snowflake | None = None
-        self.default_chat_channel_source = RelayChannelSource.NONE
         self.startup_disabled_instances: list[StartupDisabledAppNotice] = []
         self._update_task: asyncio.Task[None] | None = None
         self._bot_configuration_path = self._BOT_CONFIGURATION_PATH
@@ -1356,18 +1371,10 @@ class App_Manager(metaclass=config.Singleton):
 
     def _refresh_default_chat_channel(self) -> None:
         raw = read_json_object(self._default_config_path)
-        channel_texts = normalise_optional_channel_ids(raw.get("default_chat_channels"))
-        if not channel_texts:
-            legacy_channel_text = normalise_optional_channel_id(raw.get("default_chat_channel"))
-            channel_texts = (legacy_channel_text,) if legacy_channel_text is not None else ()
-        if channel_texts:
-            self.default_chat_channels = tuple(hikari.Snowflake(channel_id) for channel_id in channel_texts)
-            self.default_chat_channel = self.default_chat_channels[0]
-            self.default_chat_channel_source = RelayChannelSource.DEFAULT
-            return
-        self.default_chat_channels = ()
-        self.default_chat_channel = None
-        self.default_chat_channel_source = RelayChannelSource.NONE
+        channel_texts = _configured_channel_ids(raw.get("default_chat_channels"), raw.get("default_chat_channel"))
+        self.default_chat_channels = tuple(map(hikari.Snowflake, channel_texts))
+        self.default_chat_channel = self.default_chat_channels[0] if channel_texts else None
+        self.default_chat_channel_source = RelayChannelSource.DEFAULT if channel_texts else RelayChannelSource.NONE
 
     def _resolve_relay_channels(
         self,
@@ -1375,19 +1382,13 @@ class App_Manager(metaclass=config.Singleton):
         instance_chat_channel: object,
         instance_chat_channels: object = None,
     ) -> tuple[tuple[str, ...], tuple[str, ...], RelayChannelSource]:
-        override_channels = normalise_optional_channel_ids(instance_chat_channels)
-        if not override_channels:
-            legacy_override_channel = normalise_optional_channel_id(instance_chat_channel)
-            override_channels = (legacy_override_channel,) if legacy_override_channel is not None else ()
-        if override_channels:
-            return override_channels, override_channels, RelayChannelSource.INSTANCE
-
-        default_chat_channels, default_chat_channel, default_source = self._default_chat_channel_state()
-        if default_chat_channels:
-            return tuple(str(channel_id) for channel_id in default_chat_channels), (), default_source
-        if default_chat_channel is not None:
-            return (str(default_chat_channel),), (), default_source
-        return (), (), RelayChannelSource.NONE
+        overrides = _configured_channel_ids(instance_chat_channels, instance_chat_channel)
+        defaults = tuple(map(str, manager_default_chat_channels(self)))
+        if not overrides:
+            return defaults, (), self.default_chat_channel_source
+        # Guilds may be unknown at startup. The relay takes the first available channel per guild.
+        channels = tuple(dict.fromkeys((*overrides, *defaults)))
+        return channels, overrides, RelayChannelSource.INSTANCE
 
     @staticmethod
     def _set_chat_channel_payload(payload: dict[str, object], channel_texts: Sequence[str]) -> None:
@@ -1402,42 +1403,11 @@ class App_Manager(metaclass=config.Singleton):
             payload.pop("chat_channel", None)
 
     def _default_chat_channel_texts(self) -> frozenset[str]:
-        default_chat_channels, default_chat_channel, _default_source = self._default_chat_channel_state()
-        if default_chat_channels:
-            return frozenset(str(hikari.Snowflake(channel_id)) for channel_id in default_chat_channels)
-        if default_chat_channel is not None:
-            return frozenset({str(hikari.Snowflake(default_chat_channel))})
-        return frozenset()
-
-    def _default_chat_channel_state(
-        self,
-    ) -> tuple[tuple[hikari.Snowflake, ...], hikari.Snowflake | None, RelayChannelSource]:
-        try:
-            default_chat_channels = self.default_chat_channels
-        except AttributeError:
-            default_chat_channels = ()
-            self.default_chat_channels = default_chat_channels
-        try:
-            default_chat_channel = self.default_chat_channel
-        except AttributeError:
-            default_chat_channel = None
-            self.default_chat_channel = default_chat_channel
-        try:
-            default_source = self.default_chat_channel_source
-        except AttributeError:
-            default_source = RelayChannelSource.NONE
-            self.default_chat_channel_source = default_source
-        return default_chat_channels, default_chat_channel, default_source
+        return frozenset(map(str, manager_default_chat_channels(self)))
 
     @staticmethod
     def _app_override_channel_texts(instance_payload: Mapping[str, object]) -> tuple[str, ...]:
-        override_channels = normalise_optional_channel_ids(instance_payload.get("chat_channels"))
-        if override_channels:
-            return override_channels
-        legacy_override_channel = normalise_optional_channel_id(instance_payload.get("chat_channel"))
-        if legacy_override_channel is None:
-            return ()
-        return (legacy_override_channel,)
+        return _configured_channel_ids(instance_payload.get("chat_channels"), instance_payload.get("chat_channel"))
 
     def _validate_app_chat_channel_overrides(self, app: ManagedApp, channel_texts: Sequence[str]) -> None:
         default_channel_texts = self._default_chat_channel_texts()

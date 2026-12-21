@@ -18815,7 +18815,7 @@ class ModWebTests(unittest.TestCase):
         app = Mock(spec=Minecraft)
         app.load_kubejs_recipe_book.return_value = MinecraftRecipeBook(mutations=(mutation,))
         app.load_kubejs_item_registry.return_value = registry
-        app._resolve_existing_yukibot_data_path.return_value.exists.return_value = True
+        app._existing_item_registry_path.return_value.exists.return_value = True
         return build_minecraft_recipe_workspace_state(app)
 
     def test_remote_minecraft_recipe_summaries_parse_remote_workspace_payload(

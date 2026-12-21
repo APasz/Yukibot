@@ -1526,7 +1526,7 @@ class DC_Relay(metaclass=Singleton):
         log.info(f"DC.Register App: {app.name} @ {channel_id=}")
 
     @classmethod
-    def unregister_app(cls, app: "App") -> None:
+    def _unbind_channels(cls, app: "App") -> None:
         empty_channels: list[hikari.Snowflakeish] = []
         for channel_id, apps in cls._chat_channels.items():
             apps.discard(app)
@@ -1534,24 +1534,33 @@ class DC_Relay(metaclass=Singleton):
                 empty_channels.append(channel_id)
         for channel_id in empty_channels:
             cls._chat_channels.pop(channel_id, None)
+
+    @classmethod
+    def unregister_app(cls, app: "App") -> None:
+        cls._unbind_channels(app)
         cls._chat_apps.pop(app.name, None)
         ChatHub().clear_room(app.name)
 
     @classmethod
     def bind_app_channel(cls, app: "App") -> None:
-        cls.unregister_app(app)
+        previous = cls._chat_apps.get(app.name)
+        if previous is not None and previous is not app:
+            cls.unregister_app(previous)
         if not app.supports_chat_relay:
+            cls.unregister_app(app)
             return
 
+        cls._unbind_channels(app)
         channels = cls._app_chat_channels(app)
         cls._chat_apps[app.name] = app
-        hub = ChatHub()
+        endpoints: list[ChatEndpoint] = []
         if app.supports_inbound_chat_relay:
-            hub.bind(app.name, ChatEndpoint(ChatEndpointId.app(app.name), app.friendly))
+            endpoints.append(ChatEndpoint(ChatEndpointId.app(app.name), app.friendly))
         for channel_id in channels:
-            hub.bind(app.name, ChatEndpoint(ChatEndpointId.discord_channel(channel_id), f"Discord {int(channel_id)}"))
+            endpoints.append(ChatEndpoint(ChatEndpointId.discord_channel(channel_id), f"Discord {int(channel_id)}"))
             if app.supports_inbound_chat_relay:
                 cls.register_app_channel(channel_id, app)
+        ChatHub().bind_many(app.name, endpoints, replace=True)
 
     @classmethod
     def _registered_app_chat_channels(cls, app: "App") -> tuple[hikari.Snowflake, ...]:
@@ -1641,9 +1650,11 @@ class DC_Relay(metaclass=Singleton):
         return any(route.channel_id == channel_snowflake for route in await self._active_app_chat_routes(app))
 
     @staticmethod
-    def _app_uses_default_relay_channels(app: "App") -> bool:
+    def _app_uses_default_relay_channel(app: "App", channel_id: hikari.Snowflake) -> bool:
         source: object = getattr(app, "chat_channel_source", None)
         source_value: object = getattr(source, "value", source)
+        if source_value == "instance" and (overrides := getattr(app, "chat_channel_overrides", ())):
+            return channel_id not in overrides
         return source_value == "default"
 
     @staticmethod
@@ -1661,11 +1672,9 @@ class DC_Relay(metaclass=Singleton):
         return getattr(app, "am_receiver", None) is not None
 
     @classmethod
-    def _default_relay_pickup_app(cls, apps: Collection["App"]) -> "App | None":
-        default_apps = tuple(app for app in apps if cls._app_uses_default_relay_channels(app))
-        if not default_apps:
-            return None
-        return min(default_apps, key=cls._app_relay_name)
+    def _default_relay_pickup_app(cls, apps: Sequence["App"], channel_id: hikari.Snowflake) -> "App | None":
+        """Choose the first default recipient in stable app-name order."""
+        return next((app for app in apps if cls._app_uses_default_relay_channel(app, channel_id)), None)
 
     @staticmethod
     def _message_author_is_bot(ctx: hikari.MessageCreateEvent | hikari.GuildMessageCreateEvent) -> bool:
@@ -1793,7 +1802,7 @@ class DC_Relay(metaclass=Singleton):
         for channel_id, apps in sorted(self._chat_channels.items(), key=lambda item: int(hikari.Snowflake(item[0]))):
             channel_snowflake = hikari.Snowflake(channel_id)
             relay_apps = tuple(sorted(apps, key=self._app_relay_name))
-            default_pickup_app = self._default_relay_pickup_app(relay_apps)
+            default_pickup_app = self._default_relay_pickup_app(relay_apps, channel_snowflake)
             owner_id = self._relay_channel_owner_bot_id(channel_snowflake, bot_ids)
             owner_label = bot_labels.get(owner_id, str(owner_id)) if owner_id is not None else "unassigned"
             owned_by_this_bot = owner_id is None or current_bot_id is None or owner_id == current_bot_id
@@ -3462,21 +3471,19 @@ class DC_Relay(metaclass=Singleton):
 
         await message.ensure_enriched()
         owns_shared_relay_channel = self._owns_shared_relay_channel(ctx.channel_id)
-        relay_apps = tuple(sorted(self._chat_channels[ctx.channel_id], key=self._app_relay_name))
-        default_pickup_app = self._default_relay_pickup_app(relay_apps)
+        relay_apps = [
+            app for app in sorted(self._chat_channels.get(ctx.channel_id, ()), key=self._app_relay_name)
+            if await self._is_active_app_chat_channel(app, ctx.channel_id)
+        ]
+        default_pickup_app = self._default_relay_pickup_app(relay_apps, ctx.channel_id)
         for app in relay_apps:
-            app_uses_default_channels = self._app_uses_default_relay_channels(app)
-            if not await self._is_active_app_chat_channel(app, ctx.channel_id):
-                log.debug("Inactive chat channel ignored: app=%s channel=%s", app.name, int(ctx.channel_id))
-                continue
+            app_uses_default_channel = self._app_uses_default_relay_channel(app, ctx.channel_id)
             log.debug(f"{app} | {app._running} | {bool(app.am_receiver)}")
             message.app = app
             await referenced_discord_message()
             message.reference = chat_reference_from_resolved_message(room_id=app.name)
-            should_deliver = True
-            if app_uses_default_channels and app is not default_pickup_app:
+            if app_uses_default_channel and app is not default_pickup_app:
                 can_receive_chat = self._app_can_receive_chat(app)
-                should_deliver = False
                 log.debug(
                     "Shared default relay channel mirrored to non-selected app room: app=%s selected=%s channel=%s deliver_to_app=%s",
                     app.name,
@@ -3496,8 +3503,7 @@ class DC_Relay(metaclass=Singleton):
                 if can_receive_chat:
                     await self._send_chat_event_to_app(event, app)
                 continue
-            if app_uses_default_channels and app is default_pickup_app and not owns_shared_relay_channel:
-                should_deliver = False
+            if app_uses_default_channel and not owns_shared_relay_channel:
                 log.info(
                     "Shared default relay channel recorded with local app pickup only by non-owner: app=%s channel=%s",
                     app.name,
@@ -3511,11 +3517,6 @@ class DC_Relay(metaclass=Singleton):
                 event = self._event_from_app_bound(message, app, author_color_hex=author_color_hex)
                 self._record_chat_event(event)
                 await self._send_chat_event_to_app(event, app)
-                continue
-            if not should_deliver:
-                message.files = set(remote_files)
-                event = self._event_from_app_bound(message, app, author_color_hex=author_color_hex)
-                self._record_chat_event(event)
                 continue
             if ctx.message.attachments and downloaded_attachments is None:
                 downloaded_attachments = await self._download_discord_message_attachments(ctx.message.attachments)
