@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.testclient import TestClient
 import py7zr
 import pytest
-from aiohttp import web
+from aiohttp import BodyPartReader, web
 
 import config
 from _file import MOD_UPLOAD_STAGING_PREFIX
@@ -74,10 +74,9 @@ def harness(tmp_path: Path) -> tuple[NodeModService, App, Mod_Manager]:
         scope="sevendays", join_host="127.0.0.1",
     )
     manager = Mod_Manager(cfg, mod_cls=Mod_7D2D, db_path=tmp_path / "mods.jsonl")
-    app = cast(App, SimpleNamespace(
-        name=cfg.name, friendly=cfg.friendly_name, has_mod_manager=manager, mods=manager,
-        check_running=lambda: False,
-    ))
+    app = Mock(spec=App, friendly=cfg.friendly_name, scope=cfg.scope, has_mod_manager=manager, mods=manager)
+    app.name = cfg.name
+    app.check_running.return_value = False
     service = NodeModService(
         node_name=lambda: "test", require_acl=Mock(), build_runtime_summary=AsyncMock(),
         invalidate_client_pack_content=Mock(), invalidate_mod_inventory=Mock(),
@@ -86,10 +85,11 @@ def harness(tmp_path: Path) -> tuple[NodeModService, App, Mod_Manager]:
     return service, app, manager
 
 
-def _mod_api(service: NodeModService, app_model: App) -> FastAPI:
-    auth = SimpleNamespace(node_name="test", require_access=lambda *_, **__: object(), require_actor=lambda _: SimpleNamespace(require_actor_user_id=lambda: 42))
+def _mod_api(service: NodeModService, app_model: App, *, require_access: Callable[..., object] | None = None) -> FastAPI:
+    auth = Mock(node_name="test", require_access=require_access or Mock(), require_actor_level=AsyncMock())
+    auth.require_actor.return_value.require_actor_user_id.return_value = 42
     api = FastAPI()
-    register_mod_routes(api, auth=auth, resolve_app=lambda _: app_model, mod_service=service, operation_api=Mock(), client_packs=Mock(), api_prefix="/api/node", traffic_log=Mock())  # type: ignore[arg-type]
+    register_mod_routes(api, auth=auth, resolve_app=lambda _: app_model, mod_service=service, operation_api=Mock(), client_packs=Mock(), api_prefix="/api/node", traffic_log=Mock())
     return api
 
 
@@ -508,23 +508,32 @@ def test_server_starting_during_inventory_reload_blocks_installation(
     asyncio.run(run())
 
 
-def test_native_id_and_folder_names_use_separate_namespaces(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+@pytest.mark.parametrize("changed_after_preview", [False, True])
+def test_reusing_folder_for_different_native_id_requires_removal(
+    harness: tuple[NodeModService, App, Mod_Manager], changed_after_preview: bool,
+) -> None:
     service, app, manager = harness
-    for name, native_id in (("First", "Shared"), ("Shared", "Other")):
-        directory = manager.folder / name
-        directory.mkdir()
-        (directory / "ModInfo.xml").write_text(_info(native_id))
+    folder = manager.folder / "First"
+    folder.mkdir()
+    metadata = folder / "ModInfo.xml"
+    metadata.write_text(_info("First" if changed_after_preview else "Other"))
 
     async def run() -> None:
-        preview = await service.inspect_mod_uploads(
-            app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
-            upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
-        )
-        await service.apply_mod_upload(
-            app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
-        )
-        assert manager.index["First"].detect_version() == "2.0"
-        assert manager.index["Shared"].detect_version() == "1.0"
+        with pytest.raises((ValueError, HTTPException), match="Remove 'First' before reusing"):
+            preview = await service.inspect_mod_uploads(
+                app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
+                upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
+            )
+            assert changed_after_preview
+            metadata.write_text(_info("Other"))
+            try:
+                await service.apply_mod_upload(
+                    app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
+                )
+            finally:
+                await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
+        assert metadata.read_text() == _info("Other")
+        assert not service._staged_mod_uploads
 
     asyncio.run(run())
 
@@ -555,7 +564,10 @@ def test_duplicate_installed_native_ids_block_only_ambiguous_uploads(harness: tu
     asyncio.run(run())
 
 
-def test_replacement_target_cannot_change_after_preview(harness: tuple[NodeModService, App, Mod_Manager]) -> None:
+@pytest.mark.parametrize("rename", [True, False])
+def test_replacement_target_cannot_change_after_preview(
+    harness: tuple[NodeModService, App, Mod_Manager], rename: bool,
+) -> None:
     service, app, manager = harness
     directory = manager.folder / "OriginalFolder"
     directory.mkdir()
@@ -566,13 +578,15 @@ def test_replacement_target_cannot_change_after_preview(harness: tuple[NodeModSe
             app=app, uploads=[UploadFile(_zip(("First",), version="2.0"), filename="update.zip")],
             upload_names=None, actor_user_id=42, placement=ModPlacement.SERVER_ENABLED,
         )
-        moved = directory.rename(manager.folder / "MovedFolder")
+        moved = directory.rename(manager.folder / "MovedFolder") if rename else directory
+        if not rename:
+            (moved / "ModInfo.xml").write_text(_info("First", "3.0"))
         with pytest.raises(HTTPException, match="changed since this preview") as error:
             await service.apply_mod_upload(
                 app=app, actor_user_id=42, upload_id=preview.upload_id, names=("First",), replace_names=("First",),
             )
         assert error.value.status_code == 409
-        assert (moved / "ModInfo.xml").read_text() == _info("First")
+        assert (moved / "ModInfo.xml").read_text() == _info("First", "1.0" if rename else "3.0")
         assert not (manager.folder / "First").exists()
         await service.discard_mod_upload(app=app, actor_user_id=42, upload_id=preview.upload_id)
 
@@ -810,9 +824,7 @@ def test_authentication_runs_before_multipart_parsing(harness: tuple[NodeModServ
         authenticated = True
         return object()
 
-    auth = SimpleNamespace(node_name="test", require_access=require_access, require_actor=lambda _: SimpleNamespace(require_actor_user_id=lambda: 42))
-    app = FastAPI()
-    register_mod_routes(app, auth=auth, resolve_app=lambda _: app_model, mod_service=service, operation_api=Mock(), client_packs=Mock(), api_prefix="/api/node", traffic_log=Mock())  # type: ignore[arg-type]
+    app = _mod_api(service, app_model, require_access=require_access)
 
     # A streaming ASGI client avoids a client-side multipart encoder reading the file first.
     async def run() -> None:
@@ -1008,7 +1020,7 @@ def test_preview_serialises_install_and_cancel_events_and_allows_retry_after_fai
         apply = AsyncMock(side_effect=install)
         discard = AsyncMock()
         await show_mod_upload_preview(ui=cast(ModWebUi, ui), preview=preview, apply=apply, discard=discard)
-        task = asyncio.create_task(buttons["Install selected"]())
+        task = asyncio.ensure_future(buttons["Install selected"]())
         await asyncio.wait_for(started.wait(), timeout=1)
         await buttons["Install selected"]()
         await buttons["Cancel"]()
@@ -1191,14 +1203,17 @@ def test_portal_forwarding_streams_files_without_whole_file_reads(harness: tuple
     chunks_received = 0
 
     class GuardedReader(BufferedReader):
-        def read(self, size: int = -1) -> bytes:
-            assert 0 < size <= 1024**2, "The forwarding client tried to buffer the whole file"
+        def read(self, size: int | None = -1) -> bytes:
+            assert size is not None and 0 < size <= 1024**2, "The forwarding client tried to buffer the whole file"
             return super().read(size)
 
-    def open_guarded(pointer: Path, mode: str = "r", *args: object, **kwargs: object):
+    def open_guarded(
+        pointer: Path, mode: str = "r", buffering: int = -1, encoding: str | None = None,
+        errors: str | None = None, newline: str | None = None,
+    ):
         if pointer == upload_path and mode == "rb":
             return GuardedReader(original_open(pointer, "rb", buffering=0))
-        return original_open(pointer, mode, *args, **kwargs)
+        return original_open(pointer, mode, buffering, encoding, errors, newline)
 
     async def run() -> None:
         nonlocal chunks_received
@@ -1211,6 +1226,7 @@ def test_portal_forwarding_streams_files_without_whole_file_reads(harness: tuple
             reader = await request.multipart()
             digest = hashlib.sha256()
             async for part in reader:
+                assert isinstance(part, BodyPartReader)
                 if part.name == "upload":
                     while chunk := await part.read_chunk(size=64 * 1024):
                         chunks_received += 1
@@ -1230,7 +1246,7 @@ def test_portal_forwarding_streams_files_without_whole_file_reads(harness: tuple
         monkeypatch.setattr(Path, "open", open_guarded)
         try:
             result = await portal._remote_mod_uploads_async(
-                cast(ModWebNodeLink, SimpleNamespace(api_base_url=f"http://127.0.0.1:{port}")),
+                ModWebNodeLink("test", "Test", "/", f"http://127.0.0.1:{port}", "/", False),
                 app.name, ((upload_path.name, upload_path),),
                 ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None),
             )

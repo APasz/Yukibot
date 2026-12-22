@@ -24,7 +24,7 @@ from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mut
 from _utils import Utilities
 from apps._app import App, ConfigT
 from apps._config import AppVersion, KnownModPageProvider, ModPlacement, known_mod_page_provider_for_url
-from apps._mod import Mod, Mod_Manager
+from apps._mod import Mod, Mod_Manager, ModUploadRollbackError
 from apps._node_api import JsonValue, NodeModUploadSource, optional_int, optional_string, required_bool, required_string
 from apps.factorio import (
     Factorio,
@@ -1265,7 +1265,6 @@ async def update_mod(
     version: str | None = None,
 ) -> FactorioModUpdateApplyResult:
     _require_factorio_update_app(app)
-    added_mods: list[Mod] = []
     dependency_actions: tuple[NodeModUpdateDependency, ...] = ()
     mod: Mod | None = None
     update_check: NodeModUpdateCheckResult | None = None
@@ -1303,10 +1302,9 @@ async def update_mod(
         )
         credentials = _factorio_mod_portal_credentials(app)
 
-        with tempfile.TemporaryDirectory(prefix="yukibot-factorio-mod-update-") as temp_dir:
+        # Staging beside Mods keeps backup renames on the same filesystem.
+        with tempfile.TemporaryDirectory(prefix="yukibot-factorio-mod-update-", dir=mod.directory.parent) as temp_dir:
             temp_path = Path(temp_dir)
-            backup_dir = temp_path / "previous"
-            backup_dir.mkdir(parents=True, exist_ok=True)
             try:
                 downloads: tuple[FactorioModPortalDownload, ...] = await download_factorio_mods_from_portal(
                     page_url=update_check.page_url,
@@ -1320,9 +1318,13 @@ async def update_mod(
                 raise _http_exception(400, str(xcp)) from xcp
             except RuntimeError as xcp:
                 raise _http_exception(502, str(xcp)) from xcp
-            if len(downloads) != len(selected_mod_ids):
-                raise _http_exception(502, "Factorio mod update did not download every selected archive.")
-            remove_mods: list[Mod] = [mod]
+            if (
+                len(downloads) != len(selected_mod_ids)
+                or {download.mod_id for download in downloads} != set(selected_mod_ids)
+                or len({download.archive_path for download in downloads}) != len(downloads)
+            ):
+                raise _http_exception(502, "Factorio downloads do not match the selected mods.")
+            replacements = {selected_mod_ids[0]: mod}
             for dependency in dependency_actions:
                 if dependency.action is not NodeModUpdateDependencyAction.UPDATE:
                     continue
@@ -1331,48 +1333,22 @@ async def update_mod(
                         502,
                         f"Factorio dependency update is missing installed mod name: {dependency.mod_id}.",
                     )
-                remove_mods.append(_get_mod_or_404(manager, dependency.installed_mod_name))
-            for old_mod in remove_mods:
-                backup_path = backup_dir / old_mod.name
-                File_Utils.copy(old_mod.storage_path, backup_path, True)
+                replacements[dependency.mod_id] = _get_mod_or_404(manager, dependency.installed_mod_name)
+
+            require_app_stopped_for_mod_mutation(app)
             try:
-                for old_mod in remove_mods:
-                    await manager.remove(old_mod, override_coremod=old_mod.is_protected)
-                for download in downloads:
-                    added_mods.append(
-                        await manager.add(
-                            download.archive_path,
-                            atomic=True,
-                            placement=ModPlacement.SERVER_ENABLED,
-                        )
-                    )
-            except Exception:
-                log.exception(
-                    "Factorio mod update failed after removing old mods; attempting restore: app=%s mod=%s",
-                    app.name,
-                    mod.name,
+                added_mods = await manager.add_batch(
+                    tuple(download.archive_path for download in downloads),
+                    placement=ModPlacement.SERVER_ENABLED,
+                    replacing={
+                        download.archive_path: replacements[download.mod_id]
+                        for download in downloads if download.mod_id in replacements
+                    },
                 )
-                for added_mod in tuple(added_mods):
-                    try:
-                        await manager.remove(added_mod, override_coremod=True)
-                    except Exception:
-                        log.exception(
-                            "Factorio mod rollback failed to remove added mod: app=%s mod=%s",
-                            app.name,
-                            added_mod.name,
-                        )
-                try:
-                    for old_mod in remove_mods:
-                        backup_path = backup_dir / old_mod.name
-                        if not backup_path.exists():
-                            continue
-                        await manager.add(
-                            backup_path,
-                            atomic=True,
-                            placement=ModPlacement.SERVER_ENABLED,
-                        )
-                except Exception:
-                    log.exception("Factorio mod restore failed: app=%s mod=%s", app.name, mod.name)
+            except ModUploadRollbackError:
+                recovery = temp_path.with_name(f"{temp_path.name}-recovery")
+                temp_path.rename(recovery)
+                log.exception("Incomplete Factorio mod rollback. Backup directory: %s", recovery)
                 raise
     except RunningAppModMutationError as xcp:
         raise _http_exception(409, str(xcp)) from xcp
@@ -1391,7 +1367,7 @@ async def update_mod(
     assert update_check is not None
     return FactorioModUpdateApplyResult(
         old_mod=mod,
-        added_mods=tuple(added_mods),
+        added_mods=added_mods,
         update_check=update_check,
         dependency_actions=dependency_actions,
     )

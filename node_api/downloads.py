@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -47,9 +48,14 @@ class _RetainedFileResponse(FileResponse):
                          headers=dict(response.headers), stat_result=response.stat_result,
                          background=response.background if initial else None)
         self._release = release
+        self._resuming = not initial
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
+            if self._resuming and scope["method"] == "POST":
+                # Only after owner, selection and If-Range matched a retained file.
+                # Starlette serves byte ranges on GET and HEAD only.
+                scope = {**scope, "method": "GET"}
             await super().__call__(scope, receive, send)
         finally:
             self._release()
@@ -163,10 +169,13 @@ class NodeDownloadStore:
 
     async def response(
         self, *, request: Request, context: NodeRequestContext, build: Callable[[], Awaitable[Response]],
+        selection: str | None = None,
     ) -> Response:
         """Reuse a retained revision only after the route has checked current permissions."""
         now = time.monotonic()
         owner, resource = self._owner(context), self._resource(request)
+        if selection is not None:
+            resource += "#" + hashlib.sha256(selection.encode()).hexdigest()
         validator = request.headers.get("if-range") if "range" in request.headers else None
         with self._lock:
             self._prune(now)

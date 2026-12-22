@@ -4,14 +4,14 @@ import enum
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import zip_longest
 from pathlib import Path, PurePosixPath
 from re import Pattern
-from string import Formatter
-from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 import hikari
 from modmux.models import Provider
@@ -32,27 +32,47 @@ from apps._property_models import (
     validate_required_friendly_name as validate_required_friendly_name,
 )
 from apps._logs import InstanceLogs
+from apps._mod_models import (
+    CLIENT_PACK_CHANGELOG_MAX_LENGTH as CLIENT_PACK_CHANGELOG_MAX_LENGTH,
+    CLIENT_PACK_FILENAME_PLACEHOLDERS as CLIENT_PACK_FILENAME_PLACEHOLDERS,
+    CLIENT_PACK_FILENAME_STEM_MAX_LENGTH as CLIENT_PACK_FILENAME_STEM_MAX_LENGTH,
+    CLIENT_PACK_FILENAME_TEMPLATE_DEFAULT as CLIENT_PACK_FILENAME_TEMPLATE_DEFAULT,
+    CLIENT_PACK_FILENAME_TEMPLATE_MAX_LENGTH as CLIENT_PACK_FILENAME_TEMPLATE_MAX_LENGTH,
+    CLIENT_PACK_METADATA_DESCRIPTION_MAX_LENGTH as CLIENT_PACK_METADATA_DESCRIPTION_MAX_LENGTH,
+    CLIENT_PACK_METADATA_NAME_MAX_LENGTH as CLIENT_PACK_METADATA_NAME_MAX_LENGTH,
+    MOD_PAGE_PROVIDER_BY_LAUNCHER as MOD_PAGE_PROVIDER_BY_LAUNCHER,
+    AppModCapabilities as AppModCapabilities,
+    ClientPackConfig as ClientPackConfig,
+    ClientPackKubeJsScript as ClientPackKubeJsScript,
+    ClientPackMetadataConfig as ClientPackMetadataConfig,
+    ClientPackPolicy as ClientPackPolicy,
+    CurseForgeFileReference as CurseForgeFileReference,
+    KnownModPageProvider as KnownModPageProvider,
+    LauncherProviderUrls as LauncherProviderUrls,
+    ModDistributionMode as ModDistributionMode,
+    ModDownloadBlockReason as ModDownloadBlockReason,
+    ModMetadataOverrides as ModMetadataOverrides,
+    ModPageLink as ModPageLink,
+    ModPlacement as ModPlacement,
+    ModSide as ModSide,
+    ModType as ModType,
+    _normalise_required_text as _normalise_required_text,
+    is_client_pack_candidate as is_client_pack_candidate,
+    known_mod_page_provider_for_url as known_mod_page_provider_for_url,
+    known_mod_page_providers as known_mod_page_providers,
+    launcher_provider_label as launcher_provider_label,
+    mod_capabilities_for_scope as mod_capabilities_for_scope,
+    mod_pages_in_display_order as mod_pages_in_display_order,
+    normalise_client_pack_changelog as normalise_client_pack_changelog,
+    normalise_client_pack_kubejs_script_path as normalise_client_pack_kubejs_script_path,
+    normalise_mod_page_url as normalise_mod_page_url,
+)
 from apps._names import NameRevision, validate_name
 
 log = logging.getLogger(__name__)
 
 _CLIENT_PACK_VERSION_RE: Pattern[str] = re.compile(r"(?:\d+|\d{4}-\d{2}-\d{2}(?:\.\d+)?)")
-CLIENT_PACK_CHANGELOG_MAX_LENGTH = 4000
 _CLIENT_PACK_NAMES_CHANGELOG_HEADING = "Updated names lists:"
-CLIENT_PACK_METADATA_NAME_MAX_LENGTH = 100
-CLIENT_PACK_METADATA_DESCRIPTION_MAX_LENGTH = 1000
-CLIENT_PACK_FILENAME_TEMPLATE_MAX_LENGTH = 200
-CLIENT_PACK_FILENAME_STEM_MAX_LENGTH = 180
-CLIENT_PACK_FILENAME_TEMPLATE_DEFAULT = "{pack_name}-{version}"
-CLIENT_PACK_FILENAME_PLACEHOLDERS: tuple[str, ...] = (
-    "app_name",
-    "pack_name",
-    "version",
-    "minecraft_version",
-    "format",
-)
-
-
 def next_client_pack_version(current_version: str | None, *, published_on: date | None = None) -> str:
     release_date = published_on or date.today()
     date_version = release_date.isoformat()
@@ -64,71 +84,6 @@ def next_client_pack_version(current_version: str | None, *, published_on: date 
         if sequence_text.isdecimal():
             return f"{date_version}.{int(sequence_text) + 1}"
     return date_version
-
-
-class ModDistributionMode(enum.StrEnum):
-    NONE = "none"
-    RAW_ENABLED = "raw_enabled"
-    SIDE_AWARE_GENERIC_CLIENT_PACK = "side_aware_generic_client_pack"
-    MINECRAFT_LAUNCHER_PACK = "minecraft_launcher_pack"
-    SERVER_PUSH = "server_push"
-    EXTERNAL_MANIFEST = "external_manifest"
-
-
-@dataclass(frozen=True, slots=True)
-class AppModCapabilities:
-    mode: ModDistributionMode
-    supports_raw_download: bool = False
-    supports_client_only: bool = False
-    supports_client_pack: bool = False
-    supports_launcher_formats: bool = False
-    include_client_overrides: bool = False
-    launcher_metadata_providers: tuple[Provider, ...] = ()
-    requires_client_name_files: bool = False
-
-
-_DEFAULT_MOD_CAPABILITIES = AppModCapabilities(mode=ModDistributionMode.NONE)
-_MOD_CAPABILITIES_BY_SCOPE: dict[str, AppModCapabilities] = {
-    "minecraft": AppModCapabilities(
-        mode=ModDistributionMode.MINECRAFT_LAUNCHER_PACK,
-        supports_raw_download=True,
-        supports_client_only=True,
-        supports_client_pack=True,
-        supports_launcher_formats=True,
-        include_client_overrides=True,
-        launcher_metadata_providers=(Provider.MODRINTH, Provider.CURSEFORGE),
-    ),
-    "sevendays": AppModCapabilities(
-        mode=ModDistributionMode.SIDE_AWARE_GENERIC_CLIENT_PACK,
-        supports_raw_download=True,
-        supports_client_only=True,
-        supports_client_pack=True,
-        include_client_overrides=True,
-        requires_client_name_files=True,
-    ),
-    "factorio": AppModCapabilities(
-        mode=ModDistributionMode.RAW_ENABLED,
-        supports_raw_download=True,
-    ),
-    "beammp": AppModCapabilities(
-        mode=ModDistributionMode.SERVER_PUSH,
-        supports_raw_download=True,
-    ),
-    "ets": _DEFAULT_MOD_CAPABILITIES,
-    "ats": _DEFAULT_MOD_CAPABILITIES,
-    "satisfactory": _DEFAULT_MOD_CAPABILITIES,
-}
-
-
-def mod_capabilities_for_scope(scope: str | None) -> AppModCapabilities:
-    if scope is None:
-        return _DEFAULT_MOD_CAPABILITIES
-    return _MOD_CAPABILITIES_BY_SCOPE.get(scope.strip().casefold(), _DEFAULT_MOD_CAPABILITIES)
-
-
-def launcher_provider_label(provider: Provider) -> str:
-    page_provider = MOD_PAGE_PROVIDER_BY_LAUNCHER.get(provider)
-    return page_provider.value if page_provider is not None else provider.value.title()
 
 
 def resolve_config_path(raw: str | Path | None, *, directory: Path | str | None) -> Path | None:
@@ -198,17 +153,6 @@ def normalise_optional_port(raw: object) -> int | None:
     if port <= 0 or port > 65535:
         raise ValueError("port must be between 1 and 65535")
     return port
-
-
-def normalise_client_pack_changelog(raw: object, *, required: bool = False) -> str | None:
-    text = normalise_optional_text(raw)
-    if required and text is None:
-        raise ValueError("Client pack publication requires a changelog.")
-    if text is not None and len(text) > CLIENT_PACK_CHANGELOG_MAX_LENGTH:
-        raise ValueError(
-            f"client pack changelog must be at most {CLIENT_PACK_CHANGELOG_MAX_LENGTH} characters"
-        )
-    return text
 
 
 def normalise_client_pack_version(raw: object, *, required: bool = False) -> str | None:
@@ -324,103 +268,6 @@ def normalise_client_pack_mod_snapshots(
     return tuple(sorted(snapshots, key=lambda mod: mod.friendly.casefold()))
 
 
-_CLIENT_PACK_KUBEJS_SCRIPT_ROOTS = frozenset({"server_scripts", "startup_scripts"})
-
-
-def normalise_client_pack_kubejs_script_path(raw: object) -> str:
-    if not isinstance(raw, str):
-        raise TypeError("client-pack KubeJS script paths must be strings")
-    path = PurePosixPath(raw.strip().replace("\\", "/"))
-    if (
-        path.is_absolute()
-        or len(path.parts) < 2
-        or path.parts[0] not in _CLIENT_PACK_KUBEJS_SCRIPT_ROOTS
-        or any(part in {"", ".", ".."} for part in path.parts)
-    ):
-        raise ValueError(
-            "client-pack KubeJS script paths must be relative to server_scripts or startup_scripts"
-        )
-    if path.name.casefold() == "example.js":
-        raise ValueError("the built-in KubeJS example.js cannot be included in client packs")
-    return path.as_posix()
-
-
-class ClientPackKubeJsScript(BaseModel):
-    relative_path: str
-    included: bool = True
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    @field_validator("relative_path", mode="before")
-    @classmethod
-    def validate_relative_path(cls, raw: object) -> str:
-        return normalise_client_pack_kubejs_script_path(raw)
-
-
-class ClientPackMetadataConfig(BaseModel):
-    name: str = Field(min_length=1, max_length=CLIENT_PACK_METADATA_NAME_MAX_LENGTH)
-    description: str = Field(default="", max_length=CLIENT_PACK_METADATA_DESCRIPTION_MAX_LENGTH)
-    filename_template: str = Field(
-        default=CLIENT_PACK_FILENAME_TEMPLATE_DEFAULT,
-        min_length=1,
-        max_length=CLIENT_PACK_FILENAME_TEMPLATE_MAX_LENGTH,
-    )
-    include_servers_dat: bool = True
-    include_options_txt: bool = True
-
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-
-    @field_validator("filename_template")
-    @classmethod
-    def validate_filename_template(cls, template: str) -> str:
-        if "/" in template or "\\" in template:
-            raise ValueError("client-pack filename templates cannot contain path separators")
-        if any(character in '<>:"|?*' or ord(character) < 32 for character in template):
-            raise ValueError("client-pack filename templates contain invalid filename characters")
-        allowed_placeholders = frozenset(CLIENT_PACK_FILENAME_PLACEHOLDERS)
-        try:
-            fields = tuple(Formatter().parse(template))
-        except ValueError as xcp:
-            raise ValueError("client-pack filename template contains invalid braces") from xcp
-        for _literal, field_name, format_spec, conversion in fields:
-            if field_name is None:
-                continue
-            if field_name not in allowed_placeholders:
-                raise ValueError(f"unknown client-pack filename placeholder: {field_name}")
-            if format_spec or conversion:
-                raise ValueError("client-pack filename placeholders do not support formatting options")
-        return template
-
-    def filename_stem(
-        self,
-        *,
-        app_name: str,
-        version: str,
-        minecraft_version: str,
-        format_name: str,
-    ) -> str:
-        def filename_token(value: str) -> str:
-            token = "".join(
-                character if character.isalnum() or character in {"-", "_", "."} else "_" for character in value.strip()
-            ).strip("._")
-            return token or "client-pack"
-
-        stem = self.filename_template.format(
-            app_name=filename_token(app_name),
-            pack_name=filename_token(self.name),
-            version=filename_token(version),
-            minecraft_version=filename_token(minecraft_version),
-            format=filename_token(format_name),
-        ).strip()
-        if not stem or stem in {".", ".."}:
-            raise ValueError("client-pack filename template produced an empty filename")
-        if len(stem) > CLIENT_PACK_FILENAME_STEM_MAX_LENGTH:
-            raise ValueError(
-                f"client-pack filename stem must be at most {CLIENT_PACK_FILENAME_STEM_MAX_LENGTH} characters"
-            )
-        return stem
-
-
 def normalise_activity_provider_ids(raw: object) -> tuple[str, ...]:
     if raw is None:
         return ()
@@ -475,13 +322,6 @@ def normalise_optional_power_level(raw: object) -> Power_Level | None:
             raise ValueError(f"invalid power level {raw!r}")
         return parsed
     raise TypeError("power level must be a string or integer")
-
-
-def _normalise_required_text(raw: object, *, field_name: str) -> str:
-    text = normalise_optional_text(raw)
-    if text is None:
-        raise ValueError(f"{field_name} must not be empty")
-    return text
 
 
 class SteamUpdateLogin(BaseModel):
@@ -1008,339 +848,6 @@ def _css_font_family_literal(family_name: str) -> str:
     return f'"{escaped_family_name}"'
 
 
-class ModDownloadBlockReason(enum.StrEnum):
-    SERVER_ONLY = "server_only"
-    BUILTIN = "builtin"
-    ARTIFACT = "artifact"
-    OTHER = "other"
-
-    @property
-    def label(self) -> str:
-        match self:
-            case ModDownloadBlockReason.SERVER_ONLY:
-                return "Server only"
-            case ModDownloadBlockReason.BUILTIN:
-                return "Built-in"
-            case ModDownloadBlockReason.ARTIFACT:
-                return "Artifact"
-            case ModDownloadBlockReason.OTHER:
-                return "Not downloadable"
-
-class ModSide(enum.StrEnum):
-    SERVER = "server"
-    CLIENT = "client"
-    BOTH = "both"
-
-
-class ModPlacement(enum.StrEnum):
-    SERVER_ENABLED = "server_enabled"
-    SERVER_DISABLED = "server_disabled"
-    CLIENT_ONLY = "client_only"
-
-    @property
-    def enabled(self) -> bool:
-        return self is ModPlacement.SERVER_ENABLED
-
-    @property
-    def server_loadable(self) -> bool:
-        return self is not ModPlacement.CLIENT_ONLY
-
-    @property
-    def label(self) -> str:
-        match self:
-            case ModPlacement.SERVER_ENABLED:
-                return "Server enabled"
-            case ModPlacement.SERVER_DISABLED:
-                return "Server disabled"
-            case ModPlacement.CLIENT_ONLY:
-                return "Client only"
-
-
-def is_client_pack_candidate(placement: ModPlacement, side: ModSide) -> bool:
-    """Return whether a mod placement may participate in client packs."""
-    if placement is ModPlacement.CLIENT_ONLY:
-        if side is not ModSide.CLIENT:
-            raise ValueError(
-                f"Client-only mod placement requires client-side classification, not {side.value!r}"
-            )
-        return True
-    return placement is not ModPlacement.SERVER_DISABLED
-
-
-class ModType(enum.StrEnum):
-    REGULAR = "regular"
-    COREMOD = "coremod"
-    BUILTIN = "builtin"
-    SERVER = "server"
-    CLIENT = "client"
-    YUKIBOT = "yukibot"
-
-    @property
-    def label(self) -> str:
-        match self:
-            case ModType.REGULAR:
-                return "Regular"
-            case ModType.COREMOD:
-                return "Coremod"
-            case ModType.BUILTIN:
-                return "Built-in"
-            case ModType.SERVER:
-                return "Server"
-            case ModType.CLIENT:
-                return "Client"
-            case ModType.YUKIBOT:
-                return "Yukibot"
-
-    @property
-    def side(self) -> ModSide:
-        match self:
-            case ModType.REGULAR | ModType.COREMOD | ModType.YUKIBOT:
-                return ModSide.BOTH
-            case ModType.SERVER | ModType.BUILTIN:
-                return ModSide.SERVER
-            case ModType.CLIENT:
-                return ModSide.CLIENT
-
-    @property
-    def included_in_client_by_default(self) -> bool:
-        return not self.classification_locked
-
-    @property
-    def classification_locked(self) -> bool:
-        """Detected types cannot be assigned or removed by operators."""
-        return self in (ModType.BUILTIN, ModType.YUKIBOT)
-
-    @property
-    def is_protected(self) -> bool:
-        return self is ModType.COREMOD or self.classification_locked
-
-
-class ModMetadataOverrides(BaseModel):
-    """Optional operator-supplied mod metadata shown in place of detected values."""
-
-    friendly_name: str | None = None
-    version: str | None = None
-    origin: str | None = None
-    added: datetime | None = None
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    @field_validator("friendly_name")
-    @classmethod
-    def validate_friendly_name(cls, raw: str | None) -> str | None:
-        return normalise_optional_friendly_name(raw)
-
-    @field_validator("version", "origin")
-    @classmethod
-    def normalise_text(cls, raw: str | None) -> str | None:
-        return normalise_optional_text(raw)
-
-
-class KnownModPageProvider(enum.StrEnum):
-    MODRINTH = "Modrinth"
-    CURSEFORGE = "CurseForge"
-    NEXUSMODS = "NexusMods"
-    SEVEN_DAYS_TO_DIE_MODS = "7D2Dmods"
-    FACTORIO_MODS = "FactorioMods"
-    MOD_IO = "mod.io"
-    STEAM_WORKSHOP = "Steam Workshop"
-    TRANSPORT_FEVER_NET = "TransportFever.net"
-    THUNDERSTORE = "Thunderstore"
-    PLANET_MINECRAFT = "Planet Minecraft"
-    SPIGOT_MC = "SpigotMC"
-    HANGAR = "Hangar"
-    BUKKIT = "Bukkit"
-    DISCORD = "Discord"
-    REDDIT = "Reddit"
-    YOUTUBE = "YouTube"
-    PATREON = "Patreon"
-    KO_FI = "Ko-fi"
-    GITHUB = "GitHub"
-    GITLAB = "GitLab"
-
-    @property
-    def domains(self) -> tuple[str, ...]:
-        match self:
-            case KnownModPageProvider.MODRINTH:
-                return ("modrinth.com",)
-            case KnownModPageProvider.CURSEFORGE:
-                return ("curseforge.com",)
-            case KnownModPageProvider.NEXUSMODS:
-                return ("nexusmods.com",)
-            case KnownModPageProvider.SEVEN_DAYS_TO_DIE_MODS:
-                return ("7daystodiemods.com",)
-            case KnownModPageProvider.FACTORIO_MODS:
-                return ("mods.factorio.com",)
-            case KnownModPageProvider.MOD_IO:
-                return ("mod.io",)
-            case KnownModPageProvider.STEAM_WORKSHOP:
-                return ("steamcommunity.com",)
-            case KnownModPageProvider.TRANSPORT_FEVER_NET:
-                return ("transportfever.net",)
-            case KnownModPageProvider.THUNDERSTORE:
-                return ("thunderstore.io",)
-            case KnownModPageProvider.PLANET_MINECRAFT:
-                return ("planetminecraft.com",)
-            case KnownModPageProvider.SPIGOT_MC:
-                return ("spigotmc.org",)
-            case KnownModPageProvider.HANGAR:
-                return ("hangar.papermc.io",)
-            case KnownModPageProvider.BUKKIT:
-                return ("dev.bukkit.org",)
-            case KnownModPageProvider.DISCORD:
-                return ("discord.com", "discord.gg")
-            case KnownModPageProvider.REDDIT:
-                return ("reddit.com",)
-            case KnownModPageProvider.YOUTUBE:
-                return ("youtube.com", "youtu.be")
-            case KnownModPageProvider.PATREON:
-                return ("patreon.com",)
-            case KnownModPageProvider.KO_FI:
-                return ("ko-fi.com",)
-            case KnownModPageProvider.GITHUB:
-                return ("github.com",)
-            case KnownModPageProvider.GITLAB:
-                return ("gitlab.com",)
-
-
-_MOD_PAGE_TRACKING_QUERY_NAMES: frozenset[str] = frozenset(
-    {
-        "fbclid",
-        "gclid",
-        "dclid",
-        "gbraid",
-        "wbraid",
-        "mc_cid",
-        "mc_eid",
-        "msclkid",
-        "igshid",
-    }
-)
-_MOD_PAGE_TRACKING_QUERY_PREFIXES: tuple[str, ...] = ("utm_",)
-
-
-def _is_tracking_query_name(name: str) -> bool:
-    normalised_name = name.casefold()
-    return normalised_name in _MOD_PAGE_TRACKING_QUERY_NAMES or normalised_name.startswith(
-        _MOD_PAGE_TRACKING_QUERY_PREFIXES
-    )
-
-
-def _normalise_mod_page_query(parsed_url: SplitResult) -> str:
-    query = parsed_url.query
-    hostname = parsed_url.hostname
-    path = parsed_url.path
-    if hostname is None:
-        raise ValueError("Mod page URLs must include a host")
-
-    query_values = tuple(parse_qsl(query, keep_blank_values=True))
-    if not query_values:
-        return ""
-
-    normalised_hostname = hostname.casefold()
-    if normalised_hostname == "steamcommunity.com" or normalised_hostname.endswith(".steamcommunity.com"):
-        path_segments = tuple(segment for segment in path.split("/") if segment)
-        if path_segments == ("sharedfiles", "filedetails"):
-            return urlencode(
-                tuple(("id", value) for name, value in query_values if name.casefold() == "id")
-            )
-
-    ignored_query_names: frozenset[str] = frozenset()
-    if normalised_hostname == "nexusmods.com" or normalised_hostname.endswith(".nexusmods.com"):
-        ignored_query_names = frozenset({"tab"})
-
-    return urlencode(
-        tuple(
-            (name, value)
-            for name, value in query_values
-            if name.casefold() not in ignored_query_names and not _is_tracking_query_name(name)
-        )
-    )
-
-
-def normalise_mod_page_url(raw: object) -> str:
-    url = _normalise_required_text(raw, field_name="Mod page URL")
-    parsed = urlsplit(url)
-    if parsed.scheme.casefold() != "https" or parsed.hostname is None:
-        raise ValueError("Mod page URLs must be absolute HTTPS URLs")
-    try:
-        port = parsed.port
-    except ValueError as xcp:
-        raise ValueError("Mod page URL has an invalid port") from xcp
-    netloc = parsed.hostname.casefold()
-    if port is not None:
-        netloc = f"{netloc}:{port}"
-    return urlunsplit(("https", netloc, parsed.path, _normalise_mod_page_query(parsed), ""))
-
-
-MOD_PAGE_PROVIDER_BY_LAUNCHER: Mapping[Provider, KnownModPageProvider] = {
-    Provider.MODRINTH: KnownModPageProvider.MODRINTH,
-    Provider.CURSEFORGE: KnownModPageProvider.CURSEFORGE,
-}
-
-
-def known_mod_page_provider_for_url(raw: object) -> KnownModPageProvider | None:
-    try:
-        url = normalise_mod_page_url(raw)
-    except (TypeError, ValueError):
-        return None
-    hostname = urlsplit(url).hostname
-    assert hostname is not None
-    normalised_hostname = hostname.casefold()
-    for provider in KnownModPageProvider:
-        if any(
-            normalised_hostname == domain or normalised_hostname.endswith(f".{domain}")
-            for domain in provider.domains
-        ):
-            return provider
-    return None
-
-
-class ModPageLink(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-    url: str
-
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-
-    @field_validator("url", mode="before")
-    @classmethod
-    def validate_url(cls, raw: object) -> str:
-        return normalise_mod_page_url(raw)
-
-
-def known_mod_page_providers(pages: Iterable[ModPageLink]) -> set[KnownModPageProvider]:
-    return {
-        provider
-        for page in pages
-        if (provider := known_mod_page_provider_for_url(page.url)) is not None
-    }
-
-
-_MOD_PAGE_DISPLAY_ORDER: tuple[KnownModPageProvider, ...] = (
-    KnownModPageProvider.MODRINTH,
-    KnownModPageProvider.CURSEFORGE,
-    KnownModPageProvider.MOD_IO,
-    KnownModPageProvider.STEAM_WORKSHOP,
-    KnownModPageProvider.NEXUSMODS,
-    KnownModPageProvider.TRANSPORT_FEVER_NET,
-    KnownModPageProvider.SEVEN_DAYS_TO_DIE_MODS,
-)
-_MOD_PAGE_DISPLAY_PRIORITY: dict[KnownModPageProvider, int] = {
-    provider: priority for priority, provider in enumerate(_MOD_PAGE_DISPLAY_ORDER)
-}
-
-
-def _mod_page_display_priority(page: ModPageLink) -> int:
-    provider = known_mod_page_provider_for_url(page.url)
-    if provider is None:
-        return len(_MOD_PAGE_DISPLAY_ORDER)
-    return _MOD_PAGE_DISPLAY_PRIORITY.get(provider, len(_MOD_PAGE_DISPLAY_ORDER))
-
-
-def mod_pages_in_display_order(mod_pages: Iterable[ModPageLink]) -> tuple[ModPageLink, ...]:
-    return tuple(sorted(mod_pages, key=_mod_page_display_priority))
-
-
 class ModPageMatchConfidence(enum.StrEnum):
     EXACT = "exact"
     STRONG = "strong"
@@ -1530,26 +1037,6 @@ class ModrinthModMetadata(BaseModel):
         return url
 
 
-class CurseForgeFileReference(BaseModel):
-    project_id: int
-    file_id: int
-
-    @field_validator("project_id", "file_id", mode="before")
-    @classmethod
-    def validate_identifier(cls, raw: object) -> int:
-        if isinstance(raw, bool):
-            raise TypeError("CurseForge identifiers must be integers")
-        if isinstance(raw, int):
-            identifier = raw
-        elif isinstance(raw, str) and raw.strip().isdecimal():
-            identifier = int(raw.strip())
-        else:
-            raise ValueError("CurseForge identifiers must be integers")
-        if identifier <= 0:
-            raise ValueError("CurseForge identifiers must be positive")
-        return identifier
-
-
 class CurseForgeModMetadata(CurseForgeFileReference):
     page_url: str | None = None
     description: str | None = None
@@ -1570,39 +1057,6 @@ class CurseForgeModMetadata(CurseForgeFileReference):
     @classmethod
     def validate_description(cls, raw: object) -> str | None:
         return normalise_optional_text(raw)
-
-
-class LauncherProviderUrls(BaseModel):
-    modrinth: str | None = None
-    curseforge: str | None = None
-    curseforge_reference: CurseForgeFileReference | None = None
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    @field_validator("modrinth", "curseforge", mode="before")
-    @classmethod
-    def validate_optional_url(cls, raw: object) -> str | None:
-        return normalise_optional_text(raw)
-
-    def for_provider(self, provider: Provider) -> str | None:
-        match provider:
-            case Provider.MODRINTH:
-                return self.modrinth
-            case Provider.CURSEFORGE:
-                return self.curseforge
-            case _:
-                raise ValueError(f"Launcher metadata URLs do not support {provider.value}.")
-
-    def has_provider(self, provider: Provider) -> bool:
-        if provider is Provider.CURSEFORGE and self.curseforge_reference is not None:
-            return True
-        return self.for_provider(provider) is not None
-
-    @model_validator(mode="after")
-    def validate_curseforge_source(self) -> LauncherProviderUrls:
-        if self.curseforge is not None and self.curseforge_reference is not None:
-            raise ValueError("Provide either a CurseForge file page or CurseForge project and file IDs, not both.")
-        return self
 
 
 class LauncherMetadataMatchReason(enum.StrEnum):
@@ -1844,75 +1298,6 @@ class BulkLauncherMetadataDiscovery(BaseModel):
         return tuple(
             entry for entry in self.entries if entry.status is BulkLauncherMetadataStatus.EXACT
         )
-
-
-class ClientPackPolicy(enum.StrEnum):
-    REQUIRED = "required"
-    OPTIONAL = "optional"
-    ALTERNATIVE = "alternative"
-
-    @property
-    def label(self) -> str:
-        match self:
-            case ClientPackPolicy.REQUIRED:
-                return "Required"
-            case ClientPackPolicy.OPTIONAL:
-                return "Optional"
-            case ClientPackPolicy.ALTERNATIVE:
-                return "Alternative"
-
-
-class ClientPackConfig(BaseModel):
-    included_in_client: bool = True
-    policy: ClientPackPolicy = ClientPackPolicy.REQUIRED
-    choice_group: str | None = None
-    default_choice: bool = False
-    default_selected: bool = False
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    def apply_default_inclusion(self, mod_type: ModType) -> None:
-        """Apply the type-derived default without marking it as an operator override."""
-        if "included_in_client" not in self.model_fields_set:
-            object.__setattr__(
-                self,
-                "included_in_client",
-                mod_type.included_in_client_by_default,
-            )
-
-    @field_validator("choice_group", mode="before")
-    @classmethod
-    def validate_choice_group(cls, value: object) -> object:
-        if isinstance(value, str) and any(character.isspace() for character in value):
-            raise ValueError("client-pack choice group IDs cannot contain whitespace")
-        return value
-
-    @model_validator(mode="before")
-    @classmethod
-    def preserve_legacy_optional_default(cls, raw: object) -> object:
-        if not is_dict(raw):
-            return raw
-        payload = dict(raw)
-        policy = payload.get("policy", ClientPackPolicy.REQUIRED)
-        if policy in (ClientPackPolicy.OPTIONAL, ClientPackPolicy.OPTIONAL.value):
-            payload.setdefault("default_selected", True)
-        return payload
-
-    @model_validator(mode="after")
-    def validate_choice_configuration(self) -> ClientPackConfig:
-        if self.policy is ClientPackPolicy.ALTERNATIVE:
-            if not self.choice_group:
-                raise ValueError("alternative client-pack mods require a choice group")
-            if self.default_selected:
-                raise ValueError("alternative client-pack mods use default_choice, not default_selected")
-            return self
-        if self.choice_group is not None:
-            raise ValueError("only alternative client-pack mods may have a choice group")
-        if self.default_choice:
-            raise ValueError("only alternative client-pack mods may be the default choice")
-        if self.policy is not ClientPackPolicy.OPTIONAL and self.default_selected:
-            raise ValueError("only optional client-pack mods may be selected by default")
-        return self
 
 
 _VERSION_LOADER_RE: Pattern[str] = re.compile(r"[a-z0-9_]+")
@@ -2420,6 +1805,8 @@ def _format_host_port(*, host: str, port: int | None) -> str:
 
 
 class Mod_Config(BaseModel):
+    installation_id: UUID = Field(default_factory=uuid4)
+    native_id: str | None = None
     name: str
     directory: Path
     client_path: Path | None = None
@@ -2438,6 +1825,13 @@ class Mod_Config(BaseModel):
     platforms: ModPlatformMetadata = Field(default_factory=ModPlatformMetadata)
 
     model_config = ConfigDict(arbitrary_types_allowed=True, str_strip_whitespace=True)
+
+    @field_validator("name")
+    @classmethod
+    def validate_mod_name(cls, name: str) -> str:
+        if not name or name in {".", ".."} or Path(name).name != name or "\\" in name or "\x00" in name:
+            raise ValueError(f"Invalid mod name: {name!r}")
+        return name
 
     @field_validator("notes")
     @classmethod

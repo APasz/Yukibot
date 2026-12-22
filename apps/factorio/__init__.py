@@ -29,7 +29,7 @@ from modmux.models import ModID, Provider
 from modmux.modmux_errors import ModMuxError
 
 import config
-from _async_utils import run_blocking, wait_with_deferred_cancellation
+from _async_utils import run_blocking, run_blocking_owned, wait_with_deferred_cancellation
 from _discord import (
     App_Bound,
     DC_Bound,
@@ -39,7 +39,7 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
-from _file import File_Utils
+from _file import File_Utils, atomic_write_bytes
 from _security import Power_Level, _owner_group
 from apps._logs import LogPattern
 from apps._app import (
@@ -142,7 +142,8 @@ _FACTORIO_DEFAULT_GAME_PORT = 34197
 _FACTORIO_RCON_PORT = 27015
 _FACTORIO_TEMPORARY_SAVE_SUFFIX = "tmp.zip"
 _FACTORIO_INFO_JSON_NAME = "info.json"
-_FACTORIO_IGNORED_MOD_FILES: frozenset[str] = frozenset({"mod-list.json", "mod-settings.dat"})
+_FACTORIO_MOD_LIST = "mod-list.json"
+_FACTORIO_IGNORED_MOD_FILES = frozenset({_FACTORIO_MOD_LIST, "mod-settings.dat"})
 _FACTORIO_MOD_VERSION_RE: Pattern[str] = re.compile(
     r"_(?P<version>v?\d+(?:\.\d+)+(?:[-+._][A-Za-z0-9]+)*)$",
     re.IGNORECASE,
@@ -946,7 +947,7 @@ class FactorioModList:
 
     def save(self, pointer: Path) -> None:
         payload = {"mods": [entry.to_mapping() for entry in self.mods]}
-        pointer.write_text(json.dumps(payload, indent=4) + "\n", config.STR_ENCODE)
+        atomic_write_bytes(pointer, (json.dumps(payload, indent=4) + "\n").encode(config.STR_ENCODE))
 
 
 def _factorio_mod_metadata_from_archive(pointer: Path) -> FactorioModMetadata | None:
@@ -966,16 +967,16 @@ def _factorio_mod_metadata_from_archive(pointer: Path) -> FactorioModMetadata | 
     if pointer.suffix.lower() != ".zip":
         return None
 
-    with zipfile.ZipFile(pointer, "r") as archive:
-        for member_name in archive.namelist():
-            normalised = member_name.rstrip("/")
-            if normalised == _FACTORIO_INFO_JSON_NAME or normalised.endswith(f"/{_FACTORIO_INFO_JSON_NAME}"):
-                label = f"Factorio archive info.json {pointer}"
-                payload = _load_json_object(
-                    archive.read(member_name),
-                    label=label,
-                )
+    try:
+        with zipfile.ZipFile(pointer) as archive:
+            for member in archive.infolist():
+                if member.is_dir() or member.filename.rsplit("/", 1)[-1] != _FACTORIO_INFO_JSON_NAME:
+                    continue
+                label = f"Factorio archive info.json {pointer.name}"
+                payload = _load_json_object(archive.read(member), label=label)
                 return FactorioModMetadata.from_mapping(payload, label=label)
+    except zipfile.BadZipFile as error:
+        raise ValueError(f"Invalid Factorio ZIP archive: {pointer.name}") from error
     return None
 
 
@@ -1020,6 +1021,16 @@ async def _find_factorio_mod_page_via_modmux(*, mod_id: str, muxer: Muxer) -> Mo
 
 
 class Mod_Factorio(Mod):
+    installation_files = (_FACTORIO_MOD_LIST,)
+
+    @staticmethod
+    def name_from_upload(src: Path) -> str:
+        if src.name.casefold() in _FACTORIO_IGNORED_MOD_FILES:
+            raise ValueError(f"Reserved Factorio file: {src.name}")
+        if src.suffix.lower() != ".zip" and not src.is_dir():
+            raise ValueError(f"Expected a Factorio mod ZIP archive: {src.name}")
+        return src.name
+
     def __init__(self, cfg: Mod_Config):
         self._detected_metadata = FactorioModMetadata()
         super().__init__(cfg)
@@ -1044,7 +1055,7 @@ class Mod_Factorio(Mod):
 
     @property
     def mod_list_path(self) -> Path:
-        return self.directory / "mod-list.json"
+        return self.directory / _FACTORIO_MOD_LIST
 
     @property
     def factorio_mod_id(self) -> str:
@@ -1079,8 +1090,8 @@ class Mod_Factorio(Mod):
     def detect_description(self) -> str | None:
         return self._detected_metadata.description
 
-    def native_metadata_id(self) -> str:
-        return self.factorio_mod_id
+    def native_metadata_id(self) -> str | None:
+        return self._detected_metadata.name
 
     def metadata_fallback_id(self) -> str:
         return self.factorio_mod_id.casefold()
@@ -1126,24 +1137,24 @@ class Mod_Factorio(Mod):
 
     async def install(self, src: Path, atomic: bool = True):
         await self._handle_drop(src, atomic)
-        await run_blocking(self._set_mod_list_enabled, True)
+        await run_blocking_owned(self._set_mod_list_enabled, True)
 
     async def uninstall(self, override_coremod: bool = False) -> bool:
         removed = await super().uninstall(override_coremod)
-        await run_blocking(self._remove_mod_list_entry)
+        await run_blocking_owned(self._remove_mod_list_entry)
         return removed
 
     async def _enable_file(self, override_coremod: bool = False) -> Path:
         if not override_coremod:
             self.is_coremod()
-        await run_blocking(self._set_mod_list_enabled, True)
+        await run_blocking_owned(self._set_mod_list_enabled, True)
         self.cfg.enabled = True
         return self.path
 
     async def _disable_file(self, override_coremod: bool = False) -> Path:
         if not override_coremod:
             self.is_coremod()
-        await run_blocking(self._set_mod_list_enabled, False)
+        await run_blocking_owned(self._set_mod_list_enabled, False)
         self.cfg.enabled = False
         return self.path
 

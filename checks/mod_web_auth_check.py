@@ -5,7 +5,6 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import cast
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,10 +23,8 @@ from node_api.service import NodeApiService
 from node_auth import NodeApiScope
 
 
-class FakeRequest:
-    def __init__(self, *, cookies: dict[str, str] | None = None, headers: dict[str, str] | None = None) -> None:
-        self.cookies = cookies or {}
-        self.headers = headers or {}
+def _cookie_request(name: str, value: str) -> Request:
+    return Request({"type": "http", "headers": [(b"cookie", f"{name}={value}".encode("latin-1"))]})
 
 
 class ModWebAuthTests(unittest.TestCase):
@@ -84,7 +81,7 @@ class ModWebAuthTests(unittest.TestCase):
         )
         user = ModWebUser(discord_id=42, username="tester", global_name="Tester", avatar_hash=None)
         session = auth._create_session(user)
-        request = cast(Request, FakeRequest(cookies={_SESSION_COOKIE_NAME: session.session_id}))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session.session_id)
 
         self.assertEqual(auth.current_user(request), user)
 
@@ -98,7 +95,7 @@ class ModWebAuthTests(unittest.TestCase):
         )
         user = ModWebUser(discord_id=42, username="tester", global_name="Tester", avatar_hash=None)
         session = auth._create_session(user)
-        request = cast(Request, FakeRequest(cookies={_SESSION_COOKIE_NAME: session.session_id}))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session.session_id)
 
         with patch.object(auth._cache, "get", wraps=auth._cache.get) as cache_get:
             self.assertEqual(auth.current_user(request), user)
@@ -120,7 +117,7 @@ class ModWebAuthTests(unittest.TestCase):
 
         self.assertNotIn("Max-Age=", self._cookie_header(response, _SESSION_COOKIE_NAME))
         session_id = self._cookie_value(response, _SESSION_COOKIE_NAME)
-        request = cast(Request, cast(object, FakeRequest(cookies={_SESSION_COOKIE_NAME: session_id})))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session_id)
         session = auth.current_session(request)
         self.assertIsNotNone(session)
         assert session is not None
@@ -158,7 +155,7 @@ class ModWebAuthTests(unittest.TestCase):
             first_auth.close()
 
             second_auth = ModWebAuthService(auth_config)
-            request = cast(Request, cast(object, FakeRequest(cookies={_SESSION_COOKIE_NAME: session.session_id})))
+            request = _cookie_request(_SESSION_COOKIE_NAME, session.session_id)
             try:
                 self.assertEqual(second_auth.current_user(request), user)
             finally:
@@ -181,7 +178,7 @@ class ModWebAuthTests(unittest.TestCase):
             first_auth.close()
 
             second_auth = ModWebAuthService(auth_config)
-            request = cast(Request, cast(object, FakeRequest(cookies={_OAUTH_STATE_COOKIE_NAME: state})))
+            request = _cookie_request(_OAUTH_STATE_COOKIE_NAME, state)
             try:
                 pending = second_auth._consume_state(request=request, state=state)
             finally:
@@ -201,7 +198,7 @@ class ModWebAuthTests(unittest.TestCase):
         )
         response = auth.dev_login_response(level=Power_Level.admin, next_path="/mod-web")
         session_id = self._cookie_value(response, _SESSION_COOKIE_NAME)
-        request = cast(Request, FakeRequest(cookies={_SESSION_COOKIE_NAME: session_id}))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session_id)
         user = auth.current_user(request)
 
         self.assertEqual(response.headers["location"], "/mod-web")
@@ -240,7 +237,7 @@ class ModWebAuthTests(unittest.TestCase):
 
         response = auth.login_redirect(next_path="/mod-web")
         session_id = self._cookie_value(response, _SESSION_COOKIE_NAME)
-        request = cast(Request, FakeRequest(cookies={_SESSION_COOKIE_NAME: session_id}))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session_id)
         user = auth.current_user(request)
 
         self.assertEqual(response.headers["location"], "/mod-web")
@@ -267,10 +264,7 @@ class ModWebAuthTests(unittest.TestCase):
         service = NodeApiService()
         service.set_web_auth(auth)
         service.set_acl(acl)
-        request = cast(
-            Request,
-            FakeRequest(cookies={_SESSION_COOKIE_NAME: session.session_id}, headers={}),
-        )
+        request = _cookie_request(_SESSION_COOKIE_NAME, session.session_id)
 
         service.request_auth.require_access(
             request,
@@ -279,7 +273,7 @@ class ModWebAuthTests(unittest.TestCase):
             scopes=(NodeApiScope.MODS_DOWNLOAD,),
         )
 
-    def test_node_api_visitor_session_can_use_home_and_chat_scopes_only(self) -> None:
+    def test_node_api_visitor_session_allows_chat_and_downloads_but_denies_mod_writes(self) -> None:
         auth = ModWebAuthService(
             config.ModWebAuthConfig(
                 discord_client_id="123456789012345678",
@@ -298,7 +292,7 @@ class ModWebAuthTests(unittest.TestCase):
         service = NodeApiService()
         service.set_web_auth(auth)
         service.set_acl(acl)
-        request = cast(Request, FakeRequest(cookies={_SESSION_COOKIE_NAME: session.session_id}, headers={}))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session.session_id)
 
         service.request_auth.require_access(
             request,
@@ -312,12 +306,18 @@ class ModWebAuthTests(unittest.TestCase):
             app_name="minecraft",
             scopes=(NodeApiScope.CHAT_WRITE,),
         )
+        service.request_auth.require_access(
+            request,
+            access_token=None,
+            app_name="minecraft",
+            scopes=(NodeApiScope.MODS_DOWNLOAD,),
+        )
         with self.assertRaises(Exception) as raised:
             service.request_auth.require_access(
                 request,
                 access_token=None,
                 app_name="minecraft",
-                scopes=(NodeApiScope.MODS_DOWNLOAD,),
+                scopes=(NodeApiScope.MODS_WRITE,),
             )
 
         self.assertEqual(getattr(raised.exception, "status_code"), 403)
@@ -342,7 +342,7 @@ class ModWebAuthTests(unittest.TestCase):
         service.set_acl(acl)
         response = auth.dev_login_response(level=Power_Level.user, next_path="/")
         session_id = self._cookie_value(response, _SESSION_COOKIE_NAME)
-        request = cast(Request, FakeRequest(cookies={_SESSION_COOKIE_NAME: session_id}, headers={}))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session_id)
 
         service.request_auth.require_access(
             request,
@@ -380,7 +380,7 @@ class ModWebAuthTests(unittest.TestCase):
         service.set_acl(acl)
         response = auth.dev_login_response(level=Power_Level.sudo, next_path="/")
         session_id = self._cookie_value(response, _SESSION_COOKIE_NAME)
-        request = cast(Request, FakeRequest(cookies={_SESSION_COOKIE_NAME: session_id}, headers={}))
+        request = _cookie_request(_SESSION_COOKIE_NAME, session_id)
 
         service.request_auth.require_access(
             request,

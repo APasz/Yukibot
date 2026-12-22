@@ -406,7 +406,7 @@ _NODE_API_SCOPE_WEB_LEVELS: dict[NodeApiScope, Power_Level] = {
     NodeApiScope.CHAT_WRITE: Power_Level.visitor,
     NodeApiScope.CHAT_INJECT: Power_Level.root,
     NodeApiScope.MODS_READ: Power_Level.visitor,
-    NodeApiScope.MODS_DOWNLOAD: Power_Level.user,
+    NodeApiScope.MODS_DOWNLOAD: Power_Level.visitor,
     NodeApiScope.MODS_WRITE: Power_Level.user,
     NodeApiScope.CONFIGS_READ: Power_Level.visitor,
     NodeApiScope.CONFIGS_WRITE: Power_Level.sudo,

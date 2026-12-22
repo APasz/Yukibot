@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import enum
-import json
 import logging
 import threading
 from dataclasses import dataclass
@@ -11,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 import config
 from _file import atomic_write_bytes
-from apps._config import ModClassificationOverride, ModPageLink, normalise_optional_friendly_name
+from apps._config import ModClassificationOverride, ModPageLink, normalise_optional_friendly_name, normalise_optional_text
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +46,7 @@ class ModIdentity(BaseModel):
 class SharedModMetadata(BaseModel):
     identities: tuple[ModIdentity, ...]
     friendly_name: str | None = None
+    description: str | None = None
     classification_override: ModClassificationOverride | None = None
     mod_pages: tuple[ModPageLink, ...] = ()
 
@@ -56,6 +56,11 @@ class SharedModMetadata(BaseModel):
     @classmethod
     def validate_friendly_name(cls, raw: object) -> str | None:
         return normalise_optional_friendly_name(raw)
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, raw: str | None) -> str | None:
+        return normalise_optional_text(raw)
 
     @model_validator(mode="after")
     def validate_identities(self) -> SharedModMetadata:
@@ -68,7 +73,7 @@ class SharedModMetadata(BaseModel):
 
     @property
     def is_empty(self) -> bool:
-        return self.friendly_name is None and self.classification_override is None and not self.mod_pages
+        return not (self.friendly_name or self.description or self.classification_override or self.mod_pages)
 
 
 class SharedModMetadataDocument(BaseModel):
@@ -119,46 +124,90 @@ class ScopeModMetadataStore:
     def __init__(self, *, scope: str, path: Path) -> None:
         if getattr(self, "_initialised", False):
             return
-        self._initialised = True
         self.scope = scope
         self.path = path.resolve(strict=False)
         self._lock = threading.RLock()
         self._mods: list[SharedModMetadata] = []
+        self._indices: dict[tuple[ModIdentityKind, str, str], int] = {}
         self._dirty = False
-        self._load()
+        self._contents: bytes | None = None
+        self.refresh()
+        self._initialised = True
 
-    def _load(self) -> None:
-        if not self.path.exists():
+    def _read(self) -> bytes | None:
+        try:
+            return self.path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def refresh(self) -> None:
+        """Rebuild the identity index only when another writer changed the document."""
+        with self._lock:
+            contents = self._read()
+            if contents == self._contents:
+                return
+            if self._dirty:
+                raise RuntimeError("Shared mod metadata changed while edits were pending.")
+            if contents is None:
+                self._replace_all([])
+            else:
+                document = SharedModMetadataDocument.model_validate_json(contents)
+                if document.scope != self.scope:
+                    raise ValueError(
+                        f"Shared mod metadata scope mismatch at {self.path}: {document.scope!r} != {self.scope!r}."
+                    )
+                self._replace_all(list(document.mods))
+            self._contents = contents
+
+    def _replace_all(self, mods: list[SharedModMetadata]) -> None:
+        self._mods = mods
+        self._indices = {identity.key: index for index, mod in enumerate(mods) for identity in mod.identities}
+
+    def _store(self, current: SharedModMetadata | None, updated: SharedModMetadata | None) -> None:
+        """Identity sets only grow until an entry is cleared."""
+        if current == updated:
             return
-        document = SharedModMetadataDocument.model_validate_json(self.path.read_text(config.STR_ENCODE))
-        if document.scope != self.scope:
-            raise ValueError(
-                f"Shared mod metadata scope mismatch at {self.path}: {document.scope!r} != {self.scope!r}."
-            )
-        self._mods = list(document.mods)
+        if updated is None:
+            self._replace_all([mod for mod in self._mods if mod is not current])
+        else:
+            if current is None:
+                index = len(self._mods)
+                self._mods.append(updated)
+            else:
+                index = self._indices[current.identities[0].key]
+                self._mods[index] = updated
+            for identity in updated.identities:
+                self._indices[identity.key] = index
+        self._dirty = True
 
     def snapshot(self) -> _ModMetadataSnapshot:
         """Capture metadata and its persisted form before a multi-mod transaction."""
         with self._lock:
-            return _ModMetadataSnapshot(tuple(self._mods), self.path.read_bytes() if self.path.exists() else None, self._dirty)
+            return _ModMetadataSnapshot(tuple(self._mods), self._contents, self._dirty)
 
     def restore(self, snapshot: _ModMetadataSnapshot, *, identities: tuple[ModIdentity, ...]) -> None:
         """Undo this batch's identities while retaining unrelated instance edits."""
         keys = self._identity_keys(identities)
         with self._lock:
+            if self._read() != self._contents:
+                # A concurrent file edit won the race. Never overwrite it with a stale snapshot.
+                self._dirty = False
+                self.refresh()
+                return
             current_unrelated = tuple(mod for mod in self._mods if not keys.intersection(identity.key for identity in mod.identities))
             original_unrelated = tuple(mod for mod in snapshot.mods if not keys.intersection(identity.key for identity in mod.identities))
             if current_unrelated != original_unrelated:
                 original_related = tuple(mod for mod in snapshot.mods if keys.intersection(identity.key for identity in mod.identities))
-                self._mods = [*current_unrelated, *original_related]
+                self._replace_all([*current_unrelated, *original_related])
                 self._dirty = True
                 self.save_if_dirty()
                 return
             if snapshot.contents is None:
                 self.path.unlink(missing_ok=True)
-            elif not self.path.exists() or self.path.read_bytes() != snapshot.contents:
+            elif self._contents != snapshot.contents:
                 atomic_write_bytes(self.path, snapshot.contents)
-            self._mods = list(snapshot.mods)
+            self._contents = snapshot.contents
+            self._replace_all(list(snapshot.mods))
             self._dirty = snapshot.dirty
 
     @staticmethod
@@ -170,14 +219,10 @@ class ScopeModMetadataStore:
     def resolve(self, identities: tuple[ModIdentity, ...]) -> SharedModMetadata | None:
         keys = self._identity_keys(identities)
         with self._lock:
-            matches = [
-                mod
-                for mod in self._mods
-                if keys.intersection(identity.key for identity in mod.identities)
-            ]
-        if len(matches) > 1:
-            raise ValueError("Mod identities resolve to multiple shared metadata entries.")
-        return matches[0] if matches else None
+            matches = {self._indices[key] for key in keys if key in self._indices}
+            if len(matches) > 1:
+                raise ValueError("Mod identities resolve to multiple shared metadata entries.")
+            return self._mods[matches.pop()] if matches else None
 
     @staticmethod
     def _merged_identities(
@@ -212,6 +257,7 @@ class ScopeModMetadataStore:
         *,
         identities: tuple[ModIdentity, ...],
         friendly_name: str | None,
+        description: str | None = None,
         classification_override: ModClassificationOverride | None,
         mod_pages: tuple[ModPageLink, ...],
     ) -> SharedModMetadata | None:
@@ -221,19 +267,20 @@ class ScopeModMetadataStore:
                 candidate = SharedModMetadata(
                     identities=identities,
                     friendly_name=friendly_name,
+                    description=description,
                     classification_override=classification_override,
                     mod_pages=mod_pages,
                 )
                 if candidate.is_empty:
                     return None
-                self._mods.append(candidate)
-                self._dirty = True
+                self._store(None, candidate)
                 return candidate
 
             merged = current.model_copy(
                 update={
                     "identities": self._merged_identities(current.identities, identities),
                     "friendly_name": current.friendly_name or friendly_name,
+                    "description": current.description or description,
                     "classification_override": current.classification_override or classification_override,
                     "mod_pages": self._merged_pages(current.mod_pages, mod_pages),
                 }
@@ -246,9 +293,7 @@ class ScopeModMetadataStore:
                 and classification_override != current.classification_override
             ):
                 log.warning("Ignoring conflicting legacy shared classification for %s", identities[0].value)
-            if merged != current:
-                self._mods[self._mods.index(current)] = merged
-                self._dirty = True
+            self._store(current, merged)
             return merged
 
     def set(
@@ -256,6 +301,7 @@ class ScopeModMetadataStore:
         *,
         identities: tuple[ModIdentity, ...],
         friendly_name: str | None,
+        description: str | None = None,
         classification_override: ModClassificationOverride | None,
         mod_pages: tuple[ModPageLink, ...],
     ) -> SharedModMetadata | None:
@@ -265,32 +311,25 @@ class ScopeModMetadataStore:
             updated = SharedModMetadata(
                 identities=merged_identities,
                 friendly_name=friendly_name,
+                description=description,
                 classification_override=classification_override,
                 mod_pages=mod_pages,
             )
-            if current is not None:
-                self._mods.remove(current)
-            if not updated.is_empty:
-                self._mods.append(updated)
-                result: SharedModMetadata | None = updated
-            else:
-                result = None
-            if current != result:
-                self._dirty = True
+            result = None if updated.is_empty else updated
+            self._store(current, result)
             return result
 
     def save_if_dirty(self) -> None:
         with self._lock:
             if not self._dirty:
                 return
+            if self._read() != self._contents:
+                raise RuntimeError("Shared mod metadata changed. Refresh before retrying.")
             document = SharedModMetadataDocument(scope=self.scope, mods=tuple(self._mods))
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            temp_path = self.path.with_name(f".{self.path.name}.tmp")
-            temp_path.write_text(
-                json.dumps(document.model_dump(mode="json"), indent=4) + "\n",
-                config.STR_ENCODE,
-            )
-            temp_path.replace(self.path)
+            contents = (document.model_dump_json(indent=4) + "\n").encode(config.STR_ENCODE)
+            atomic_write_bytes(self.path, contents)
+            self._contents = contents
             self._dirty = False
 
 

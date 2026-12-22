@@ -131,8 +131,6 @@ class ModDownloadServices(Protocol):
         client_pack: bool = ...,
         pack_purpose: PackPurpose | None = ...,
         pack_format: PackFormat = ...,
-        publish_client_pack: bool = ...,
-        publish_changelog: str | None = ...,
         include_kubejs_scripts: bool = ...,
         include_servers_dat: bool = ...,
         include_options_txt: bool = ...,

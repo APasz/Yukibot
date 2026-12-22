@@ -20,8 +20,8 @@ from _mod_ops import (
     validate_archive_entries,
 )
 from apps._config import ClientPackKubeJsScript, ModSide
+from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS
 
-_KUBEJS_CLIENT_PACK_SCRIPT_DIRECTORIES = ("server_scripts", "startup_scripts")
 _NO_EXCLUDED_KUBEJS_SCRIPTS: frozenset[str] = frozenset()
 _MODRINTH_PREFLIGHT_CONCURRENCY = 12
 
@@ -30,6 +30,12 @@ class PackPurpose(enum.StrEnum):
     CLIENT = "client"
     SERVER = "server"
     ADMIN = "admin"
+
+    @classmethod
+    def resolve(cls, purpose: PackPurpose | None, *, client_pack: bool, pack_format: PackFormat) -> PackPurpose | None:
+        if purpose is not None:
+            return purpose
+        return cls.CLIENT if client_pack or pack_format is not PackFormat.GENERIC_ZIP else None
 
 
 class PackFormat(enum.StrEnum):
@@ -78,7 +84,7 @@ def discover_client_pack_kubejs_scripts(
 ) -> tuple[ClientPackKubeJsScript, ...]:
     kubejs_directory = instance_directory / "kubejs"
     scripts: list[ClientPackKubeJsScript] = []
-    for directory_name in _KUBEJS_CLIENT_PACK_SCRIPT_DIRECTORIES:
+    for directory_name in CLIENT_PACK_KUBEJS_SCRIPT_ROOTS:
         script_directory = kubejs_directory / directory_name
         if not script_directory.is_dir():
             continue
@@ -302,11 +308,11 @@ def _curseforge_loader_id(spec: MinecraftPackSpec) -> str | None:
 
 
 def _curseforge_entries(
-    entries: tuple[WritableArchiveEntry, ...], spec: MinecraftPackSpec
+    entries: tuple[WritableArchiveEntry, ...], spec: MinecraftPackSpec, *, preflight: bool,
 ) -> tuple[WritableArchiveEntry, ...]:
     manifest_files: list[dict[str, object]] = []
     archive_entries: list[WritableArchiveEntry] = []
-    seen_projects: set[int] = set()
+    seen_projects: dict[int, str | None] = {}
     unsupported_mods: list[str] = []
     for entry in entries:
         if not isinstance(entry, ModArchiveEntry):
@@ -320,10 +326,13 @@ def _curseforge_entries(
                 unsupported_mods.append(entry.mod_name)
             continue
         if metadata.project_id in seen_projects:
+            # Publication checks every alternative, but a download can contain only one per group.
+            if preflight and entry.choice_group is not None and entry.choice_group == seen_projects[metadata.project_id]:
+                continue
             raise MinecraftPackExportError(
                 f"CurseForge project {metadata.project_id} is referenced more than once"
             )
-        seen_projects.add(metadata.project_id)
+        seen_projects[metadata.project_id] = entry.choice_group
         manifest_files.append(
             {
                 "projectID": metadata.project_id,
@@ -364,6 +373,7 @@ async def _prepare_minecraft_pack_entries(
     spec: MinecraftPackSpec,
     *,
     http: httpx.AsyncClient | None = None,
+    preflight: bool = False,
 ) -> tuple[WritableArchiveEntry, ...]:
     if not entries:
         raise MinecraftPackExportError("Minecraft pack requires at least one entry")
@@ -388,7 +398,7 @@ async def _prepare_minecraft_pack_entries(
                     if owned_http:
                         await client.aclose()
         case PackFormat.CURSEFORGE:
-            export_entries = _curseforge_entries(entries, spec)
+            export_entries = _curseforge_entries(entries, spec, preflight=preflight)
     return export_entries
 
 
@@ -399,7 +409,7 @@ async def preflight_minecraft_pack(
     http: httpx.AsyncClient | None = None,
 ) -> None:
     """Validate a launcher export without building a throwaway archive."""
-    export_entries = await _prepare_minecraft_pack_entries(entries, spec, http=http)
+    export_entries = await _prepare_minecraft_pack_entries(entries, spec, http=http, preflight=True)
     cancelled = Event()
     try:
         await run_blocking_cancellable(cancelled, validate_archive_entries, export_entries, cancelled=cancelled)

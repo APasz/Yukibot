@@ -86,6 +86,8 @@ class ModArchiveEntry(ArchiveEntry):
     client_pack_policy: ClientPackPolicy
     platforms: ModPlatformMetadata
     bundle_eligible: bool
+    choice_group: str | None = None
+    selected_by_default: bool = False
 
     @classmethod
     def from_mod(cls, mod: Mod) -> ModArchiveEntry:
@@ -105,6 +107,8 @@ class ModArchiveEntry(ArchiveEntry):
             client_pack_policy=mod.cfg.client_pack.policy,
             platforms=mod.cfg.platforms,
             bundle_eligible=mod.downloadable,
+            choice_group=mod.cfg.client_pack.choice_group,
+            selected_by_default=mod.cfg.client_pack.default_selected or mod.cfg.client_pack.default_choice,
         )
 
 
@@ -127,7 +131,7 @@ class ClientPackValidationError(ValueError):
 def _client_pack_manifest_metadata(entry: ModArchiveEntry) -> dict[str, object]:
     curseforge = entry.platforms.curseforge
     modrinth = entry.platforms.modrinth
-    return {
+    metadata: dict[str, object] = {
         "bundle_eligible": entry.bundle_eligible,
         "client_pack_policy": entry.client_pack_policy.value,
         "mod_type": entry.mod_type.value,
@@ -145,6 +149,11 @@ def _client_pack_manifest_metadata(entry: ModArchiveEntry) -> dict[str, object]:
             )
         ),
     }
+    # Keep existing required-only publication hashes stable across the upgrade.
+    if entry.client_pack_policy is not ClientPackPolicy.REQUIRED:
+        metadata["choice_group"] = entry.choice_group
+        metadata["selected_by_default"] = entry.selected_by_default
+    return metadata
 
 
 def _client_pack_hash(
@@ -357,31 +366,25 @@ def download_paths(
 
 def build_client_pack_entries(
     manager: Mod_Manager,
-    selection: ClientPackSelection,
+    selection: ClientPackSelection | None,
     *,
     client_overrides_dir: Path | None,
 ) -> tuple[ArchiveEntry, ...]:
-    mods = tuple(manager.list_mods())
-    selected_names: set[str] = set()
-    for selected_name in selection.selected_mod_names:
-        selected_mod = manager.get(selected_name)
-        selected_names.add(selected_mod.name)
-
+    """None collects every publishable choice. A selection resolves the requested subset."""
+    selected_names = selection.selected_mod_names if selection is not None else frozenset()
     try:
-        client_mods = tuple(mod for mod in mods if mod.client_pack_candidate)
+        client_mods = tuple(mod for mod in manager.list_mods() if mod.client_pack_candidate)
     except ValueError as xcp:
         raise ClientPackValidationError(str(xcp)) from xcp
 
-    eligible_names = {mod.name for mod in client_mods}
-    ineligible_selected_names = selected_names.difference(eligible_names)
-    if ineligible_selected_names:
-        names = ", ".join(sorted(ineligible_selected_names))
-        raise ClientPackValidationError(f"Selected mods are not eligible for client packs: {names}")
-
-    for selected_name in selected_names:
-        selected_mod = manager.get(selected_name)
-        if not selected_mod.downloadable:
-            require_downloadable(selected_mod)
+    if selected_names:
+        requested = tuple(manager.get(name) for name in selected_names)
+        ineligible = selected_names.difference(mod.name for mod in client_mods)
+        if ineligible:
+            names = ", ".join(sorted(ineligible))
+            raise ClientPackValidationError(f"Selected mods are not eligible for client packs: {names}")
+        for mod in requested:
+            require_downloadable(mod)
 
     choice_groups: dict[str, list[Mod]] = {}
     selected_mods: list[Mod] = []
@@ -395,7 +398,7 @@ def build_client_pack_entries(
         if not mod.downloadable:
             raise ClientPackValidationError(f"Client-pack mod {mod.name!r} must be downloadable")
         if client_pack.policy is ClientPackPolicy.OPTIONAL:
-            if mod.name in selected_names or (not selection.supplied and client_pack.default_selected):
+            if selection is None or mod.name in selected_names or (not selection.supplied and client_pack.default_selected):
                 selected_mods.append(mod)
             continue
         assert client_pack.choice_group is not None
@@ -409,6 +412,9 @@ def build_client_pack_entries(
             raise ClientPackValidationError(
                 f"Client-pack choice group {group_name!r} requires exactly one default; found {len(defaults)}"
             )
+        if selection is None:
+            selected_mods.extend(choices)
+            continue
         explicitly_selected = tuple(mod for mod in choices if mod.name in selected_names)
         if len(explicitly_selected) > 1:
             selected = ", ".join(mod.name for mod in explicitly_selected)

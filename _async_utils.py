@@ -17,19 +17,12 @@ _BLOCKING_EXECUTOR = ThreadPoolExecutor(
     max_workers=_BLOCKING_WORKER_COUNT,
     thread_name_prefix="yukibot-blocking",
 )
-_BLOCKING_RESULT_POLL_SECONDS = 0.005
 
 
 def _submit_blocking(func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Future[_T]:
     context = contextvars.copy_context()
     call = functools.partial(context.run, func, *args, **kwargs)
     return _BLOCKING_EXECUTOR.submit(call)
-
-
-async def _blocking_result(future: Future[_T]) -> _T:
-    while not future.done():
-        await asyncio.sleep(_BLOCKING_RESULT_POLL_SECONDS)
-    return future.result()
 
 
 async def wait_with_deferred_cancellation(future: asyncio.Future[_T]) -> bool:
@@ -97,30 +90,31 @@ async def run_on_loop(
 
 
 async def run_blocking(func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
-    future = _submit_blocking(func, *args, **kwargs)
-    try:
-        return await _blocking_result(future)
-    except BaseException:
-        future.cancel()
-        raise
+    return await asyncio.wrap_future(_submit_blocking(func, *args, **kwargs))
+
+
+async def run_blocking_owned(func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
+    """Keep locks and temporary files alive until a non-interruptible worker exits."""
+    return await run_blocking_cancellable(None, func, *args, **kwargs)
 
 
 async def run_blocking_cancellable(
-    cancelled: Event, func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs,
+    cancelled: Event | None, func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs,
 ) -> _T:
     """Signal cancellation and retain ownership until the worker has stopped."""
     future = _submit_blocking(func, *args, **kwargs)
+    result = asyncio.wrap_future(future)
     try:
-        return await _blocking_result(future)
+        return await asyncio.shield(result)
     except asyncio.CancelledError:
-        cancelled.set()
+        if cancelled is not None:
+            cancelled.set()
         future.cancel()
-        while not future.done():
-            try:
-                await asyncio.sleep(_BLOCKING_RESULT_POLL_SECONDS)
-            except asyncio.CancelledError:
-                continue
-        # The original cancellation takes precedence over the worker's result.
+        try:
+            await wait_with_deferred_cancellation(result)
+        except (asyncio.CancelledError, Exception):
+            # The original cancellation takes precedence over the worker's result.
+            pass
         raise
 
 

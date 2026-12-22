@@ -1,6 +1,5 @@
 """Standalone app pages, live runtime and per-instance console routes."""
 
-from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
@@ -21,6 +20,7 @@ from .browser import (
     BROWSER_NO_STORE_HEADERS,
     FRONTEND_ROOT,
     BrowserFormRoute,
+    event_stream,
     frontend_access_error,
     frontend_page,
     no_browser_cache,
@@ -37,14 +37,6 @@ from .workspace_shell import (
 
 if TYPE_CHECKING:
     from web_dash.workspace import ModWebWorkspaceMixin
-
-
-def _stream(events: AsyncGenerator[str]) -> StreamingResponse:
-    return StreamingResponse(
-        events,
-        media_type="text/event-stream",
-        headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
-    )
 
 
 def create_workspace_router(
@@ -98,7 +90,7 @@ def create_workspace_router(
     @router.get(prefix + "/events", include_in_schema=False)
     async def events(request: Request, node_name: str, app_name: str) -> StreamingResponse:
         user, node = await service().workspace_access(request, node_name)
-        return _stream(service().workspace_events(request, user, node, app_name))
+        return event_stream(service().workspace_events(request, user, node, app_name))
 
     @router.get(prefix + "/settings", operation_id="workspace_settings")
     async def settings(request: Request, node_name: str, app_name: str) -> AppSettings:
@@ -165,6 +157,6 @@ def create_workspace_router(
     @router.get(prefix + "/console/events", include_in_schema=False)
     async def output(request: Request, node_name: str, app_name: str) -> StreamingResponse:
         user, node, entry = await service().console_access(request, node_name, app_name)
-        return _stream(service().console_events(request, user, node, entry.name))
+        return event_stream(service().console_events(request, user, node, entry.name))
 
     return router

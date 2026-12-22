@@ -1,13 +1,14 @@
 """Shared contracts and page responses for standalone browser pages."""
 
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from posixpath import normpath
 from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from starlette.routing import compile_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from _api_forms import NO_STORE_HEADERS, PrivateFormRoute
@@ -24,12 +25,23 @@ from .status_models import StatusPageConfiguration, StatusPageDocument, StatusPa
 from .status_pages import status_page_response
 
 BROWSER_NO_STORE_HEADERS = NO_STORE_HEADERS
+MODS_PREFIX = "/api/workspace/{node_name}/{app_name}/mods"
+MOD_UPLOAD_SUFFIX = "/upload"
+_MOD_UPLOAD_PATH = compile_path(MODS_PREFIX + MOD_UPLOAD_SUFFIX)[0]
 MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
 SIGN_IN_PATH = "/auth/signin"
 USER_SETTINGS_PATH = "/mod-web/settings"
 _AUTH_ACTION_PATHS = frozenset({
     SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/logout", "/auth/error", "/auth/discord/callback",
 })
+
+
+def event_stream(events: AsyncGenerator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
+    )
 
 
 class BrowserFormRoute(PrivateFormRoute):
@@ -86,6 +98,9 @@ class BrowserBodyLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "POST" and _MOD_UPLOAD_PATH.fullmatch(scope["path"]):
+            await self.app(scope, receive, send)
+            return
         if scope["type"] != "http" or not (
             (scope["method"] == "POST" and scope["path"] == "/api/network/reports")
             or (scope["method"] == "PUT" and scope["path"].startswith("/api/aliases/users/"))

@@ -22,6 +22,7 @@ from web_api.aliases_models import AliasProfile  # noqa: E402
 from web_api.about_routes import create_about_router  # noqa: E402
 from web_api.app_installer_routes import create_app_installer_router  # noqa: E402
 from web_api.properties_routes import create_properties_router  # noqa: E402
+from web_api.mod_routes import create_mod_router  # noqa: E402
 from web_api.chat_routes import create_chat_router  # noqa: E402
 from web_api.chat_models import ChatSnapshot  # noqa: E402
 from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
@@ -121,6 +122,7 @@ def main() -> None:
     application.include_router(create_monitor_router())
     application.add_api_route("/contracts/monitor/operations", contract_only, response_model=MonitorOperations)
     application.include_router(create_properties_router())
+    application.include_router(create_mod_router())
     destination = ROOT / "frontend" / "src" / "generated"
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "frontend-fallback.html").write_text(frontend_fallback_html(), encoding="utf-8", newline="\n")

@@ -326,7 +326,6 @@ class ClientPackPanel:
                 mod_names=mod_names,
                 pack_purpose=PackPurpose.CLIENT,
                 pack_format=pack_format,
-                publish_client_pack=False,
                 include_kubejs_scripts=(
                     True
                     if self.include_kubejs_scripts_checkbox is None
@@ -1253,27 +1252,20 @@ class ClientPackPanel:
                                 .props("dense color=accent keep-color")
                                 .classes("mod-client-pack-checkbox w-full")
                             )
-                    if self.page.is_minecraft_app:
-                        with self.page.ui.column().classes(
-                            "mod-client-pack-section w-full"
-                        ):
+                    metadata = self.client_pack_metadata
+                    if self.page.is_minecraft_app and (metadata.include_servers_dat or metadata.include_options_txt):
+                        with self.page.ui.column().classes("mod-client-pack-section w-full"):
                             self.page.ui.label("Client files").classes("mod-stat-label")
-                            self.include_servers_dat_checkbox = (
-                                self.render_client_pack_file_option(
-                                    label="Include servers.dat",
-                                    value=self.client_pack_metadata.include_servers_dat,
-                                    preview_path="overrides/servers.dat",
-                                    preview_display_name="servers.dat",
+                            if metadata.include_servers_dat:
+                                self.include_servers_dat_checkbox = self.render_client_pack_file_option(
+                                    label="Include servers.dat", value=True,
+                                    preview_path="overrides/servers.dat", preview_display_name="servers.dat",
                                 )
-                            )
-                            self.include_options_txt_checkbox = (
-                                self.render_client_pack_file_option(
-                                    label="Include options.txt",
-                                    value=self.client_pack_metadata.include_options_txt,
-                                    preview_path="overrides/options.txt",
-                                    preview_display_name="options.txt",
+                            if metadata.include_options_txt:
+                                self.include_options_txt_checkbox = self.render_client_pack_file_option(
+                                    label="Include options.txt", value=True,
+                                    preview_path="overrides/options.txt", preview_display_name="options.txt",
                                 )
-                            )
                     required_entries: tuple[NodeModEntry, ...] = tuple(
                         entry
                         for entry in self.page.model.mods.mods

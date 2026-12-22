@@ -2199,8 +2199,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         client_pack: bool = False,
         pack_purpose: PackPurpose | None = None,
         pack_format: PackFormat = PackFormat.GENERIC_ZIP,
-        publish_client_pack: bool = False,
-        publish_changelog: str | None = None,
         include_kubejs_scripts: bool = True,
         include_servers_dat: bool = True,
         include_options_txt: bool = True,
@@ -2217,11 +2215,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             query["pack_format"] = pack_format.value
         if pack_purpose is not None:
             query["pack_purpose"] = pack_purpose.value
-        if publish_client_pack:
-            query["publish_client_pack"] = "true"
-        if publish_changelog is not None:
-            query["publish_changelog"] = publish_changelog
-        if pack_purpose is PackPurpose.CLIENT:
+        if PackPurpose.resolve(pack_purpose, client_pack=client_pack, pack_format=pack_format) is PackPurpose.CLIENT:
             query["include_kubejs_scripts"] = str(include_kubejs_scripts).lower()
             query["include_servers_dat"] = str(include_servers_dat).lower()
             query["include_options_txt"] = str(include_options_txt).lower()

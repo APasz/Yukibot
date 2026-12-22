@@ -1,21 +1,23 @@
+import asyncio
 import hashlib
 import json
 import logging
 import re
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from copy import copy
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from threading import Event
-from typing import Any
+from typing import Protocol
 from uuid import uuid4
+from weakref import ref
 
-import aiofiles
 from modmux import parse_url
 from modmux.models import Provider
 
 import config
-from _async_utils import run_blocking, run_blocking_cancellable
+from _async_utils import run_blocking, run_blocking_owned
 from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX, atomic_write_bytes
 from apps._config import (
     App_Config,
@@ -70,16 +72,33 @@ class ModUploadRollbackError(RuntimeError):
     """A failed upload still has files or metadata requiring manual recovery."""
 
 
+class _ModApp(Protocol):
+    def check_running(self) -> bool: ...
+
+
+class RunningModClassificationError(ValueError):
+    def __init__(self, app_name: str):
+        super().__init__(f"Stop {app_name} before changing shared mod classification or placement.")
+
+
+def _restore_file(path: Path, original: bytes | None) -> None:
+    if original is None:
+        path.unlink(missing_ok=True)
+    elif not path.exists() or path.read_bytes() != original:
+        atomic_write_bytes(path, original)
+
+
 class Mod(ABC):
+    # Adapter-owned files changed by installation hooks, relative to the mods directory.
+    installation_files: tuple[str, ...] = ()
+
     def __init__(self, cfg: Mod_Config, nice_name: str | None = None):
         self.cfg = cfg
-        self._explicit_friendly = nice_name is not None
-        "Mod_Config"
+        self._default_friendly = nice_name
+        self._inspect_only = False
         self.name = cfg.name
         "Name of mod"
         self.friendly = cfg.metadata_overrides.friendly_name or nice_name or cfg.name
-        # Path(cfg.name).stem.strip().replace("_", " ").replace("-", " ").title()
-        "Hopefully more user friendly name"
         self.directory = cfg.directory
         "Directory of app's mods folder"
         if cfg.classification_override is None:
@@ -216,7 +235,7 @@ class Mod(ABC):
 
     @property
     def description(self) -> str | None:
-        return self.cfg.platforms.description or self.detect_description()
+        return self.cfg.metadata_overrides.description or self.cfg.platforms.description or self.detect_description()
 
     @property
     def added(self) -> datetime:
@@ -273,14 +292,17 @@ class Mod(ABC):
     def exists(self) -> bool:
         return self.storage_path.exists()
 
+    def has_legacy_disabled_file(self) -> bool:
+        return (
+            self.cfg.placement is ModPlacement.SERVER_DISABLED
+            and self.legacy_disabled_path != self.disabled_path
+            and self.legacy_disabled_path.exists()
+        )
+
     def _migrate_legacy_disabled_file(self) -> None:
-        legacy_path = self.legacy_disabled_path
-        if (
-            self.cfg.placement is not ModPlacement.SERVER_DISABLED
-            or legacy_path == self.disabled_path
-            or not legacy_path.exists()
-        ):
+        if not self.has_legacy_disabled_file():
             return
+        legacy_path = self.legacy_disabled_path
         conflicting_paths = tuple(
             pointer
             for pointer in (self.enabled_path, self.disabled_path, self.client_path)
@@ -295,7 +317,8 @@ class Mod(ABC):
         log.info("Migrated legacy disabled mod path: %s -> %s", legacy_path, self.disabled_path)
 
     def sync_enabled_state(self) -> None:
-        self._migrate_legacy_disabled_file()
+        if not self._inspect_only:
+            self._migrate_legacy_disabled_file()
         existing_placements = tuple(
             placement
             for placement, pointer in (
@@ -424,22 +447,23 @@ class Mod(ABC):
             known_keys.add(identity.key)
         return tuple(unique)
 
-    def sync_metadata(self) -> None:
+    def sync_placement(self) -> None:
+        """Refresh placement from the adapter without reopening the mod archive."""
         self.sync_enabled_state()
-        self.sync_classification_placement()
+        if not self._inspect_only:
+            self.sync_classification_placement()
         if self.cfg.placement is not ModPlacement.CLIENT_ONLY:
             self.cfg.set_placement(
                 ModPlacement.SERVER_ENABLED if self.cfg.enabled else ModPlacement.SERVER_DISABLED
             )
+
+    def sync_metadata(self) -> None:
+        self.sync_placement()
         detected_version = self.detect_version()
         if detected_version is not None or self.cfg.version is None:
             self.cfg.version = detected_version
-        if self.cfg.metadata_overrides.friendly_name is not None:
-            self.friendly = self.cfg.metadata_overrides.friendly_name
-        elif not self._explicit_friendly:
-            detected_friendly = self.detect_friendly()
-            if detected_friendly is not None and detected_friendly.strip():
-                self.friendly = detected_friendly.strip()
+        friendly = self.cfg.metadata_overrides.friendly_name or self._default_friendly or self.detect_friendly()
+        self.friendly = friendly.strip() if friendly and friendly.strip() else self.name
 
     @classmethod
     async def sync_external_metadata_batch(cls, mods: Iterable["Mod"]) -> None:
@@ -453,7 +477,7 @@ class Mod(ABC):
         raise RuntimeError("Coremod")
 
     async def _handle_drop(self, src: Path, atomic: bool = True):
-        await run_blocking(File_Utils.move, src, self.path, atomic)
+        await run_blocking_owned(File_Utils.move, src, self.path, atomic)
         log.info(f"Copied mod; {self.name}: {self.path}")
 
     async def _handle_extr(
@@ -463,13 +487,13 @@ class Mod(ABC):
         *,
         validate_root: Callable[[Path], None] | None = None,
     ) -> None:
-        await run_blocking(File_Utils.extract, src, self.path.parent, atomic, validate_root=validate_root)
+        await run_blocking_owned(File_Utils.extract, src, self.path.parent, atomic, validate_root=validate_root)
         log.info(f"Extracted mod; {self.name}: {self.path}")
 
     async def install_client(self, src: Path, atomic: bool = True) -> None:
         """Store a client upload without invoking server installation hooks."""
         self.require_file_mutation()
-        await run_blocking(File_Utils.move, src, self.storage_path, atomic)
+        await run_blocking_owned(File_Utils.move, src, self.storage_path, atomic)
 
     @abstractmethod
     async def install(self, src: Path, atomic: bool = True):
@@ -479,7 +503,7 @@ class Mod(ABC):
         self.require_file_mutation()
         if not override_coremod:
             self.is_coremod()
-        return await run_blocking(File_Utils.remove, self.path)
+        return await run_blocking_owned(File_Utils.remove, self.path)
 
     async def _enable_file(self, override_coremod: bool = False) -> Path:
         self.require_file_mutation()
@@ -488,7 +512,7 @@ class Mod(ABC):
         if not override_coremod:
             self.is_coremod()
         target = self.enabled_path
-        await run_blocking(File_Utils.move, self.disabled_path, target)
+        await run_blocking_owned(File_Utils.move, self.disabled_path, target)
         self.cfg.set_placement(ModPlacement.SERVER_ENABLED)
         return target
 
@@ -507,7 +531,7 @@ class Mod(ABC):
         if not override_coremod:
             self.is_coremod()
         target = self.disabled_path
-        await run_blocking(File_Utils.move, self.enabled_path, target)
+        await run_blocking_owned(File_Utils.move, self.enabled_path, target)
         self.cfg.set_placement(ModPlacement.SERVER_DISABLED)
         return target
 
@@ -558,7 +582,6 @@ class Mod_Manager:
     ):
         if getattr(self, "_initialised", False):
             return
-        self._initialised = True
         if not app_cfg.mods_dir:
             raise KeyError("App mod_dir not set")
         self.folder = app_cfg.mods_dir.resolve()
@@ -579,10 +602,10 @@ class Mod_Manager:
         else:
             self.modcf_cls = modcf_cls
 
+        self._app: ref[_ModApp] | None = None
         self.app_name = app_cfg.name or "~UNKNOWN~"
         self.scope = (app_cfg.scope or self.app_name).strip().casefold()
         self.index: dict[str, Mod] = {}
-        self._lookup: dict[str, str] = {}
 
         scope_slug = re.sub(r"[^a-z0-9_.-]+", "-", self.scope).strip("-.") or "unknown"
         self.shared_metadata = ScopeModMetadataStore(
@@ -599,24 +622,45 @@ class Mod_Manager:
         if not self.db_path.exists():
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             self.db_path.write_text("", config.STR_ENCODE)
+        self._initialised = True
 
-    @staticmethod
-    def _permit_lookup(lookup: dict[str, str], trans: str, base: str, /) -> None:
-        if trans:
-            lookup[trans] = base
-            lookup[trans.lower()] = base
-            lookup[trans.upper()] = base
-            lookup[trans.title()] = base
-            lookup[trans.capitalize()] = base
-            lookup[trans.casefold()] = base
-            lookup[trans.swapcase()] = base
+    def bind_app(self, app: _ModApp) -> None:
+        """Track live process state without keeping retired instances alive."""
+        self._app = ref(app)
 
-    def _rebuild_lookup(self) -> None:
-        lookup: dict[str, str] = {}
-        for name, mod in self.index.items():
-            self._permit_lookup(lookup, mod.name, name)
-            self._permit_lookup(lookup, mod.friendly, name)
-        self._lookup = lookup
+    def _running(self) -> bool:
+        app = self._app() if self._app else None
+        return app is not None and app.check_running()
+
+    def _has_matching_installation(self, identities: tuple[ModIdentity, ...]) -> bool:
+        """Inspect even a cold sibling without migrating, moving or publishing its files."""
+        keys = {identity.key for identity in identities}
+        saved = self._parse_database(self.db_path.read_bytes())
+        for _, cfg in self._discovery_candidates():
+            mod = self.mod_cls(cfg)
+            mod._inspect_only = True
+            mod.sync_metadata()
+            if previous := saved.get(mod.name):
+                native = mod.native_metadata_id()
+                if not native or not previous.native_id or previous.native_id == native.strip().casefold():
+                    mod.cfg.platforms = previous.platforms
+                    mod.cfg.mod_pages += previous.mod_pages
+                    mod.cfg.metadata_overrides = previous.metadata_overrides
+            if any(identity.key in keys for identity in mod.metadata_identities(scope=self.scope)):
+                return True
+        return False
+
+    def _require_stopped_instances(self, identities: tuple[ModIdentity, ...]) -> None:
+        if self._running():
+            raise RunningModClassificationError(self.app_name)
+        shared = self.shared_metadata.resolve(identities)
+        if shared is not None:
+            identities += shared.identities
+        for manager in tuple(self._instances.values()):
+            if manager is self or getattr(manager, "shared_metadata", None) is not self.shared_metadata:
+                continue
+            if manager._running() and manager._has_matching_installation(identities):
+                raise RunningModClassificationError(manager.app_name)
 
     def _make_slug(self, apps_dir: Path, db_path: Path | None = None):
         resolved = self.folder
@@ -644,6 +688,12 @@ class Mod_Manager:
     def has_separate_client_folder(self) -> bool:
         return self.client_folder is not None and self.client_folder != self.folder
 
+    def _client_target(self, name: str) -> Path | None:
+        """None selects the adapter's inline client marker."""
+        if self.client_folder is None or self.client_folder == self.folder:
+            return None
+        return self.client_folder / name
+
     def _server_candidate_config(self, candidate: Path) -> Mod_Config | None:
         if candidate.name.endswith(".client"):
             return self.modcf_cls(
@@ -652,7 +702,10 @@ class Mod_Manager:
                 placement=ModPlacement.CLIENT_ONLY,
                 mod_type=ModType.CLIENT,
             )
-        return self.mod_cls.config_from_candidate(candidate, self.modcf_cls, folder=self.folder)
+        cfg = self.mod_cls.config_from_candidate(candidate, self.modcf_cls, folder=self.folder)
+        if cfg is not None:
+            cfg.client_path = self._client_target(cfg.name)
+        return cfg
 
     def _client_candidate_config(self, candidate: Path) -> Mod_Config:
         if candidate.name.endswith(".disabled"):
@@ -696,12 +749,6 @@ class Mod_Manager:
             raise RuntimeError(f"Mod has conflicting physical representations: {name}: {paths}")
 
     @staticmethod
-    def _mod_exists(mod: Mod) -> bool:
-        if mod.cfg.placement is ModPlacement.CLIENT_ONLY:
-            return mod.storage_path.exists()
-        return mod.exists()
-
-    @staticmethod
     def _legacy_classification_override(mod: Mod) -> ModClassificationOverride | None:
         if mod.cfg.classification_override is not None:
             return mod.cfg.classification_override
@@ -722,16 +769,28 @@ class Mod_Manager:
         return None
 
     def _apply_shared_metadata(self, mod: Mod, shared: SharedModMetadata | None) -> None:
-        mod.cfg.metadata_overrides = mod.cfg.metadata_overrides.model_copy(
-            update={"friendly_name": None if shared is None else shared.friendly_name}
-        )
-        mod.cfg.classification_override = None if shared is None else shared.classification_override
+        overrides = mod.cfg.metadata_overrides
+        friendly = None if shared is None else shared.friendly_name
+        description = None if shared is None else shared.description
+        classification = None if shared is None else shared.classification_override
+        if (overrides.friendly_name, overrides.description) != (friendly, description):
+            mod.cfg.metadata_overrides = overrides.model_copy(
+                update={"friendly_name": friendly, "description": description}
+            )
         mod.cfg.mod_pages = () if shared is None else shared.mod_pages
-        mod.sync_metadata()
+        target_type = mod.cfg.mod_type if classification is None else classification.mod_type
+        if (target_type is ModType.CLIENT) != (mod.cfg.placement is ModPlacement.CLIENT_ONLY) and self._running():
+            raise RunningModClassificationError(self.app_name)
+        if mod.cfg.classification_override != classification:
+            mod.cfg.classification_override = classification
+            mod.sync_metadata()
+        elif friendly is not None:
+            mod.friendly = friendly
         if shared is not None and mod.cfg.classification_override != shared.classification_override:
             self.shared_metadata.set(
                 identities=shared.identities,
                 friendly_name=shared.friendly_name,
+                description=shared.description,
                 classification_override=mod.cfg.classification_override,
                 mod_pages=shared.mod_pages,
             )
@@ -743,6 +802,7 @@ class Mod_Manager:
             shared = self.shared_metadata.migrate(
                 identities=identities,
                 friendly_name=mod.cfg.metadata_overrides.friendly_name,
+                description=mod.cfg.metadata_overrides.description,
                 classification_override=self._legacy_classification_override(mod),
                 mod_pages=mod.cfg.mod_pages,
             )
@@ -753,31 +813,18 @@ class Mod_Manager:
         shared = self.shared_metadata.set(
             identities=mod.metadata_identities(scope=self.scope),
             friendly_name=mod.cfg.metadata_overrides.friendly_name,
+            description=mod.cfg.metadata_overrides.description,
             classification_override=mod.cfg.classification_override,
             mod_pages=mod.cfg.mod_pages,
         )
         self.shared_metadata.save_if_dirty()
         self._apply_shared_metadata(mod, shared)
 
-    def _restore_shared_metadata(
-        self,
-        *,
-        identities: tuple[ModIdentity, ...],
-        shared: SharedModMetadata | None,
-    ) -> None:
-        self.shared_metadata.set(
-            identities=identities,
-            friendly_name=None if shared is None else shared.friendly_name,
-            classification_override=None if shared is None else shared.classification_override,
-            mod_pages=() if shared is None else shared.mod_pages,
-        )
-        self.shared_metadata.save_if_dirty()
-
     @staticmethod
     def _instance_config(mod: Mod) -> Mod_Config:
-        instance_config = mod.cfg.model_copy(deep=True)
+        instance_config = mod.cfg.model_copy()
         instance_config.metadata_overrides = instance_config.metadata_overrides.model_copy(
-            update={"friendly_name": None}
+            update={"friendly_name": None, "description": None}
         )
         instance_config.classification_override = None
         instance_config.mod_pages = ()
@@ -791,68 +838,135 @@ class Mod_Manager:
     async def load_mods(self) -> None:
         await self._load_mods(self.index.copy())
 
-    async def _load_mods(self, mods: dict[str, Mod]) -> None:
-        """Prepare an inventory before making it visible to concurrent readers."""
-        log.info(f"Loading mod DB for {self.app_name} from {self.db_path}")
-        discovery_candidates = self._discovery_candidates()
-        self._validate_discovery_conflicts(discovery_candidates)
+    def _identify(self, mod: Mod) -> None:
+        """Only the adapter can assert identity across filenames and releases."""
+        mod._inspect_only = self._running()
+        try:
+            mod.sync_metadata()
+        finally:
+            mod._inspect_only = False
+        native = mod.native_metadata_id()
+        mod.cfg.native_id = native.strip().casefold() if native else None
 
-        if self.db_path.exists():
-            async with aiofiles.open(self.db_path, mode="r") as f:
-                content = await f.readlines()
-            for index, line in enumerate(content):
-                try:
-                    data: dict[str, Any] = json.loads(line.strip())
-                    if not data:
-                        log.warning(f"Bad Input index{index + 1}: {line}")
-                        continue
-                    cfg = self.modcf_cls(**data)
-                except Exception:
-                    log.exception("ModCF Load")
-                    continue
-                mod = self.mod_cls(cfg)
-                mod.sync_metadata()
-                if self._mod_exists(mod):
-                    mods[cfg.name] = mod
-                elif cfg.name in mods:
-                    del mods[cfg.name]
+    @staticmethod
+    def _inherit_installation(mod: Mod, previous: Mod_Config) -> None:
+        """Keep installation settings, leaving file-specific provider data with the old release."""
+        mod.cfg.installation_id = previous.installation_id
+        mod.cfg.added = previous.added
+        mod.cfg.notes = previous.notes
+        mod.cfg.client_pack = previous.client_pack.model_copy()
+        mod.cfg.metadata_overrides = previous.metadata_overrides.model_copy(update={"version": None})
 
-        known_files = set(mods)
-        known_candidate_names = {mod.storage_path.name for mod in mods.values()}
-        for candidate, cfg in discovery_candidates:
-            if candidate.name in known_candidate_names:
+    def _parse_database(self, original: bytes) -> dict[str, Mod_Config]:
+        saved: dict[str, Mod_Config] = {}
+        for number, line in enumerate(original.splitlines(), start=1):
+            if not line.strip():
                 continue
-            if cfg.name in known_files:
+            try:
+                cfg = self.modcf_cls.model_validate(json.loads(line))
+            except ValueError as error:
+                raise ValueError(f"Invalid mod database record at {self.db_path}:{number}") from error
+            if cfg.name in saved:
+                raise ValueError(f"Duplicate mod database record: {cfg.name}")
+            # A moved or cloned instance must never operate on its previous directory.
+            inline_client = cfg.placement is ModPlacement.CLIENT_ONLY and (
+                cfg.client_path is None or cfg.client_path.parent == cfg.directory
+            )
+            client_name = cfg.name
+            if cfg.client_path is not None and cfg.client_path.name == f"{cfg.name}.client":
+                client_name = cfg.client_path.name
+            cfg.directory = self.folder
+            cfg.client_path = None if inline_client else self._client_target(client_name)
+            saved[cfg.name] = cfg
+        if len({cfg.installation_id for cfg in saved.values()}) != len(saved):
+            raise ValueError("Duplicate mod installation ID in database.")
+        return saved
+
+    def _discover_mods(self, mods: dict[str, Mod]) -> bytes:
+        self.shared_metadata.refresh()
+        candidates = self._discovery_candidates()
+        self._validate_discovery_conflicts(candidates)
+        original = self.db_path.read_bytes() if self.db_path.exists() else b""
+        saved = self._parse_database(original)
+        for name, cfg in saved.items():
+            mod = self.mod_cls(cfg.model_copy(deep=True))
+            self._identify(mod)
+            exists = mod.exists()
+            if not exists and mod.has_legacy_disabled_file() and self._running():
+                # A read-only scan must not reassign the legacy file to a new installation.
+                raise RunningModClassificationError(self.app_name)
+            if exists and not (cfg.native_id and mod.cfg.native_id and cfg.native_id != mod.cfg.native_id):
+                mods[name] = mod
+            else:
+                mods.pop(name, None)
+
+        known_paths = {mod.storage_path for mod in mods.values()}
+        added: list[Mod] = []
+        for candidate, cfg in candidates:
+            if candidate in known_paths or cfg.name in mods:
                 continue
             mod = self.mod_cls(cfg)
-            mod.sync_metadata()
-            if not self._mod_exists(mod):
-                continue
-            mods[mod.name] = mod
-            known_files.add(mod.name)
-            known_candidate_names.add(candidate.name)
+            self._identify(mod)
+            if mod.exists():
+                mods[mod.name] = mod
+                added.append(mod)
 
-        self._migrate_shared_metadata(mods.values())
-        await self.mod_cls.sync_external_metadata_batch(tuple(mods.values()))
-        self._migrate_shared_metadata(mods.values())
-        self.validate_client_pack_configuration(mods.values())
+        if added:
+            old_counts = Counter(cfg.native_id for cfg in saved.values())
+            new_counts = Counter(mod.cfg.native_id for mod in mods.values())
+            retained = {mod.cfg.installation_id for mod in mods.values()}
+            missing = {cfg.native_id: cfg for cfg in saved.values() if cfg.installation_id not in retained}
+            for mod in added:
+                native = mod.cfg.native_id
+                if native and native in missing and old_counts[native] == new_counts[native] == 1:
+                    self._inherit_installation(mod, missing[native])
+        return original
+
+    async def _enrich_metadata(self, mods: tuple[Mod, ...]) -> None:
+        await run_blocking_owned(self._migrate_shared_metadata, mods)
+        pages = tuple(mod.cfg.mod_pages for mod in mods)
+        await self.mod_cls.sync_external_metadata_batch(mods)
+        enriched = tuple(mod for mod, original in zip(mods, pages, strict=True) if mod.cfg.mod_pages != original)
+        if enriched:
+            await run_blocking_owned(self._migrate_shared_metadata, enriched)
+
+    async def _load_mods(self, mods: dict[str, Mod]) -> None:
+        """Publish a complete inventory only after successful discovery and reconciliation."""
+        original = await run_blocking_owned(self._discover_mods, mods)
+        await self._enrich_metadata(tuple(mods.values()))
+        await run_blocking_owned(self._write_mods, tuple(mods.values()), original=original)
         self.index = mods
-        self._rebuild_lookup()
-        await self.save_mods()
 
-    async def save_mods(self):
-        self.validate_client_pack_configuration()
+    def _encode_mods(self, mods: tuple[Mod, ...]) -> bytes:
+        self.validate_client_pack_configuration(mods)
         self.shared_metadata.save_if_dirty()
-        lines = [self._instance_config(mod).model_dump_json() for mod in self.index.values()]
-        await run_blocking_cancellable(Event(), atomic_write_bytes, self.db_path, "\n".join(lines).encode(config.STR_ENCODE))
+        lines = (self._instance_config(mod).model_dump_json() for mod in mods)
+        return "\n".join(lines).encode(config.STR_ENCODE)
 
-    def validate_client_pack_configuration(self, mods: Iterable[Mod] | None = None) -> None:
+    def _write_mods(self, mods: tuple[Mod, ...], *, original: bytes | None = None) -> bytes | None:
+        """Return the bytes written so a cancelled edit can undo only its own write."""
+        content = self._encode_mods(mods)
+        if original is not None and self.db_path.read_bytes() != original:
+            raise RuntimeError("Mod database changed. Refresh before retrying.")
+        if content == original:
+            return None
+        atomic_write_bytes(self.db_path, content)
+        return content
+
+    async def save_mods(self) -> None:
+        await run_blocking_owned(self._write_mods, tuple(self.index.values()))
+
+    def validate_client_pack_configuration(
+        self, mods: Iterable[Mod] | None = None, *, projected: Mapping[str, bool] | None = None,
+    ) -> None:
+        """Validate choice groups, optionally projecting file changes before touching disk."""
         choice_groups: dict[str, list[Mod]] = {}
         for mod in self.index.values() if mods is None else mods:
-            if not mod.client_pack_candidate:
-                continue
             client_pack = mod.cfg.client_pack
-            if client_pack.policy is ClientPackPolicy.REQUIRED:
+            if projected is not None and mod.name in projected:
+                if not (projected[mod.name] and client_pack.included_in_client):
+                    continue
+            elif not mod.client_pack_candidate:
                 continue
             if client_pack.policy is ClientPackPolicy.ALTERNATIVE:
                 assert client_pack.choice_group is not None
@@ -871,28 +985,34 @@ class Mod_Manager:
         await self._load_mods({})
 
     async def add(
-        self,
-        src: Path,
-        *,
-        atomic: bool = True,
-        placement: ModPlacement = ModPlacement.SERVER_ENABLED,
+        self, src: Path, *, atomic: bool = True, placement: ModPlacement = ModPlacement.SERVER_ENABLED,
     ) -> Mod:
-        if not src or not isinstance(src, Path):
-            raise ValueError(f"src must be Path not: {type(src)}")  # pyright: ignore[reportUnreachable]
-        if placement is ModPlacement.SERVER_DISABLED:
-            raise ValueError("New mod uploads cannot start server-disabled")
-        mod_name = self.mod_cls.name_from_upload(src)
-        if src.name.endswith((".disabled", ".client")):
-            raise ValueError(f"Uploaded mod name uses a reserved placement marker: {src.name}")
-        mod = self.new_upload_mod(mod_name, placement=placement)
-        self.require_available_upload_path(mod)
-        if placement is ModPlacement.CLIENT_ONLY:
-            mod.storage_path.parent.mkdir(parents=True, exist_ok=True)
-            await mod.install_client(src, atomic)
-        else:
-            await mod.install(src, atomic)
-        await self._register_uploaded_mods((mod,))
+        (mod,) = await self.add_batch((src,), placement=placement, atomic=atomic)
         return mod
+
+    async def add_batch(
+        self,
+        sources: tuple[Path, ...],
+        *,
+        placement: ModPlacement,
+        replacing: Mapping[Path, Mod] | None = None,
+        atomic: bool = False,
+    ) -> tuple[Mod, ...]:
+        """Install staged files together. Explicit updates can change the archive filename."""
+        replacements = {} if replacing is None else replacing
+        if not replacements.keys() <= set(sources):
+            raise ValueError("Replacement files must be selected for installation.")
+        mods: list[Mod] = []
+        for source in sources:
+            if not isinstance(source, Path):
+                raise ValueError(f"src must be Path not: {type(source)}")
+            if source.name.endswith((".disabled", ".client")):
+                raise ValueError(f"Uploaded mod name uses a reserved placement marker: {source.name}")
+            mod = self.new_upload_mod(self.mod_cls.name_from_upload(source), placement=placement)
+            if previous := replacements.get(source):
+                self._inherit_installation(mod, previous.cfg)
+            mods.append(mod)
+        return await self._install_batch(tuple(mods), sources, replacements, prepared=False, atomic=atomic)
 
     def new_upload_mod(self, mod_name: str, *, placement: ModPlacement) -> Mod:
         """Build the same placement and metadata configuration for every upload path."""
@@ -900,50 +1020,45 @@ class Mod_Manager:
             raise ValueError("New mod uploads cannot start server-disabled")
         if mod_name.endswith((".disabled", ".client")):
             raise ValueError(f"Uploaded mod name uses a reserved placement marker: {mod_name}")
-        if Path(mod_name).name != mod_name or not mod_name or mod_name in {".", ".."} or "\\" in mod_name:
-            raise ValueError(f"Invalid uploaded mod name: {mod_name}")
-
-        if placement is ModPlacement.CLIENT_ONLY:
-            client_path = (
-                self.client_folder / mod_name
-                if self.has_separate_client_folder and self.client_folder is not None
-                else Mod._append_marker(self.folder / mod_name, "client")
-            )
-            cfg = self.modcf_cls(
-                name=mod_name,
-                directory=self.folder,
-                client_path=client_path,
-                placement=placement,
-                mod_type=ModType.CLIENT,
-            )
-        else:
-            cfg = self.modcf_cls(name=mod_name, directory=self.folder, placement=placement)
-
+        client_only = placement is ModPlacement.CLIENT_ONLY
+        cfg = self.modcf_cls(
+            name=mod_name,
+            directory=self.folder,
+            placement=placement,
+            mod_type=ModType.CLIENT if client_only else ModType.REGULAR,
+        )
+        cfg.client_path = self._client_target(cfg.name)
         return self.mod_cls(cfg)
 
-    def require_available_upload_path(self, mod: Mod) -> None:
-        if any(existing.casefold() == mod.name.casefold() for existing in self.index):
-            raise FileExistsError(f"Mod is already installed: {mod.name}")
-        representations = {mod.enabled_path, mod.disabled_path, mod.client_path, mod.legacy_disabled_path}
-        conflicting_paths = tuple(
-            pointer for parent in {path.parent for path in representations} if parent.is_dir()
-            for pointer in parent.iterdir()
-            if pointer.name.casefold() in {path.name.casefold() for path in representations if path.parent == parent}
-        )
-        if conflicting_paths:
-            raise FileExistsError(
-                f"Mod already has a physical representation: {mod.name}: "
-                f"{', '.join(str(pointer) for pointer in sorted(conflicting_paths))}"
-            )
+    def upload_conflicts(self, mods: Iterable[Mod]) -> dict[str, str]:
+        """Check all placement aliases in one scan per parent, including unrecognised files."""
+        installed = {name.casefold() for name in self.index}
+        folders: dict[Path, set[str]] = {}
+        conflicts: dict[str, str] = {}
+        for mod in mods:
+            if mod.name.casefold() in installed:
+                conflicts[mod.name] = f"Mod is already installed: {mod.name}"
+                continue
+            for path in (mod.enabled_path, mod.disabled_path, mod.cfg.client_path, mod.legacy_disabled_path):
+                if path is None:
+                    continue
+                folder = path.parent
+                if folder not in folders:
+                    # Discovery recognises the inline client marker in either folder.
+                    folders[folder] = {
+                        item.name.casefold().removesuffix(".client") for item in folder.iterdir()
+                    } if folder.is_dir() else set()
+                if path.name.casefold() in folders[folder]:
+                    conflicts[mod.name] = f"Mod already has a physical representation: {mod.name}"
+                    break
+        return conflicts
+
+    def _require_available_upload_paths(self, mods: Iterable[Mod]) -> None:
+        if conflicts := self.upload_conflicts(mods):
+            raise FileExistsError(next(iter(conflicts.values())))
 
     async def _register_uploaded_mods(self, mods: tuple[Mod, ...]) -> None:
-        for mod in mods:
-            mod.sync_metadata()
-        self._migrate_shared_metadata(mods)
-        await self.mod_cls.sync_external_metadata_batch(mods)
-        self._migrate_shared_metadata(mods)
         self.index.update((mod.name, mod) for mod in mods)
-        self._rebuild_lookup()
         await self.save_mods()
 
     async def add_prepared_batch(
@@ -952,12 +1067,6 @@ class Mod_Manager:
         override_coremod: bool = False,
     ) -> tuple[Mod, ...]:
         """Install atomically; leave replaced files in staging for the caller's cleanup."""
-        if (
-            not sources
-            or any(not name for name, _path in sources)
-            or len({name.casefold() for name, _path in sources}) != len(sources)
-        ):
-            raise ValueError("Prepared mod names must be non-empty and unique.")
         replacements = frozenset(replace_names)
         if len(replacements) != len(replace_names) or not replacements.issubset(name for name, _path in sources):
             raise ValueError("Replacement mods must also be selected for installation.")
@@ -969,53 +1078,109 @@ class Mod_Manager:
             for name, _path in sources
         )
         for mod in mods:
-            if mod.name not in replacements:
-                self.require_available_upload_path(mod)
             mod.require_file_mutation()
             if mod.mod_type.classification_locked or mod.default_mod_type().classification_locked:
                 raise ValueError(f"{mod.mod_type.label} mod components cannot be uploaded: {mod.name}")
             if mod.is_coremod_type and not override_coremod:
                 raise ValueError(f"Replacing a coremod requires an explicit override: {mod.name}")
+        return await self._install_batch(
+            mods,
+            tuple(source for _, source in sources),
+            {source: self.index[name] for name, source in sources if name in replacements},
+            prepared=True,
+        )
+
+    async def _install_batch(
+        self,
+        mods: tuple[Mod, ...],
+        sources: tuple[Path, ...],
+        replacements: Mapping[Path, Mod],
+        *,
+        prepared: bool,
+        atomic: bool = False,
+    ) -> tuple[Mod, ...]:
+        """Move staged content, run adapter hooks and publish a single database update."""
+        if not mods or len({mod.name.casefold() for mod in mods}) != len(mods) or len(set(sources)) != len(mods):
+            raise ValueError("Uploaded mod names must be non-empty and unique.")
+        if len({mod.name for mod in replacements.values()}) != len(replacements):
+            raise ValueError("Multiple files cannot replace the same installation.")
+        for previous in replacements.values():
+            if self.index.get(previous.name) is not previous:
+                raise ValueError("The installation to replace has changed.")
+            previous.require_file_mutation()
+        uploads = tuple(zip(mods, sources, strict=True))
+        self._require_available_upload_paths(
+            mod for mod, source in uploads if source not in replacements or replacements[source].name != mod.name
+        )
         old_index = self.index.copy()
         metadata_snapshot = self.shared_metadata.snapshot()
         metadata_identities: tuple[ModIdentity, ...] = ()
-        database = self.db_path.read_bytes() if self.db_path.exists() else None
+        state_files = (self.db_path, *(self.folder / name for name in self.mod_cls.installation_files))
+        originals = {path: path.read_bytes() if path.exists() else None for path in state_files}
         moved: list[tuple[Path, Mod]] = []
-        backups: list[tuple[Path, Mod]] = []
+        backups: list[tuple[Path, Path]] = []
+
+        def identify() -> tuple[ModIdentity, ...]:
+            for mod, source in uploads:
+                self._identify(mod)
+                previous = replacements.get(source)
+                if previous and previous.cfg.native_id and previous.cfg.native_id != mod.cfg.native_id:
+                    raise ValueError(f"Replacement does not match the installed mod: {mod.name}")
+            return tuple(identity for mod in mods for identity in mod.metadata_identities(scope=self.scope))
+
         try:
-            for mod, (_name, source) in zip(mods, sources, strict=True):
+            for mod, source in uploads:
                 mod.storage_path.parent.mkdir(parents=True, exist_ok=True)
-                if mod.name in replacements:
+                if previous := replacements.get(source):
                     backup = source.parent / f"{MOD_UPLOAD_STAGING_PREFIX}{uuid4().hex}"
-                    mod.storage_path.rename(backup)
-                    backups.append((backup, mod))
-                source.rename(mod.storage_path)
+                    previous.storage_path.rename(backup)
+                    backups.append((backup, previous.storage_path))
+                if prepared:
+                    source.rename(mod.storage_path)
+                else:
+                    install = mod.install_client if mod.cfg.placement is ModPlacement.CLIENT_ONLY else mod.install
+                    try:
+                        await install(source, atomic)
+                    except BaseException:
+                        # An adapter can fail after moving the archive, e.g. updating mod-list.json.
+                        if not source.exists() and mod.storage_path.exists():
+                            moved.append((source, mod))
+                        raise
                 moved.append((source, mod))
-            metadata_identities = tuple(identity for mod in mods for identity in mod.metadata_identities(scope=self.scope))
+            metadata_identities = await run_blocking_owned(identify)
+            await self._enrich_metadata(mods)
+            for previous in replacements.values():
+                del self.index[previous.name]
             await self._register_uploaded_mods(mods)
         except BaseException:
             rollback_errors: list[Exception] = []
-            restore_paths = [(mod.storage_path, source) for source, mod in reversed(moved)]
-            restore_paths.extend((backup, mod.storage_path) for backup, mod in reversed(backups))
-            for source, target in restore_paths:
+            for source, mod in reversed(moved):
                 try:
-                    source.rename(target)
-                except OSError as xcp:
-                    rollback_errors.append(xcp)
+                    if prepared:
+                        mod.storage_path.rename(source)
+                    elif source.exists():
+                        # Archive extraction retains the original upload.
+                        File_Utils.remove(mod.storage_path)
+                    else:
+                        File_Utils.move(mod.storage_path, source, overwrite=False)
+                except OSError as error:
+                    rollback_errors.append(error)
+            for backup, target in reversed(backups):
+                try:
+                    backup.rename(target)
+                except OSError as error:
+                    rollback_errors.append(error)
             self.index = old_index
-            self._rebuild_lookup()
             try:
                 if metadata_identities:
                     self.shared_metadata.restore(metadata_snapshot, identities=metadata_identities)
-            except Exception as xcp:
-                rollback_errors.append(xcp)
-            try:
-                if database is None:
-                    self.db_path.unlink(missing_ok=True)
-                elif not self.db_path.exists() or self.db_path.read_bytes() != database:
-                    atomic_write_bytes(self.db_path, database)
-            except OSError as xcp:
-                rollback_errors.append(xcp)
+            except Exception as error:
+                rollback_errors.append(error)
+            for path, original in originals.items():
+                try:
+                    _restore_file(path, original)
+                except OSError as error:
+                    rollback_errors.append(error)
             if rollback_errors:
                 raise ModUploadRollbackError(
                     "Mod upload rollback failed; preserve staged files for manual recovery."
@@ -1023,53 +1188,53 @@ class Mod_Manager:
             raise
         return mods
 
-    async def remove(self, mod_name: str | Mod, *, override_coremod: bool = False) -> Mod:
+    async def remove(self, mod_name: str | Mod, *, override_coremod: bool = False, persist: bool = True) -> Mod:
         mod = self.get(mod_name)
-        self.validate_client_pack_configuration(entry for entry in self.index.values() if entry is not mod)
+        if mod.cfg.client_pack.choice_group:
+            self.validate_client_pack_configuration(projected={mod.name: False})
         if mod.cfg.placement is ModPlacement.CLIENT_ONLY:
-            await run_blocking(File_Utils.remove, mod.storage_path)
+            await run_blocking_owned(File_Utils.remove, mod.storage_path)
         else:
             await mod.uninstall(override_coremod)
         del self.index[mod.name]
-        self._rebuild_lookup()
-        await self.save_mods()
+        if persist:
+            await self.save_mods()
         return mod
 
-    async def set_enabled(self, mod_name: str | Mod, state: bool, *, override_coremod: bool = False) -> Mod:
+    async def set_enabled(
+        self, mod_name: str | Mod, state: bool, *, override_coremod: bool = False, persist: bool = True,
+    ) -> Mod:
         mod = self.get(mod_name)
-        mod.sync_metadata()
+        mod.sync_placement()
         if mod.cfg.placement is ModPlacement.CLIENT_ONLY:
             raise ValueError(f"Client-only mod has no server enabled state: {mod.name}")
-        if mod.cfg.enabled == state:
-            return mod
-        await mod.toggle(state, override_coremod)
-        mod.sync_metadata()
-        await self.save_mods()
+        if mod.cfg.enabled != state:
+            await self._change_enabled(mod, state, override_coremod=override_coremod, persist=persist)
         return mod
 
     async def toggle(self, mod_name: str | Mod, *, override_coremod: bool = False) -> Mod:
         mod = self.get(mod_name)
-        mod.sync_metadata()
-        await mod.toggle(not mod.cfg.enabled, override_coremod)
-        mod.sync_metadata()
-        await self.save_mods()
+        mod.sync_placement()
+        await self._change_enabled(mod, not mod.cfg.enabled, override_coremod=override_coremod, persist=True)
         return mod
+
+    async def _change_enabled(self, mod: Mod, state: bool, *, override_coremod: bool, persist: bool) -> None:
+        if mod.cfg.client_pack.choice_group:
+            self.validate_client_pack_configuration(projected={mod.name: state})
+        await mod.toggle(state, override_coremod)
+        mod.sync_placement()
+        if persist:
+            await self.save_mods()
 
     async def set_coremod(self, mod_name: str | Mod, state: bool) -> Mod:
         mod = self.get(mod_name)
         if mod.mod_type.classification_locked:
             raise ValueError(f"{mod.mod_type.label} mods cannot be converted to or from coremods.")
-        if not state and not mod.is_coremod_type:
+        if state == mod.is_coremod_type:
             return mod
-        next_mod_type = ModType.COREMOD if state else ModType.REGULAR
-        current_reason = mod.download_block_reason
-        mod.cfg.classification_override = ModClassificationOverride(
-            mod_type=next_mod_type,
-            download_block_reason=current_reason,
+        return await self._edit_properties(
+            mod, mod_type=ModType.COREMOD if state else ModType.REGULAR, reason=mod.download_block_reason,
         )
-        self._set_shared_metadata(mod)
-        await self.save_mods()
-        return mod
 
     async def set_download_block_reason(
         self,
@@ -1077,15 +1242,9 @@ class Mod_Manager:
         reason: ModDownloadBlockReason | None,
     ) -> Mod:
         mod = self.get(mod_name)
-        if reason is not None and mod.cfg.client_pack.policy is not ClientPackPolicy.REQUIRED:
-            raise ValueError(f"Client-pack mod {mod.name!r} cannot be blocked from downloads")
-        mod.cfg.classification_override = ModClassificationOverride(
-            mod_type=mod.mod_type,
-            download_block_reason=reason,
-        )
-        self._set_shared_metadata(mod)
-        await self.save_mods()
-        return mod
+        if reason == mod.download_block_reason:
+            return mod
+        return await self._edit_properties(mod, mod_type=mod.mod_type, reason=reason)
 
     async def update_properties(
         self,
@@ -1105,46 +1264,83 @@ class Mod_Manager:
             raise ValueError("Detected mod types cannot be changed")
         if download_block_reason is ModDownloadBlockReason.BUILTIN:
             raise ValueError("The built-in download block reason is reserved for detected built-in mods")
-        previous_classification_override = mod.cfg.classification_override
-        previous_mod_pages = mod.cfg.mod_pages
-        previous_metadata_overrides = mod.cfg.metadata_overrides
-        previous_client_pack = mod.cfg.client_pack
-        previous_platforms = mod.cfg.platforms
-        previous_placement = mod.cfg.placement
+        return await self._edit_properties(
+            mod, mod_type=mod_type, reason=download_block_reason, metadata_overrides=metadata_overrides,
+            mod_pages=mod_pages, client_pack=client_pack, platforms=platforms, enrich=True,
+        )
+
+    async def _edit_properties(
+        self,
+        mod: Mod,
+        *,
+        mod_type: ModType,
+        reason: ModDownloadBlockReason | None,
+        metadata_overrides: ModMetadataOverrides | None = None,
+        mod_pages: tuple[ModPageLink, ...] | None = None,
+        client_pack: ClientPackConfig | None = None,
+        platforms: ModPlatformMetadata | None = None,
+        enrich: bool = False,
+    ) -> Mod:
+        """Commit a single shared edit, including any placement change, or restore it in full."""
+        previous = mod.cfg
+        candidate = previous.model_copy(deep=True)
+        if mod_pages is not None:
+            candidate.mod_pages = mod_pages
+        if metadata_overrides is not None:
+            candidate.metadata_overrides = metadata_overrides
+        if client_pack is not None:
+            candidate.client_pack = client_pack.model_copy()
+        if platforms is not None:
+            candidate.platforms = platforms
+        if reason is not None and candidate.client_pack.policy is not ClientPackPolicy.REQUIRED:
+            raise ValueError(f"Client-pack mod {mod.name!r} cannot be blocked from downloads")
+        changed = mod_type is not mod.mod_type or reason is not mod.download_block_reason
+        if changed:
+            candidate.classification_override = ModClassificationOverride(mod_type=mod_type, download_block_reason=reason)
+
+        # Provider lookups and sibling inspection may suspend. Keep the live row unchanged until accepted.
+        draft = copy(mod)
+        draft.cfg = candidate
+        if enrich:
+            await self.mod_cls.sync_external_metadata_batch((draft,))
+        identities = mod.metadata_identities(scope=self.scope) + draft.metadata_identities(scope=self.scope)
+        shared = self.shared_metadata.resolve(identities)
+        if not changed and shared is not None and shared.classification_override != candidate.classification_override:
+            raise ValueError("Shared classification changed. Refresh before editing this mod.")
+        existing_keys = {identity.key for identity in shared.identities} if shared else set()
+        expands_classification = candidate.classification_override is not None and any(
+            identity.key not in existing_keys for identity in identities
+        )
+        if changed or expands_classification:
+            await run_blocking(self._require_stopped_instances, identities)
+
         previous_friendly = mod.friendly
-        previous_shared_identities = mod.metadata_identities(scope=self.scope)
-        previous_shared = self.shared_metadata.resolve(previous_shared_identities)
-        try:
-            mod.cfg.classification_override = ModClassificationOverride(
-                mod_type=mod_type,
-                download_block_reason=download_block_reason,
-            )
-            if mod_pages is not None:
-                mod.cfg.mod_pages = mod_pages
-            mod.cfg.metadata_overrides = metadata_overrides
-            if client_pack is not None:
-                mod.cfg.client_pack = client_pack
-            if platforms is not None:
-                mod.cfg.platforms = platforms
+        snapshot = self.shared_metadata.snapshot()
+        database = await run_blocking(self.db_path.read_bytes)
+        written: bytes | None = None
+        pending = tuple(self.index.values())
+
+        def apply() -> None:
+            nonlocal written
+            if (changed or expands_classification) and self._running():
+                raise RunningModClassificationError(self.app_name)
             mod.sync_metadata()
-            await self.mod_cls.sync_external_metadata_batch((mod,))
             self._set_shared_metadata(mod)
-            self._rebuild_lookup()
-            await self.save_mods()
-        except Exception:
-            self._restore_shared_metadata(
-                identities=previous_shared_identities,
-                shared=previous_shared,
-            )
-            mod.cfg.classification_override = previous_classification_override
-            mod.cfg.mod_pages = previous_mod_pages
-            mod.cfg.metadata_overrides = previous_metadata_overrides
-            mod.cfg.client_pack = previous_client_pack
-            mod.cfg.platforms = previous_platforms
-            mod.friendly = previous_friendly
-            if mod.cfg.placement is not previous_placement:
-                mod.move_to_placement(previous_placement)
-            self._rebuild_lookup()
+            written = self._write_mods(pending, original=database)
+
+        mod.cfg = candidate
+        try:
+            await run_blocking_owned(apply)
+        except BaseException as error:
+            try:
+                if candidate.placement is not previous.placement:
+                    mod.move_to_placement(previous.placement)
+            finally:
+                mod.cfg = previous
+                mod.friendly = previous_friendly
+                self.shared_metadata.restore(snapshot, identities=identities)
+                if isinstance(error, asyncio.CancelledError) and written is not None and self.db_path.read_bytes() == written:
+                    atomic_write_bytes(self.db_path, database)
             raise
         return mod
 
@@ -1181,49 +1377,17 @@ class Mod_Manager:
         ):
             raise ValueError("Only non-Regular, operator-assignable launcher metadata type suggestions can be applied")
 
-        previous_classification_override = mod.cfg.classification_override
-        previous_mod_pages = mod.cfg.mod_pages
-        previous_platforms = mod.cfg.platforms
-        previous_placement = mod.cfg.placement
-        previous_friendly = mod.friendly
-        previous_shared_identities = mod.metadata_identities(scope=self.scope)
-        previous_shared = self.shared_metadata.resolve(previous_shared_identities)
-        known_page_urls = {page.url for page in previous_mod_pages}
-        merged_mod_pages = (
-            *previous_mod_pages,
-            *(page for page in discovery.mod_pages if page.url not in known_page_urls),
+        known_page_urls = {page.url for page in mod.cfg.mod_pages}
+        return await self._edit_properties(
+            mod,
+            mod_type=suggested_mod_type if apply_suggested_mod_type and suggested_mod_type else mod.mod_type,
+            reason=mod.download_block_reason,
+            mod_pages=(*mod.cfg.mod_pages, *(page for page in discovery.mod_pages if page.url not in known_page_urls)),
+            platforms=ModPlatformMetadata(
+                modrinth=mod.cfg.platforms.modrinth or discovery.platforms.modrinth,
+                curseforge=mod.cfg.platforms.curseforge or discovery.platforms.curseforge,
+            ),
         )
-        merged_platforms = ModPlatformMetadata(
-            modrinth=previous_platforms.modrinth or discovery.platforms.modrinth,
-            curseforge=previous_platforms.curseforge or discovery.platforms.curseforge,
-        )
-        try:
-            if apply_suggested_mod_type:
-                assert suggested_mod_type is not None
-                mod.cfg.classification_override = ModClassificationOverride(
-                    mod_type=suggested_mod_type,
-                    download_block_reason=mod.download_block_reason,
-                )
-            mod.cfg.mod_pages = merged_mod_pages
-            mod.cfg.platforms = merged_platforms
-            mod.sync_metadata()
-            self._set_shared_metadata(mod)
-            self._rebuild_lookup()
-            await self.save_mods()
-        except Exception:
-            self._restore_shared_metadata(
-                identities=previous_shared_identities,
-                shared=previous_shared,
-            )
-            mod.cfg.classification_override = previous_classification_override
-            mod.cfg.mod_pages = previous_mod_pages
-            mod.cfg.platforms = previous_platforms
-            mod.friendly = previous_friendly
-            if mod.cfg.placement is not previous_placement:
-                mod.move_to_placement(previous_placement)
-            self._rebuild_lookup()
-            raise
-        return mod
 
     async def update_client_pack_configs(
         self,
@@ -1249,11 +1413,15 @@ class Mod_Manager:
         return tuple(mod for mod, _client_pack in resolved_updates)
 
     def get(self, name: str | Mod) -> Mod:
+        """Resolve only the exact installed filename. Display names are ambiguous."""
         if isinstance(name, Mod):
+            if self.index.get(name.name) is not name:
+                raise ValueError(f"Mod installation has changed: {name.name}")
             return name
-        if mod_name := self._lookup.get(name):
-            return self.index[mod_name]
-        raise ModuleNotFoundError(f"No such Mod: {name}")
+        try:
+            return self.index[name]
+        except KeyError:
+            raise ModuleNotFoundError(f"No such Mod: {name}") from None
 
     __getitem__ = get
 

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import logging
 import errno
+import logging
 from collections.abc import Callable
 from typing import cast
 
@@ -16,15 +16,29 @@ from _file import InsufficientDiskSpaceError
 from _mod_ops import RunningAppModMutationError
 from _security import Power_Level
 from apps._app import App
+from apps._config import ModPlacement
 from apps._mod_catalog import ModSourceKind
-from apps._config import (
-    ModPlacement,
+from apps._mod_workspace import (
+    ModBatch,
+    ModEdit,
+    ModFeed,
+    ModOutcome,
+    ModPackEdit,
+    ModPackSaved,
+    ModPublished,
+    ModPublishRequest,
+    ModResults,
+    ModSelection,
 )
 from apps.factorio.node_api import (
     NodeModPortalInstallRequest,
     NodeModUpdateRequest,
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
+from node_auth import NodeApiScope
+
+from .client_pack import NodeClientPackService
+from .downloads import NodeDownloadStore
 from .mod import (
     NodeBulkLauncherMetadataApplyRequest,
     NodeBulkLauncherMetadataRequest,
@@ -33,8 +47,8 @@ from .mod import (
     NodeDownloadRequest,
     NodeGmodWorkshopAutoUpdateRequest,
     NodeGmodWorkshopClientContentAddRequest,
-    NodeGmodWorkshopClientRequirementUpdateRequest,
     NodeGmodWorkshopClientContentUpdateRequest,
+    NodeGmodWorkshopClientRequirementUpdateRequest,
     NodeGmodWorkshopCollectionUpdateRequest,
     NodeModMetadataFetchRequest,
     NodeModMetadataResolveRequest,
@@ -43,14 +57,15 @@ from .mod import (
     NodeModPageResolveRequest,
     NodeModPropertiesUpdateRequest,
     NodeModUploadSelection,
+    mod_download_scopes,
+    reject_download_publication,
+    required_mod_download_level,
 )
-from .client_pack import NodeClientPackService
-from .downloads import NodeDownloadStore
 from .mod_service import NodeModService
+from .mod_workspace import NodeModWorkspace
 from .operation_service import NodeOperationApiService
 from .operations import NodeOperationKind
 from .route_contracts import NodeAuthenticatedRouteService
-from node_auth import NodeApiScope
 
 
 def register_mod_routes(
@@ -67,6 +82,55 @@ def register_mod_routes(
 ) -> None:
     """Register all app-scoped mod and client-pack endpoints."""
     download_store = downloads if downloads is not None else NodeDownloadStore()
+
+    workspace = NodeModWorkspace(mod_service, client_packs)
+    mods_path = f"{api_prefix}/apps/{{app_name}}/mods"
+
+    def workspace_app(app_name: str) -> App:
+        app = resolve_app(app_name)
+        if app.mod_catalog is None:
+            raise HTTPException(404, "No mod catalogue for this instance.")
+        return app
+
+    def workspace_actor(request: Request, app_name: str, scope: NodeApiScope) -> tuple[App, int]:
+        context = auth.require_access(request, None, app_name=app_name, scopes=(scope,))
+        actor = auth.require_actor(context).require_actor_user_id()
+        return workspace_app(app_name), actor
+
+    @nicegui_app.get(f"{mods_path}/catalogue")
+    async def _catalogue(app_name: str, request: Request, known: str | None = None) -> ModFeed:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_READ)
+        return await workspace.feed(app, actor, known)
+
+    @nicegui_app.post(f"{mods_path}/batch")
+    async def _batch(app_name: str, request: Request, payload: ModBatch) -> ModResults:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
+        return await workspace.batch(app, actor, payload)
+
+    @nicegui_app.put(f"{mods_path}/edit")
+    async def _edit(app_name: str, request: Request, payload: ModEdit) -> ModOutcome:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
+        return await workspace.edit(app, actor, payload)
+
+    @nicegui_app.put(f"{mods_path}/pack")
+    async def _pack(app_name: str, request: Request, payload: ModPackEdit) -> ModPackSaved:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
+        return await workspace.configure_pack(app, actor, payload)
+
+    @nicegui_app.post(f"{mods_path}/publish")
+    async def _publish(app_name: str, request: Request, payload: ModPublishRequest) -> ModPublished:
+        app, actor = workspace_actor(request, app_name, NodeApiScope.MODS_WRITE)
+        return await workspace.publish(app, actor, payload)
+
+    @nicegui_app.post(f"{mods_path}/archive")
+    async def _archive(app_name: str, request: Request, payload: ModSelection) -> Response:
+        context = auth.require_access(request, None, app_name=app_name, scopes=(NodeApiScope.MODS_DOWNLOAD,))
+        actor = auth.require_actor(context).require_actor_user_id()
+        await auth.require_actor_level(context, Power_Level.visitor)
+        return await download_store.response(
+            request=request, context=context, selection=payload.model_dump_json(),
+            build=lambda: workspace.archive(workspace_app(app_name), actor, payload),
+        )
 
     @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/sources/{{source}}/refresh")
     async def _refresh_mod_source(
@@ -88,11 +152,9 @@ def register_mod_routes(
             scopes=(NodeApiScope.MODS_WRITE,),
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.refresh_inventory_source(
-            app=resolve_app(app_name),
-            source=source,
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.refresh_inventory_source(app=app, source=source, actor_user_id=actor_user_id)
         audit_log(
             "mod.source_refreshed",
             actor_user_id=actor_user_id,
@@ -117,11 +179,13 @@ def register_mod_routes(
             scopes=(NodeApiScope.MODS_WRITE,),
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.update_gmod_workshop_collection(
-            app=resolve_app(app_name),
-            update=NodeGmodWorkshopCollectionUpdateRequest.model_validate(payload),
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.update_gmod_workshop_collection(
+                app=app,
+                update=NodeGmodWorkshopCollectionUpdateRequest.model_validate(payload),
+                actor_user_id=actor_user_id,
+            )
         audit_log(
             "gmod.workshop_collection_updated",
             actor_user_id=actor_user_id,
@@ -145,11 +209,13 @@ def register_mod_routes(
             scopes=(NodeApiScope.MODS_WRITE,),
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.update_gmod_workshop_auto_update(
-            app=resolve_app(app_name),
-            update=NodeGmodWorkshopAutoUpdateRequest.model_validate(payload),
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.update_gmod_workshop_auto_update(
+                app=app,
+                update=NodeGmodWorkshopAutoUpdateRequest.model_validate(payload),
+                actor_user_id=actor_user_id,
+            )
         audit_log(
             "gmod.workshop_auto_update_updated",
             actor_user_id=actor_user_id,
@@ -173,11 +239,13 @@ def register_mod_routes(
             scopes=(NodeApiScope.MODS_WRITE,),
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.update_gmod_workshop_client_content(
-            app=resolve_app(app_name),
-            update=NodeGmodWorkshopClientContentUpdateRequest.model_validate(payload),
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.update_gmod_workshop_client_content(
+                app=app,
+                update=NodeGmodWorkshopClientContentUpdateRequest.model_validate(payload),
+                actor_user_id=actor_user_id,
+            )
         audit_log(
             "gmod.workshop_client_content_updated",
             actor_user_id=actor_user_id,
@@ -202,11 +270,13 @@ def register_mod_routes(
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         add = NodeGmodWorkshopClientContentAddRequest.model_validate(payload)
-        result = await mod_service.add_gmod_workshop_client_content(
-            app=resolve_app(app_name),
-            add=add,
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.add_gmod_workshop_client_content(
+                app=app,
+                add=add,
+                actor_user_id=actor_user_id,
+            )
         audit_log(
             "gmod.workshop_client_content_added",
             actor_user_id=actor_user_id,
@@ -233,11 +303,13 @@ def register_mod_routes(
             scopes=(NodeApiScope.MODS_WRITE,),
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.remove_gmod_workshop_client_content(
-            app=resolve_app(app_name),
-            item_id=item_id,
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.remove_gmod_workshop_client_content(
+                app=app,
+                item_id=item_id,
+                actor_user_id=actor_user_id,
+            )
         audit_log(
             "gmod.workshop_client_content_removed",
             actor_user_id=actor_user_id,
@@ -266,12 +338,14 @@ def register_mod_routes(
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         update = NodeGmodWorkshopClientRequirementUpdateRequest.model_validate(payload)
-        result = await mod_service.update_gmod_workshop_item_client_required(
-            app=resolve_app(app_name),
-            item_id=item_id,
-            update=update,
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.update_gmod_workshop_item_client_required(
+                app=app,
+                item_id=item_id,
+                update=update,
+                actor_user_id=actor_user_id,
+            )
         audit_log(
             "gmod.workshop_client_requirement_updated",
             actor_user_id=actor_user_id,
@@ -281,6 +355,23 @@ def register_mod_routes(
             required_level=Power_Level.sudo.name,
         )
         return result.to_mapping()
+
+    async def download(
+        request: Request, access_token: str | None, app_name: str, selection: NodeDownloadRequest,
+    ) -> Response:
+        reject_download_publication(request.query_params)
+        purpose = selection.resolved_pack_purpose
+        context = auth.require_access(request, access_token, app_name=app_name, scopes=mod_download_scopes(purpose))
+        level = required_mod_download_level(purpose)
+        if level > Power_Level.visitor:
+            await auth.require_actor_level(context, level)
+        app = resolve_app(app_name)
+
+        async def build() -> Response:
+            async with mod_service.scope_lock(app):
+                return await client_packs.build_mod_download_response(app=app, request=selection)
+
+        return await download_store.response(request=request, context=context, build=build)
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/download")
     async def _download_mods(
@@ -292,8 +383,6 @@ def register_mod_routes(
         client_pack: bool = False,
         pack_purpose: PackPurpose | None = None,
         pack_format: PackFormat = PackFormat.GENERIC_ZIP,
-        publish_client_pack: bool = False,
-        publish_changelog: str | None = None,
         include_kubejs_scripts: bool = True,
         include_servers_dat: bool = True,
         include_options_txt: bool = True,
@@ -313,14 +402,8 @@ def register_mod_routes(
             pack_format,
             len(mod_names),
         )
-        required_scopes = (NodeApiScope.MODS_DOWNLOAD,)
-        if pack_purpose in {PackPurpose.SERVER, PackPurpose.ADMIN} or publish_client_pack:
-            required_scopes = (NodeApiScope.MODS_DOWNLOAD, NodeApiScope.MODS_WRITE)
-        context = auth.require_access(request, access_token, app_name=app_name, scopes=required_scopes)
-        app = resolve_app(app_name)
-        return await download_store.response(
-            request=request, context=context,
-            build=lambda: client_packs.build_mod_download_response(app=app, request=NodeDownloadRequest(
+        return await download(
+            request, access_token, app_name, NodeDownloadRequest(
                 enabled_only=enabled_only,
                 mod_names=mod_names,
                 selected_only=selected_only,
@@ -328,12 +411,10 @@ def register_mod_routes(
                 client_pack=client_pack,
                 pack_purpose=pack_purpose,
                 pack_format=pack_format,
-                publish_client_pack=publish_client_pack,
-                publish_changelog=publish_changelog,
                 include_kubejs_scripts=include_kubejs_scripts,
                 include_servers_dat=include_servers_dat,
                 include_options_txt=include_options_txt,
-            )),
+            ),
         )
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/download")
@@ -349,23 +430,14 @@ def register_mod_routes(
             app_name,
             mod_name,
         )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_DOWNLOAD,),
-        )
-        app = resolve_app(app_name)
-        return await download_store.response(
-            request=request, context=context,
-            build=lambda: client_packs.build_mod_download_response(app=app, request=NodeDownloadRequest(mod_name=mod_name)),
-        )
+        return await download(request, access_token, app_name, NodeDownloadRequest(mod_name=mod_name))
 
     async def _receive_mod_upload(
         app_name: str, request: Request, placement: ModPlacement, access_token: str | None, *, inspect: bool,
     ) -> dict[str, object]:
         # Validate the short-lived token before a potentially hours-long transfer.
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
+        await auth.require_actor_level(context, Power_Level.user)
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
         try:
@@ -379,16 +451,19 @@ def register_mod_routes(
                 if any(not isinstance(value, str) for value in raw_names):
                     raise ValueError("Mod upload filenames must be text.")
                 names = [cast(str, value) for value in raw_names] if raw_names else None
-                if inspect:
-                    preview = await mod_service.inspect_mod_uploads(
+                async with mod_service.scope_lock(app):
+                    # A long upload can outlive the user's permission to install it.
+                    await auth.require_actor_level(context, Power_Level.user)
+                    if inspect:
+                        preview = await mod_service.inspect_mod_uploads(
+                            app=app, uploads=uploads, upload_names=names,
+                            actor_user_id=actor_user_id, placement=placement,
+                        )
+                        return preview.model_dump(mode="json")
+                    result = await mod_service.upload_mod_files(
                         app=app, uploads=uploads, upload_names=names,
                         actor_user_id=actor_user_id, placement=placement,
                     )
-                    return preview.model_dump(mode="json")
-                result = await mod_service.upload_mod_files(
-                    app=app, uploads=uploads, upload_names=names,
-                    actor_user_id=actor_user_id, placement=placement,
-                )
         except RunningAppModMutationError as xcp:
             raise HTTPException(409, str(xcp)) from xcp
         except InsufficientDiskSpaceError as xcp:
@@ -430,13 +505,15 @@ def register_mod_routes(
         access_token: str | None = None,
     ) -> dict[str, object]:
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
+        await auth.require_actor_level(context, Power_Level.user)
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
         try:
-            result = await mod_service.apply_mod_upload(
-                app=app, actor_user_id=actor_user_id, upload_id=upload_id, names=selection.names,
-                replace_names=selection.replace_names,
-            )
+            async with mod_service.scope_lock(app):
+                result = await mod_service.apply_mod_upload(
+                    app=app, actor_user_id=actor_user_id, upload_id=upload_id, names=selection.names,
+                    replace_names=selection.replace_names,
+                )
         except (RunningAppModMutationError, FileExistsError) as xcp:
             raise HTTPException(409, str(xcp)) from xcp
         except InsufficientDiskSpaceError as xcp:
@@ -474,15 +551,17 @@ def register_mod_routes(
         )
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
         install_request = NodeModPortalInstallRequest.model_validate(payload)
+        await auth.require_actor_level(context, Power_Level.user)
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
-        result = await mod_service.install_mod_from_link(
-            app=app,
-            url=install_request.url,
-            actor_user_id=actor_user_id,
-            selected_mod_ids=install_request.selected_mod_ids,
-            version=install_request.version,
-        )
+        async with mod_service.scope_lock(app):
+            result = await mod_service.install_mod_from_link(
+                app=app,
+                url=install_request.url,
+                actor_user_id=actor_user_id,
+                selected_mod_ids=install_request.selected_mod_ids,
+                version=install_request.version,
+            )
         audit_log(
             "mod.link_installed",
             actor_user_id=actor_user_id,
@@ -551,12 +630,13 @@ def register_mod_routes(
         mutation_request = NodeModMutationRequest.model_validate(payload)
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
-        result = await mod_service.mutate_mod(
-            app=app,
-            mod_name=mod_name,
-            action=mutation_request.action,
-            actor_user_id=actor_user_id,
-        )
+        async with mod_service.scope_lock(app):
+            result = await mod_service.mutate_mod(
+                app=app,
+                mod_name=mod_name,
+                action=mutation_request.action,
+                actor_user_id=actor_user_id,
+            )
         return result.to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/check-update")
@@ -576,7 +656,8 @@ def register_mod_routes(
         auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
         update_request = NodeModUpdateRequest.model_validate({"version": version})
         app = resolve_app(app_name)
-        result = await mod_service.check_mod_update(app=app, mod_name=mod_name, version=update_request.version)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.check_mod_update(app=app, mod_name=mod_name, version=update_request.version)
         return result.to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/versions")
@@ -594,7 +675,8 @@ def register_mod_routes(
         )
         auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_READ,))
         app = resolve_app(app_name)
-        result = await mod_service.list_installed_mod_versions(app=app, mod_name=mod_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.list_installed_mod_versions(app=app, mod_name=mod_name)
         return result.to_mapping()
 
     @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/update")
@@ -613,14 +695,16 @@ def register_mod_routes(
         )
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
         update_request = NodeModUpdateRequest.model_validate(payload or {})
+        await auth.require_actor_level(context, Power_Level.user)
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         app = resolve_app(app_name)
-        result = await mod_service.update_mod(
-            app=app,
-            mod_name=mod_name,
-            actor_user_id=actor_user_id,
-            version=update_request.version,
-        )
+        async with mod_service.scope_lock(app):
+            result = await mod_service.update_mod(
+                app=app,
+                mod_name=mod_name,
+                actor_user_id=actor_user_id,
+                version=update_request.version,
+            )
         audit_log(
             "mod.updated",
             actor_user_id=actor_user_id,
@@ -648,12 +732,14 @@ def register_mod_routes(
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
         update_request = NodeModPropertiesUpdateRequest.model_validate(payload)
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.update_mod_properties(
-            app=resolve_app(app_name),
-            mod_name=mod_name,
-            update=update_request,
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.update_mod_properties(
+                app=app,
+                mod_name=mod_name,
+                update=update_request,
+                actor_user_id=actor_user_id,
+            )
         return result.to_mapping()
 
     @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/notes")
@@ -667,12 +753,14 @@ def register_mod_routes(
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
         update_request = NodeModNotesUpdateRequest.model_validate(payload)
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.update_mod_notes(
-            app=resolve_app(app_name),
-            mod_name=mod_name,
-            notes=update_request.notes,
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            result = await mod_service.update_mod_notes(
+                app=app,
+                mod_name=mod_name,
+                notes=update_request.notes,
+                actor_user_id=actor_user_id,
+            )
         return result.to_mapping()
 
     @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/{{mod_name}}/launcher-metadata")
@@ -852,7 +940,7 @@ def register_mod_routes(
     @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/client-pack-config")
     async def _update_client_pack_config(
         app_name: str,
-        payload: dict[str, object],
+        payload: NodeClientPackConfigUpdateRequest,
         request: Request,
         access_token: str | None = None,
     ) -> dict[str, object]:
@@ -863,23 +951,27 @@ def register_mod_routes(
         )
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        return await client_packs.update_config(
-            app=resolve_app(app_name),
-            update=NodeClientPackConfigUpdateRequest.model_validate(payload),
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            return await client_packs.update_config(
+                app=app,
+                update=payload,
+                actor_user_id=actor_user_id,
+            )
 
     @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/client-pack-config/publish")
     async def _publish_client_pack_config(
         app_name: str,
-        payload: dict[str, object],
+        payload: NodeClientPackPublishRequest,
         request: Request,
         access_token: str | None = None,
     ) -> dict[str, object]:
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        return await client_packs.publish_config(
-            app=resolve_app(app_name),
-            update=NodeClientPackPublishRequest.model_validate(payload),
-            actor_user_id=actor_user_id,
-        )
+        app = resolve_app(app_name)
+        async with mod_service.scope_lock(app):
+            return await client_packs.publish_config(
+                app=app,
+                update=payload,
+                actor_user_id=actor_user_id,
+            )

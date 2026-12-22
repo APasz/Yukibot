@@ -25,7 +25,7 @@ from urllib.parse import quote, unquote, urlsplit
 import hikari
 
 import config
-from _async_utils import run_blocking, run_blocking_cancellable, wait_with_deferred_cancellation
+from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned, wait_with_deferred_cancellation
 from _discord import (
     App_Bound,
     DC_Bound,
@@ -780,10 +780,6 @@ def _read_modinfo_root(pointer: Path) -> ET.Element[str]:
         return ET.fromstring(pointer.read_text(config.STR_ENCODE))
     except (ET.ParseError, UnicodeError) as xcp:
         raise ValueError(f"Invalid 7D2D mod metadata in {pointer.name}: {xcp}") from xcp
-
-
-def _read_modinfo_value(pointer: Path, field_name: str) -> str | None:
-    return _modinfo_value(_read_modinfo_root(pointer), field_name)
 
 
 def _modinfo_value(root: ET.Element[str], field_name: str) -> str | None:
@@ -1713,6 +1709,7 @@ _SEVENDAYS_MANAGED_SETTING_KEYS = BAG_TIMER_KEYS | SPAWN_ABUNDANCE_KEYS
 
 class Mod_7D2D(Mod):
     def __init__(self, cfg: Mod_Config):
+        self._mod_info: ET.Element[str] | None = None
         self._migrate_managed_mod_classification(cfg)
         installation = load_undead_legacy_installation(cfg.directory.parent)
         self._overhaul_installation = (
@@ -1877,19 +1874,14 @@ class Mod_7D2D(Mod):
         else:
             self.cfg.set_placement(self.cfg.placement)
 
-    def _current_mod_info_path(self) -> Path | None:
-        self.sync_enabled_state()
-        if self.mod_info_enabled_path.exists():
-            return self.mod_info_enabled_path
-        if self.mod_info_disabled_path.exists():
-            return self.mod_info_disabled_path
-        if self.mod_info_client_path.exists():
-            return self.mod_info_client_path
-        return None
-
     def _mod_info_value(self, field_name: str) -> str | None:
-        pointer = self._current_mod_info_path()
-        return None if pointer is None else _read_modinfo_value(pointer, field_name)
+        if self._mod_info is None:
+            if not self.placement_path.is_file():
+                self.sync_enabled_state()
+                if not self.placement_path.is_file():
+                    return None
+            self._mod_info = _read_modinfo_root(self.placement_path)
+        return _modinfo_value(self._mod_info, field_name)
 
     def detect_version(self) -> str | None:
         if self._overhaul_installation is not None and self.name == "UndeadLegacy":
@@ -1912,6 +1904,7 @@ class Mod_7D2D(Mod):
         return _mod_page_from_sevendays_website(self._mod_info_value("Website"))
 
     def sync_metadata(self) -> None:
+        self._mod_info = None
         self._migrate_managed_mod_classification(self.cfg)
         super().sync_metadata()
         detected_page = self.detect_mod_page()
@@ -1936,7 +1929,7 @@ class Mod_7D2D(Mod):
         self.require_file_mutation()
         if not override_coremod:
             self.is_coremod()
-        await run_blocking(File_Utils.move, self.mod_info_disabled_path, self.mod_info_enabled_path)
+        await run_blocking_owned(File_Utils.move, self.mod_info_disabled_path, self.mod_info_enabled_path)
         self.cfg.set_placement(ModPlacement.SERVER_ENABLED)
         return self.enabled_path
 
@@ -1944,7 +1937,7 @@ class Mod_7D2D(Mod):
         self.require_file_mutation()
         if not override_coremod:
             self.is_coremod()
-        await run_blocking(File_Utils.move, self.mod_info_enabled_path, self.mod_info_disabled_path)
+        await run_blocking_owned(File_Utils.move, self.mod_info_enabled_path, self.mod_info_disabled_path)
         self.cfg.set_placement(ModPlacement.SERVER_DISABLED)
         return self.enabled_path
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -21,7 +23,7 @@ import apps._node_api as app_node_api
 import apps.factorio.node_api as factorio_node_api
 import config
 from . import mod as mod_contracts
-from _async_utils import run_blocking, run_blocking_cancellable
+from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned
 from _file import File_Utils, MOD_UPLOAD_STAGING_PREFIX
 from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mutation
 from _security import Access_Control, Power_Level
@@ -48,7 +50,7 @@ from apps._launcher_metadata import (
     resolve_launcher_metadata,
     resolve_launcher_metadata_resolution,
 )
-from apps._mod import Mod, Mod_Manager, ModUploadRollbackError
+from apps._mod import Mod, Mod_Manager, ModUploadRollbackError, RunningModClassificationError
 from apps._mod_catalog import ModAction, ModCatalog, ModInventoryEntry, ModSourceKind
 from apps.factorio import FactorioModPortalCandidate, FactorioVanillaMod
 from apps.sevendays import Mod_7D2D
@@ -62,6 +64,8 @@ from apps.factorio.node_api import (
     NodeModUpdateDependency,
 )
 from .app_state import NodeAppRuntimeSummary
+from .client_pack import NodeClientPackService
+from .mod_files import artifact_state, installation_state, reviewed_mod
 from .operations import (
     NodeOperationKind,
     NodeOperationProgress,
@@ -101,8 +105,50 @@ def _get_mod_or_404(manager: Mod_Manager, mod_name: str) -> Mod:
         raise _http_exception(404, str(xcp)) from xcp
 
 
-def _supports_bundle_inspection(manager: Mod_Manager) -> bool:
+def supports_bundle_inspection(manager: Mod_Manager) -> bool:
     return issubclass(manager.mod_cls, Mod_7D2D)
+
+
+def _mod_directory_times(app: App) -> tuple[int | None, ...]:
+    """Detect files arriving between discovery and the end of provider lookups."""
+    manager = app.mods
+    if not isinstance(manager, Mod_Manager):
+        return ()
+    times: list[int | None] = []
+    for folder in dict.fromkeys((manager.folder, manager.client_folder)):
+        if folder is not None:
+            try:
+                times.append(folder.stat().st_mtime_ns)
+            except FileNotFoundError:
+                times.append(None)
+    return tuple(times)
+
+
+def _local_stamp(
+    app: App, mods: tuple[mod_contracts.NodeModEntry, ...] = (), *, pack_stamp: tuple[str, ...] | None = None,
+) -> tuple[str, ...]:
+    """Include untracked candidates, reusing any artifact trees already walked for this inventory."""
+    manager = app.mods
+    if not isinstance(manager, Mod_Manager) or len(app.has_mod_catalog.sources) != 1:
+        return ()
+    known = {Path(mod.source_path): mod.artifact_revision for mod in mods if mod.artifact_revision}
+    stamps = [artifact_state(path)[1] for path in (manager.db_path, manager.shared_metadata.path)]
+    for folder in dict.fromkeys((manager.folder, manager.client_folder)):
+        if folder is None or not folder.is_dir():
+            continue
+        stamps.append(str(folder))
+        stamps.extend(known.get(path) or artifact_state(path)[1] for path in sorted(folder.iterdir()))
+    stamps.extend(NodeClientPackService.source_stamp(app) if pack_stamp is None else pack_stamp)
+    return tuple(stamps)
+
+
+async def _edit_target(
+    manager: Mod_Manager, name: str, reviewed: mod_contracts.NodeModEntry | None,
+) -> Mod:
+    if reviewed is None:
+        await manager.reload_mods()
+        return _get_mod_or_404(manager, name)
+    return await run_blocking(reviewed_mod, manager, reviewed)
 
 
 def _needs_launcher_metadata(mod: Mod) -> bool:
@@ -128,7 +174,7 @@ class _StagedModUpload:
     placement: ModPlacement
     directory: Path
     components: tuple[PreparedModComponent, ...]
-    existing_names: Mapping[str, str]
+    existing_targets: Mapping[str, tuple[str, str]]
     expires_at: float
 
 
@@ -136,6 +182,14 @@ class _StagedModUpload:
 class _ModUploadInventory:
     by_name: Mapping[str, Mod]
     by_native_id: Mapping[str, tuple[Mod, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _UploadTarget:
+    component: PreparedModComponent
+    existing: Mod | None
+    state: tuple[str, str] | None
+    preview: mod_contracts.NodeModUploadComponent
 
 
 class NodeModService:
@@ -160,13 +214,26 @@ class NodeModService:
         self._upload_mod_paths_callback = upload_mod_paths
         self._operations = operations
         self._inventory_cache: dict[str, mod_contracts.TimedModInventory] = {}
+        self._scope_locks: dict[str, asyncio.Lock] = {}
         self._inventory_cache_locks: dict[str, asyncio.Lock] = {}
         self._gmod_workshop_mutation_locks: dict[str, asyncio.Lock] = {}
         self._staged_mod_uploads: dict[str, _StagedModUpload] = {}
         self._mod_upload_locks: dict[str, asyncio.Lock] = {}
 
+    def scope_lock(self, app: App) -> asyncio.Lock:
+        """Serialize filesystem changes with discovery across instances sharing game metadata."""
+        scope = getattr(app, "scope", None) or app.name
+        return self._lock_for_app(locks=self._scope_locks, app_key=scope.casefold())
+
+    def actor_level(self, actor_user_id: int) -> Power_Level:
+        return self._require_acl().level_of(actor_user_id)
+
     def invalidate_inventory(self, app_name: str) -> None:
         self._inventory_cache.pop(app_name.casefold(), None)
+
+    def invalidate_mod_content(self, app: App) -> None:
+        self._invalidate_mod_inventory(app.name)
+        self._invalidate_client_pack_content(app)
 
     async def refresh_inventory_source(
         self,
@@ -177,7 +244,7 @@ class NodeModService:
     ) -> mod_contracts.NodeModList:
         """Refresh one source and return its updated aggregate Mods view."""
 
-        await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
+        await mod_contracts.require_mod_permission(self._require_acl(), actor_user_id, Power_Level.sudo)
         try:
             app.has_mod_catalog.source(source)
         except LookupError as xcp:
@@ -476,10 +543,11 @@ class NodeModService:
         self._operations.cancel_pending(kind=NodeOperationKind.MOD_METADATA_APPLY)
 
     async def build_mod_list(self, app: App) -> mod_contracts.NodeModList:
-        inventory, app_stats = await asyncio.gather(
-            self._cached_mod_inventory(app),
-            self._build_runtime_summary(app),
-        )
+        async with self.scope_lock(app):
+            inventory, app_stats = await asyncio.gather(
+                self.inventory(app),
+                self._build_runtime_summary(app),
+            )
         traffic_log.info(
             "Node API built mod list: node=%s app=%s mods=%s",
             self._node_name(),
@@ -487,6 +555,14 @@ class NodeModService:
             len(inventory.mods),
         )
         return self._mod_list_from_inventory(app=app, inventory=inventory, app_stats=app_stats)
+
+    @staticmethod
+    def upload_limits() -> mod_contracts.NodeModUploadLimits:
+        return mod_contracts.NodeModUploadLimits(
+            max_bytes=config.NODE_API_MOD_UPLOAD_MAX_BYTES,
+            max_extracted_bytes=config.NODE_API_MOD_ARCHIVE_LIMITS.extracted_bytes,
+            max_file_bytes=config.NODE_API_MOD_ARCHIVE_LIMITS.file_bytes,
+        )
 
     def _mod_list_from_inventory(
         self,
@@ -503,11 +579,7 @@ class NodeModService:
             mods=inventory.mods,
             app_stats=app_stats,
             source_statuses=inventory.source_statuses,
-            upload_limits=mod_contracts.NodeModUploadLimits(
-                max_bytes=config.NODE_API_MOD_UPLOAD_MAX_BYTES,
-                max_extracted_bytes=config.NODE_API_MOD_ARCHIVE_LIMITS.extracted_bytes,
-                max_file_bytes=config.NODE_API_MOD_ARCHIVE_LIMITS.file_bytes,
-            ),
+            upload_limits=self.upload_limits(),
         )
 
     @staticmethod
@@ -531,12 +603,10 @@ class NodeModService:
         app_key = app.name.casefold()
         lock = self._lock_for_app(locks=self._inventory_cache_locks, app_key=app_key)
         async with lock:
-            catalog = app.has_mod_catalog
             try:
-                await catalog.refresh_source(source, invalidate=True)
+                inventory = await self._refresh_inventory(app, source=source)
             except LookupError as xcp:
                 raise _http_exception(404, str(xcp)) from xcp
-            inventory = self._inventory_from_catalog(app=app, catalog=catalog)
             self._inventory_cache[app_key] = inventory
         app_stats = await self._build_runtime_summary(app)
         return self._mod_list_from_inventory(app=app, inventory=inventory, app_stats=app_stats)
@@ -551,7 +621,7 @@ class NodeModService:
         app_key = app.name.casefold()
         lock = self._lock_for_app(locks=self._inventory_cache_locks, app_key=app_key)
         async with lock:
-            inventory = self._inventory_from_catalog(app=app, catalog=app.has_mod_catalog)
+            inventory = await run_blocking(self._inventory_from_catalog, app=app, catalog=app.has_mod_catalog)
             self._inventory_cache[app_key] = inventory
         app_stats = await self._build_runtime_summary(app)
         return self._mod_list_from_inventory(app=app, inventory=inventory, app_stats=app_stats)
@@ -566,7 +636,7 @@ class NodeModService:
     ) -> mod_contracts.NodeModList:
         """Apply one sudo-only GMod source mutation and update its inventory."""
 
-        await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
+        await mod_contracts.require_mod_permission(self._require_acl(), actor_user_id, Power_Level.sudo)
         gmod = self._require_gmod_workshop_app(app)
         app_key = app.name.casefold()
         mutation_lock = self._lock_for_app(locks=self._gmod_workshop_mutation_locks, app_key=app_key)
@@ -580,23 +650,46 @@ class NodeModService:
                 return await self._refresh_source_inventory(app=app, source=ModSourceKind.STEAM_WORKSHOP)
             return await self._rebuild_inventory_without_source_refresh(app=app)
 
-    async def _cached_mod_inventory(self, app: App) -> mod_contracts.TimedModInventory:
+    @staticmethod
+    async def local_inventory_unchanged(app: App, inventory: mod_contracts.TimedModInventory) -> bool:
+        """Prove a local snapshot is current without unpacking mods or calling providers."""
+        return bool(inventory.local_stamp) and await run_blocking(_local_stamp, app) == inventory.local_stamp
+
+    async def inventory(self, app: App, *, fresh: bool = False) -> mod_contracts.TimedModInventory:
         app_key = app.name.casefold()
         now = time.monotonic()
         cached = self._inventory_cache.get(app_key)
-        if cached is not None and now - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
+        if not fresh and cached is not None and now - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
             return cached
         lock = self._lock_for_app(locks=self._inventory_cache_locks, app_key=app_key)
         async with lock:
             now = time.monotonic()
             cached = self._inventory_cache.get(app_key)
-            if cached is not None and now - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
+            if not fresh and cached is not None and now - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
                 return cached
-            catalog = app.has_mod_catalog
-            await catalog.refresh()
-            inventory = self._inventory_from_catalog(app=app, catalog=catalog)
+            if not fresh and cached is not None and await self.local_inventory_unchanged(app, cached):
+                inventory = replace(cached, captured_at_seconds=time.monotonic())
+            else:
+                inventory = await self._refresh_inventory(app)
             self._inventory_cache[app_key] = inventory
             return inventory
+
+    async def _refresh_inventory(
+        self, app: App, *, source: ModSourceKind | None = None,
+    ) -> mod_contracts.TimedModInventory:
+        catalog = app.has_mod_catalog
+        before = await run_blocking(_mod_directory_times, app)
+        try:
+            if source is None:
+                await catalog.refresh()
+            else:
+                await catalog.refresh_source(source, invalidate=True)
+        except RunningModClassificationError as error:
+            raise _http_exception(409, str(error)) from error
+        inventory = await run_blocking(self._inventory_from_catalog, app=app, catalog=catalog)
+        if inventory.local_stamp and before != await run_blocking(_mod_directory_times, app):
+            return replace(inventory, local_stamp=())
+        return inventory
 
     def _inventory_from_catalog(
         self,
@@ -612,6 +705,27 @@ class NodeModService:
             if isinstance(app, Gmod)
             else None
         )
+        mods = tuple(self._inventory_entry_to_node_entry(entry) for entry in entries)
+        statuses = tuple(
+            mod_contracts.NodeModSourceStatus.from_source_status(
+                status,
+                gmod_workshop_state=(
+                    gmod_workshop_state
+                    if status.source is ModSourceKind.STEAM_WORKSHOP
+                    else None
+                ),
+            )
+            for status in catalog.source_statuses
+        )
+        digest = hashlib.sha256()
+        for mod in mods:
+            digest.update(json.dumps(mod.to_mapping(), sort_keys=True).encode())
+            digest.update(mod.artifact_revision.encode())
+        for status in statuses:
+            digest.update(json.dumps(status.to_mapping(), sort_keys=True).encode())
+        pack_stamp = NodeClientPackService.source_stamp(app) if isinstance(app.mods, Mod_Manager) else ()
+        for stamp in pack_stamp:
+            digest.update(stamp.encode())
         return mod_contracts.TimedModInventory(
             captured_at_seconds=time.monotonic(),
             summary=mod_contracts.NodeModSummary(
@@ -634,18 +748,10 @@ class NodeModService:
                     1 for entry in entries if entry.client_pack_eligible
                 ),
             ),
-            mods=tuple(self._inventory_entry_to_node_entry(entry) for entry in entries),
-            source_statuses=tuple(
-                mod_contracts.NodeModSourceStatus.from_source_status(
-                    status,
-                    gmod_workshop_state=(
-                        gmod_workshop_state
-                        if status.source is ModSourceKind.STEAM_WORKSHOP
-                        else None
-                    ),
-                )
-                for status in catalog.source_statuses
-            ),
+            mods=mods,
+            source_statuses=statuses,
+            revision=digest.hexdigest(),
+            local_stamp=_local_stamp(app, mods, pack_stamp=pack_stamp),
         )
 
     @staticmethod
@@ -684,7 +790,7 @@ class NodeModService:
         require_single_component: bool = False,
     ) -> mod_contracts.NodeModUploadBatchResult:
         manager = self.require_mod_upload_allowed(app=app, placement=placement)
-        if _supports_bundle_inspection(manager):
+        if supports_bundle_inspection(manager):
             preview = await self.inspect_mod_uploads(
                 app=app, uploads=uploads, upload_names=upload_names, actor_user_id=actor_user_id, placement=placement,
             )
@@ -732,7 +838,7 @@ class NodeModService:
             if name in by_name:
                 raise ValueError(f"Installed mods have conflicting folder names: {mod.name}")
             by_name[name] = mod
-            if native_id := mod.native_metadata_id():
+            if native_id := mod.cfg.native_id:
                 by_native_id.setdefault(native_id.casefold(), []).append(mod)
         return _ModUploadInventory(by_name, {key: tuple(mods) for key, mods in by_native_id.items()})
 
@@ -742,10 +848,12 @@ class NodeModService:
         if app.mods is None:
             raise _http_exception(409, f"{app.friendly} does not support mods.")
         manager = app.has_mod_manager
-        if inspect and not _supports_bundle_inspection(manager):
+        if inspect and not supports_bundle_inspection(manager):
             raise _http_exception(400, "Bundle inspection is available for 7D2D mods.")
         if placement is ModPlacement.SERVER_DISABLED:
             raise _http_exception(400, "New mod uploads cannot start server-disabled.")
+        if placement is ModPlacement.CLIENT_ONLY and not app.mod_capabilities.supports_client_only:
+            raise _http_exception(409, f"{app.friendly} does not support client-only mods.")
         require_app_stopped_for_mod_mutation(app)
         return manager
 
@@ -758,16 +866,38 @@ class NodeModService:
         by_identity = native_matches[0] if native_matches else None
         if by_name is not None and by_identity is not None and by_name is not by_identity:
             raise ValueError(f"Uploaded mod folder and metadata identify different installed mods: {component.name}")
+        if by_name and component.native_id and by_name.cfg.native_id and by_identity is None:
+            raise ValueError(f"Remove {by_name.name!r} before reusing its folder for a different mod.")
         return by_name or by_identity
 
-    def _mod_upload_component_preview(
-        self, manager: Mod_Manager, component: PreparedModComponent, placement: ModPlacement,
-        existing: Mod | None,
-    ) -> mod_contracts.NodeModUploadComponent:
-        candidate = (
-            existing if existing is not None and existing.name == component.name
-            else manager.new_upload_mod(component.name, placement=placement)
+    def _resolve_upload_targets(
+        self, manager: Mod_Manager, components: Sequence[PreparedModComponent], placement: ModPlacement,
+    ) -> tuple[_UploadTarget, ...]:
+        """Resolve the same installation, protection and path rules at preview and apply time."""
+        installed = self._mod_upload_inventory(manager)
+        candidates: list[tuple[PreparedModComponent, Mod, Mod | None]] = []
+        for component in components:
+            existing = self._installed_upload_component(component, installed)
+            candidate = (
+                existing if existing is not None and existing.name == component.name
+                else manager.new_upload_mod(component.name, placement=placement)
+            )
+            candidates.append((component, candidate, existing))
+        conflicts = manager.upload_conflicts(candidate for _, candidate, existing in candidates if existing is None)
+        return tuple(
+            _UploadTarget(
+                component=component,
+                existing=existing,
+                state=installation_state(existing) if existing is not None else None,
+                preview=self._mod_upload_component_preview(component, candidate, existing, component.name in conflicts),
+            )
+            for component, candidate, existing in candidates
         )
+
+    @staticmethod
+    def _mod_upload_component_preview(
+        component: PreparedModComponent, candidate: Mod, existing: Mod | None, conflict: bool,
+    ) -> mod_contracts.NodeModUploadComponent:
         installed_version = None if existing is None else existing.detect_version()
         status: mod_contracts.NodeModUploadComponentStatus
         if candidate.default_mod_type().classification_locked or existing is not None and existing.mod_type.classification_locked:
@@ -779,12 +909,7 @@ class NodeModService:
             )
             status = "update" if version_changed else "existing"
         else:
-            try:
-                manager.require_available_upload_path(candidate)
-            except FileExistsError:
-                status = "existing"
-            else:
-                status = "new"
+            status = "existing" if conflict else "new"
         return mod_contracts.NodeModUploadComponent(
             name=component.name, size_bytes=component.size_bytes, status=status,
             version=component.version, installed_version=installed_version,
@@ -818,7 +943,7 @@ class NodeModService:
     async def _remove_mod_upload_directory(directory: Path) -> None:
         """Keep failed cleanup from hiding transfer errors or committed installations."""
         try:
-            await run_blocking_cancellable(Event(), shutil.rmtree, directory)
+            await run_blocking_owned(shutil.rmtree, directory)
         except FileNotFoundError:
             pass
         except OSError:
@@ -882,22 +1007,18 @@ class NodeModService:
                 if len(set(native_ids)) != len(native_ids):
                     raise ValueError("The selected archives contain duplicate native mod identities.")
                 await manager.reload_mods()
-                installed = self._mod_upload_inventory(manager)
-                resolved = tuple(
-                    (component, self._installed_upload_component(component, installed)) for component in components
-                )
+                targets = await run_blocking(self._resolve_upload_targets, manager, components, placement)
                 preview = mod_contracts.NodeModUploadPreview(
                     upload_id=uuid4().hex,
-                    components=tuple(
-                        self._mod_upload_component_preview(manager, component, placement, existing)
-                        for component, existing in resolved
-                    ),
+                    components=tuple(target.preview for target in targets),
                     expires_at=datetime.now(timezone.utc) + timedelta(seconds=_MOD_UPLOAD_PREVIEW_TTL_SECONDS),
                 )
                 self._staged_mod_uploads[preview.upload_id] = _StagedModUpload(
                     app_name=app.name, actor_user_id=actor_user_id, placement=placement,
                     directory=directory, components=tuple(components),
-                    existing_names={component.name: existing.name for component, existing in resolved if existing is not None},
+                    existing_targets={
+                        target.component.name: target.state for target in targets if target.state is not None
+                    },
                     expires_at=time.monotonic() + _MOD_UPLOAD_PREVIEW_TTL_SECONDS,
                 )
                 return preview
@@ -940,15 +1061,17 @@ class NodeModService:
             selected = tuple(component for component in staged.components if component.name in selected_names)
             if len(selected) != len(selected_names):
                 raise _http_exception(400, "Select one or more components from this upload.")
-            installed = self._mod_upload_inventory(manager)
+            try:
+                targets = await run_blocking(self._resolve_upload_targets, manager, selected, staged.placement)
+            except ValueError as error:
+                raise _http_exception(409, str(error)) from error
             sources: list[tuple[str, Path]] = []
             replacements: list[str] = []
             override_coremod = False
-            for component in selected:
-                existing = self._installed_upload_component(component, installed)
-                if (existing.name if existing is not None else None) != staged.existing_names.get(component.name):
+            for target in targets:
+                component, existing, preview = target.component, target.existing, target.preview
+                if target.state != staged.existing_targets.get(component.name):
                     raise _http_exception(409, f"The installed mod changed since this preview. Upload the archive again: {component.name}")
-                preview = self._mod_upload_component_preview(manager, component, staged.placement, existing)
                 if preview.status == "protected":
                     raise _http_exception(409, f"Protected mod components cannot be replaced: {component.name}")
                 if preview.status != "new" and component.name not in replacement_names:
@@ -963,10 +1086,7 @@ class NodeModService:
             if len({name.casefold() for name, _directory in sources}) != len(sources):
                 raise _http_exception(400, "Multiple uploaded components would replace the same installed mod.")
             if override_coremod:
-                try:
-                    await self._require_acl().perm_check(actor_user_id, Power_Level.sudo)
-                except PermissionError as xcp:
-                    raise _http_exception(403, str(xcp)) from xcp
+                await mod_contracts.require_mod_permission(self._require_acl(), actor_user_id, Power_Level.sudo)
             require_app_stopped_for_mod_mutation(app)
             replacement_folders = frozenset(replacements)
             try:
@@ -982,6 +1102,7 @@ class NodeModService:
                 staged.directory.rename(recovery)
                 self._staged_mod_uploads.pop(upload_id)
                 log.exception("Mod upload requires manual recovery: %s", recovery)
+                self.invalidate_mod_content(app)
                 raise _http_exception(
                     500, f"Mod installation and rollback failed. Files preserved for manual recovery at {recovery}"
                 ) from xcp
@@ -989,11 +1110,12 @@ class NodeModService:
                 for component in selected:
                     if component.directory.exists():
                         Mod_7D2D.set_archive_placement(component.directory, ModPlacement.SERVER_ENABLED)
-                self._invalidate_mod_inventory(app.name)
-                self._invalidate_client_pack_content(app)
             self._staged_mod_uploads.pop(upload_id)
-            await self._remove_mod_upload_directory(staged.directory)
-            entries = tuple(self._mod_entry(mod) for mod in mods)
+            try:
+                self.invalidate_mod_content(app)
+            finally:
+                await self._remove_mod_upload_directory(staged.directory)
+            entries = await run_blocking(self._mod_entries, mods)
             return mod_contracts.NodeModUploadBatchResult(
                 app_name=app.name, app_friendly=app.friendly, node=self._node_name(),
                 mods=entries, message=self._mod_upload_message(app=app, mods=entries),
@@ -1125,9 +1247,8 @@ class NodeModService:
             ",".join(updated_mod.name for updated_mod in added_mods),
             actor_user_id,
         )
-        self._invalidate_client_pack_content(app)
-        self._invalidate_mod_inventory(app.name)
-        updated_entries = tuple(self._mod_entry(updated_mod) for updated_mod in added_mods)
+        self.invalidate_mod_content(app)
+        updated_entries = await run_blocking(self._mod_entries, added_mods)
         dependency_change_count = len(dependency_actions)
         dependency_suffix = (
             ""
@@ -1145,7 +1266,7 @@ class NodeModService:
             mods=updated_entries,
         )
 
-    async def _check_factorio_mod_update(
+    async def check_installed_update(
         self,
         *,
         app: App,
@@ -1195,13 +1316,12 @@ class NodeModService:
         consume_sources: bool = False,
         require_single_component: bool = False,
     ) -> mod_contracts.NodeModUploadBatchResult:
-        if app.mods is None:
-            raise _http_exception(409, f"{app.friendly} does not support mods.")
-        resolved_upload_sources: tuple[app_node_api.NodeModUploadSource, ...] = self._validated_mod_upload_sources(
-            upload_sources
-        )
-        manager = app.has_mod_manager
-        if _supports_bundle_inspection(manager):
+        try:
+            manager = self.require_mod_upload_allowed(app=app, placement=placement)
+        except RunningAppModMutationError as error:
+            raise _http_exception(409, str(error)) from error
+        resolved_upload_sources = self._validated_mod_upload_sources(upload_sources)
+        if supports_bundle_inspection(manager):
             uploads: list[UploadFile] = []
             try:
                 for source in resolved_upload_sources:
@@ -1214,17 +1334,30 @@ class NodeModService:
                 for upload in uploads:
                     await upload.close()
         try:
-            require_app_stopped_for_mod_mutation(app)
             await manager.reload_mods()
-            uploaded_mods: list[Mod] = []
-            with tempfile.TemporaryDirectory(prefix="yukibot-mod-upload-") as temp_dir:
-                for upload_source in resolved_upload_sources:
-                    staged_path: Path = Path(temp_dir) / upload_source.upload_name
-                    if consume_sources:
-                        await run_blocking(File_Utils.move, upload_source.source_path, staged_path, False)
-                    else:
-                        await run_blocking(File_Utils.copy, upload_source.source_path, staged_path, True)
-                    uploaded_mods.append(await manager.add(staged_path, atomic=True, placement=placement))
+            target = manager.folder
+            if placement is ModPlacement.CLIENT_ONLY and manager.client_folder is not None:
+                target = manager.client_folder
+                target.mkdir(parents=True, exist_ok=True)
+            # Finish cross-device copies in staging so installation only needs a rename.
+            staging = target if target.is_mount() else target.parent
+            with tempfile.TemporaryDirectory(prefix=MOD_UPLOAD_STAGING_PREFIX, dir=staging) as temp_dir:
+                def stage() -> tuple[Path, ...]:
+                    paths: list[Path] = []
+                    transfer = File_Utils.move if consume_sources else File_Utils.copy
+                    for source in resolved_upload_sources:
+                        destination = Path(temp_dir) / source.upload_name
+                        transfer(source.source_path, destination, False)
+                        paths.append(destination)
+                    return tuple(paths)
+
+                staged = await run_blocking_owned(stage)
+                require_app_stopped_for_mod_mutation(app)
+                uploaded_mods = await manager.add_batch(staged, placement=placement)
+        except ModUploadRollbackError as xcp:
+            self.invalidate_mod_content(app)
+            log.exception("Mod upload requires manual recovery for %s", app.name)
+            raise _http_exception(500, "Mod installation and rollback failed. Manual recovery is required.") from xcp
         except RunningAppModMutationError as xcp:
             raise _http_exception(409, str(xcp)) from xcp
         except FileNotFoundError as xcp:
@@ -1243,11 +1376,8 @@ class NodeModService:
             ",".join(mod.name for mod in uploaded_mods),
             actor_user_id,
         )
-        mod_entries: tuple[mod_contracts.NodeModEntry, ...] = tuple(
-            self._mod_entry(uploaded_mod) for uploaded_mod in uploaded_mods
-        )
-        self._invalidate_client_pack_content(app)
-        self._invalidate_mod_inventory(app.name)
+        self.invalidate_mod_content(app)
+        mod_entries = await run_blocking(self._mod_entries, uploaded_mods)
         return mod_contracts.NodeModUploadBatchResult(
             app_name=app.name,
             app_friendly=app.friendly,
@@ -1265,8 +1395,8 @@ class NodeModService:
         actor_user_id: int,
     ) -> mod_contracts.NodeModMutationResult:
         if action is mod_contracts.NodeModMutationAction.UPDATE_CLIENT_REQUIRED:
-            await self._require_acl().perm_check(
-                actor_user_id,
+            await mod_contracts.require_mod_permission(
+                self._require_acl(), actor_user_id,
                 mod_contracts.required_mod_mutation_level(action),
             )
             raise _http_exception(
@@ -1276,14 +1406,25 @@ class NodeModService:
         try:
             manager: Mod_Manager = app.has_mod_manager
             await manager.reload_mods()
-            mod: Mod = _get_mod_or_404(manager, mod_name)
+            mod = _get_mod_or_404(manager, mod_name)
+        except ValueError as error:
+            raise _http_exception(409, str(error)) from error
+        return await self.mutate_local(app=app, mod=mod, action=action, actor_user_id=actor_user_id)
+
+    async def mutate_local(
+        self, *, app: App, mod: Mod, action: mod_contracts.NodeModMutationAction, actor_user_id: int,
+        persist: bool = True,
+    ) -> mod_contracts.NodeModMutationResult:
+        """Apply to the exact installation from a validated inventory."""
+        manager = app.has_mod_manager
+        try:
             override_protected_mod: bool = mod.is_protected and action in {
                 mod_contracts.NodeModMutationAction.ENABLE,
                 mod_contracts.NodeModMutationAction.DISABLE,
                 mod_contracts.NodeModMutationAction.DELETE,
             }
-            await self._require_acl().perm_check(
-                actor_user_id,
+            await mod_contracts.require_mod_permission(
+                self._require_acl(), actor_user_id,
                 mod_contracts.required_mod_mutation_level(action, is_protected=override_protected_mod),
             )
             if action in {
@@ -1295,41 +1436,22 @@ class NodeModService:
             result_message: str
             result_mod_entry: mod_contracts.NodeModEntry | None
 
-            if action is mod_contracts.NodeModMutationAction.ENABLE:
+            if action in {mod_contracts.NodeModMutationAction.ENABLE, mod_contracts.NodeModMutationAction.DISABLE}:
+                enable = action is mod_contracts.NodeModMutationAction.ENABLE
                 if not mod.server_loadable:
-                    raise _http_exception(
-                        409,
-                        f"Client-only mod cannot be enabled on the server: {mod.name}",
-                    )
+                    verb = "enabled" if enable else "disabled"
+                    raise _http_exception(409, f"Client-only mod cannot be {verb} on the server: {mod.name}")
                 require_app_stopped_for_mod_mutation(app)
-                updated_mod: Mod = await manager.set_enabled(
-                    mod,
-                    True,
-                    override_coremod=override_protected_mod,
-                )
-                result_message = f"Enabled {updated_mod.friendly}."
-                result_mod_entry = self._mod_entry(updated_mod)
-            elif action is mod_contracts.NodeModMutationAction.DISABLE:
-                if not mod.server_loadable:
-                    raise _http_exception(
-                        409,
-                        f"Client-only mod cannot be disabled on the server: {mod.name}",
-                    )
-                require_app_stopped_for_mod_mutation(app)
-                updated_mod = await manager.set_enabled(
-                    mod,
-                    False,
-                    override_coremod=override_protected_mod,
-                )
-                result_message = f"Disabled {updated_mod.friendly}."
-                result_mod_entry = self._mod_entry(updated_mod)
+                updated_mod = await manager.set_enabled(mod, enable, override_coremod=override_protected_mod, persist=persist)
+                result_message = f"{'Enabled' if enable else 'Disabled'} {updated_mod.friendly}."
+                result_mod_entry = await run_blocking(self._mod_entry, updated_mod) if persist else None
             elif action is mod_contracts.NodeModMutationAction.TOGGLE_COREMOD:
                 if mod.mod_type.classification_locked:
                     raise _http_exception(409, f"{mod.mod_type.label} mods cannot be converted to or from coremods.")
                 updated_mod = await manager.set_coremod(mod, not mod.is_coremod_type)
                 coremod_text: Literal["enabled", "disabled"] = "enabled" if updated_mod.is_coremod_type else "disabled"
                 result_message = f"Coremod {coremod_text} for {updated_mod.friendly}."
-                result_mod_entry = self._mod_entry(updated_mod)
+                result_mod_entry = await run_blocking(self._mod_entry, updated_mod)
             elif action is mod_contracts.NodeModMutationAction.TOGGLE_DOWNLOAD_BLOCK:
                 reason: ModDownloadBlockReason | None = (
                     ModDownloadBlockReason.OTHER if mod.downloadable else mod.default_download_block_reason()
@@ -1339,12 +1461,12 @@ class NodeModService:
                     "blocked from download" if updated_mod.download_block_label is not None else "download-enabled"
                 )
                 result_message = f"{updated_mod.friendly} is now {blocked_text}."
-                result_mod_entry = self._mod_entry(updated_mod)
+                result_mod_entry = await run_blocking(self._mod_entry, updated_mod)
             elif action is mod_contracts.NodeModMutationAction.DELETE:
                 require_app_stopped_for_mod_mutation(app)
                 await manager.remove(
                     mod,
-                    override_coremod=override_protected_mod,
+                    override_coremod=override_protected_mod, persist=persist,
                 )
                 result_message = f"Deleted {mod.friendly}."
                 result_mod_entry = None
@@ -1361,8 +1483,8 @@ class NodeModService:
             action.value,
             actor_user_id,
         )
-        self._invalidate_client_pack_content(app)
-        self._invalidate_mod_inventory(app.name)
+        if persist:
+            self.invalidate_mod_content(app)
         return mod_contracts.NodeModMutationResult(
             app_name=app.name,
             app_friendly=app.friendly,
@@ -1373,6 +1495,14 @@ class NodeModService:
             mod=result_mod_entry,
         )
 
+    async def _metadata_target(self, app: App, mod_name: str, actor_user_id: int) -> Mod:
+        await mod_contracts.require_mod_permission(
+            self._require_acl(), actor_user_id,
+            mod_contracts.required_mod_mutation_level(mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES),
+        )
+        async with self.scope_lock(app):
+            return await _edit_target(app.has_mod_manager, mod_name, None)
+
     async def find_mod_pages(
         self,
         *,
@@ -1381,13 +1511,7 @@ class NodeModService:
         resolve_request: mod_contracts.NodeModPageResolveRequest,
         actor_user_id: int,
     ) -> ModPageDiscovery:
-        manager: Mod_Manager = app.has_mod_manager
-        await manager.reload_mods()
-        mod: Mod = _get_mod_or_404(manager, mod_name)
-        await self._require_acl().perm_check(
-            actor_user_id,
-            mod_contracts.required_mod_mutation_level(mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES),
-        )
+        mod = await self._metadata_target(app, mod_name, actor_user_id)
         version = app.cfg.version
         try:
             return await discover_mod_pages(
@@ -1444,13 +1568,14 @@ class NodeModService:
                 ),
             )
             self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            manager: Mod_Manager = app.has_mod_manager
-            await manager.reload_mods()
-            self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            targets = self._bulk_launcher_metadata_targets(
-                manager=manager,
-                discovery_request=discovery_request,
-            )
+            async with self.scope_lock(app):
+                manager: Mod_Manager = app.has_mod_manager
+                await manager.reload_mods()
+                self._raise_if_bulk_metadata_cancellation_requested(operation_id)
+                targets = self._bulk_launcher_metadata_targets(
+                    manager=manager,
+                    discovery_request=discovery_request,
+                )
             self._operations.update_active(
                 operation_id=operation_id,
                 progress=NodeOperationProgress(
@@ -1547,35 +1672,36 @@ class NodeModService:
                 ),
             )
             self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            manager: Mod_Manager = app.has_mod_manager
-            await manager.reload_mods()
-            self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            type_selection_names = frozenset(
-                apply_request.apply_suggested_type_mod_names
-            )
-            selected_count = len(selected_entries)
-            for position, entry in enumerate(selected_entries, start=1):
+            async with self.scope_lock(app):
+                manager: Mod_Manager = app.has_mod_manager
+                await manager.reload_mods()
                 self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-                apply_suggested_mod_type = entry.mod_name in type_selection_names
-                await manager.apply_discovered_launcher_metadata(
-                    entry.mod_name,
-                    entry,
-                    apply_suggested_mod_type=apply_suggested_mod_type,
+                type_selection_names = frozenset(
+                    apply_request.apply_suggested_type_mod_names
                 )
-                applied_mod_names.append(entry.mod_name)
-                if apply_suggested_mod_type:
-                    applied_type_mod_names.append(entry.mod_name)
-                self._operations.update_active(
-                    operation_id=operation_id,
-                    progress=NodeOperationProgress(
-                        summary=f"Applied metadata for {entry.friendly_name}.",
-                        phase="applying",
-                        detail=f"Applied {position} of {selected_count} selected mods.",
-                        progress_percent=(position * 100.0) / selected_count,
-                    ),
-                    log_line=f"Applied metadata for {entry.friendly_name}.",
-                )
-                self._raise_if_bulk_metadata_cancellation_requested(operation_id)
+                selected_count = len(selected_entries)
+                for position, entry in enumerate(selected_entries, start=1):
+                    self._raise_if_bulk_metadata_cancellation_requested(operation_id)
+                    apply_suggested_mod_type = entry.mod_name in type_selection_names
+                    await manager.apply_discovered_launcher_metadata(
+                        entry.mod_name,
+                        entry,
+                        apply_suggested_mod_type=apply_suggested_mod_type,
+                    )
+                    applied_mod_names.append(entry.mod_name)
+                    if apply_suggested_mod_type:
+                        applied_type_mod_names.append(entry.mod_name)
+                    self._operations.update_active(
+                        operation_id=operation_id,
+                        progress=NodeOperationProgress(
+                            summary=f"Applied metadata for {entry.friendly_name}.",
+                            phase="applying",
+                            detail=f"Applied {position} of {selected_count} selected mods.",
+                            progress_percent=(position * 100.0) / selected_count,
+                        ),
+                        log_line=f"Applied metadata for {entry.friendly_name}.",
+                    )
+                    self._raise_if_bulk_metadata_cancellation_requested(operation_id)
             result = mod_contracts.NodeBulkLauncherMetadataApplyResult(
                 discovery=discovery,
                 applied_mod_names=tuple(applied_mod_names),
@@ -1655,12 +1781,11 @@ class NodeModService:
             )
         finally:
             if applied_mod_names:
-                self._invalidate_client_pack_content(app)
-                self._invalidate_mod_inventory(app.name)
+                self.invalidate_mod_content(app)
 
     async def _require_bulk_metadata_permission(self, actor_user_id: int) -> None:
-        await self._require_acl().perm_check(
-            actor_user_id,
+        await mod_contracts.require_mod_permission(
+            self._require_acl(), actor_user_id,
             mod_contracts.required_mod_mutation_level(
                 mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES
             ),
@@ -1828,13 +1953,7 @@ class NodeModService:
         resolve_request: mod_contracts.NodeModMetadataResolveRequest,
         actor_user_id: int,
     ) -> LauncherMetadataDiscovery:
-        manager: Mod_Manager = app.has_mod_manager
-        await manager.reload_mods()
-        mod: Mod = _get_mod_or_404(manager, mod_name)
-        await self._require_acl().perm_check(
-            actor_user_id,
-            mod_contracts.required_mod_mutation_level(mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES),
-        )
+        mod = await self._metadata_target(app, mod_name, actor_user_id)
         version = app.cfg.version
         try:
             return await discover_launcher_metadata(
@@ -1858,13 +1977,7 @@ class NodeModService:
         fetch_request: mod_contracts.NodeModMetadataFetchRequest,
         actor_user_id: int,
     ) -> LauncherMetadataResolution:
-        manager: Mod_Manager = app.has_mod_manager
-        await manager.reload_mods()
-        mod: Mod = _get_mod_or_404(manager, mod_name)
-        await self._require_acl().perm_check(
-            actor_user_id,
-            mod_contracts.required_mod_mutation_level(mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES),
-        )
+        mod = await self._metadata_target(app, mod_name, actor_user_id)
         try:
             return await resolve_launcher_metadata_resolution(
                 scope=app.scope,
@@ -1883,24 +1996,31 @@ class NodeModService:
         mod_name: str,
         update: mod_contracts.NodeModPropertiesUpdateRequest,
         actor_user_id: int,
+        reviewed: mod_contracts.NodeModEntry | None = None,
     ) -> mod_contracts.NodeModMutationResult:
         manager: Mod_Manager = app.has_mod_manager
-        await manager.reload_mods()
-        mod: Mod = _get_mod_or_404(manager, mod_name)
-        await self._require_acl().perm_check(
-            actor_user_id,
+        mod = await _edit_target(manager, mod_name, reviewed)
+        await mod_contracts.require_mod_permission(
+            self._require_acl(), actor_user_id,
             mod_contracts.required_mod_mutation_level(mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES),
         )
         if mod.is_builtin:
             raise _http_exception(409, "Built-in mod properties cannot be changed.")
+        if update.mod_type is ModType.CLIENT and not app.mod_capabilities.supports_client_only:
+            raise _http_exception(409, f"{app.friendly} does not support client-only mods.")
         try:
-            platforms = await resolve_launcher_metadata(
-                scope=app.scope,
-                urls=update.launcher_urls,
-                local_filename=mod.name,
-                local_path=mod.storage_path,
-            )
-            mod = _get_mod_or_404(manager, mod_name)
+            platforms = None
+            if "launcher_urls" in update.model_fields_set:
+                platforms = await resolve_launcher_metadata(
+                    scope=app.scope,
+                    urls=update.launcher_urls,
+                    local_filename=mod.name,
+                    local_path=mod.storage_path,
+                )
+                mod = (
+                    _get_mod_or_404(manager, mod_name) if reviewed is None
+                    else await run_blocking(reviewed_mod, manager, reviewed)
+                )
             updated_mod = await manager.update_properties(
                 mod,
                 mod_type=update.mod_type,
@@ -1920,8 +2040,7 @@ class NodeModService:
             mod.name,
             actor_user_id,
         )
-        self._invalidate_client_pack_content(app)
-        self._invalidate_mod_inventory(app.name)
+        self.invalidate_mod_content(app)
         return mod_contracts.NodeModMutationResult(
             app_name=app.name,
             app_friendly=app.friendly,
@@ -1929,7 +2048,7 @@ class NodeModService:
             mod_name=mod.name,
             action=mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES,
             message=f"Updated properties for {updated_mod.friendly}.",
-            mod=self._mod_entry(updated_mod),
+            mod=await run_blocking(self._mod_entry, updated_mod),
         )
 
     async def update_mod_notes(
@@ -1939,11 +2058,11 @@ class NodeModService:
         mod_name: str,
         notes: str | None,
         actor_user_id: int,
+        reviewed: mod_contracts.NodeModEntry | None = None,
     ) -> mod_contracts.NodeModMutationResult:
         manager: Mod_Manager = app.has_mod_manager
-        await manager.reload_mods()
-        mod: Mod = _get_mod_or_404(manager, mod_name)
-        await self._require_acl().perm_check(actor_user_id, Power_Level.admin)
+        mod = await _edit_target(manager, mod_name, reviewed)
+        await mod_contracts.require_mod_permission(self._require_acl(), actor_user_id, Power_Level.admin)
         try:
             updated_mod = await manager.update_notes(mod, notes=notes)
         except ValueError as xcp:
@@ -1956,7 +2075,7 @@ class NodeModService:
             mod_name=mod.name,
             action=mod_contracts.NodeModMutationAction.UPDATE_NOTES,
             message=f"Updated notes for {updated_mod.friendly}.",
-            mod=self._mod_entry(updated_mod),
+            mod=await run_blocking(self._mod_entry, updated_mod),
         )
 
     def _resolve_mod_upload_requests(
@@ -2026,6 +2145,10 @@ class NodeModService:
             mod=result.mods[0],
         )
 
+    @classmethod
+    def _mod_entries(cls, mods: Iterable[Mod]) -> tuple[mod_contracts.NodeModEntry, ...]:
+        return tuple(cls._mod_entry(mod) for mod in mods)
+
     @staticmethod
     def _mod_entry(mod: Mod) -> mod_contracts.NodeModEntry:
         return NodeModService._inventory_entry_to_node_entry(ModInventoryEntry.from_local_mod(mod))
@@ -2035,11 +2158,12 @@ class NodeModService:
         artifact = entry.artifact
         if artifact is None:
             size_bytes = 0
+            artifact_revision = ""
             size_text = "Remote"
             archive_name = entry.name
             source_path = f"{entry.reference.source.value}:{entry.reference.source_key}"
         else:
-            size_bytes = File_Utils.pointer_size(artifact.path)
+            size_bytes, artifact_revision = artifact_state(artifact.path)
             size_text = Utilities.humanise_bytes(size_bytes)
             archive_name = artifact.archive_name
             source_path = str(artifact.path)
@@ -2077,5 +2201,6 @@ class NodeModService:
                 action for action in ModAction if action in entry.available_actions
             ),
             artifact_available=entry.artifact_available,
+            artifact_revision=artifact_revision,
             client_required=entry.client_required,
         )

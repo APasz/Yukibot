@@ -1287,6 +1287,176 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/mods/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalogue */
+        get: operations["workspace_mods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Batch */
+        post: operations["workspace_mod_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Edit */
+        put: operations["workspace_edit_mod"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Configure Pack */
+        put: operations["workspace_save_client_pack"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish */
+        post: operations["workspace_publish_client_pack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/sources/{source}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh */
+        post: operations["workspace_refresh_mod_source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive */
+        post: operations["workspace_mod_archive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload */
+        post: operations["workspace_mod_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/upload/{upload_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Install */
+        post: operations["workspace_install_mods"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/mods/upload/{upload_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard */
+        post: operations["workspace_discard_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1402,6 +1572,50 @@ export interface components {
          * @enum {string}
          */
         AppInstallProfile: "standard" | "undead_legacy";
+        /** AppModCapabilities */
+        AppModCapabilities: {
+            mode: components["schemas"]["ModDistributionMode"];
+            /**
+             * Supports Raw Download
+             * @default false
+             */
+            supports_raw_download: boolean;
+            /**
+             * Supports Mod Updates
+             * @default false
+             */
+            supports_mod_updates: boolean;
+            /**
+             * Supports Client Only
+             * @default false
+             */
+            supports_client_only: boolean;
+            /**
+             * Supports Client Pack
+             * @default false
+             */
+            supports_client_pack: boolean;
+            /**
+             * Supports Launcher Formats
+             * @default false
+             */
+            supports_launcher_formats: boolean;
+            /**
+             * Include Client Overrides
+             * @default false
+             */
+            include_client_overrides: boolean;
+            /**
+             * Launcher Metadata Providers
+             * @default []
+             */
+            launcher_metadata_providers: components["schemas"]["Provider"][];
+            /**
+             * Requires Client Name Files
+             * @default false
+             */
+            requires_client_name_files: boolean;
+        };
         /**
          * AppPropertyValues
          * @description A complete property edit; optional capability fields retain current values.
@@ -1622,6 +1836,18 @@ export interface components {
             /** Ram Points Reserved */
             ram_points_reserved: number;
         };
+        /** CatalogueSource */
+        CatalogueSource: {
+            source: components["schemas"]["ModSourceKind"];
+            /** Label */
+            label: string;
+            /** Healthy */
+            healthy: boolean;
+            /** Warning */
+            warning: string | null;
+            /** Using Cached Entries */
+            using_cached_entries: boolean;
+        };
         /** ChatAsset */
         ChatAsset: {
             /** Label */
@@ -1736,6 +1962,68 @@ export interface components {
         };
         /** @enum {string} */
         ChatSourceKind: "system" | "game" | "discord" | "web" | "unknown";
+        /** ClientPackConfig */
+        ClientPackConfig: {
+            /**
+             * Included In Client
+             * @default true
+             */
+            included_in_client: boolean;
+            /** @default required */
+            policy: components["schemas"]["ClientPackPolicy"];
+            /** Choice Group */
+            choice_group?: string | null;
+            /**
+             * Default Choice
+             * @default false
+             */
+            default_choice: boolean;
+            /**
+             * Default Selected
+             * @default false
+             */
+            default_selected: boolean;
+        };
+        /** ClientPackKubeJsScript */
+        ClientPackKubeJsScript: {
+            /** Relative Path */
+            relative_path: string;
+            /**
+             * Included
+             * @default true
+             */
+            included: boolean;
+        };
+        /** ClientPackMetadataConfig */
+        ClientPackMetadataConfig: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Filename Template
+             * @default {pack_name}-{version}
+             */
+            filename_template: string;
+            /**
+             * Include Servers Dat
+             * @default true
+             */
+            include_servers_dat: boolean;
+            /**
+             * Include Options Txt
+             * @default true
+             */
+            include_options_txt: boolean;
+        };
+        /**
+         * ClientPackPolicy
+         * @enum {string}
+         */
+        ClientPackPolicy: "required" | "optional" | "alternative";
         /** ConsoleAction */
         ConsoleAction: {
             /** Key */
@@ -1858,6 +2146,13 @@ export interface components {
          * @enum {string}
          */
         Country: "AU" | "BE" | "DK" | "FI" | "FR" | "DE" | "HU" | "IE" | "JP" | "NL" | "NO" | "SE" | "CH" | "GB" | "US";
+        /** CurseForgeFileReference */
+        CurseForgeFileReference: {
+            /** Project Id */
+            project_id: number;
+            /** File Id */
+            file_id: number;
+        };
         /** DelayedProbe */
         DelayedProbe: {
             target_id: components["schemas"]["NetworkNodeId"];
@@ -2344,6 +2639,14 @@ export interface components {
              */
             action: "start" | "stop" | "kill" | "enable" | "disable" | "delete" | "clear_steam_game_server_login_token";
         };
+        /** LauncherProviderUrls */
+        LauncherProviderUrls: {
+            /** Modrinth */
+            modrinth?: string | null;
+            /** Curseforge */
+            curseforge?: string | null;
+            curseforge_reference?: components["schemas"]["CurseForgeFileReference"] | null;
+        };
         LocalPath: string;
         /** LogInfo */
         LogInfo: {
@@ -2670,6 +2973,285 @@ export interface components {
             archive_max_bytes: number;
             /** Projects */
             projects: components["schemas"]["MirrorView"][];
+        };
+        /**
+         * ModAction
+         * @description An action that a source can support for one inventory entry.
+         * @enum {string}
+         */
+        ModAction: "download" | "check_update" | "enable" | "disable" | "toggle_coremod" | "toggle_download_block" | "update_properties" | "update_notes" | "update_client_required" | "delete";
+        /** ModBatch */
+        ModBatch: {
+            /** Revision */
+            revision: string;
+            /** Ids */
+            ids: string[];
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "enable" | "disable" | "delete" | "check_update";
+        };
+        /** ModCatalogue */
+        ModCatalogue: {
+            /** Revision */
+            revision: string;
+            /** Sources */
+            sources: components["schemas"]["CatalogueSource"][];
+            /** Mods */
+            mods: components["schemas"]["ModRow"][];
+            capabilities: components["schemas"]["AppModCapabilities"];
+            upload_limits: components["schemas"]["NodeModUploadLimits"] | null;
+            /** Inspect Uploads */
+            inspect_uploads: boolean;
+            /** Can Refresh */
+            can_refresh: boolean;
+            pack_settings: components["schemas"]["ModPackSettings"] | null;
+            /** Can Publish Pack */
+            can_publish_pack: boolean;
+            /** Published Version */
+            published_version: string | null;
+            /** Pack Dirty */
+            pack_dirty: boolean;
+        };
+        /** ModClientRequirement */
+        ModClientRequirement: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "update_client_required";
+            /** Client Required */
+            client_required: boolean;
+        };
+        /**
+         * ModDistributionMode
+         * @enum {string}
+         */
+        ModDistributionMode: "none" | "raw_enabled" | "side_aware_generic_client_pack" | "minecraft_launcher_pack" | "server_push" | "external_manifest";
+        /**
+         * ModDownloadBlockReason
+         * @enum {string}
+         */
+        ModDownloadBlockReason: "server_only" | "builtin" | "artifact" | "other";
+        /** ModEdit */
+        ModEdit: {
+            /** Revision */
+            revision: string;
+            /** Id */
+            id: string;
+            /** Change */
+            change: components["schemas"]["ModNotesEdit"] | components["schemas"]["ModPropertiesEdit"] | components["schemas"]["ModClientRequirement"];
+        };
+        /**
+         * ModFeed
+         * @description Omit the inventory when the subscriber already has this revision.
+         */
+        ModFeed: {
+            catalogue: components["schemas"]["ModCatalogue"] | null;
+            progress: components["schemas"]["ModProgress"] | null;
+        };
+        /**
+         * ModMetadataOverrides
+         * @description Optional operator-supplied mod metadata shown in place of detected values.
+         */
+        ModMetadataOverrides: {
+            /** Friendly Name */
+            friendly_name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Version */
+            version?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Added */
+            added?: string | null;
+        };
+        /** ModNotesEdit */
+        ModNotesEdit: {
+            /** Notes */
+            notes: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "update_notes";
+        };
+        /** ModOutcome */
+        ModOutcome: {
+            /** Id */
+            id: string;
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Available Version */
+            available_version?: string | null;
+        };
+        /** ModPackEdit */
+        ModPackEdit: {
+            metadata?: components["schemas"]["ClientPackMetadataConfig"] | null;
+            /** Kubejs Scripts */
+            kubejs_scripts?: components["schemas"]["ClientPackKubeJsScript"][] | null;
+            /** Revision */
+            revision: string;
+            /** Mods */
+            mods: {
+                [key: string]: components["schemas"]["ClientPackConfig"];
+            };
+        };
+        /** ModPackSaved */
+        ModPackSaved: {
+            /** Updated Count */
+            updated_count: number;
+            /** Message */
+            message: string;
+        };
+        /** ModPackSettings */
+        ModPackSettings: {
+            metadata?: components["schemas"]["ClientPackMetadataConfig"] | null;
+            /** Kubejs Scripts */
+            kubejs_scripts?: components["schemas"]["ClientPackKubeJsScript"][] | null;
+        };
+        /** ModPageLink */
+        ModPageLink: {
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+        };
+        /**
+         * ModPlacement
+         * @enum {string}
+         */
+        ModPlacement: "server_enabled" | "server_disabled" | "client_only";
+        /** ModProgress */
+        ModProgress: {
+            action: components["schemas"]["ModAction"];
+            /** Completed */
+            completed: number;
+            /** Total */
+            total: number;
+        };
+        /** ModPropertiesEdit */
+        ModPropertiesEdit: {
+            mod_type: components["schemas"]["ModType"];
+            download_block_reason: components["schemas"]["ModDownloadBlockReason"] | null;
+            metadata_overrides: components["schemas"]["ModMetadataOverrides"];
+            /** Mod Pages */
+            mod_pages?: components["schemas"]["ModPageLink"][] | null;
+            client_pack?: components["schemas"]["ClientPackConfig"] | null;
+            launcher_urls?: components["schemas"]["LauncherProviderUrls"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "update_properties";
+        };
+        /**
+         * ModPublishRequest
+         * @description Explicit publication of the reviewed catalogue.
+         */
+        ModPublishRequest: {
+            /** Changelog */
+            changelog: string;
+            /** Revision */
+            revision: string;
+        };
+        /** ModPublished */
+        ModPublished: {
+            /** Published Version */
+            published_version: string;
+            /** Message */
+            message: string;
+        };
+        /** ModRefreshed */
+        ModRefreshed: {
+            /** App Name */
+            app_name: string;
+        };
+        /** ModResults */
+        ModResults: {
+            /** Results */
+            results: components["schemas"]["ModOutcome"][];
+        };
+        /**
+         * ModRow
+         * @description Public catalogue fields. Node paths and launcher file credentials stay on the node.
+         */
+        ModRow: {
+            /** Id */
+            id: string;
+            source: components["schemas"]["ModSourceKind"];
+            /** Name */
+            name: string;
+            /** Friendly */
+            friendly: string;
+            /** Description */
+            description: string | null;
+            /** Version */
+            version: string | null;
+            /** Origin */
+            origin: string;
+            /**
+             * Added
+             * Format: date-time
+             */
+            added: string;
+            /** Size Bytes */
+            size_bytes: number | null;
+            mod_type: components["schemas"]["ModType"];
+            placement: components["schemas"]["ModPlacement"];
+            /** Client Required */
+            client_required: boolean;
+            /** Client Pack Eligible */
+            client_pack_eligible: boolean;
+            client_pack: components["schemas"]["ClientPackConfig"];
+            download_block_reason: components["schemas"]["ModDownloadBlockReason"] | null;
+            /** Download Block Label */
+            download_block_label: string | null;
+            /** Notes */
+            notes: string | null;
+            /** Mod Pages */
+            mod_pages: components["schemas"]["ModPageLink"][];
+            metadata_overrides: components["schemas"]["ModMetadataOverrides"];
+            /** Actions */
+            actions: components["schemas"]["ModAction"][];
+            /** Disabled */
+            disabled: {
+                [key: string]: string;
+            };
+        };
+        /** ModSelection */
+        ModSelection: {
+            /** Revision */
+            revision: string;
+            /** Ids */
+            ids: string[];
+        };
+        /**
+         * ModSourceKind
+         * @description A backend that supplies managed mods for an app.
+         * @enum {string}
+         */
+        ModSourceKind: "local" | "steam_workshop" | "scs_server_packages";
+        /**
+         * ModType
+         * @enum {string}
+         */
+        ModType: "regular" | "coremod" | "builtin" | "server" | "client" | "yukibot";
+        /** ModUploadDiscarded */
+        ModUploadDiscarded: {
+            /**
+             * Discarded
+             * @constant
+             */
+            discarded: true;
+        };
+        /** ModUploadResult */
+        ModUploadResult: {
+            /** Message */
+            message: string;
         };
         /**
          * ModWebAppearanceSettings
@@ -3557,6 +4139,51 @@ export interface components {
             /** Unavailable Reason */
             unavailable_reason?: string | null;
         };
+        /** NodeModUploadComponent */
+        NodeModUploadComponent: {
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            status: components["schemas"]["NodeModUploadComponentStatus"];
+            /** Version */
+            version?: string | null;
+            /** Installed Version */
+            installed_version?: string | null;
+        };
+        /** @enum {string} */
+        NodeModUploadComponentStatus: "new" | "update" | "existing" | "protected";
+        /** NodeModUploadLimits */
+        NodeModUploadLimits: {
+            /** Max Bytes */
+            max_bytes: number;
+            /** Max Extracted Bytes */
+            max_extracted_bytes: number;
+            /** Max File Bytes */
+            max_file_bytes: number;
+        };
+        /** NodeModUploadPreview */
+        NodeModUploadPreview: {
+            /** Upload Id */
+            upload_id: string;
+            /** Components */
+            components: components["schemas"]["NodeModUploadComponent"][];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+        };
+        /** NodeModUploadSelection */
+        NodeModUploadSelection: {
+            /** Names */
+            names: string[];
+            /**
+             * Replace Names
+             * @default []
+             */
+            replace_names: string[];
+        };
         /**
          * NodeOperationState
          * @description The lifecycle states shared by durable node operations.
@@ -4245,6 +4872,12 @@ export interface components {
             /** Title Style */
             title_style: string | null;
         };
+        /**
+         * Provider
+         * @description Supported mod provider identifiers.
+         * @enum {string}
+         */
+        Provider: "MODRINTH" | "CURSEFORGE" | "NEXUSMODS" | "WUBE" | "MODIO" | "STEAM" | "TRANSPORTFEVERNET";
         /** RecordedContext */
         RecordedContext: {
             /** Offset Ms */
@@ -7420,6 +8053,362 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProfileMigrationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_mods: {
+        parameters: {
+            query?: {
+                known?: string | null;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModFeed"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_mod_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModBatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModResults"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_edit_mod: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModOutcome"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_save_client_pack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModPackEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPackSaved"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_publish_client_pack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModPublishRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModPublished"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_refresh_mod_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                source: components["schemas"]["ModSourceKind"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModRefreshed"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_mod_archive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_mod_upload: {
+        parameters: {
+            query?: {
+                placement?: components["schemas"]["ModPlacement"];
+                inspect?: boolean;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    upload: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeModUploadPreview"] | components["schemas"]["ModUploadResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_install_mods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                upload_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeModUploadSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModUploadResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_discard_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                upload_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModUploadDiscarded"];
                 };
             };
             /** @description Validation Error */

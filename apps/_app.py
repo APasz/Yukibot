@@ -472,6 +472,7 @@ class App(Generic[ConfigT], ABC):
                 self.mods = Mod_Manager(cfg, mod_cls, modcf_cls)
             else:
                 self.mods = Mod_Manager(cfg, mod_cls)
+            self.mods.bind_app(self)
             self.add_mod_source(LocalModSource(self.mods))
         self.settings = self._settings_manager(stg) if stg else None
         self.activity_manager = activity_manager

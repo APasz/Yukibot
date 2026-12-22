@@ -91,7 +91,7 @@ from apps._console import (
     ConsoleResponseSource,
 )
 from apps._logs import LOG_PREVIEW_BYTES
-from apps._mod import Mod
+from apps._mod import Mod, Mod_Manager
 from apps._name_files import load_name_groups
 from apps._names import NameGroup
 from apps._mod_catalog import (
@@ -133,6 +133,7 @@ from apps._updater import (
     Update_Manager,
 )
 from apps.factorio import (
+    Mod_Factorio,
     Factorio,
     FactorioModPortalCandidate,
     FactorioModPortalDownload,
@@ -378,6 +379,30 @@ class _ConsoleActionApp(_DummyApp):
 class _TestMod(Mod):
     async def install(self, src: Path, atomic: bool = True) -> None:
         del src, atomic
+
+
+class _FileUploadMod(Mod):
+    async def install(self, src: Path, atomic: bool = True) -> None:
+        await self._handle_drop(src, atomic)
+
+
+def _upload_manager(root: Path, mod_cls: type[Mod] = _FileUploadMod) -> Mod_Manager:
+    mods_dir = root / "mods"
+    mods_dir.mkdir()
+    cfg = App_Config(
+        name="test_lab", instance_key="lab", friendly_name="Test Lab",
+        directory=root, apps_dir=root, mods_dir=mods_dir, scope="test",
+    )
+    return Mod_Manager(cfg, mod_cls=mod_cls, db_path=root / "mods.jsonl")
+
+
+def _factorio_archive(path: Path) -> Path:
+    name, version = path.stem.rsplit("_", 1)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("info.json", json.dumps({
+            "name": name, "version": version, "homepage": f"https://mods.factorio.com/mod/{name}",
+        }))
+    return path
 
 
 @dataclass(frozen=True, slots=True)
@@ -995,12 +1020,12 @@ class NodeApiTests(unittest.TestCase):
             self.assertEqual(mutate.call_args.kwargs["actor_user_id"], 42)
             self.assertIsInstance(mutate.call_args.kwargs["mutation"], NodeAppRenameRequest)
 
-    def test_mod_download_requires_user_but_config_read_allows_visitors(self) -> None:
+    def test_mod_download_and_config_read_allow_visitors(self) -> None:
         service = NodeApiService()
 
         self.assertEqual(
             service.request_auth.required_web_level(app_name="minecraft_alpha", scopes=(NodeApiScope.MODS_DOWNLOAD,)),
-            Power_Level.user,
+            Power_Level.visitor,
         )
         self.assertEqual(
             service.request_auth.required_web_level(app_name="minecraft_alpha", scopes=(NodeApiScope.CONFIGS_READ,)),
@@ -3280,27 +3305,7 @@ class NodeApiTests(unittest.TestCase):
             root = Path(temp_dir)
             source = root / "node-upload.tmp"
             source.write_bytes(b"mod-data")
-            mods_dir = root / "mods"
-            mods_dir.mkdir()
-            installed_path = mods_dir / "CoolMod.jar"
-            installed_path.write_bytes(b"mod-data")
-            installed = _TestMod(Mod_Config(name=installed_path.name, directory=mods_dir))
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-
-            async def add_mod(
-                path: Path,
-                *,
-                atomic: bool = True,
-                placement: ModPlacement = ModPlacement.SERVER_ENABLED,
-            ) -> Mod:
-                self.assertTrue(atomic)
-                self.assertIs(placement, ModPlacement.SERVER_ENABLED)
-                self.assertEqual(path.name, "CoolMod.jar")
-                self.assertTrue(path.exists())
-                return installed
-
-            manager.add = AsyncMock(side_effect=add_mod)
+            manager = _upload_manager(root)
             app = _build_app(manager)
 
             result = asyncio.run(
@@ -3312,65 +3317,65 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
+            self.assertEqual((manager.folder / "CoolMod.jar").read_bytes(), source.read_bytes())
         self.assertIsInstance(result, NodeModUploadResult)
         self.assertEqual(result.mod.name, "CoolMod.jar")
         self.assertIn("Uploaded mod", result.message)
-        manager.reload_mods.assert_awaited_once()
-        manager.add.assert_awaited_once()
 
-    def test_upload_mod_paths_supports_multiple_files(self) -> None:
+    def test_upload_mod_paths_commits_once_or_restores_the_whole_batch(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            first_source = root / "node-upload-1.tmp"
-            second_source = root / "node-upload-2.tmp"
-            first_source.write_bytes(b"mod-data-1")
-            second_source.write_bytes(b"mod-data-2")
-            mods_dir = root / "mods"
-            mods_dir.mkdir()
-            first_installed_path = mods_dir / "CoolMod.jar"
-            second_installed_path = mods_dir / "AddonPack.zip"
-            first_installed_path.write_bytes(b"mod-data-1")
-            second_installed_path.write_bytes(b"mod-data-2")
-            installed_mods = {
-                "CoolMod.jar": _TestMod(Mod_Config(name=first_installed_path.name, directory=mods_dir)),
-                "AddonPack.zip": _TestMod(Mod_Config(name=second_installed_path.name, directory=mods_dir)),
-            }
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            added_names: list[str] = []
-
-            async def add_mod(
-                path: Path,
-                *,
-                atomic: bool = True,
-                placement: ModPlacement = ModPlacement.SERVER_ENABLED,
-            ) -> Mod:
-                self.assertTrue(atomic)
-                self.assertIs(placement, ModPlacement.SERVER_ENABLED)
-                self.assertTrue(path.exists())
-                added_names.append(path.name)
-                return installed_mods[path.name]
-
-            manager.add = AsyncMock(side_effect=add_mod)
+            manager = _upload_manager(root)
             app = _build_app(manager)
-
-            result = asyncio.run(
-                NodeApiService().upload_mod_paths(
-                    app=app,
-                    upload_sources=(
-                        NodeModUploadSource(source_path=first_source, upload_name="CoolMod.jar"),
-                        NodeModUploadSource(source_path=second_source, upload_name="AddonPack.zip"),
-                    ),
-                    actor_user_id=42,
-                )
+            names = ("CoolMod.jar", "AddonPack.zip")
+            uploads = tuple(
+                NodeModUploadSource(source_path=root / f"{i}.tmp", upload_name=name)
+                for i, name in enumerate(names)
             )
+            for source in uploads:
+                source.source_path.write_bytes(source.upload_name.encode())
 
-        self.assertIsInstance(result, NodeModUploadBatchResult)
-        self.assertEqual(tuple(mod.name for mod in result.mods), ("CoolMod.jar", "AddonPack.zip"))
-        self.assertIn("Uploaded 2 mods", result.message)
-        self.assertEqual(added_names, ["CoolMod.jar", "AddonPack.zip"])
-        manager.reload_mods.assert_awaited_once()
-        self.assertEqual(manager.add.await_count, 2)
+            async def upload() -> NodeModUploadBatchResult:
+                return await NodeApiService().upload_mod_paths(app=app, upload_sources=uploads, actor_user_id=42)
+
+            async def fail_second(mod: Mod, src: Path, atomic: bool) -> None:
+                await mod._handle_drop(src, atomic)
+                if mod.name == names[1]:
+                    raise ValueError("Failed after file move")
+
+            with patch.object(_FileUploadMod, "install", fail_second), self.assertRaisesRegex(HTTPException, "file move"):
+                asyncio.run(upload())
+            self.assertFalse(manager.index)
+            self.assertEqual(tuple(manager.folder.iterdir()), ())
+            self.assertEqual(manager.db_path.read_bytes(), b"")
+            with patch.object(manager, "save_mods", wraps=manager.save_mods) as save:
+                result = asyncio.run(upload())
+                save.assert_awaited_once()
+            self.assertEqual(tuple(mod.name for mod in result.mods), names)
+            self.assertIn("Uploaded 2 mods", result.message)
+            for source in uploads:
+                self.assertEqual(manager.get(source.upload_name).path.read_bytes(), source.source_path.read_bytes())
+
+    def test_invalid_factorio_upload_does_not_change_files_or_mod_list(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manager = _upload_manager(root, Mod_Factorio)
+            app = _build_app(manager)
+            valid = _factorio_archive(root / "example_1.0.0.zip")
+            invalid = root / "broken"
+            invalid.write_bytes(b"invalid")
+            for name in ("broken.zip", "broken.txt", "mod-list.json", "mod-settings.dat"):
+                with self.subTest(name=name):
+                    uploads = (
+                        NodeModUploadSource(source_path=valid, upload_name=valid.name),
+                        NodeModUploadSource(source_path=invalid, upload_name=name),
+                    )
+                    with self.assertRaises(HTTPException) as failure:
+                        asyncio.run(NodeApiService().upload_mod_paths(app=app, upload_sources=uploads, actor_user_id=42))
+                    self.assertEqual(failure.exception.status_code, 400)
+                    self.assertFalse(manager.index)
+                    self.assertEqual(tuple(manager.folder.iterdir()), ())
+                    self.assertEqual(manager.db_path.read_bytes(), b"")
 
     def test_mod_portal_install_request_deduplicates_selected_mod_ids(self) -> None:
         request = NodeModPortalInstallRequest.model_validate(
@@ -3879,39 +3884,15 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.dependencies[0].current_version, "2.1.9")
 
     def test_update_mod_replaces_enabled_factorio_mod_with_latest_release(self) -> None:
-        class _FactorioTestMod(_TestMod):
-            def native_metadata_id(self) -> str:
-                return "root"
-
         with TemporaryDirectory() as temp_dir:
-            mods_dir = Path(temp_dir) / "mods"
-            mods_dir.mkdir()
-            old_path = mods_dir / "root_1.0.0.zip"
-            old_path.write_bytes(b"old")
-            latest_path = mods_dir / "root_1.1.0.zip"
-            latest_path.write_bytes(b"new")
-            old_mod = _FactorioTestMod(
-                Mod_Config(
-                    name=old_path.name,
-                    directory=mods_dir,
-                    version="1.0.0",
-                ),
-                nice_name="Root Mod",
-            )
-            updated_mod = _FactorioTestMod(
-                Mod_Config(
-                    name=latest_path.name,
-                    directory=mods_dir,
-                    version="1.1.0",
-                ),
-                nice_name="Root Mod",
-            )
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.get.return_value = old_mod
-            manager.list_mods.return_value = (old_mod,)
-            manager.remove = AsyncMock(return_value=old_mod)
-            manager.add = AsyncMock(return_value=updated_mod)
+            manager = _upload_manager(Path(temp_dir), Mod_Factorio)
+            old_path = _factorio_archive(manager.folder / "root_1.0.0.zip")
+            old_bytes = old_path.read_bytes()
+            latest_path = manager.folder / "root_1.1.0.zip"
+            asyncio.run(manager.reload_mods())
+            original = manager.get(old_path.name)
+            asyncio.run(manager.update_notes(original, notes="preserve me"))
+            database = manager.db_path.read_bytes()
             app = SimpleNamespace(
                 name="factorio_lab",
                 friendly="Factorio Lab",
@@ -3947,6 +3928,8 @@ class NodeApiTests(unittest.TestCase):
                 ),
             )
 
+            downloaded_id = "wrong-mod"
+
             async def fake_download(
                 *,
                 page_url: str,
@@ -3958,14 +3941,14 @@ class NodeApiTests(unittest.TestCase):
             ) -> tuple[FactorioModPortalDownload, ...]:
                 del credentials
                 archive_path = destination_dir / "root_1.1.0.zip"
-                archive_path.write_bytes(b"downloaded")
+                _factorio_archive(archive_path)
                 self.assertEqual(page_url, "https://mods.factorio.com/mod/root")
                 self.assertEqual(factorio_version, AppVersion(main="2.0.68"))
                 self.assertEqual(selected_mod_ids, ("root",))
                 self.assertEqual(requested_mod_version, "1.1.0")
                 return (
                     FactorioModPortalDownload(
-                        mod_id="root",
+                        mod_id=downloaded_id,
                         page_url=page_url,
                         file_name="root_1.1.0.zip",
                         version="1.1.0",
@@ -3987,111 +3970,47 @@ class NodeApiTests(unittest.TestCase):
                     new=AsyncMock(side_effect=fake_download),
                 ),
             ):
-                result = asyncio.run(
-                    NodeApiService().update_mod(
+                async def update() -> NodeModUploadBatchResult:
+                    return await NodeApiService().update_mod(
                         app=cast(App[Any], cast(object, app)),
                         mod_name=old_path.name,
                         actor_user_id=42,
                         version="1.1.0",
                     )
-                )
 
-            manager.remove.assert_awaited_once_with(old_mod, override_coremod=False)
-            add_kwargs = manager.add.await_args.kwargs
-            self.assertEqual(add_kwargs["placement"], ModPlacement.SERVER_ENABLED)
-            self.assertTrue(str(manager.add.await_args.args[0]).endswith("root_1.1.0.zip"))
+                with self.assertRaises(HTTPException) as error:
+                    asyncio.run(update())
+                self.assertEqual(error.exception.status_code, 502)
+                self.assertEqual(old_path.read_bytes(), old_bytes)
+                downloaded_id = "root"
+
+                with (
+                    patch.object(manager, "save_mods", side_effect=ValueError("install failed")),
+                    self.assertRaisesRegex(HTTPException, "install failed"),
+                ):
+                    asyncio.run(update())
+                self.assertEqual(old_path.read_bytes(), old_bytes)
+                self.assertFalse(latest_path.exists())
+                self.assertFalse((manager.folder / "mod-list.json").exists())
+                self.assertEqual(manager.db_path.read_bytes(), database)
+                self.assertEqual(manager.get(old_path.name).cfg.notes, "preserve me")
+                result = asyncio.run(update())
+
+            self.assertFalse(old_path.exists())
+            self.assertEqual(manager.get(latest_path.name).cfg.installation_id, original.cfg.installation_id)
+            self.assertEqual(manager.get(latest_path.name).cfg.notes, "preserve me")
             self.assertEqual(tuple(mod.name for mod in result.mods), ("root_1.1.0.zip",))
             self.assertIn("1.0.0 to 1.1.0", result.message)
 
     def test_update_mod_installs_and_updates_required_factorio_dependencies(
         self,
     ) -> None:
-        class _FactorioTestMod(_TestMod):
-            def __init__(self, cfg: Mod_Config, *, native_id: str, nice_name: str) -> None:
-                super().__init__(cfg, nice_name=nice_name)
-                self._native_id = native_id
-
-            def native_metadata_id(self) -> str:
-                return self._native_id
-
         with TemporaryDirectory() as temp_dir:
-            mods_dir = Path(temp_dir) / "mods"
-            mods_dir.mkdir()
-            old_root_path = mods_dir / "root_1.0.0.zip"
-            old_root_path.write_bytes(b"old-root")
-            old_dependency_path = mods_dir / "dep-old_1.0.0.zip"
-            old_dependency_path.write_bytes(b"old-dependency")
-            old_root = _FactorioTestMod(
-                Mod_Config(
-                    name=old_root_path.name,
-                    directory=mods_dir,
-                    version="1.0.0",
-                ),
-                native_id="root",
-                nice_name="Root Mod",
-            )
-            old_dependency = _FactorioTestMod(
-                Mod_Config(
-                    name=old_dependency_path.name,
-                    directory=mods_dir,
-                    version="1.0.0",
-                ),
-                native_id="dep-old",
-                nice_name="Old Dependency",
-            )
-            updated_root = _FactorioTestMod(
-                Mod_Config(
-                    name="root_1.1.0.zip",
-                    directory=mods_dir,
-                    version="1.1.0",
-                ),
-                native_id="root",
-                nice_name="Root Mod",
-            )
-            new_dependency = _FactorioTestMod(
-                Mod_Config(
-                    name="dep-new_1.0.0.zip",
-                    directory=mods_dir,
-                    version="1.0.0",
-                ),
-                native_id="dep-new",
-                nice_name="New Dependency",
-            )
-            updated_dependency = _FactorioTestMod(
-                Mod_Config(
-                    name="dep-old_2.0.0.zip",
-                    directory=mods_dir,
-                    version="2.0.0",
-                ),
-                native_id="dep-old",
-                nice_name="Old Dependency",
-            )
-            installed_by_name = {
-                old_root.name: old_root,
-                old_dependency.name: old_dependency,
-            }
-            added_by_name = {
-                updated_root.name: updated_root,
-                new_dependency.name: new_dependency,
-                updated_dependency.name: updated_dependency,
-            }
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.get.side_effect = lambda name: installed_by_name.get(name)
-            manager.list_mods.return_value = (old_root, old_dependency)
-            manager.remove = AsyncMock()
-
-            async def add_mod(
-                archive_path: Path,
-                *,
-                atomic: bool,
-                placement: ModPlacement,
-            ) -> _FactorioTestMod:
-                self.assertTrue(atomic)
-                self.assertIs(placement, ModPlacement.SERVER_ENABLED)
-                return added_by_name[archive_path.name]
-
-            manager.add = AsyncMock(side_effect=add_mod)
+            manager = _upload_manager(Path(temp_dir), Mod_Factorio)
+            old_root_path = _factorio_archive(manager.folder / "root_1.0.0.zip")
+            old_dependency_path = _factorio_archive(manager.folder / "dep-old_1.0.0.zip")
+            asyncio.run(manager.reload_mods())
+            original = manager.get(old_dependency_path.name)
             app = SimpleNamespace(
                 name="factorio_lab",
                 friendly="Factorio Lab",
@@ -4172,7 +4091,7 @@ class NodeApiTests(unittest.TestCase):
                 downloads: list[FactorioModPortalDownload] = []
                 for mod_id in selected_mod_ids:
                     archive_path = destination_dir / file_names_by_id[mod_id]
-                    archive_path.write_bytes(b"downloaded")
+                    _factorio_archive(archive_path)
                     downloads.append(
                         FactorioModPortalDownload(
                             mod_id=mod_id,
@@ -4206,11 +4125,9 @@ class NodeApiTests(unittest.TestCase):
                     )
                 )
 
-            self.assertEqual(
-                [await_call.args[0] for await_call in manager.remove.await_args_list],
-                [old_root, old_dependency],
-            )
-            self.assertEqual(manager.add.await_count, 3)
+            self.assertFalse(old_root_path.exists())
+            self.assertFalse(old_dependency_path.exists())
+            self.assertEqual(manager.get("dep-old_2.0.0.zip").cfg.installation_id, original.cfg.installation_id)
             self.assertEqual(
                 tuple(mod.name for mod in result.mods),
                 ("root_1.1.0.zip", "dep-new_1.0.0.zip", "dep-old_2.0.0.zip"),
@@ -4362,20 +4279,7 @@ class NodeApiTests(unittest.TestCase):
             root = Path(temp_dir)
             source = root / "upload.tmp"
             source.write_bytes(b"client-mod")
-            mods_dir = root / "mods"
-            mods_dir.mkdir()
-            installed_path = mods_dir / "ClientMod.jar.client"
-            installed_path.write_bytes(b"client-mod")
-            installed = _TestMod(
-                Mod_Config(
-                    name="ClientMod.jar",
-                    directory=mods_dir,
-                    placement=ModPlacement.CLIENT_ONLY,
-                )
-            )
-            manager = Mock()
-            manager.reload_mods = AsyncMock()
-            manager.add = AsyncMock(return_value=installed)
+            manager = _upload_manager(root)
             app = _build_app(manager)
 
             result = asyncio.run(
@@ -4388,9 +4292,8 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
+            self.assertEqual((manager.folder / "ClientMod.jar.client").read_bytes(), source.read_bytes())
         self.assertIs(result.mod.placement, ModPlacement.CLIENT_ONLY)
-        manager.add.assert_awaited_once()
-        self.assertIs(manager.add.await_args.kwargs["placement"], ModPlacement.CLIENT_ONLY)
 
     def test_upload_mod_path_rejects_directory_filename(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -4398,7 +4301,7 @@ class NodeApiTests(unittest.TestCase):
             source.write_bytes(b"mod-data")
             manager = Mock()
             manager.reload_mods = AsyncMock()
-            manager.add = AsyncMock()
+            manager.add_batch = AsyncMock()
             app = _build_app(manager)
 
             with self.assertRaises(Exception) as raised:
@@ -4412,7 +4315,7 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(getattr(raised.exception, "status_code"), 400)
-        manager.add.assert_not_awaited()
+        manager.add_batch.assert_not_awaited()
 
     def test_upload_mod_path_rejects_parent_directory_filename(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -4420,7 +4323,7 @@ class NodeApiTests(unittest.TestCase):
             source.write_bytes(b"mod-data")
             manager = Mock()
             manager.reload_mods = AsyncMock()
-            manager.add = AsyncMock()
+            manager.add_batch = AsyncMock()
             app = _build_app(manager)
 
             with self.assertRaises(Exception) as raised:
@@ -4434,7 +4337,7 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(getattr(raised.exception, "status_code"), 400)
-        manager.add.assert_not_awaited()
+        manager.add_batch.assert_not_awaited()
 
     def test_rename_save_file_returns_save_mutation_result(self) -> None:
         current = AppSaveEntry(
@@ -6333,7 +6236,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         acl.perm_check.assert_awaited_once_with(42, Power_Level.admin)
-        manager.set_enabled.assert_awaited_once_with(mod, True, override_coremod=False)
+        manager.set_enabled.assert_awaited_once_with(mod, True, override_coremod=False, persist=True)
         self.assertEqual(result.action, NodeModMutationAction.ENABLE)
         self.assertEqual(result.message, "Enabled example.jar.")
 
@@ -6377,7 +6280,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
-        manager.set_enabled.assert_awaited_once_with(mod, True, override_coremod=True)
+        manager.set_enabled.assert_awaited_once_with(mod, True, override_coremod=True, persist=True)
         self.assertEqual(result.action, NodeModMutationAction.ENABLE)
         self.assertEqual(result.message, "Enabled example.jar.")
 
@@ -6602,6 +6505,7 @@ class NodeApiTests(unittest.TestCase):
                         update=NodeModPropertiesUpdateRequest(
                             mod_type=ModType.YUKIBOT, download_block_reason=None,
                             metadata_overrides=ModMetadataOverrides(),
+                            launcher_urls=LauncherProviderUrls(),
                         ),
                     ))
                     await started.wait()
@@ -6692,7 +6596,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(getattr(raised.exception, "status_code"), 404)
         self.assertEqual(getattr(raised.exception, "detail"), "No such Mod: removed.jar")
         manager.reload_mods.assert_awaited_once_with()
-        acl.perm_check.assert_not_awaited()
+        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
 
     def test_resolve_mod_launcher_metadata_uses_effective_pages_without_mutating_mod(
         self,
@@ -7084,7 +6988,8 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result["updated_count"], 2)
         self.assertTrue(app.cfg.client_pack_content_dirty)
         self.assertEqual(app.cfg.client_pack_published_version, "2026-07-03")
-        self.assertTrue(persisted_overrides[-1]["client_pack_content_dirty"])
+        self.assertEqual(len(persisted_overrides), 1)
+        self.assertTrue(persisted_overrides[0]["client_pack_content_dirty"])
         self.assertIsNone(service._app_state_cache._app_entries)
 
     def test_yukibot_client_pack_configuration_requires_sudo_before_any_updates(self) -> None:
@@ -7103,6 +7008,7 @@ class NodeApiTests(unittest.TestCase):
             service.set_acl(Access_Control(users))
             for included in (True, False):
                 with self.subTest(included=included):
+                    regular.cfg.client_pack = ClientPackConfig(included_in_client=not included)
                     mod.cfg.client_pack = ClientPackConfig(included_in_client=not included)
                     manager.update_client_pack_configs.reset_mock()
                     update = NodeClientPackConfigUpdateRequest(mods=tuple(
@@ -7111,8 +7017,9 @@ class NodeApiTests(unittest.TestCase):
                         )
                         for item in (regular, mod)
                     ))
-                    with self.assertRaises(PermissionError):
+                    with self.assertRaises(HTTPException) as denied:
                         asyncio.run(service.update_client_pack_config(app=app, update=update, actor_user_id=41))
+                    self.assertEqual(denied.exception.status_code, 403)
                     manager.update_client_pack_configs.assert_not_awaited()
                     result = asyncio.run(service.update_client_pack_config(app=app, update=update, actor_user_id=42))
                     self.assertEqual(result["updated_count"], 2)
@@ -7163,11 +7070,48 @@ class NodeApiTests(unittest.TestCase):
         acl = Mock(perm_check=AsyncMock(side_effect=PermissionError("Admin access required")))
         service = NodeApiService()
         service.set_acl(cast(Any, acl))
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(HTTPException) as denied:
             asyncio.run(service.update_client_pack_config(
                 app=_build_app(manager), update=NodeClientPackConfigUpdateRequest(mods=()), actor_user_id=42,
             ))
+        self.assertEqual(denied.exception.status_code, 403)
         manager.reload_mods.assert_not_awaited()
+
+    def test_pack_save_finishes_both_writes_after_cancellation(self) -> None:
+        async def exercise(directory: Path) -> None:
+            mod = _TestMod(Mod_Config(name="client.jar", directory=directory))
+            started = asyncio.Event()
+            release = asyncio.Event()
+            writes: list[str] = []
+
+            async def save(_changes: dict[str, ClientPackConfig]) -> None:
+                started.set()
+                await release.wait()
+                writes.append("mods")
+
+            manager = Mock(reload_mods=AsyncMock(), update_client_pack_configs=save)
+            manager.get.return_value = mod
+            app = _build_app(manager)
+            app.set_instance_config_change_handler(lambda _: writes.append("settings"))
+            service = NodeApiService()
+            service.set_acl(Mock(perm_check=AsyncMock()))
+            update = NodeClientPackConfigUpdateRequest(mods=(NodeClientPackModConfigUpdate(
+                mod_name=mod.name, client_pack=ClientPackConfig(policy=ClientPackPolicy.OPTIONAL),
+            ),))
+            async with asyncio.timeout(2):
+                task = asyncio.create_task(service.update_client_pack_config(app=app, update=update, actor_user_id=42))
+                await started.wait()
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            self.assertEqual(writes, ["mods", "settings"])
+            self.assertTrue(app.cfg.client_pack_content_dirty)
+
+        with TemporaryDirectory() as temp_dir:
+            asyncio.run(exercise(Path(temp_dir)))
 
     def test_client_pack_configuration_waits_for_publication_before_reloading_mods(self) -> None:
         async def exercise() -> None:
@@ -7286,7 +7230,8 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(app.cfg.client_pack_metadata.name, "Example Pack")
         self.assertFalse(app.cfg.client_pack_metadata.include_servers_dat)
         self.assertFalse(app.cfg.client_pack_metadata.include_options_txt)
-        app.invalidate_client_pack_content.assert_called_once_with()
+        self.assertTrue(app.cfg.client_pack_content_dirty)
+        manager.update_client_pack_configs.assert_not_awaited()
         app.persist_instance_config_overrides.assert_called_once_with()
 
     def test_minecraft_client_pack_entries_generate_servers_dat_and_filter_options_txt(
@@ -7443,18 +7388,22 @@ class NodeApiTests(unittest.TestCase):
                 ),
             )
 
-            entries = NodeApiService()._client_packs.entries(
-                ClientPackSelection(),
-                app=cast(App, app),
-                include_kubejs_scripts=True,
-                include_servers_dat=False,
-                include_options_txt=False,
-            )
-
-        archive_paths = {entry.archive_path.as_posix() for entry in entries}
-        self.assertIn("required.jar", archive_paths)
-        self.assertNotIn("overrides/options.txt", archive_paths)
-        self.assertNotIn("overrides/servers.dat", archive_paths)
+            packs = NodeApiService()._client_packs
+            (overrides / "servers.dat").write_bytes(b"private")
+            (overrides / "SERVERS.DAT").write_bytes(b"private")
+            (overrides / "Options.txt").write_bytes(b"private")
+            for published in (True, False):
+                with self.subTest(published=published):
+                    app.cfg.client_pack_metadata = ClientPackMetadataConfig(
+                        name="Example Pack", include_servers_dat=published, include_options_txt=published,
+                    )
+                    entries = packs.entries(
+                        ClientPackSelection(), app=cast(App, app), include_kubejs_scripts=True,
+                        include_servers_dat=not published, include_options_txt=not published,
+                    )
+                    self.assertEqual([entry.archive_path.as_posix() for entry in entries], ["required.jar"])
+                    if not published:
+                        self.assertEqual(packs.file_previews(cast(App, app)), ())
 
     def test_client_pack_server_name_uses_node_label_when_available(self) -> None:
         service = NodeApiService()
@@ -7830,22 +7779,6 @@ class NodeApiTests(unittest.TestCase):
     def test_publish_client_pack_requires_changelog(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a changelog"):
             NodeClientPackPublishRequest(changelog="   ")
-
-    def test_client_pack_publish_flag_requires_a_client_pack_request(self) -> None:
-        app = _build_app(Mock(reload_mods=AsyncMock()))
-
-        with self.assertRaisesRegex(HTTPException, "requires a client-pack request") as raised:
-            asyncio.run(
-                NodeApiService().build_mod_download_response(
-                    app=app,
-                    request=NodeDownloadRequest(
-                        publish_client_pack=True,
-                        publish_changelog="This is not a client-pack request.",
-                    ),
-                )
-            )
-
-        self.assertEqual(raised.exception.status_code, 400)
 
     def test_publish_client_pack_config_while_running_saves_default_pack_without_downloading(
         self,
@@ -9482,7 +9415,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(model.summary.downloadable_count, 1)
         self.assertEqual(model.summary.non_downloadable_count, 0)
         self.assertEqual(model.mods[0].name, "example.jar")
-        self.assertEqual(model.mods[0].reference, ModReference.local("example.jar"))
+        self.assertEqual(model.mods[0].reference, ModReference.local(mod.cfg.installation_id.hex))
         self.assertIs(model.mods[0].source, ModSourceKind.LOCAL)
         self.assertIn(ModAction.DISABLE, model.mods[0].available_actions)
         self.assertTrue(model.mods[0].artifact_available)
@@ -11407,6 +11340,14 @@ class NodeApiTests(unittest.TestCase):
                 with zipfile.ZipFile(Path(response.path)) as archive:
                     self.assertEqual(sorted(archive.namelist()), ["client.jar", "disabled.jar"])
 
+    @staticmethod
+    def _publish_pack(app: App, changelog: str) -> None:
+        service = NodeApiService()
+        service.set_acl(Mock(perm_check=AsyncMock()))
+        asyncio.run(service.publish_client_pack_config(
+            app=app, update=NodeClientPackPublishRequest(changelog=changelog), actor_user_id=42,
+        ))
+
     def test_client_pack_archive_includes_downloadable_server_only_mod(self) -> None:
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -11442,16 +11383,17 @@ class NodeApiTests(unittest.TestCase):
             app = _build_app(mod_manager)
 
             with patch.object(config, "DIR_ZIPS", zips_path):
+                self._publish_pack(app, "Initial client pack.")
+                mod_manager.list_mods.reset_mock()
                 response = asyncio.run(
                     NodeApiService().build_mod_download_response(
                         app=app,
                         request=NodeDownloadRequest(
                             client_pack=True,
-                            publish_client_pack=True,
-                            publish_changelog="Initial client pack.",
                         ),
                     )
                 )
+                mod_manager.list_mods.assert_called_once_with()
                 assert response.filename is not None
                 self.assertNotEqual(Path(response.path).name, response.filename)
                 self.assertTrue(
@@ -11503,13 +11445,12 @@ class NodeApiTests(unittest.TestCase):
             app.cfg.client_overrides_dir = overrides_path
 
             with patch.object(config, "DIR_ZIPS", zips_path):
+                self._publish_pack(app, "Include client overrides.")
                 response = asyncio.run(
                     NodeApiService().build_mod_download_response(
                         app=app,
                         request=NodeDownloadRequest(
                             client_pack=True,
-                            publish_client_pack=True,
-                            publish_changelog="Include client overrides.",
                         ),
                     )
                 )
@@ -11534,6 +11475,7 @@ class NodeApiTests(unittest.TestCase):
             mod_manager = Mock()
             mod_manager.reload_mods = AsyncMock()
             mod_manager.list_mods.return_value = (client,)
+            mod_manager.get.side_effect = {client.name: client}.__getitem__
             app = _build_app(mod_manager)
             app.cfg.version = AppVersion(
                 main="1.21.1",
@@ -11542,14 +11484,13 @@ class NodeApiTests(unittest.TestCase):
             )
 
             with patch.object(config, "DIR_ZIPS", zips_path):
+                self._publish_pack(app, "Publish Modrinth pack.")
                 response = asyncio.run(
                     NodeApiService().build_mod_download_response(
                         app=app,
                         request=NodeDownloadRequest(
                             client_pack=True,
                             pack_format=PackFormat.MODRINTH,
-                            publish_client_pack=True,
-                            publish_changelog="Publish Modrinth pack.",
                         ),
                     )
                 )
@@ -11577,18 +11518,18 @@ class NodeApiTests(unittest.TestCase):
             mod_manager = Mock()
             mod_manager.reload_mods = AsyncMock()
             mod_manager.list_mods.return_value = (client,)
+            mod_manager.get.side_effect = {client.name: client}.__getitem__
             app = _build_app(mod_manager)
             app.cfg.version = AppVersion(main="1.21.1", loader="vanilla")
 
             with patch.object(config, "DIR_ZIPS", zips_path):
+                self._publish_pack(app, "Publish CurseForge Launcher pack.")
                 response = asyncio.run(
                     NodeApiService().build_mod_download_response(
                         app=app,
                         request=NodeDownloadRequest(
                             client_pack=True,
                             pack_format=PackFormat.CURSEFORGE,
-                            publish_client_pack=True,
-                            publish_changelog="Publish CurseForge Launcher pack.",
                         ),
                     )
                 )
@@ -11617,23 +11558,14 @@ class NodeApiTests(unittest.TestCase):
             mod_manager = Mock()
             mod_manager.reload_mods = AsyncMock()
             mod_manager.list_mods.return_value = (client,)
-            app = _build_app(mod_manager)
+            mod_manager.get.side_effect = {client.name: client}.__getitem__
+            app = _build_app(mod_manager, app_type=cast(Any, Minecraft))
             app.cfg.version = AppVersion(main="1.21.1", loader="unsupported", framework="1.0.0")
 
             with self.assertRaisesRegex(HTTPException, "Unsupported CurseForge loader") as raised:
-                asyncio.run(
-                    NodeApiService().build_mod_download_response(
-                        app=app,
-                        request=NodeDownloadRequest(
-                            client_pack=True,
-                            pack_format=PackFormat.CURSEFORGE,
-                            publish_client_pack=True,
-                            publish_changelog="This must not publish.",
-                        ),
-                    )
-                )
+                self._publish_pack(app, "This must not publish.")
 
-        self.assertEqual(raised.exception.status_code, 400)
+        self.assertEqual(raised.exception.status_code, 409)
         self.assertIsNone(app.cfg.client_pack_published_hash)
         self.assertIsNone(app.cfg.client_pack_published_version)
         self.assertEqual(app.cfg.client_pack_releases, ())
@@ -11654,17 +11586,17 @@ class NodeApiTests(unittest.TestCase):
             mod_manager = Mock()
             mod_manager.reload_mods = AsyncMock()
             mod_manager.list_mods.return_value = (client,)
+            mod_manager.get.side_effect = {client.name: client}.__getitem__
             app = _build_app(mod_manager)
             service = NodeApiService()
 
             with patch.object(config, "DIR_ZIPS", zips_path):
+                self._publish_pack(app, "Publish client pack.")
                 asyncio.run(
                     service.build_mod_download_response(
                         app=app,
                         request=NodeDownloadRequest(
                             client_pack=True,
-                            publish_client_pack=True,
-                            publish_changelog="Publish client pack.",
                         ),
                     )
                 )

@@ -27,6 +27,8 @@ from web_api.aliases_routes import create_aliases_router
 from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
 from web_api.properties_routes import create_properties_router
+from node_api.mod import mod_download_scopes, reject_download_publication, required_mod_download_level
+from web_api.mod_routes import create_mod_router
 from web_api.workspace_routes import create_workspace_router
 from web_api.chat_routes import create_chat_router
 from web_api.monitor_routes import create_monitor_router
@@ -44,7 +46,7 @@ from web_api.user_settings_routes import create_user_settings_router
 from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .app_properties import ModWebPropertiesMixin
-from .workspace import ModWebWorkspaceMixin
+from .app_mods import ModWebModsMixin
 from .chat import ModWebChatMixin
 from .constants import (
     _PORTAL_HEALTH_PATH,
@@ -129,7 +131,8 @@ class _ModWebGZipMiddleware(GZipMiddleware):
 
     @classmethod
     def _should_skip_compression(cls, path: str) -> bool:
-        if path.startswith(cls._EXCLUDED_PATH_PREFIXES):
+        # Resumable archives use byte offsets in the original ZIP on both hops.
+        if path.startswith(cls._EXCLUDED_PATH_PREFIXES) or path.endswith("/mods/archive"):
             return True
         if not (path.startswith("/api/node/") or path.startswith(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
             return False
@@ -154,13 +157,9 @@ class ModWebRoutesMixin(
     ModWebMonitoringMixin,
     ModWebChatMixin,
     ModWebPropertiesMixin,
-    ModWebWorkspaceMixin,
+    ModWebModsMixin,
 ):
-    @staticmethod
-    def _mod_download_required_level(pack_purpose: PackPurpose | None) -> Power_Level:
-        if pack_purpose in {PackPurpose.SERVER, PackPurpose.ADMIN}:
-            return Power_Level.sudo
-        return Power_Level.visitor
+    _mod_download_required_level = staticmethod(required_mod_download_level)
 
     @staticmethod
     def _static_text_asset_response(
@@ -237,6 +236,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_chat_router(self))
         nicegui_app.include_router(create_workspace_router(self))
         nicegui_app.include_router(create_properties_router(self))
+        nicegui_app.include_router(create_mod_router(self))
         nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
         nicegui_app.include_router(create_status_router(self.status_recovery))
@@ -857,14 +857,12 @@ class ModWebRoutesMixin(
             client_pack: bool = False,
             pack_purpose: PackPurpose | None = None,
             pack_format: PackFormat = PackFormat.GENERIC_ZIP,
-            publish_client_pack: bool = False,
+            include_kubejs_scripts: bool = True,
+            include_servers_dat: bool = True,
+            include_options_txt: bool = True,
         ) -> StarletteResponse:
-            user = self._require_http_user(
-                request=request,
-                required_level=(
-                    Power_Level.user if publish_client_pack else self._mod_download_required_level(pack_purpose)
-                ),
-            )
+            reject_download_publication(request.query_params)
+            user = self._require_http_user(request=request, required_level=self._mod_download_required_level(pack_purpose))
             node = self._remote_node_link(node_name)
             mod_names = tuple(request.query_params.getlist("mod_name"))
             query = self._download_query(
@@ -875,11 +873,10 @@ class ModWebRoutesMixin(
                 client_pack=client_pack,
                 pack_purpose=pack_purpose,
                 pack_format=pack_format,
-                publish_client_pack=publish_client_pack,
+                include_kubejs_scripts=include_kubejs_scripts,
+                include_servers_dat=include_servers_dat,
+                include_options_txt=include_options_txt,
             )
-            scopes = (NodeApiScope.MODS_DOWNLOAD,)
-            if pack_purpose in {PackPurpose.SERVER, PackPurpose.ADMIN} or publish_client_pack:
-                scopes = (NodeApiScope.MODS_DOWNLOAD, NodeApiScope.MODS_WRITE)
             return await self._remote_stream_response_async(
                 node=node,
                 app_name=app_name,
@@ -888,7 +885,7 @@ class ModWebRoutesMixin(
                 request=request,
                 timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
                 user=user,
-                scopes=scopes,
+                scopes=mod_download_scopes(pack_purpose),
             )
 
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/names/download")

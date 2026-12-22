@@ -6,8 +6,7 @@ import asyncio
 import json
 import logging
 import struct
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from time import perf_counter
@@ -17,7 +16,7 @@ from fastapi.responses import FileResponse
 
 import authority_service
 import config
-from _async_utils import run_blocking, run_blocking_cancellable
+from _async_utils import run_blocking, run_blocking_cancellable, wait_with_deferred_cancellation
 from _authority import AuthorityResource, read_json_object
 from _mod_ops import (
     ArchiveDataEntry,
@@ -26,6 +25,7 @@ from _mod_ops import (
     ClientPackValidationError,
     ModArchiveEntry,
     NonDownloadableModError,
+    WritableArchiveEntry,
     build_admin_pack_entries,
     build_client_pack_entries,
     build_server_pack_entries,
@@ -40,14 +40,17 @@ from _mod_ops import (
 from _security import Access_Control, Power_Level
 from apps._app import App, ConfigT
 from apps._config import (
+    ClientPackConfig,
     ClientPackKubeJsScript,
     ClientPackMetadataConfig,
     ClientPackModSnapshot,
     ClientPackNameChange,
+    ClientPackPolicy,
     ModType,
     append_client_pack_name_changes,
 )
-from apps._mod import Mod
+from apps._mod import Mod, RunningModClassificationError
+from apps._mod_models import CLIENT_PACK_KUBEJS_SCRIPT_ROOTS
 from apps.minecraft import Minecraft
 from apps.minecraft.pack_export import (
     MinecraftPackExportError,
@@ -65,14 +68,21 @@ from apps.sevendays.client_pack import (
     build_undead_legacy_client_pack_entries,
     undead_legacy_client_file_hashes,
 )
+from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST
+from apps.sevendays.platform_config import PLATFORM_CONFIG_NAME
 from .app_state import ClientPackFilePreview
 from .mod import (
     NodeClientPackConfigUpdateRequest,
     NodeClientPackPublishRequest,
     NodeDownloadFile,
     NodeDownloadRequest,
+    NodeModEntry,
+    require_mod_permission,
 )
+from .mod_files import artifact_state, reviewed_mod
 from .route_contracts import HttpExceptionFactory
+
+type _PackEntries = tuple[WritableArchiveEntry, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,14 +124,11 @@ class NodeClientPackService:
             locks[app_name] = lock
         return lock
 
-    async def content_hash(
-        self,
-        *,
-        app: App[ConfigT],
-        entries: tuple[ArchiveEntry | ArchiveDataEntry, ...],
-    ) -> str:
+    @classmethod
+    def publication_context(cls, app: App) -> str:
+        """Use the same release metadata for workspace reviews and persisted content hashes."""
         version = app.cfg.version
-        metadata = self.metadata(app)
+        metadata = cls.metadata(app)
         hash_context_payload: dict[str, object] = {
             "app_version": None if version is None else version.model_dump(mode="json", exclude_none=True),
             "name": metadata.name if metadata is not None else app.friendly,
@@ -133,11 +140,19 @@ class NodeClientPackService:
             hash_context_payload["filename_template"] = metadata.filename_template
             hash_context_payload["include_servers_dat"] = metadata.include_servers_dat
             hash_context_payload["include_options_txt"] = metadata.include_options_txt
+        return json.dumps(hash_context_payload, sort_keys=True)
+
+    async def content_hash(
+        self,
+        *,
+        app: App[ConfigT],
+        entries: _PackEntries,
+    ) -> str:
         expected_file_hashes = (
             undead_legacy_client_file_hashes(app.directory)
             if isinstance(app, SevenDays) and app.undead_legacy_installation is not None else None
         )
-        format_name = json.dumps(hash_context_payload, sort_keys=True)
+        format_name = self.publication_context(app)
         async with self._app_lock(self._client_pack_hash_locks, app.name):
             try:
                 cancelled = Event()
@@ -156,7 +171,7 @@ class NodeClientPackService:
         self,
         *,
         app_name: str,
-        entries: tuple[ArchiveEntry | ArchiveDataEntry, ...],
+        entries: _PackEntries,
         format_name: str,
         expected_file_hashes: Mapping[PurePosixPath, str] | None,
         cancelled: Event,
@@ -233,59 +248,69 @@ class NodeClientPackService:
         return fallback_dir.resolve() if fallback_dir.is_dir() else None
 
     @classmethod
+    def source_stamp(cls, app: App[ConfigT]) -> tuple[str, ...]:
+        """Track pack inputs outside the mod inventory without creating fallback directories."""
+        roots = [cls._preview_overrides_dir(app)]
+        if isinstance(app, Minecraft):
+            roots.extend(app.directory / "kubejs" / name for name in CLIENT_PACK_KUBEJS_SCRIPT_ROOTS)
+        folders = tuple(
+            artifact_state(root)[1] for root in roots if root is not None and root.is_dir() and any(root.iterdir())
+        )
+        if isinstance(app, SevenDays):
+            # Both inputs affect the generated client layout independently of the Mods folder.
+            files = (PLATFORM_CONFIG_NAME, UNDEAD_LEGACY_MANIFEST)
+            return folders + tuple(artifact_state(app.directory / path)[1] for path in files)
+        return folders
+
+    @classmethod
     def _options_txt_preview(cls, app: App) -> str:
         overrides_dir = cls._preview_overrides_dir(app)
         if overrides_dir is None:
             return "No client overrides directory exists, so overrides/options.txt will not be added."
         options_path = overrides_dir / "options.txt"
-        if not options_path.is_file():
-            return f"No options.txt file exists at {options_path}."
+        if options_path.is_symlink() or not options_path.is_file():
+            return "No regular options.txt file exists in client overrides."
         try:
             return options_path.read_text(encoding="utf-8", errors="replace")
         except OSError as xcp:
             return f"Could not read {options_path}: {xcp}"
 
     def file_previews(self, app: App[ConfigT]) -> tuple[ClientPackFilePreview, ...]:
-        if not isinstance(app, Minecraft):
+        metadata = self.metadata(app)
+        if metadata is None:
             return ()
-        server_address = app.cfg.join_direct_ip_address or app.cfg.join_address
-        if server_address is None:
-            servers_dat_preview = "No join address is configured, so overrides/servers.dat will not be generated."
-        else:
-            server_name = self._minecraft_servers_dat_server_name(self._node_label())
-            servers_dat_preview = f"Minecraft servers.dat entry\nname={server_name}\nip={server_address}\n"
-        return (
-            ClientPackFilePreview(
-                path="overrides/servers.dat",
-                display_name="servers.dat",
-                content_text=servers_dat_preview,
-            ),
-            ClientPackFilePreview(
-                path="overrides/options.txt",
-                display_name="options.txt",
-                content_text=self._options_txt_preview(app),
-            ),
-        )
+        previews: list[ClientPackFilePreview] = []
+        if metadata.include_servers_dat:
+            server_address = app.cfg.join_direct_ip_address or app.cfg.join_address
+            if server_address is None:
+                text = "No join address is configured, so overrides/servers.dat will not be generated."
+            else:
+                server_name = self._minecraft_servers_dat_server_name(self._node_label())
+                text = f"Minecraft servers.dat entry\nname={server_name}\nip={server_address}\n"
+            previews.append(ClientPackFilePreview(
+                path="overrides/servers.dat", display_name="servers.dat", content_text=text,
+            ))
+        if metadata.include_options_txt:
+            previews.append(ClientPackFilePreview(
+                path="overrides/options.txt", display_name="options.txt", content_text=self._options_txt_preview(app),
+            ))
+        return tuple(previews)
 
     def entries(
         self,
-        selection: ClientPackSelection,
+        selection: ClientPackSelection | None,
         *,
         app: App[ConfigT],
         include_kubejs_scripts: bool,
         include_servers_dat: bool | None = None,
         include_options_txt: bool | None = None,
-    ) -> tuple[ArchiveEntry | ArchiveDataEntry, ...]:
+    ) -> _PackEntries:
         metadata = self.metadata(app)
-        if metadata is not None and (include_servers_dat is not None or include_options_txt is not None):
+        if metadata is not None and (include_servers_dat is False or include_options_txt is False):
             metadata = metadata.model_copy(
                 update={
-                    "include_servers_dat": metadata.include_servers_dat
-                    if include_servers_dat is None
-                    else include_servers_dat,
-                    "include_options_txt": metadata.include_options_txt
-                    if include_options_txt is None
-                    else include_options_txt,
+                    "include_servers_dat": metadata.include_servers_dat and include_servers_dat is not False,
+                    "include_options_txt": metadata.include_options_txt and include_options_txt is not False,
                 }
             )
         entries = (
@@ -354,23 +379,39 @@ class NodeClientPackService:
             mod_changelog = ""
         return append_client_pack_name_changes(mod_changelog, name_changes)
 
+    async def _load_mods(self, app: App, reviewed: tuple[NodeModEntry, ...] | None) -> None:
+        manager = app.has_mod_manager
+        if reviewed is None:
+            try:
+                await manager.reload_mods()
+            except RunningModClassificationError as error:
+                raise self._http_exception(409, str(error)) from error
+            return
+
+        def verify() -> None:
+            for entry in reviewed:
+                reviewed_mod(manager, entry)
+
+        await run_blocking(verify)
+
     async def update_config(
         self,
         *,
         app: App[ConfigT],
         update: NodeClientPackConfigUpdateRequest,
         actor_user_id: int,
+        reviewed: tuple[NodeModEntry, ...] | None = None,
     ) -> dict[str, object]:
         acl = self._require_acl()
         http_exception = self._http_exception
         if not app.mod_capabilities.supports_client_pack:
             raise http_exception(400, f"{app.friendly} does not support client pack generation.")
         manager = app.has_mod_manager
-        await acl.perm_check(actor_user_id, Power_Level.admin)
+        await require_mod_permission(acl, actor_user_id, Power_Level.admin)
         started_at = perf_counter()
         async with self._client_pack_lock(app.name):
             lock_acquired_at = perf_counter()
-            await manager.reload_mods()
+            await self._load_mods(app, reviewed)
             inventory_loaded_at = perf_counter()
             excluded_kubejs_scripts: tuple[str, ...] | None = None
             if update.metadata is not None and not isinstance(app, Minecraft):
@@ -381,7 +422,7 @@ class NodeClientPackService:
                         409,
                         "KubeJS client-pack scripts are only supported for Minecraft apps.",
                     )
-                discovered_paths = {script.relative_path for script in self.kubejs_scripts(app)}
+                discovered_paths = {script.relative_path for script in await run_blocking(self.kubejs_scripts, app)}
                 submitted_paths = {script.relative_path for script in update.kubejs_scripts}
                 if submitted_paths != discovered_paths:
                     raise http_exception(
@@ -394,34 +435,68 @@ class NodeClientPackService:
                         key=str.casefold,
                     )
                 )
+            cfg = app.cfg
+            previous_scripts = cfg.client_pack_excluded_kubejs_scripts
+            previous_metadata = cfg.client_pack_metadata
+            previous_dirty = cfg.client_pack_content_dirty
+            previous_configs: dict[str, ClientPackConfig] = {}
+            changes: dict[str, ClientPackConfig] = {}
+            requires_sudo = False
+            cancelled = False
             try:
                 for item in update.mods:
                     mod = manager.get(item.mod_name)
+                    previous = mod.cfg.client_pack
+                    if previous == item.client_pack:
+                        continue
                     if (
                         mod.mod_type is ModType.YUKIBOT
-                        and item.client_pack.included_in_client != mod.cfg.client_pack.included_in_client
+                        and previous.included_in_client != item.client_pack.included_in_client
                     ):
-                        await acl.perm_check(actor_user_id, Power_Level.sudo)
-                        break
-                updated_mods = await manager.update_client_pack_configs(
-                    {item.mod_name: item.client_pack for item in update.mods}
-                )
+                        requires_sudo = True
+                    previous_configs[item.mod_name] = previous
+                    changes[item.mod_name] = item.client_pack
+                if requires_sudo:
+                    await require_mod_permission(acl, actor_user_id, Power_Level.sudo)
+                if changes:
+                    # Defer disconnects until both the mod database and instance settings are saved.
+                    cancelled = await wait_with_deferred_cancellation(
+                        asyncio.create_task(manager.update_client_pack_configs(changes))
+                    )
+                elif (
+                    (excluded_kubejs_scripts is None or excluded_kubejs_scripts == previous_scripts)
+                    and (update.metadata is None or update.metadata == previous_metadata)
+                ):
+                    return {"app_name": app.name, "updated_count": 0, "message": "Client-pack settings are unchanged."}
             except (ModuleNotFoundError, ValueError) as xcp:
                 raise http_exception(409, str(xcp)) from xcp
-            if excluded_kubejs_scripts is not None:
-                app.cfg.client_pack_excluded_kubejs_scripts = excluded_kubejs_scripts
-            if update.metadata is not None:
-                app.cfg.client_pack_metadata = update.metadata
-            app.invalidate_client_pack_content()
-            app.persist_instance_config_overrides()
+
+            try:
+                if excluded_kubejs_scripts is not None:
+                    cfg.client_pack_excluded_kubejs_scripts = excluded_kubejs_scripts
+                if update.metadata is not None:
+                    cfg.client_pack_metadata = update.metadata
+                cfg.client_pack_content_dirty = True
+                app.persist_instance_config_overrides()
+            except Exception:
+                cfg.client_pack_excluded_kubejs_scripts = previous_scripts
+                cfg.client_pack_metadata = previous_metadata
+                cfg.client_pack_content_dirty = previous_dirty
+                if previous_configs:
+                    await wait_with_deferred_cancellation(
+                        asyncio.create_task(manager.update_client_pack_configs(previous_configs))
+                    )
+                raise
         self._invalidate_app_state(app.name)
         self._invalidate_mod_inventory(app.name)
+        if cancelled:
+            raise asyncio.CancelledError
         self._log.info(
             "Node API client-pack configuration updated: node=%s app=%s mods=%s actor=%s "
             "wait_ms=%.1f reload_ms=%.1f total_ms=%.1f",
             self._node_name(),
             app.name,
-            len(updated_mods),
+            len(changes),
             actor_user_id,
             (lock_acquired_at - started_at) * 1000,
             (inventory_loaded_at - lock_acquired_at) * 1000,
@@ -429,8 +504,11 @@ class NodeClientPackService:
         )
         return {
             "app_name": app.name,
-            "updated_count": len(updated_mods),
-            "message": f"Updated client-pack configuration for {len(updated_mods)} mods.",
+            "updated_count": len(changes),
+            "message": (
+                f"Updated client-pack configuration for {len(changes)} mods."
+                if changes else "Updated client-pack settings."
+            ),
         }
 
     async def publish_config(
@@ -439,25 +517,27 @@ class NodeClientPackService:
         app: App,
         update: NodeClientPackPublishRequest,
         actor_user_id: int,
+        confirm_review: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, object]:
         acl = self._require_acl()
         http_exception = self._http_exception
         if not app.mod_capabilities.supports_client_pack:
             raise http_exception(400, f"{app.friendly} does not support client pack generation.")
-        await acl.perm_check(actor_user_id, Power_Level.admin)
+        await require_mod_permission(acl, actor_user_id, Power_Level.admin)
         started_at = perf_counter()
         async with self._client_pack_lock(app.name):
             lock_acquired_at = perf_counter()
-            await app.has_mod_manager.reload_mods()
+            if confirm_review is None:
+                await self._load_mods(app, None)
             inventory_loaded_at = perf_counter()
             try:
                 entries = await run_blocking(
-                    self.entries, ClientPackSelection(), app=app, include_kubejs_scripts=True,
+                    self.entries, selection=None, app=app, include_kubejs_scripts=True,
                 )
                 entries_built_at = perf_counter()
                 content_hash = await self.content_hash(app=app, entries=entries)
                 content_hashed_at = perf_counter()
-                snapshots = self.default_mod_snapshots(app)
+                snapshots = await run_blocking(self.default_mod_snapshots, app)
             except (
                 ClientPackValidationError,
                 ModuleNotFoundError,
@@ -471,7 +551,7 @@ class NodeClientPackService:
                 )
                 raise http_exception(409, str(xcp)) from xcp
             if not entries:
-                raise http_exception(409, "The default client pack contains no mods.")
+                raise http_exception(409, "The client pack has no content to publish.")
             try:
                 await self._preflight_curseforge_client_pack(app=app, entries=entries)
             except (MinecraftPackExportError, ValueError) as xcp:
@@ -482,6 +562,9 @@ class NodeClientPackService:
                     xcp,
                 )
                 raise http_exception(409, f"CurseForge client-pack preflight failed: {xcp}") from xcp
+            # Hashing and launcher checks can outlive both the reviewed files and the actor's access.
+            if confirm_review is not None:
+                await confirm_review()
             validated_at = perf_counter()
             try:
                 version = app.publish_client_pack(
@@ -516,7 +599,7 @@ class NodeClientPackService:
         self,
         *,
         app: App[ConfigT],
-        entries: tuple[ArchiveEntry | ArchiveDataEntry, ...],
+        entries: _PackEntries,
     ) -> None:
         if not isinstance(app, Minecraft):
             return
@@ -601,42 +684,63 @@ class NodeClientPackService:
         )
         raise http_exception(404, f"Mod path is neither a file nor a directory: {mod.name}")
 
+    def _client_download_entries(
+        self, app: App, request: NodeDownloadRequest,
+    ) -> tuple[_PackEntries, _PackEntries]:
+        """Return the published inputs for verification and the requested subset for export."""
+        published = self.entries(None, app=app, include_kubejs_scripts=True)
+        if (
+            not request.mod_names
+            and request.include_kubejs_scripts
+            and request.include_servers_dat
+            and request.include_options_txt
+            and all(
+                not isinstance(entry, ModArchiveEntry) or entry.client_pack_policy is ClientPackPolicy.REQUIRED
+                for entry in published
+            )
+        ):
+            return published, published
+
+        selection = ClientPackSelection(
+            selected_mod_names=frozenset(request.mod_names),
+            supplied=request.selected_only or bool(request.mod_names),
+        )
+        return published, self.entries(
+            selection,
+            app=app,
+            include_kubejs_scripts=request.include_kubejs_scripts,
+            include_servers_dat=request.include_servers_dat,
+            include_options_txt=request.include_options_txt,
+        )
+
     async def build_mod_download_response(
         self,
         *,
         app: App[ConfigT],
         request: NodeDownloadRequest,
-        _publish_lock_held: bool = False,
+        reviewed: tuple[NodeModEntry, ...] | None = None,
     ) -> FileResponse:
         http_exception = self._http_exception
-        if request.publish_client_pack and not _publish_lock_held:
-            async with self._client_pack_lock(app.name):
-                return await self.build_mod_download_response(
-                    app=app,
-                    request=request,
-                    _publish_lock_held=True,
-                )
-        async with (nullcontext() if _publish_lock_held else self._client_pack_lock(app.name)):
-            await app.has_mod_manager.reload_mods()
+        async with self._client_pack_lock(app.name):
+            await self._load_mods(app, reviewed)
 
             capabilities = app.mod_capabilities
             pack_purpose = request.resolved_pack_purpose
-            if request.publish_client_pack and pack_purpose is not PackPurpose.CLIENT:
-                raise http_exception(400, "Client-pack publication requires a client-pack request.")
             if pack_purpose is PackPurpose.CLIENT:
                 if not capabilities.supports_client_pack:
                     raise http_exception(400, f"{app.friendly} does not support client pack generation.")
-                if app.cfg.client_pack_content_dirty and not request.publish_client_pack:
+                if app.cfg.client_pack_content_dirty:
                     raise http_exception(409, "Client pack configuration has unpublished changes.")
-                if request.publish_client_pack and not (request.publish_changelog or "").strip():
-                    raise http_exception(400, "Client pack publication requires a changelog.")
                 if request.pack_format is not PackFormat.GENERIC_ZIP and not capabilities.supports_launcher_formats:
                     raise http_exception(400, f"{app.friendly} does not support launcher pack formats.")
             elif pack_purpose is None and not capabilities.supports_raw_download:
                 raise http_exception(400, f"{app.friendly} does not support raw mod downloads.")
 
             if request.mod_name is not None:
-                mod = app.has_mod_manager.get(request.mod_name)
+                try:
+                    mod = app.has_mod_manager.get(request.mod_name)
+                except ModuleNotFoundError as error:
+                    raise http_exception(404, str(error)) from error
                 try:
                     require_downloadable(mod)
                 except NonDownloadableModError as xcp:
@@ -684,27 +788,11 @@ class NodeClientPackService:
                     if mod.downloadable and mod.name not in excluded_names
                 )
 
-            published_entries: tuple[ArchiveEntry | ArchiveDataEntry, ...] = ()
-            entries: tuple[ArchiveEntry | ArchiveDataEntry, ...]
+            published_entries: _PackEntries = ()
+            entries: _PackEntries
             try:
                 if pack_purpose is PackPurpose.CLIENT:
-                    entries = await run_blocking(
-                        self.entries,
-                        app=app,
-                        selection=ClientPackSelection(
-                            selected_mod_names=frozenset(selected_mod_names or ()),
-                            supplied=request.selected_only or bool(request.mod_names),
-                        ),
-                        include_kubejs_scripts=request.include_kubejs_scripts,
-                        include_servers_dat=request.include_servers_dat,
-                        include_options_txt=request.include_options_txt,
-                    )
-                    published_entries = await run_blocking(
-                        self.entries,
-                        app=app,
-                        selection=ClientPackSelection(),
-                        include_kubejs_scripts=True,
-                    )
+                    published_entries, entries = await run_blocking(self._client_download_entries, app, request)
                 elif pack_purpose is PackPurpose.SERVER:
                     entries = build_server_pack_entries(app.has_mod_manager)
                 elif pack_purpose is PackPurpose.ADMIN:
@@ -733,8 +821,6 @@ class NodeClientPackService:
 
         current_hash: str | None = None
         generated_pack_version: str | None = None
-        publication_mods: tuple[ClientPackModSnapshot, ...] | None = None
-        publication_changelog: str | None = None
         if pack_purpose is PackPurpose.CLIENT:
             try:
                 current_hash = await self.content_hash(app=app, entries=published_entries)
@@ -742,17 +828,9 @@ class NodeClientPackService:
                 raise http_exception(400, str(xcp)) from xcp
             if app.cfg.client_pack_current_hash != current_hash:
                 app.record_client_pack_content_hash(current_hash)
-            if request.publish_client_pack:
-                publication_mods = self.default_mod_snapshots(app)
-                publication_changelog = request.publish_changelog or ""
-                if (
-                    app.cfg.client_pack_published_hash == current_hash
-                    and app.cfg.client_pack_published_version is not None
-                ):
-                    generated_pack_version = app.cfg.client_pack_published_version
-                else:
-                    generated_pack_version = app.next_client_pack_version
-            elif app.cfg.client_pack_published_hash != current_hash:
+                self._invalidate_mod_inventory(app.name)
+                self._invalidate_app_state(app.name)
+            if app.cfg.client_pack_published_hash != current_hash:
                 raise http_exception(
                     409,
                     "Client pack content has changed; publish or regenerate it before download.",
@@ -805,22 +883,6 @@ class NodeClientPackService:
                 )
         except (MinecraftPackExportError, ValueError) as xcp:
             raise http_exception(400, str(xcp)) from xcp
-        if publication_changelog is not None:
-            assert publication_mods is not None
-            assert current_hash is not None
-            try:
-                published_version = app.publish_client_pack(
-                    current_hash,
-                    changelog=publication_changelog,
-                    mods=publication_mods,
-                )
-            except ValueError as xcp:
-                archive_path.unlink(missing_ok=True)
-                raise http_exception(400, str(xcp)) from xcp
-            if published_version != generated_pack_version:
-                archive_path.unlink(missing_ok=True)
-                raise RuntimeError("Client-pack publication version changed while its archive was being built.")
-            self._invalidate_app_state(app.name)
         self._log.info(
             "Node API sending mod archive: app=%s enabled_only=%s selected=%s entries=%s archive=%s",
             app.name,
@@ -835,7 +897,7 @@ class NodeClientPackService:
         self,
         *,
         app: App[ConfigT],
-        entries: tuple[ArchiveEntry | ArchiveDataEntry, ...],
+        entries: _PackEntries,
         request: NodeDownloadRequest,
         client_pack_version: str | None = None,
     ) -> str:
@@ -903,20 +965,22 @@ class NodeClientPackService:
             return ()
         if not overrides_dir.is_dir():
             raise ClientPackValidationError(f"Client overrides directory is missing: {overrides_dir}")
-        excluded_paths = frozenset(
-            {PurePosixPath("options.txt")} if metadata is not None and not metadata.include_options_txt else ()
-        )
+        excluded_names: set[str] = set()
+        if metadata is not None:
+            if not metadata.include_options_txt:
+                excluded_names.add("options.txt")
+            if not metadata.include_servers_dat:
+                excluded_names.add("servers.dat")
         return tuple(
             ArchiveEntry(
                 source_path=file_path,
-                archive_path=PurePosixPath("overrides")
-                / PurePosixPath(file_path.relative_to(overrides_dir).as_posix()),
+                archive_path=PurePosixPath("overrides") / file_path.relative_to(overrides_dir),
             )
             for file_path in sorted(
                 (path for path in overrides_dir.rglob("*") if path.is_file()),
                 key=lambda path: path.as_posix(),
             )
-            if PurePosixPath(file_path.relative_to(overrides_dir).as_posix()) not in excluded_paths
+            if file_path.parent != overrides_dir or file_path.name.casefold() not in excluded_names
         )
 
     def _minecraft_extra_entries(

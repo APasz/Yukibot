@@ -8,6 +8,7 @@ import unittest
 import zipfile
 from collections.abc import Collection
 from dataclasses import replace
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -56,16 +57,21 @@ class _PackMod(Mod):
 
 
 class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
+    @cached_property
+    def root(self) -> Path:
+        return Path(self.enterContext(TemporaryDirectory()))
+
+    @property
+    def zips(self) -> Path:
+        return self.root / "zips"
+
+    @property
+    def overrides(self) -> Path:
+        return self.root / "client-overrides"
+
     def setUp(self) -> None:
-        self._temp_dir = TemporaryDirectory()
-        self.root = Path(self._temp_dir.name)
-        self.zips = self.root / "zips"
-        self.overrides = self.root / "client-overrides"
         self.overrides.mkdir()
         (self.overrides / "options.txt").write_text("settings", encoding="utf-8")
-
-    def tearDown(self) -> None:
-        self._temp_dir.cleanup()
 
     def _mod(
         self,
@@ -505,6 +511,26 @@ class MinecraftPackExportTests(unittest.IsolatedAsyncioTestCase):
                 )
 
         self.assertFalse((self.zips / "unreachable.mrpack").exists())
+
+    async def test_curseforge_preflight_accepts_two_releases_only_as_mutually_exclusive_alternatives(self) -> None:
+        entries = tuple(
+            ModArchiveEntry.from_mod(self._mod(
+                f"release-{file_id}.jar",
+                client_pack=ClientPackConfig(
+                    policy=ClientPackPolicy.ALTERNATIVE, choice_group="renderer", default_choice=file_id == 1001,
+                ),
+                platforms=ModPlatformMetadata(
+                    curseforge=CurseForgeModMetadata(project_id=101, file_id=file_id, verified=True),
+                ),
+            ))
+            for file_id in (1001, 1002)
+        )
+        spec = self._spec(PackFormat.CURSEFORGE)
+        await preflight_minecraft_pack(entries, spec)
+        with self.assertRaisesRegex(MinecraftPackExportError, "project 101"):
+            await preflight_minecraft_pack((entries[0], replace(entries[1], choice_group="other")), spec)
+        with self.assertRaisesRegex(MinecraftPackExportError, "project 101"):
+            await export_minecraft_pack(entries, spec, "duplicate")
 
     async def test_curseforge_export_rejects_duplicate_project_ids(self) -> None:
         first = self._mod(

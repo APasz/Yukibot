@@ -158,7 +158,7 @@ class ModCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(entries), 1)
         entry = entries[0]
         self.assertIs(entry.reference.source, ModSourceKind.LOCAL)
-        self.assertEqual(entry.reference.source_key, "incoming.jar")
+        self.assertEqual(entry.reference.source_key, manager.get("incoming.jar").cfg.installation_id.hex)
         self.assertEqual(catalog.get(entry.reference.id), entry)
         self.assertTrue(entry.artifact_available)
         self.assertIn(ModAction.DISABLE, entry.available_actions)

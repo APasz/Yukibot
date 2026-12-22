@@ -12,16 +12,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from modmux.models import Provider
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic.config import ConfigDict
 
-from _security import Power_Level
+from _security import Access_Control, Power_Level
+from node_auth import NodeApiScope
 from apps._config import (
-    CLIENT_PACK_CHANGELOG_MAX_LENGTH,
     BulkLauncherMetadataDiscovery,
     ClientPackConfig,
     ClientPackKubeJsScript,
@@ -34,7 +34,16 @@ from apps._config import (
     ModPlatformMetadata,
     ModType,
     is_client_pack_candidate,
-    normalise_client_pack_changelog,
+)
+from apps._mod_workspace import (
+    NodeClientPackPublishRequest as NodeClientPackPublishRequest,
+    NodeModNotesUpdateRequest as NodeModNotesUpdateRequest,
+    NodeModPropertiesUpdateRequest as NodeModPropertiesUpdateRequest,
+    NodeModUploadComponent as NodeModUploadComponent,
+    NodeModUploadComponentStatus as NodeModUploadComponentStatus,
+    NodeModUploadLimits as NodeModUploadLimits,
+    NodeModUploadPreview as NodeModUploadPreview,
+    NodeModUploadSelection as NodeModUploadSelection,
 )
 from apps._node_api import optional_string, required_bool, required_int, required_string, string_tuple
 from apps._mod_catalog import (
@@ -314,6 +323,7 @@ class NodeModEntry:
     source_key: str | None = None
     available_actions: tuple[ModAction, ...] = ()
     artifact_available: bool = True
+    artifact_revision: str = field(default="", compare=False, repr=False)
     client_required: bool = False
 
     def __post_init__(self) -> None:
@@ -347,6 +357,8 @@ class NodeModEntry:
         if action in self.available_actions:
             return True
         if self.available_actions or self.source is not ModSourceKind.LOCAL:
+            return False
+        if action is ModAction.CHECK_UPDATE:
             return False
         if action is ModAction.DOWNLOAD:
             return self.downloadable
@@ -634,21 +646,6 @@ class NodeGmodWorkshopClientRequirementUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class NodeModPropertiesUpdateRequest(BaseModel):
-    mod_type: ModType
-    download_block_reason: ModDownloadBlockReason | None
-    metadata_overrides: ModMetadataOverrides
-    mod_pages: tuple[ModPageLink, ...] | None = None
-    client_pack: ClientPackConfig | None = None
-    launcher_urls: LauncherProviderUrls = Field(default_factory=LauncherProviderUrls)
-
-
-class NodeModNotesUpdateRequest(BaseModel):
-    notes: str | None = None
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-
 class NodeLauncherProviderSelectionRequest(BaseModel):
     providers: tuple[Provider, ...] | None = None
 
@@ -742,17 +739,6 @@ class NodeClientPackConfigUpdateRequest(BaseModel):
             if len(script_paths) != len(set(script_paths)):
                 raise ValueError("client-pack configuration contains duplicate KubeJS script paths")
         return self
-
-
-class NodeClientPackPublishRequest(BaseModel):
-    changelog: str = Field(min_length=1, max_length=CLIENT_PACK_CHANGELOG_MAX_LENGTH)
-
-    @field_validator("changelog", mode="before")
-    @classmethod
-    def validate_changelog(cls, value: object) -> str:
-        changelog = normalise_client_pack_changelog(value, required=True)
-        assert changelog is not None
-        return changelog
 
 
 @dataclass(frozen=True, slots=True)
@@ -877,61 +863,14 @@ class ResolvedModUploadFile:
     upload_name: str
 
 
-class NodeModUploadLimits(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    max_bytes: int = Field(gt=0)
-    max_extracted_bytes: int = Field(gt=0)
-    max_file_bytes: int = Field(gt=0)
-
-
-type NodeModUploadComponentStatus = Literal["new", "update", "existing", "protected"]
-
-
-class NodeModUploadComponent(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str = Field(min_length=1)
-    size_bytes: int = Field(ge=0)
-    status: NodeModUploadComponentStatus
-    version: str | None = None
-    installed_version: str | None = None
-
-
-class NodeModUploadPreview(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    upload_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    components: tuple[NodeModUploadComponent, ...] = Field(min_length=1)
-    expires_at: datetime
-
-
-class NodeModUploadSelection(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    names: tuple[str, ...] = Field(min_length=1)
-    replace_names: tuple[str, ...] = ()
-
-    @field_validator("names", "replace_names")
-    @classmethod
-    def unique_names(cls, names: tuple[str, ...]) -> tuple[str, ...]:
-        if any(not name for name in names) or len({name.casefold() for name in names}) != len(names):
-            raise ValueError("Selected mod names must be non-empty and unique.")
-        return names
-
-    @model_validator(mode="after")
-    def replacements_are_selected(self) -> NodeModUploadSelection:
-        if not set(self.replace_names).issubset(self.names):
-            raise ValueError("Replacement mods must also be selected for installation.")
-        return self
-
-
 @dataclass(frozen=True, slots=True)
 class TimedModInventory:
     captured_at_seconds: float
     summary: NodeModSummary
     mods: tuple[NodeModEntry, ...]
     source_statuses: tuple[NodeModSourceStatus, ...] = ()
+    revision: str = ""
+    local_stamp: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1000,6 +939,29 @@ class NodeModList:
         }
 
 
+async def require_mod_permission(acl: Access_Control, actor: int, level: Power_Level) -> None:
+    """Translate policy denials at the ACL boundary, separately from filesystem errors."""
+    try:
+        await acl.perm_check(actor, level)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+
+
+def required_mod_download_level(purpose: PackPurpose | None) -> Power_Level:
+    return Power_Level.sudo if purpose in {PackPurpose.SERVER, PackPurpose.ADMIN} else Power_Level.visitor
+
+
+def mod_download_scopes(purpose: PackPurpose | None) -> tuple[NodeApiScope, ...]:
+    if required_mod_download_level(purpose) is Power_Level.sudo:
+        return NodeApiScope.MODS_DOWNLOAD, NodeApiScope.MODS_WRITE
+    return (NodeApiScope.MODS_DOWNLOAD,)
+
+
+def reject_download_publication(query: Mapping[str, str]) -> None:
+    if "publish_client_pack" in query or "publish_changelog" in query:
+        raise HTTPException(400, "Publish explicitly before downloading a client pack.")
+
+
 @dataclass(frozen=True, slots=True)
 class NodeDownloadRequest:
     enabled_only: bool = False
@@ -1010,19 +972,13 @@ class NodeDownloadRequest:
     client_pack: bool = False
     pack_purpose: PackPurpose | None = None
     pack_format: PackFormat = PackFormat.GENERIC_ZIP
-    publish_client_pack: bool = False
-    publish_changelog: str | None = None
     include_kubejs_scripts: bool = True
     include_servers_dat: bool = True
     include_options_txt: bool = True
 
     @property
     def resolved_pack_purpose(self) -> PackPurpose | None:
-        if self.pack_purpose is not None:
-            return self.pack_purpose
-        if self.client_pack or self.pack_format is not PackFormat.GENERIC_ZIP:
-            return PackPurpose.CLIENT
-        return None
+        return PackPurpose.resolve(self.pack_purpose, client_pack=self.client_pack, pack_format=self.pack_format)
 
 
 @dataclass(frozen=True, slots=True)

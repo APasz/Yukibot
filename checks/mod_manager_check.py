@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import unittest
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -173,19 +174,30 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    @cached_property
+    def temp_path(self) -> Path:
+        return Path(self.enterContext(TemporaryDirectory()))
+
+    @property
+    def apps_dir(self) -> Path:
+        return self.temp_path / "apps"
+
+    @property
+    def app_dir(self) -> Path:
+        return self.apps_dir / "test"
+
+    @property
+    def mods_dir(self) -> Path:
+        return self.app_dir / "mods"
+
+    @property
+    def db_path(self) -> Path:
+        return self.temp_path / "mods.jsonl"
+
     def setUp(self) -> None:
         Mod_Manager._instances.clear()
-        self._temp_dir = TemporaryDirectory()
-        self.temp_path = Path(self._temp_dir.name)
-        self.apps_dir = self.temp_path / "apps"
-        self.app_dir = self.apps_dir / "test"
-        self.mods_dir = self.app_dir / "mods"
+        self.addCleanup(Mod_Manager._instances.clear)
         self.mods_dir.mkdir(parents=True)
-        self.db_path = self.temp_path / "mods.jsonl"
-
-    def tearDown(self) -> None:
-        Mod_Manager._instances.clear()
-        self._temp_dir.cleanup()
 
     def _build_manager(
         self,
@@ -233,7 +245,6 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         mod.storage_path.write_text("payload", encoding="utf-8")
         manager.index[mod.name] = mod
-        manager._rebuild_lookup()
         return mod
 
     async def _build_client_pack_manager(self) -> Mod_Manager:
@@ -265,6 +276,24 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         await manager.save_mods()
         return manager
+
+    def test_upload_conflicts_scan_each_folder_once_per_review(self) -> None:
+        clients = self.app_dir / "client-mods"
+        clients.mkdir()
+        manager = self._build_manager(client_mods_dir=clients)
+        mods = tuple(
+            manager.new_upload_mod(f"mod{i}.jar", placement=ModPlacement.SERVER_ENABLED) for i in range(25)
+        )
+        (clients / "MOD5.jar").touch()
+        (self.mods_dir / "mod6.jar.disabled").touch()
+        (self.mods_dir / "mod7.disabled").touch()
+        (self.mods_dir / "mod8.jar.client").touch()
+        (clients / "mod9.jar.client").touch()
+        with patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir) as scan:
+            self.assertEqual(set(manager.upload_conflicts(mods)), {f"mod{i}.jar" for i in range(5, 10)})
+            self.assertEqual(scan.call_count, 2)
+        (self.mods_dir / "Mod2.jar").touch()
+        self.assertIn("mod2.jar", manager.upload_conflicts(mods))
 
     async def test_add_persists_mod_and_lookup(self) -> None:
         manager = self._build_manager()
@@ -336,6 +365,90 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(reloaded.cfg.placement, ModPlacement.SERVER_DISABLED)
         self.assertEqual(reloaded.path.name, "example.zip.disabled")
         self.assertEqual(manager.list_names(False), ["example.zip"])
+
+    async def test_production_record_is_upgraded_once(self) -> None:
+        (self.mods_dir / "alpha.jar").write_bytes(b"jar")
+        self.db_path.write_text(json.dumps({
+            "name": "alpha.jar", "directory": str(self.mods_dir), "added": "2026-01-02T03:04:05",
+            "notes": "Keep me", "enabled": True, "placement": "server_enabled",
+            "metadata_overrides": {"friendly_name": "Beta", "version": "1.0"},
+            "client_pack": {"policy": "optional", "default_selected": True},
+        }))
+        manager = self._build_manager()
+        await manager.reload_mods()
+        before = self.db_path.stat()
+        installation = manager.get("alpha.jar").cfg.installation_id
+        self.assertEqual(json.loads(self.db_path.read_bytes())["installation_id"], str(installation))
+        await manager.reload_mods()
+        after = self.db_path.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+        mod = manager.get("alpha.jar")
+        self.assertEqual(mod.cfg.installation_id, installation)
+        self.assertEqual(mod.cfg.notes, "Keep me")
+        self.assertTrue(mod.cfg.client_pack.default_selected)
+        self.assertEqual(mod.friendly, "Beta")
+        self.assertEqual(mod.version, "1.0")
+
+    async def test_corrupt_record_stops_migration_without_replacing_database(self) -> None:
+        original = b'{"name":"truncated"'
+        self.db_path.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "Invalid mod database record"):
+            await self._build_manager().reload_mods()
+        self.assertEqual(self.db_path.read_bytes(), original)
+
+    async def test_cloned_database_cannot_follow_previous_instance_paths(self) -> None:
+        manager = self._build_manager()
+        outside = self._write_source_file()
+        cfg = Mod_Config(name=outside.name, directory=outside.parent, client_path=outside)
+        self.db_path.write_text(cfg.model_dump_json())
+        await manager.reload_mods()
+        self.assertFalse(manager.index)
+        self.assertEqual(outside.read_text(), "payload")
+        for invalid in ("..", "../outside", "/absolute", "nested/name"):
+            with self.subTest(name=invalid), self.assertRaisesRegex(ValueError, "Invalid mod name"):
+                Mod_Config(name=invalid, directory=self.mods_dir)
+
+    async def test_external_edit_during_discovery_is_preserved(self) -> None:
+        manager = self._build_manager()
+        original = await manager.add(self._write_source_file())
+        (self.mods_dir / "second.zip").write_bytes(b"second")
+        edited = original.cfg.model_copy(update={"notes": "external"}).model_dump_json()
+
+        async def edit_during_refresh(_mods: tuple[Mod, ...]) -> None:
+            self.db_path.write_text(edited)
+
+        with patch.object(_FileMod, "sync_external_metadata_batch", side_effect=edit_during_refresh):
+            with self.assertRaisesRegex(RuntimeError, "database changed"):
+                await manager.reload_mods()
+        self.assertIs(manager.get(original.name), original)
+        self.assertEqual(self.db_path.read_text(), edited)
+
+    async def test_rename_without_native_id_creates_installation(self) -> None:
+        manager = self._build_manager()
+        await manager.add(self._write_source_file("old.zip"))
+        previous = manager.get("old.zip")
+        await manager.update_notes(previous, notes="Private")
+        previous.storage_path.rename(self.mods_dir / "new.zip")
+        await manager.reload_mods()
+        current = manager.get("new.zip")
+        self.assertNotEqual(current.cfg.installation_id, previous.cfg.installation_id)
+        self.assertIsNone(current.cfg.notes)
+
+    async def test_only_unambiguous_native_rename_preserves_installation(self) -> None:
+        manager = self._build_manager(mod_cls=_VersionedFileMod)
+        await manager.add(self._write_source_file("alpha-1.zip"))
+        previous = manager.get("alpha-1.zip")
+        await manager.update_notes(previous, notes="Keep me")
+        previous.storage_path.rename(self.mods_dir / "alpha-2.zip")
+        await manager.reload_mods()
+        current = manager.get("alpha-2.zip")
+        self.assertEqual(current.cfg.installation_id, previous.cfg.installation_id)
+        self.assertEqual(current.cfg.notes, "Keep me")
+        self.assertEqual(current.version, "2")
+        current.storage_path.rename(self.mods_dir / "alpha-3.zip")
+        (self.mods_dir / "alpha-4.zip").write_bytes(b"another")
+        await manager.reload_mods()
+        self.assertTrue(all(mod.cfg.installation_id != current.cfg.installation_id for mod in manager.index.values()))
 
     async def test_reload_keeps_previous_inventory_available_until_metadata_is_ready(self) -> None:
         manager = self._build_manager()
@@ -417,7 +530,16 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             encoding="utf-8",
         )
         manager = self._build_manager()
+        app = Mock()
+        manager.bind_app(app)
+        app.check_running.return_value = True
+        before = self.db_path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Stop test_app"):
+            await manager.reload_mods()
+        self.assertEqual(self.db_path.read_bytes(), before)
+        self.assertTrue((self.mods_dir / "legacy.disabled").is_file())
 
+        app.check_running.return_value = False
         await manager.reload_mods()
 
         mod = manager.get("legacy.zip")
@@ -440,6 +562,20 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaisesRegex(ValueError, "no server enabled state"):
             await manager.set_enabled(mod, True)
+
+    async def test_classification_uses_configured_client_folder(self) -> None:
+        folder = self.app_dir / "client-mods"
+        manager = self._build_manager(client_mods_dir=folder)
+        mod = await manager.add(self._write_source_file())
+        await manager.update_properties(
+            mod, mod_type=ModType.CLIENT, download_block_reason=None, metadata_overrides=ModMetadataOverrides(),
+        )
+        await manager.reload_mods()
+        current = manager.get(mod.name)
+        self.assertEqual(current.storage_path, folder / mod.name)
+        self.assertEqual(current.storage_path.read_text(), "payload")
+        self.assertEqual(current.cfg.installation_id, mod.cfg.installation_id)
+        self.assertFalse(mod.enabled_path.exists())
 
     async def test_discovers_client_only_mod_in_separate_client_folder(self) -> None:
         client_mods_dir = self.app_dir / "client-mods"
@@ -567,6 +703,48 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(reloaded.downloadable)
         self.assertEqual(reloaded.download_block_reason, ModDownloadBlockReason.OTHER)
 
+    async def test_refresh_observes_external_shared_metadata_changes(self) -> None:
+        manager = self._build_manager()
+        mod = await manager.add(self._write_source_file())
+        await manager.set_download_block_reason(mod, ModDownloadBlockReason.OTHER)
+        path = manager.shared_metadata.path
+        document = json.loads(path.read_bytes())
+        document["mods"][0]["friendly_name"] = "External edit"
+        path.write_text(json.dumps(document))
+        await manager.reload_mods()
+        self.assertEqual(manager.get(mod.name).friendly, "External edit")
+        with self.assertRaisesRegex(ValueError, "installation has changed"):
+            await manager.remove(mod)
+        path.unlink()
+        await manager.reload_mods()
+        self.assertTrue(manager.get(mod.name).downloadable)
+
+    async def test_cancelled_property_write_rolls_back_placement_and_both_databases(self) -> None:
+        manager = self._build_manager()
+        mod = await manager.add(self._write_source_file())
+        database = self.db_path.read_bytes()
+        shared = manager.shared_metadata.snapshot()
+        write = manager._write_mods
+        loop = asyncio.get_running_loop()
+
+        def cancel_after_write(mods: tuple[Mod, ...], *, original: bytes | None = None) -> bytes | None:
+            written = write(mods, original=original)
+            loop.call_soon_threadsafe(edit.cancel)
+            return written
+
+        with patch.object(manager, "_write_mods", side_effect=cancel_after_write):
+            edit = asyncio.create_task(manager.update_properties(
+                mod, mod_type=ModType.CLIENT, download_block_reason=None,
+                metadata_overrides=ModMetadataOverrides(friendly_name="Changed"),
+            ))
+            with self.assertRaises(asyncio.CancelledError):
+                await edit
+        self.assertEqual(manager.shared_metadata.snapshot(), shared)
+        self.assertEqual(self.db_path.read_bytes(), database)
+        self.assertEqual(mod.friendly, mod.name)
+        self.assertTrue(mod.enabled_path.is_file())
+        self.assertFalse(mod.client_path.exists())
+
     async def test_platform_metadata_persists_across_reload(self) -> None:
         manager = self._build_manager()
         mod = await manager.add(self._write_source_file())
@@ -588,6 +766,8 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         await manager.reload_mods()
 
         reloaded = manager.get("example.zip")
+        assert reloaded.cfg.platforms.modrinth is not None
+        assert reloaded.cfg.platforms.curseforge is not None
         self.assertEqual(reloaded.cfg.platforms.modrinth.project_id, "project-slug")
         self.assertEqual(reloaded.cfg.platforms.curseforge.file_id, 456)
 
@@ -610,7 +790,8 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated.friendly, "Example Client Mod")
         self.assertEqual(updated.version, "2.4.0")
         self.assertEqual(updated.origin, "curated")
-        self.assertIs(manager.get("Example Client Mod"), updated)
+        with self.assertRaises(ModuleNotFoundError):
+            manager.get("Example Client Mod")
         self.assertIs(updated.cfg.placement, ModPlacement.CLIENT_ONLY)
         self.assertEqual(updated.storage_path, self.mods_dir / "example.zip.client")
         self.assertTrue(updated.storage_path.exists())
@@ -752,13 +933,15 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             matched_providers=(Provider.MODRINTH,),
         )
 
-        await manager.apply_discovered_launcher_metadata(
-            mod,
-            discovery,
-            apply_suggested_mod_type=True,
-        )
+        app = Mock()
+        manager.bind_app(app)
+        app.check_running.return_value = True
+        with self.assertRaisesRegex(ValueError, "Stop test_app"):
+            await manager.apply_discovered_launcher_metadata(mod, discovery, apply_suggested_mod_type=True)
+        self.assertIsNone(mod.cfg.platforms.modrinth)
+        app.check_running.return_value = False
+        await manager.apply_discovered_launcher_metadata(mod, discovery, apply_suggested_mod_type=True)
         await manager.reload_mods()
-
         self.assertIs(manager.get(mod.name).mod_type, ModType.SERVER)
 
     async def test_apply_discovered_client_type_moves_mod_to_client_placement(self) -> None:
@@ -853,6 +1036,7 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             download_block_reason=None,
             metadata_overrides=ModMetadataOverrides(
                 friendly_name="Shared Mod",
+                description="Shared description",
                 version="1.0-local",
                 origin="curated-first",
             ),
@@ -864,6 +1048,7 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         first_mod = first.get("sharedmod-1.0.zip")
         second_mod = second.get("sharedmod-2.0.zip")
         self.assertEqual(second_mod.friendly, "Shared Mod")
+        self.assertEqual(second_mod.description, "Shared description")
         self.assertEqual(second_mod.mod_type, ModType.CLIENT)
         self.assertEqual(second_mod.cfg.mod_pages, pages)
         self.assertEqual(second_mod.version, "2.0")
@@ -882,6 +1067,61 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(instance_payload["metadata_overrides"]["friendly_name"])
             self.assertIsNone(instance_payload["classification_override"])
             self.assertEqual(instance_payload["mod_pages"], [])
+
+    async def test_running_sibling_blocks_only_affected_classification_edits(self) -> None:
+        manager = self._build_manager(mod_cls=_VersionedFileMod)
+        mod = await manager.add(self._write_source_file("shared-1.0.zip"))
+        unrelated = await manager.add(self._write_source_file("other-1.0.zip"))
+        folder = self.apps_dir / "sibling" / "mods"
+        folder.mkdir(parents=True)
+        sibling = Mod_Manager(
+            App_Config(
+                name="sibling", instance_key="sibling", scope=manager.scope,
+                directory=folder.parent, apps_dir=self.apps_dir, mods_dir=folder,
+            ),
+            mod_cls=_VersionedFileMod,
+        )
+        app = Mock()
+        sibling.bind_app(app)
+        app.check_running.return_value = True
+        sibling_path = folder / "shared-2.0.zip"
+        sibling_path.write_bytes(b"running")
+
+        with self.assertRaisesRegex(ValueError, "Stop sibling"):
+            await manager.set_coremod(mod, True)
+        with self.assertRaisesRegex(ValueError, "Stop sibling"):
+            await manager.set_download_block_reason(mod, ModDownloadBlockReason.OTHER)
+        with self.assertRaisesRegex(ValueError, "Stop sibling"):
+            await manager.update_properties(
+                mod, mod_type=ModType.CLIENT, download_block_reason=None, metadata_overrides=ModMetadataOverrides(),
+            )
+        self.assertIsNone(mod.cfg.classification_override)
+        self.assertTrue(mod.enabled_path.is_file())
+        self.assertFalse(manager.shared_metadata.path.exists())
+        self.assertEqual(sibling.index, {})
+        self.assertEqual(sibling.db_path.read_bytes(), b"")
+        self.assertEqual(sibling_path.read_bytes(), b"running")
+        await manager.set_coremod(unrelated, True)
+        self.assertTrue(unrelated.is_coremod_type)
+        for name in ("Friendly", None):
+            await manager.update_properties(
+                mod, mod_type=mod.mod_type, download_block_reason=None,
+                metadata_overrides=ModMetadataOverrides(friendly_name=name),
+            )
+            self.assertIsNone(mod.cfg.classification_override)
+            self.assertEqual(mod.friendly, name or mod.name)
+
+        app.check_running.return_value = False
+        await manager.update_properties(
+            mod, mod_type=ModType.CLIENT, download_block_reason=None, metadata_overrides=ModMetadataOverrides(),
+        )
+        app.check_running.return_value = True
+        with self.assertRaisesRegex(ValueError, "Stop sibling"):
+            await sibling.reload_mods()
+        self.assertTrue(sibling_path.is_file())
+        app.check_running.return_value = False
+        await sibling.reload_mods()
+        self.assertTrue(sibling.get(sibling_path.name).client_path.is_file())
 
     async def test_legacy_instance_project_metadata_migrates_to_scope_store(self) -> None:
         mod_path = self.mods_dir / "legacy-1.0.zip"
@@ -1110,7 +1350,9 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIsNone(server.download_block_reason)
-        self.assertEqual(tuple(entry.mod_name for entry in entries), (server.name,))
+        self.assertEqual(len(entries), 1)
+        assert isinstance(entries[0], ModArchiveEntry)
+        self.assertEqual(entries[0].mod_name, server.name)
 
     def test_client_only_mod_requires_client_side_classification(self) -> None:
         manager = self._build_manager()

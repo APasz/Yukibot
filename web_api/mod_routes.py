@@ -1,0 +1,172 @@
+"""Browser API for the per-instance Mods panel."""
+
+from typing import TYPE_CHECKING
+
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import StreamingResponse
+
+from apps._mod_models import ModPlacement, ModSourceKind
+from apps._mod_workspace import (
+    ModBatch,
+    ModEdit,
+    ModFeed,
+    ModOutcome,
+    ModPackEdit,
+    ModPackSaved,
+    ModPublished,
+    ModPublishRequest,
+    ModRefreshed,
+    ModResults,
+    ModSelection,
+    ModUploadDiscarded,
+    ModUploadResult,
+    NodeModUploadPreview,
+    NodeModUploadSelection,
+    UploadId,
+)
+
+from .browser import (
+    MOD_UPLOAD_SUFFIX,
+    MODS_PREFIX,
+    BrowserFormRoute,
+    event_stream,
+    no_browser_cache,
+    require_same_origin,
+)
+
+if TYPE_CHECKING:
+    from web_dash.app_mods import ModWebModsMixin
+
+
+def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
+    router = APIRouter(
+        prefix=MODS_PREFIX, tags=["mods"], route_class=BrowserFormRoute, dependencies=[Depends(no_browser_cache)]
+    )
+    write = [Depends(require_same_origin)]
+
+    def service() -> "ModWebModsMixin":
+        if backend is None:
+            raise RuntimeError("Workspace backend is not configured.")
+        return backend
+
+    @router.get("/catalogue", operation_id="workspace_mods")
+    async def catalogue(request: Request, node_name: str, app_name: str, known: str | None = None) -> ModFeed:
+        return await service().catalogue(request, node_name, app_name, known)
+
+    @router.get("/events", include_in_schema=False)
+    async def events(request: Request, node_name: str, app_name: str, known: str | None = None) -> StreamingResponse:
+        user, node = await service().workspace_access(request, node_name)
+        return event_stream(service().mod_events(request, node, app_name, user, known))
+
+    @router.post("/batch", operation_id="workspace_mod_batch", dependencies=write)
+    async def batch(request: Request, node_name: str, app_name: str, payload: ModBatch) -> ModResults:
+        return await service().mod_command(request, node_name, app_name, "batch", ModResults, payload)
+
+    @router.put("/edit", operation_id="workspace_edit_mod", dependencies=write)
+    async def edit(request: Request, node_name: str, app_name: str, payload: ModEdit) -> ModOutcome:
+        return await service().mod_command(request, node_name, app_name, "edit", ModOutcome, payload, method="PUT")
+
+    @router.put("/pack", operation_id="workspace_save_client_pack", dependencies=write)
+    async def configure_pack(request: Request, node_name: str, app_name: str, payload: ModPackEdit) -> ModPackSaved:
+        from _security import Power_Level
+
+        return await service().mod_command(
+            request,
+            node_name,
+            app_name,
+            "pack",
+            ModPackSaved,
+            payload,
+            method="PUT",
+            level=Power_Level.admin,
+        )
+
+    @router.post("/publish", operation_id="workspace_publish_client_pack", dependencies=write)
+    async def publish(request: Request, node_name: str, app_name: str, payload: ModPublishRequest) -> ModPublished:
+        from _security import Power_Level
+
+        return await service().mod_command(
+            request,
+            node_name,
+            app_name,
+            "publish",
+            ModPublished,
+            payload,
+            level=Power_Level.admin,
+        )
+
+    @router.post("/sources/{source}/refresh", operation_id="workspace_refresh_mod_source", dependencies=write)
+    async def refresh(request: Request, node_name: str, app_name: str, source: ModSourceKind) -> ModRefreshed:
+        from _security import Power_Level
+
+        return await service().mod_command(
+            request,
+            node_name,
+            app_name,
+            f"sources/{source.value}/refresh",
+            ModRefreshed,
+            level=Power_Level.sudo,
+        )
+
+    @router.post("/archive", operation_id="workspace_mod_archive", dependencies=write, response_class=Response)
+    async def archive(request: Request, node_name: str, app_name: str, payload: ModSelection) -> Response:
+        return await service().mod_archive(request, node_name, app_name, payload)
+
+    @router.post(
+        MOD_UPLOAD_SUFFIX,
+        operation_id="workspace_mod_upload",
+        dependencies=write,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "multipart/form-data": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["upload"],
+                            "properties": {
+                                "upload": {"type": "array", "items": {"type": "string", "format": "binary"}},
+                            },
+                        }
+                    }
+                },
+            },
+        },
+    )
+    async def upload(
+        request: Request,
+        node_name: str,
+        app_name: str,
+        placement: ModPlacement = ModPlacement.SERVER_ENABLED,
+        inspect: bool = False,
+    ) -> NodeModUploadPreview | ModUploadResult:
+        return await service().stream_mod_upload(request, node_name, app_name, placement, inspect=inspect)
+
+    @router.post("/upload/{upload_id}/apply", operation_id="workspace_install_mods", dependencies=write)
+    async def install(
+        request: Request,
+        node_name: str,
+        app_name: str,
+        upload_id: UploadId,
+        payload: NodeModUploadSelection,
+    ) -> ModUploadResult:
+        return await service().mod_command(
+            request,
+            node_name,
+            app_name,
+            f"upload/{upload_id}/apply",
+            ModUploadResult,
+            payload,
+        )
+
+    @router.post("/upload/{upload_id}/discard", operation_id="workspace_discard_upload", dependencies=write)
+    async def discard(request: Request, node_name: str, app_name: str, upload_id: UploadId) -> ModUploadDiscarded:
+        return await service().mod_command(
+            request,
+            node_name,
+            app_name,
+            f"upload/{upload_id}/discard",
+            ModUploadDiscarded,
+        )
+
+    return router

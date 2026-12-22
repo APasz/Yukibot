@@ -9,7 +9,6 @@ filesystem paths or placement-marker filenames.
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -18,6 +17,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
+from _async_utils import run_blocking
 from apps._config import (
     ClientPackConfig,
     ClientPackPolicy,
@@ -28,29 +28,14 @@ from apps._config import (
     ModPlatformMetadata,
     ModType,
 )
+from apps._mod_models import (
+    ModAction as ModAction,
+    ModReference as ModReference,
+    ModSourceKind as ModSourceKind,
+)
 from apps._mod import Mod, Mod_Manager
 
 log = logging.getLogger(__name__)
-
-
-class ModSourceKind(StrEnum):
-    """A backend that supplies managed mods for an app."""
-
-    LOCAL = "local"
-    STEAM_WORKSHOP = "steam_workshop"
-    SCS_SERVER_PACKAGES = "scs_server_packages"
-
-    @property
-    def label(self) -> str:
-        """Return the concise source name shown to operators."""
-
-        match self:
-            case ModSourceKind.LOCAL:
-                return "Local"
-            case ModSourceKind.STEAM_WORKSHOP:
-                return "Steam Workshop"
-            case ModSourceKind.SCS_SERVER_PACKAGES:
-                return "Server packages"
 
 
 class ModSourceRefreshPolicy(StrEnum):
@@ -132,71 +117,6 @@ class ModSourceStatus:
         )
 
 
-class ModAction(StrEnum):
-    """An action that a source can support for one inventory entry."""
-
-    DOWNLOAD = "download"
-    ENABLE = "enable"
-    DISABLE = "disable"
-    TOGGLE_COREMOD = "toggle_coremod"
-    TOGGLE_DOWNLOAD_BLOCK = "toggle_download_block"
-    UPDATE_PROPERTIES = "update_properties"
-    UPDATE_NOTES = "update_notes"
-    UPDATE_CLIENT_REQUIRED = "update_client_required"
-    DELETE = "delete"
-
-
-@dataclass(frozen=True, slots=True)
-class ModReference:
-    """A stable, source-qualified identifier for one managed mod."""
-
-    source: ModSourceKind
-    source_key: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.source, ModSourceKind):
-            raise TypeError("Mod reference source must be a ModSourceKind.")
-        if not isinstance(self.source_key, str) or not self.source_key or "\x00" in self.source_key:
-            raise ValueError("Mod reference source key must be non-empty text without NUL characters.")
-
-    @classmethod
-    def local(cls, name: str) -> ModReference:
-        """Build the reference used by the legacy local mod manager."""
-
-        return cls(source=ModSourceKind.LOCAL, source_key=name)
-
-    @property
-    def id(self) -> str:
-        """Return a URL-safe opaque representation suitable for API clients."""
-
-        encoded_key = base64.urlsafe_b64encode(self.source_key.encode("utf-8")).decode("ascii").rstrip("=")
-        return f"{self.source.value}:{encoded_key}"
-
-    @classmethod
-    def from_id(cls, raw: object) -> ModReference:
-        """Parse an API identifier emitted by :attr:`id`."""
-
-        if not isinstance(raw, str):
-            raise TypeError("Mod reference ID must be text.")
-        source_text, separator, encoded_key = raw.partition(":")
-        if not separator or not source_text or not encoded_key:
-            raise ValueError("Mod reference ID is invalid.")
-        try:
-            source = ModSourceKind(source_text)
-        except ValueError as xcp:
-            raise ValueError("Mod reference source is unsupported.") from xcp
-        padding = "=" * (-len(encoded_key) % 4)
-        try:
-            decoded_key = base64.b64decode(
-                encoded_key + padding,
-                altchars=b"-_",
-                validate=True,
-            ).decode("utf-8")
-        except (UnicodeDecodeError, ValueError) as xcp:
-            raise ValueError("Mod reference ID is invalid.") from xcp
-        return cls(source=source, source_key=decoded_key)
-
-
 @dataclass(frozen=True, slots=True)
 class ModArtifact:
     """A local artifact supplied by a source, if one is available."""
@@ -270,7 +190,7 @@ class ModInventoryEntry:
         artifact_path = mod.storage_path
         artifact = ModArtifact(path=artifact_path, archive_name=mod.logical_archive_name)
         return cls(
-            reference=ModReference.local(mod.name),
+            reference=ModReference.local(mod.cfg.installation_id.hex),
             available_actions=_local_available_actions(mod),
             name=mod.name,
             friendly=mod.friendly,
@@ -401,7 +321,7 @@ class ModCatalog:
                     continue
                 fatal_errors.append(result)
                 continue
-            entries = self._entries_for_source(source)
+            entries = await self._snapshot(source)
             self._source_snapshots[source.kind] = entries
             self._source_statuses[source.kind] = self._status_for_source(source)
         if fatal_errors:
@@ -449,7 +369,7 @@ class ModCatalog:
                 raise
             self._record_expected_refresh_failure(source=source, error=xcp)
             return
-        entries = self._entries_for_source(source)
+        entries = await self._snapshot(source)
         self._source_snapshots[source.kind] = entries
         self._source_statuses[source.kind] = self._status_for_source(source)
 
@@ -513,6 +433,11 @@ class ModCatalog:
         if not callable(source_invalidator):
             raise TypeError("Mod catalog source invalidator must be callable.")
         source_invalidator()
+
+    async def _snapshot(self, source: ModInventorySource) -> tuple[ModInventoryEntry, ...]:
+        if isinstance(source, LocalModSource):
+            return await run_blocking(self._entries_for_source, source)
+        return self._entries_for_source(source)
 
     @staticmethod
     def _entries_for_source(source: ModInventorySource) -> tuple[ModInventoryEntry, ...]:

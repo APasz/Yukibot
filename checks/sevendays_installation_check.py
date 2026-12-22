@@ -29,7 +29,7 @@ from apps.sevendays import client_pack
 from node_api import client_pack as node_client_pack
 from node_api.app_state import NodeAppEntry
 from node_api.client_pack import NodeClientPackService
-from node_api.mod import NodeDownloadRequest
+from node_api.mod import NodeClientPackPublishRequest, NodeDownloadRequest
 from node_api.service import NodeApiService
 
 
@@ -937,7 +937,7 @@ def client_pack_app(
 def client_pack_service() -> NodeClientPackService:
     return NodeClientPackService(
         node_name=lambda: "test",
-        require_acl=Mock(),
+        require_acl=Mock(return_value=Mock(perm_check=AsyncMock())),
         http_exception=lambda status, detail: RuntimeError(f"{status}: {detail}"),
         invalidate_app_state=lambda _name: None,
         invalidate_mod_inventory=lambda _name: None,
@@ -949,6 +949,14 @@ def content_hash_spy(monkeypatch: pytest.MonkeyPatch) -> Mock:
     spy = Mock(wraps=client_pack_content_hash)
     monkeypatch.setattr(node_client_pack, "client_pack_content_hash", spy)
     return spy
+
+
+def test_review_tracks_sevendays_pack_inputs_outside_mods(client_pack_app: SevenDays) -> None:
+    for path in (client_pack.PLATFORM_CONFIG_NAME, installation.UNDEAD_LEGACY_MANIFEST):
+        stamp = NodeClientPackService.source_stamp(client_pack_app)
+        pointer = client_pack_app.directory / path
+        pointer.write_bytes(pointer.read_bytes() + b"\n")
+        assert NodeClientPackService.source_stamp(client_pack_app) != stamp
 
 
 def test_sevendays_hash_cache_reuses_verified_unchanged_content(
@@ -1121,9 +1129,11 @@ def test_ul_client_archive_is_a_complete_windows_game_root_overlay(
     (client_pack_app.directory / "BepInEx/config/BepInEx.cfg").write_bytes(b"custom server settings")
     (client_pack_app.directory / "doorstop_config.ini").write_bytes(b"custom server loader settings")
     monkeypatch.setattr(config, "DIR_ZIPS", tmp_path / "zips")
-    request = NodeDownloadRequest(
-        client_pack=True, publish_client_pack=True, publish_changelog="Complete Windows and Proton client.",
-    )
+    asyncio.run(client_pack_service.publish_config(
+        app=client_pack_app, actor_user_id=42,
+        update=NodeClientPackPublishRequest(changelog="Complete Windows and Proton client."),
+    ))
+    request = NodeDownloadRequest(client_pack=True)
     response = asyncio.run(client_pack_service.build_mod_download_response(app=client_pack_app, request=request))
     with zipfile.ZipFile(response.path) as archive:
         files = {name for name in archive.namelist() if not name.endswith("/")}

@@ -30,6 +30,19 @@ Live connections retry automatically. One dismissible [notification](src/lib/not
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
+## Mods backend
+
+The [Mods routes](../web_api/mod_routes.py) are available under `/api/workspace/{node_name}/{app_name}/mods`. The tab stays hidden until its panel is ready. Use the generated API types for requests and [the shared models](../apps/_mod_workspace.py) for the field definitions.
+
+- Load `GET /catalogue` and subscribe to `/events?known=<revision>` while visible. A snapshot with a null catalogue keeps the previous rows. A null progress value ends the progress display.
+- Key rows by opaque ID. Show `actions` and the reasons in `disabled`. Send the reviewed revision with edits, batches, archive selections, pack configuration and publication. On HTTP 412 reload and ask the operator to review the changes. A batch checks the whole selection first and returns an outcome for each attempted item.
+- Send files as repeated multipart `upload` fields. A failed installation rolls back the whole upload. For supported bundles, use `?inspect=true` and apply or discard the preview on the same node. Replacements must be explicit. If a 7D2D upload and an installed folder have different game IDs, remove the old mod first.
+- Resume an archive with the original selection and revision, `Range` and the original ETag in `If-Range`. The original owner can finish a retained download after a mod is blocked, provided they still have download access.
+- Save client-pack settings with `PUT /pack`. Publish the reviewed revision with a changelog using `POST /publish`. Visitors can download raw mods and published client packs. Server and admin packs require sudo. Downloading never publishes.
+- Publication covers every eligible mod, including optional files, alternative groups and their default selections. Republish existing packs with choices once after the upgrade. The publisher controls whether Minecraft packs may include `options.txt` and `servers.dat`. Players can omit either file. Files the publisher excludes stay out of downloads and previews.
+
+The first local scan assigns IDs to existing JSONL records. An external rename preserves an installation only when a stored game ID matches exactly one old and one new entry in that scan. Operator names, descriptions, classification and links are shared within the game on one node. Stop every instance using the mod before changing its type or download block. Notes, placement and client-pack choices stay with each installation.
+
 ## Selection rows
 
 Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) together inside `<label class="selection-row">` for selectable rows. The shared styles handle focus, disabled and checked states, and hide the native box when the checkmark is present. Pass the main label as `text` and optional details as children. Keep independent actions outside the label, as in [Server logs](src/lib/workspace/LogsDrawer.svelte).

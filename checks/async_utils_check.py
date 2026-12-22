@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from _async_utils import run_on_loop
+from _async_utils import run_blocking_cancellable, run_on_loop
 
 
 @pytest.fixture
@@ -145,5 +145,39 @@ def test_cancellation_before_dispatch_does_not_create_work() -> None:
         with pytest.raises(asyncio.CancelledError):
             await task
         factory.assert_not_called()
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_worker_finishes_cleanup_before_returning() -> None:
+    async def exercise() -> None:
+        started = asyncio.Event()
+        cleaning = asyncio.Event()
+        cancelled = Event()
+        release = Event()
+        finished = Event()
+        loop = asyncio.get_running_loop()
+
+        def worker() -> None:
+            loop.call_soon_threadsafe(started.set)
+            assert cancelled.wait(2)
+            loop.call_soon_threadsafe(cleaning.set)
+            assert release.wait(2)
+            finished.set()
+            raise ValueError("Worker stopped")
+
+        task = asyncio.create_task(run_blocking_cancellable(cancelled, worker))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            await asyncio.wait_for(cleaning.wait(), 2)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert finished.is_set()
 
     asyncio.run(exercise())

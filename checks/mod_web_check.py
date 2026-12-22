@@ -5235,6 +5235,9 @@ class ModWebTests(unittest.TestCase):
             )
         )
         self.assertTrue(_ModWebGZipMiddleware._should_skip_compression("/api/node/apps/minecraft_alpha/mods/download"))
+        for prefix in ("/api/node/apps", "/api/workspace/yuki"):
+            self.assertTrue(_ModWebGZipMiddleware._should_skip_compression(f"{prefix}/minecraft_alpha/mods/archive"))
+            self.assertFalse(_ModWebGZipMiddleware._should_skip_compression(f"{prefix}/minecraft_alpha/mods/catalogue"))
         self.assertTrue(_ModWebGZipMiddleware._should_skip_compression("/mod-web/assets/fonts/test.woff2"))
         self.assertFalse(_ModWebGZipMiddleware._should_skip_compression("/mod-web/assets/theme.css"))
 
@@ -10779,8 +10782,6 @@ class ModWebTests(unittest.TestCase):
             client_pack=True,
             pack_purpose=PackPurpose.CLIENT,
             pack_format=PackFormat.MODRINTH,
-            publish_client_pack=True,
-            publish_changelog="Initial release.",
         )
 
         self.assertEqual(
@@ -10791,8 +10792,6 @@ class ModWebTests(unittest.TestCase):
                 "client_pack": "true",
                 "pack_purpose": "client",
                 "pack_format": "mrpack",
-                "publish_client_pack": "true",
-                "publish_changelog": "Initial release.",
                 "include_kubejs_scripts": "true",
                 "include_servers_dat": "true",
                 "include_options_txt": "true",
@@ -10803,19 +10802,26 @@ class ModWebTests(unittest.TestCase):
     def test_download_query_can_exclude_generated_client_files_from_client_pack(
         self,
     ) -> None:
-        query = ModWebService._download_query(
-            enabled_only=False,
-            selected_only=True,
-            mod_names=("client.jar",),
-            pack_purpose=PackPurpose.CLIENT,
-            include_kubejs_scripts=False,
-            include_servers_dat=False,
-            include_options_txt=False,
-        )
-
-        self.assertEqual(query["include_kubejs_scripts"], "false")
-        self.assertEqual(query["include_servers_dat"], "false")
-        self.assertEqual(query["include_options_txt"], "false")
+        for purpose, client_pack, pack_format in (
+            (PackPurpose.CLIENT, False, PackFormat.GENERIC_ZIP),
+            (None, True, PackFormat.GENERIC_ZIP),
+            (None, False, PackFormat.MODRINTH),
+        ):
+            with self.subTest(purpose=purpose, client_pack=client_pack, pack_format=pack_format):
+                query = ModWebService._download_query(
+                    enabled_only=False,
+                    selected_only=True,
+                    mod_names=("client.jar",),
+                    pack_purpose=purpose,
+                    client_pack=client_pack,
+                    pack_format=pack_format,
+                    include_kubejs_scripts=False,
+                    include_servers_dat=False,
+                    include_options_txt=False,
+                )
+                self.assertEqual(query["include_kubejs_scripts"], "false")
+                self.assertEqual(query["include_servers_dat"], "false")
+                self.assertEqual(query["include_options_txt"], "false")
 
     def test_download_query_supports_compact_excluded_mod_selection(self) -> None:
         query = ModWebService._download_query(
@@ -14278,6 +14284,7 @@ class ModWebTests(unittest.TestCase):
                 "download_block_reason": "artifact",
                 "metadata_overrides": {
                     "friendly_name": "Alpha Override",
+                    "description": None,
                     "version": "2.0.0",
                     "origin": "curated",
                     "added": None,

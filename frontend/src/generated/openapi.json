@@ -3370,6 +3370,662 @@
           }
         }
       }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/catalogue": {
+      "get": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Catalogue",
+        "operationId": "workspace_mods",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "known",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Known"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModFeed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/batch": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Batch",
+        "operationId": "workspace_mod_batch",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModBatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModResults"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/edit": {
+      "put": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Edit",
+        "operationId": "workspace_edit_mod",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModOutcome"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/pack": {
+      "put": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Configure Pack",
+        "operationId": "workspace_save_client_pack",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModPackEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPackSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/publish": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Publish",
+        "operationId": "workspace_publish_client_pack",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModPublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPublished"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/sources/{source}/refresh": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Refresh",
+        "operationId": "workspace_refresh_mod_source",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ModSourceKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModRefreshed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/archive": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Archive",
+        "operationId": "workspace_mod_archive",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/upload": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Upload",
+        "operationId": "workspace_mod_upload",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "placement",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ModPlacement",
+              "default": "server_enabled"
+            }
+          },
+          {
+            "name": "inspect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Inspect"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeModUploadPreview"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModUploadResult"
+                    }
+                  ],
+                  "title": "Response Workspace Mod Upload"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "upload"
+                ],
+                "properties": {
+                  "upload": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/upload/{upload_id}/apply": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Install",
+        "operationId": "workspace_install_mods",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeModUploadSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModUploadResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/upload/{upload_id}/discard": {
+      "post": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Discard",
+        "operationId": "workspace_discard_upload",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModUploadDiscarded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3698,6 +4354,61 @@
           "undead_legacy"
         ],
         "title": "AppInstallProfile"
+      },
+      "AppModCapabilities": {
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/ModDistributionMode"
+          },
+          "supports_raw_download": {
+            "type": "boolean",
+            "title": "Supports Raw Download",
+            "default": false
+          },
+          "supports_mod_updates": {
+            "type": "boolean",
+            "title": "Supports Mod Updates",
+            "default": false
+          },
+          "supports_client_only": {
+            "type": "boolean",
+            "title": "Supports Client Only",
+            "default": false
+          },
+          "supports_client_pack": {
+            "type": "boolean",
+            "title": "Supports Client Pack",
+            "default": false
+          },
+          "supports_launcher_formats": {
+            "type": "boolean",
+            "title": "Supports Launcher Formats",
+            "default": false
+          },
+          "include_client_overrides": {
+            "type": "boolean",
+            "title": "Include Client Overrides",
+            "default": false
+          },
+          "launcher_metadata_providers": {
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            },
+            "type": "array",
+            "title": "Launcher Metadata Providers",
+            "default": []
+          },
+          "requires_client_name_files": {
+            "type": "boolean",
+            "title": "Requires Client Name Files",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "AppModCapabilities"
       },
       "AppPropertyValues": {
         "properties": {
@@ -4419,6 +5130,45 @@
         ],
         "title": "CapacityEdit"
       },
+      "CatalogueSource": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ModSourceKind"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "healthy": {
+            "type": "boolean",
+            "title": "Healthy"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "using_cached_entries": {
+            "type": "boolean",
+            "title": "Using Cached Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "label",
+          "healthy",
+          "warning",
+          "using_cached_entries"
+        ],
+        "title": "CatalogueSource"
+      },
       "ChatAsset": {
         "properties": {
           "label": {
@@ -4779,6 +5529,110 @@
           "web",
           "unknown"
         ]
+      },
+      "ClientPackConfig": {
+        "properties": {
+          "included_in_client": {
+            "type": "boolean",
+            "title": "Included In Client",
+            "default": true
+          },
+          "policy": {
+            "$ref": "#/components/schemas/ClientPackPolicy",
+            "default": "required"
+          },
+          "choice_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice Group"
+          },
+          "default_choice": {
+            "type": "boolean",
+            "title": "Default Choice",
+            "default": false
+          },
+          "default_selected": {
+            "type": "boolean",
+            "title": "Default Selected",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ClientPackConfig"
+      },
+      "ClientPackKubeJsScript": {
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "title": "Relative Path"
+          },
+          "included": {
+            "type": "boolean",
+            "title": "Included",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "relative_path"
+        ],
+        "title": "ClientPackKubeJsScript"
+      },
+      "ClientPackMetadataConfig": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Description",
+            "default": ""
+          },
+          "filename_template": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Filename Template",
+            "default": "{pack_name}-{version}"
+          },
+          "include_servers_dat": {
+            "type": "boolean",
+            "title": "Include Servers Dat",
+            "default": true
+          },
+          "include_options_txt": {
+            "type": "boolean",
+            "title": "Include Options Txt",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ClientPackMetadataConfig"
+      },
+      "ClientPackPolicy": {
+        "type": "string",
+        "enum": [
+          "required",
+          "optional",
+          "alternative"
+        ],
+        "title": "ClientPackPolicy"
       },
       "ConsoleAction": {
         "properties": {
@@ -5149,6 +6003,24 @@
           "US"
         ],
         "title": "Country"
+      },
+      "CurseForgeFileReference": {
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "title": "Project Id"
+          },
+          "file_id": {
+            "type": "integer",
+            "title": "File Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "file_id"
+        ],
+        "title": "CurseForgeFileReference"
       },
       "DelayedProbe": {
         "properties": {
@@ -6602,6 +7474,44 @@
         ],
         "title": "InstanceCommand"
       },
+      "LauncherProviderUrls": {
+        "properties": {
+          "modrinth": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modrinth"
+          },
+          "curseforge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Curseforge"
+          },
+          "curseforge_reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurseForgeFileReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "LauncherProviderUrls"
+      },
       "LocalPath": {
         "type": "string",
         "maxLength": 2048,
@@ -7562,6 +8472,909 @@
           "projects"
         ],
         "title": "MirrorsConfiguration"
+      },
+      "ModAction": {
+        "type": "string",
+        "enum": [
+          "download",
+          "check_update",
+          "enable",
+          "disable",
+          "toggle_coremod",
+          "toggle_download_block",
+          "update_properties",
+          "update_notes",
+          "update_client_required",
+          "delete"
+        ],
+        "title": "ModAction",
+        "description": "An action that a source can support for one inventory entry."
+      },
+      "ModBatch": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Ids"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "enable",
+              "disable",
+              "delete",
+              "check_update"
+            ],
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "ids",
+          "action"
+        ],
+        "title": "ModBatch"
+      },
+      "ModCatalogue": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogueSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "mods": {
+            "items": {
+              "$ref": "#/components/schemas/ModRow"
+            },
+            "type": "array",
+            "title": "Mods"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/AppModCapabilities"
+          },
+          "upload_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeModUploadLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inspect_uploads": {
+            "type": "boolean",
+            "title": "Inspect Uploads"
+          },
+          "can_refresh": {
+            "type": "boolean",
+            "title": "Can Refresh"
+          },
+          "pack_settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModPackSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_publish_pack": {
+            "type": "boolean",
+            "title": "Can Publish Pack"
+          },
+          "published_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Version"
+          },
+          "pack_dirty": {
+            "type": "boolean",
+            "title": "Pack Dirty"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "sources",
+          "mods",
+          "capabilities",
+          "upload_limits",
+          "inspect_uploads",
+          "can_refresh",
+          "pack_settings",
+          "can_publish_pack",
+          "published_version",
+          "pack_dirty"
+        ],
+        "title": "ModCatalogue"
+      },
+      "ModClientRequirement": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "update_client_required",
+            "title": "Action"
+          },
+          "client_required": {
+            "type": "boolean",
+            "title": "Client Required"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "client_required"
+        ],
+        "title": "ModClientRequirement"
+      },
+      "ModDistributionMode": {
+        "type": "string",
+        "enum": [
+          "none",
+          "raw_enabled",
+          "side_aware_generic_client_pack",
+          "minecraft_launcher_pack",
+          "server_push",
+          "external_manifest"
+        ],
+        "title": "ModDistributionMode"
+      },
+      "ModDownloadBlockReason": {
+        "type": "string",
+        "enum": [
+          "server_only",
+          "builtin",
+          "artifact",
+          "other"
+        ],
+        "title": "ModDownloadBlockReason"
+      },
+      "ModEdit": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Id"
+          },
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModNotesEdit"
+              },
+              {
+                "$ref": "#/components/schemas/ModPropertiesEdit"
+              },
+              {
+                "$ref": "#/components/schemas/ModClientRequirement"
+              }
+            ],
+            "title": "Change",
+            "discriminator": {
+              "propertyName": "action",
+              "mapping": {
+                "update_client_required": "#/components/schemas/ModClientRequirement",
+                "update_notes": "#/components/schemas/ModNotesEdit",
+                "update_properties": "#/components/schemas/ModPropertiesEdit"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "id",
+          "change"
+        ],
+        "title": "ModEdit"
+      },
+      "ModFeed": {
+        "properties": {
+          "catalogue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModCatalogue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "catalogue",
+          "progress"
+        ],
+        "title": "ModFeed",
+        "description": "Omit the inventory when the subscriber already has this revision."
+      },
+      "ModMetadataOverrides": {
+        "properties": {
+          "friendly_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Friendly Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "added": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModMetadataOverrides",
+        "description": "Optional operator-supplied mod metadata shown in place of detected values."
+      },
+      "ModNotesEdit": {
+        "properties": {
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "action": {
+            "type": "string",
+            "const": "update_notes",
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "notes",
+          "action"
+        ],
+        "title": "ModNotesEdit"
+      },
+      "ModOutcome": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Id"
+          },
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "available_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "success",
+          "message"
+        ],
+        "title": "ModOutcome"
+      },
+      "ModPackEdit": {
+        "properties": {
+          "metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientPackMetadataConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kubejs_scripts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ClientPackKubeJsScript"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kubejs Scripts"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "mods": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ClientPackConfig"
+            },
+            "propertyNames": {
+              "maxLength": 2048
+            },
+            "type": "object",
+            "title": "Mods"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "mods"
+        ],
+        "title": "ModPackEdit"
+      },
+      "ModPackSaved": {
+        "properties": {
+          "updated_count": {
+            "type": "integer",
+            "title": "Updated Count"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "updated_count",
+          "message"
+        ],
+        "title": "ModPackSaved"
+      },
+      "ModPackSettings": {
+        "properties": {
+          "metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientPackMetadataConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kubejs_scripts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ClientPackKubeJsScript"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kubejs Scripts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ModPackSettings"
+      },
+      "ModPageLink": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "url"
+        ],
+        "title": "ModPageLink"
+      },
+      "ModPlacement": {
+        "type": "string",
+        "enum": [
+          "server_enabled",
+          "server_disabled",
+          "client_only"
+        ],
+        "title": "ModPlacement"
+      },
+      "ModProgress": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ModAction"
+          },
+          "completed": {
+            "type": "integer",
+            "title": "Completed"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "completed",
+          "total"
+        ],
+        "title": "ModProgress"
+      },
+      "ModPropertiesEdit": {
+        "properties": {
+          "mod_type": {
+            "$ref": "#/components/schemas/ModType"
+          },
+          "download_block_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModDownloadBlockReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata_overrides": {
+            "$ref": "#/components/schemas/ModMetadataOverrides"
+          },
+          "mod_pages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ModPageLink"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mod Pages"
+          },
+          "client_pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientPackConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "launcher_urls": {
+            "$ref": "#/components/schemas/LauncherProviderUrls"
+          },
+          "action": {
+            "type": "string",
+            "const": "update_properties",
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mod_type",
+          "download_block_reason",
+          "metadata_overrides",
+          "action"
+        ],
+        "title": "ModPropertiesEdit"
+      },
+      "ModPublishRequest": {
+        "properties": {
+          "changelog": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Changelog"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "changelog",
+          "revision"
+        ],
+        "title": "ModPublishRequest",
+        "description": "Explicit publication of the reviewed catalogue."
+      },
+      "ModPublished": {
+        "properties": {
+          "published_version": {
+            "type": "string",
+            "title": "Published Version"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "published_version",
+          "message"
+        ],
+        "title": "ModPublished"
+      },
+      "ModRefreshed": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_name"
+        ],
+        "title": "ModRefreshed"
+      },
+      "ModResults": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ModOutcome"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "title": "ModResults"
+      },
+      "ModRow": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Id"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ModSourceKind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "friendly": {
+            "type": "string",
+            "title": "Friendly"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "added": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Added"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "mod_type": {
+            "$ref": "#/components/schemas/ModType"
+          },
+          "placement": {
+            "$ref": "#/components/schemas/ModPlacement"
+          },
+          "client_required": {
+            "type": "boolean",
+            "title": "Client Required"
+          },
+          "client_pack_eligible": {
+            "type": "boolean",
+            "title": "Client Pack Eligible"
+          },
+          "client_pack": {
+            "$ref": "#/components/schemas/ClientPackConfig"
+          },
+          "download_block_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModDownloadBlockReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "download_block_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Block Label"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "mod_pages": {
+            "items": {
+              "$ref": "#/components/schemas/ModPageLink"
+            },
+            "type": "array",
+            "title": "Mod Pages"
+          },
+          "metadata_overrides": {
+            "$ref": "#/components/schemas/ModMetadataOverrides"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ModAction"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "disabled": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ModAction"
+            },
+            "type": "object",
+            "title": "Disabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "name",
+          "friendly",
+          "description",
+          "version",
+          "origin",
+          "added",
+          "size_bytes",
+          "mod_type",
+          "placement",
+          "client_required",
+          "client_pack_eligible",
+          "client_pack",
+          "download_block_reason",
+          "download_block_label",
+          "notes",
+          "mod_pages",
+          "metadata_overrides",
+          "actions",
+          "disabled"
+        ],
+        "title": "ModRow",
+        "description": "Public catalogue fields. Node paths and launcher file credentials stay on the node."
+      },
+      "ModSelection": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "ids"
+        ],
+        "title": "ModSelection"
+      },
+      "ModSourceKind": {
+        "type": "string",
+        "enum": [
+          "local",
+          "steam_workshop",
+          "scs_server_packages"
+        ],
+        "title": "ModSourceKind",
+        "description": "A backend that supplies managed mods for an app."
+      },
+      "ModType": {
+        "type": "string",
+        "enum": [
+          "regular",
+          "coremod",
+          "builtin",
+          "server",
+          "client",
+          "yukibot"
+        ],
+        "title": "ModType"
+      },
+      "ModUploadDiscarded": {
+        "properties": {
+          "discarded": {
+            "type": "boolean",
+            "const": true,
+            "title": "Discarded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "discarded"
+        ],
+        "title": "ModUploadDiscarded"
+      },
+      "ModUploadResult": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "ModUploadResult"
       },
       "ModWebAppearanceSettings-Input": {
         "properties": {
@@ -10138,6 +11951,145 @@
         "title": "NodeFactorioCredentialSource",
         "description": "Safe authentication metadata for one installed Factorio instance."
       },
+      "NodeModUploadComponent": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size Bytes"
+          },
+          "status": {
+            "$ref": "#/components/schemas/NodeModUploadComponentStatus"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "installed_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "size_bytes",
+          "status"
+        ],
+        "title": "NodeModUploadComponent"
+      },
+      "NodeModUploadComponentStatus": {
+        "type": "string",
+        "enum": [
+          "new",
+          "update",
+          "existing",
+          "protected"
+        ]
+      },
+      "NodeModUploadLimits": {
+        "properties": {
+          "max_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Bytes"
+          },
+          "max_extracted_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Extracted Bytes"
+          },
+          "max_file_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max File Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "max_bytes",
+          "max_extracted_bytes",
+          "max_file_bytes"
+        ],
+        "title": "NodeModUploadLimits"
+      },
+      "NodeModUploadPreview": {
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Upload Id"
+          },
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/NodeModUploadComponent"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Components"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "upload_id",
+          "components",
+          "expires_at"
+        ],
+        "title": "NodeModUploadPreview"
+      },
+      "NodeModUploadSelection": {
+        "properties": {
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Names"
+          },
+          "replace_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Replace Names",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "names"
+        ],
+        "title": "NodeModUploadSelection"
+      },
       "NodeOperationState": {
         "type": "string",
         "enum": [
@@ -12185,6 +14137,20 @@
           "title_style"
         ],
         "title": "PropertySnapshot"
+      },
+      "Provider": {
+        "type": "string",
+        "enum": [
+          "MODRINTH",
+          "CURSEFORGE",
+          "NEXUSMODS",
+          "WUBE",
+          "MODIO",
+          "STEAM",
+          "TRANSPORTFEVERNET"
+        ],
+        "title": "Provider",
+        "description": "Supported mod provider identifiers."
       },
       "RecordedContext": {
         "properties": {
