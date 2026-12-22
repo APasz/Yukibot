@@ -1,6 +1,11 @@
 import traceback
 from pathlib import Path
 
+from runtime_startup import require_supported_runtime
+
+if __name__ == "__main__":
+    require_supported_runtime()
+
 import hikari
 
 import config
@@ -24,6 +29,7 @@ def load_reset_token(token_file: Path = TOKEN_FILE) -> str:
 
 
 def create_bot() -> hikari.GatewayBot:
+    require_supported_runtime()
     bot = hikari.GatewayBot(token=load_reset_token())
 
     @bot.listen()

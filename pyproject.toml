@@ -30,6 +30,7 @@ dependencies = [
     "pydantic-settings",
     "python-dateutil",
     "python-dotenv>=1.2.2",
+    "pywin32; platform_system == 'Windows'",
     "rarfile>=4.5,<5",
     "regex",
     "requests",

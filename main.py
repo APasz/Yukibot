@@ -13,20 +13,25 @@ from logging import Logger
 from pathlib import Path
 from typing import Protocol
 
+from runtime_startup import initialise_process, require_supported_runtime
 from startup_logging import install_startup_exception_logger
 
-install_startup_exception_logger()
+
+def _prepare_runtime() -> None:
+    require_supported_runtime()
+    install_startup_exception_logger()
+    initialise_process()
+
+
+# Direct launches initialise logging and configuration before application imports.
+if __name__ == "__main__":
+    _prepare_runtime()
 
 import hikari
 import hikariwave
 import lightbulb
 
 import config
-
-from runtime_startup import initialise_process
-
-initialise_process()
-
 import authority_service
 import _sys
 from _activity import Activity_Manager, Provider_CPU, Provider_DISK, Provider_RAM
@@ -510,6 +515,11 @@ def _run_gateway(bot: hikari.GatewayBot) -> None:
 
 
 def main() -> None:
+    _prepare_runtime()
+    _run()
+
+
+def _run() -> None:
     config.IS_SHUTTINGDOWN = False
     log.info(f"Running {os.getpid()}")
     profile = config.ACTIVE_BOT_PROFILE
@@ -1246,6 +1256,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    _run()
 
 # AiviA APasz

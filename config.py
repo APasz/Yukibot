@@ -549,10 +549,6 @@ CHAT_IGNORE: str = "!"
 
 # user config end
 
-if os.name == "nt":
-    print("Windows not supported!")
-    exit(2)
-
 
 def _load_env_settings() -> EnvSettings:
     return EnvSettings()

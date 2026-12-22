@@ -4688,7 +4688,10 @@ class ModWebTests(unittest.TestCase):
                 self.run_kwargs = kwargs
 
         ui: FakeUi = FakeUi()
-        ModWebService()._run_server(object(), ui)
+        service = ModWebService()
+        with patch.object(service._backend.node_api.operations, "close") as close:
+            service._run_server(object(), ui)
+            close.assert_called_once_with()
 
         self.assertIsNotNone(ui.run_kwargs)
         assert ui.run_kwargs is not None

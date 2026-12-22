@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import logging
 import json
-import os
 import sys
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -30,11 +30,10 @@ class StartupLoggingTests(unittest.TestCase):
             del exc_type, exc_traceback
             captured_errors.append(str(exc_value))
 
-        original_cwd = Path.cwd()
+        temp_dir = self.enterContext(TemporaryDirectory())
         startup_logging._installed = False
         try:
-            with TemporaryDirectory() as temp_dir:
-                os.chdir(temp_dir)
+            with chdir(temp_dir):
                 sys.excepthook = capture_previous_hook
                 startup_logging.install_startup_exception_logger()
 
@@ -50,12 +49,11 @@ class StartupLoggingTests(unittest.TestCase):
                 ]
                 self.assertIn("Unhandled exception during process startup/runtime", log_text)
                 self.assertIn("ModuleNotFoundError: No module named 'apps._node_api'", log_text)
-                self.assertTrue((Path(temp_dir) / startup_logging.STARTUP_LOG_LINK).is_symlink())
+                self.assertTrue(startup_logging.STARTUP_LOG_LINK.samefile(startup_logging.STARTUP_LOG_FILE))
                 self.assertEqual("CRITICAL", machine_events[-1]["level"])
                 self.assertTrue(machine_events[-1]["timestamp"].endswith("Z"))
                 self.assertEqual(["No module named 'apps._node_api'"], captured_errors)
         finally:
-            os.chdir(original_cwd)
             sys.excepthook = previous_hook
             startup_logging._installed = False
             for handler in list(logger.handlers):

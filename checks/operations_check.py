@@ -5,7 +5,8 @@ import logging
 import sqlite3
 import threading
 import unittest
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -36,6 +37,13 @@ from node_api.operations import (
 from node_api.operations_routes import register_operation_routes
 from node_api.request_auth import NodeRequestContext
 from node_auth import NodeApiScope
+
+
+@contextmanager
+def _connect_database(path: Path) -> Iterator[sqlite3.Connection]:
+    # The connection's own context manager ends the transaction but leaves the file open.
+    with closing(sqlite3.connect(path)) as database, database:
+        yield database
 
 
 class _RouteAuth:
@@ -111,9 +119,10 @@ class NodeOperationsCheck(unittest.TestCase):
         )
 
     def test_persisted_operation_retains_sanitised_progress_and_history(self) -> None:
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
             database_path = Path(temp_dir) / "operations.sqlite3"
             operations = NodeOperationService(database_path=database_path)
+            stack.callback(operations.close)
             operation = operations.create(
                 kind=NodeOperationKind.APP_INSTALL,
                 node_name="node-a",
@@ -149,6 +158,7 @@ class NodeOperationsCheck(unittest.TestCase):
             )
 
             reopened = NodeOperationService(database_path=database_path)
+            stack.callback(reopened.close)
             record = reopened.get(operation.operation_id)
 
         self.assertEqual(record.state, NodeOperationState.SUCCEEDED)
@@ -157,10 +167,10 @@ class NodeOperationsCheck(unittest.TestCase):
         self.assertEqual(record.progress_percent, 100.0)
 
     def test_list_records_can_omit_log_lines_for_operation_summaries(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            operations = NodeOperationService(
-                database_path=Path(temp_dir) / "operations.sqlite3"
-            )
+        with (
+            TemporaryDirectory() as temp_dir,
+            closing(NodeOperationService(database_path=Path(temp_dir) / "operations.sqlite3")) as operations,
+        ):
             operation = operations.create(
                 kind=NodeOperationKind.APP_INSTALL,
                 node_name="node-a",
@@ -231,12 +241,13 @@ class NodeOperationsCheck(unittest.TestCase):
 
     def test_persisted_result_artifact_retains_its_app_target_and_expires(self) -> None:
         now_unix_ms = [1_000]
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
             database_path = Path(temp_dir) / "operations.sqlite3"
             operations = NodeOperationService(
                 database_path=database_path,
                 now_unix_ms=lambda: now_unix_ms[0],
             )
+            stack.callback(operations.close)
             operation = operations.create(
                 kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
                 node_name="node-a",
@@ -261,6 +272,7 @@ class NodeOperationsCheck(unittest.TestCase):
                 database_path=database_path,
                 now_unix_ms=lambda: now_unix_ms[0],
             )
+            stack.callback(reopened.close)
             record = reopened.get(operation.operation_id)
             records_for_app = reopened.list_records(
                 kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
@@ -946,9 +958,10 @@ class NodeOperationsCheck(unittest.TestCase):
     def test_reopening_marks_active_operations_interrupted_and_releases_resources(
         self,
     ) -> None:
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
             database_path = Path(temp_dir) / "operations.sqlite3"
             first = NodeOperationService(database_path=database_path)
+            stack.callback(first.close)
             operation = first.create(
                 kind=NodeOperationKind.APP_INSTALL,
                 node_name="node-a",
@@ -965,6 +978,7 @@ class NodeOperationsCheck(unittest.TestCase):
             )
 
             reopened = NodeOperationService(database_path=database_path)
+            stack.callback(reopened.close)
             recovered = reopened.get(operation.operation_id)
             successor = reopened.create(
                 kind=NodeOperationKind.APP_INSTALL,
@@ -1017,12 +1031,13 @@ class NodeOperationsCheck(unittest.TestCase):
         self.assertNotEqual(successor.operation_id, operation.operation_id)
 
     def test_database_history_pruning_keeps_recent_records_when_times_tie(self) -> None:
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
             operations = NodeOperationService(
                 database_path=Path(temp_dir) / "operations.sqlite3",
                 completed_history_limit=2,
                 now_unix_ms=lambda: 1,
             )
+            stack.callback(operations.close)
             operation_ids: list[str] = []
             for index in range(3):
                 operation = operations.create(
@@ -1247,13 +1262,27 @@ class NodeOperationsCheck(unittest.TestCase):
 
         self.assertEqual(asyncio.run(_run()), NodeOperationState.CANCELLED)
 
+    def test_close_releases_the_database_and_allows_lazy_reopening(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "operations.sqlite3"
+            with closing(NodeOperationService(database_path=path)) as operations:
+                self.assertEqual(operations.list_records(), ())
+                operations.close()
+                operations.close()
+                path.rename(path.with_suffix(".old"))
+                operations.cancel_pending()
+                operations.hard_cancel_pending()
+                self.assertFalse(path.exists())
+                self.assertEqual(operations.list_records(), ())
+                self.assertTrue(path.is_file())
+
     def test_fresh_database_creation_uses_current_schema_version(self) -> None:
         with TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "operations.sqlite3"
-            operations = NodeOperationService(database_path=database_path)
-            self.assertEqual(operations.list_records(), ())
+            with closing(NodeOperationService(database_path=database_path)) as operations:
+                self.assertEqual(operations.list_records(), ())
 
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 version = database.execute("PRAGMA user_version").fetchone()
                 table_rows = database.execute(
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -1271,9 +1300,10 @@ class NodeOperationsCheck(unittest.TestCase):
         )
 
     def test_reopening_current_schema_preserves_its_version(self) -> None:
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
             database_path = Path(temp_dir) / "operations.sqlite3"
             first = NodeOperationService(database_path=database_path)
+            stack.callback(first.close)
             operation = first.create(
                 kind=NodeOperationKind.APP_INSTALL,
                 node_name="node-a",
@@ -1288,24 +1318,26 @@ class NodeOperationsCheck(unittest.TestCase):
             )
 
             reopened = NodeOperationService(database_path=database_path)
+            stack.callback(reopened.close)
             self.assertEqual(
                 reopened.get(operation.operation_id).state,
                 NodeOperationState.SUCCEEDED,
             )
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 version = database.execute("PRAGMA user_version").fetchone()
 
         self.assertEqual(version, (3,))
 
     def test_version_zero_database_is_upgraded_to_current_schema_version(self) -> None:
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
             database_path = Path(temp_dir) / "operations.sqlite3"
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 database.execute("CREATE TABLE legacy_marker (value TEXT NOT NULL)")
                 database.execute("INSERT INTO legacy_marker (value) VALUES ('kept')")
                 database.execute("PRAGMA user_version = 0")
 
             operations = NodeOperationService(database_path=database_path)
+            stack.callback(operations.close)
             operation = operations.create(
                 kind=NodeOperationKind.APP_INSTALL,
                 node_name="node-a",
@@ -1314,7 +1346,7 @@ class NodeOperationsCheck(unittest.TestCase):
                 progress=NodeOperationProgress(summary="Queued."),
             )
             self.assertEqual(operations.get(operation.operation_id).state, NodeOperationState.QUEUED)
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 version = database.execute("PRAGMA user_version").fetchone()
                 marker = database.execute("SELECT value FROM legacy_marker").fetchone()
                 table_rows = database.execute(
@@ -1336,7 +1368,7 @@ class NodeOperationsCheck(unittest.TestCase):
     def test_version_one_database_upgrades_existing_records_to_current_version(self) -> None:
         with TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "operations.sqlite3"
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 database.execute(
                     """
                     CREATE TABLE node_operations (
@@ -1402,9 +1434,9 @@ class NodeOperationsCheck(unittest.TestCase):
                 )
                 database.execute("PRAGMA user_version = 1")
 
-            operations = NodeOperationService(database_path=database_path)
-            record = operations.get("legacy-operation")
-            with sqlite3.connect(database_path) as database:
+            with closing(NodeOperationService(database_path=database_path)) as operations:
+                record = operations.get("legacy-operation")
+            with _connect_database(database_path) as database:
                 version = database.execute("PRAGMA user_version").fetchone()
                 columns = tuple(
                     row[1]
@@ -1420,7 +1452,7 @@ class NodeOperationsCheck(unittest.TestCase):
     def test_failed_database_migration_rolls_back(self) -> None:
         with TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "operations.sqlite3"
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 database.execute(
                     "CREATE TABLE node_operations (operation_id TEXT PRIMARY KEY)"
                 )
@@ -1429,7 +1461,7 @@ class NodeOperationsCheck(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 NodeOperationService(database_path=database_path).list_records()
 
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 version = database.execute("PRAGMA user_version").fetchone()
                 table_rows = database.execute(
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -1441,14 +1473,14 @@ class NodeOperationsCheck(unittest.TestCase):
     def test_newer_database_schema_version_is_rejected_without_changes(self) -> None:
         with TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "operations.sqlite3"
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 database.execute("CREATE TABLE future_marker (value TEXT NOT NULL)")
                 database.execute("PRAGMA user_version = 4")
 
             with self.assertRaises(NodeOperationSchemaVersionError) as raised:
                 NodeOperationService(database_path=database_path).list_records()
 
-            with sqlite3.connect(database_path) as database:
+            with _connect_database(database_path) as database:
                 version = database.execute("PRAGMA user_version").fetchone()
                 table_rows = database.execute(
                     "SELECT name FROM sqlite_master WHERE type = 'table'"

@@ -17,6 +17,7 @@ def _run_isolated(code: str, directory: str) -> subprocess.CompletedProcess[str]
         "PATH": os.environ.get("PATH", ""),
         "PYTHONPATH": str(_PROJECT_ROOT),
         "YUKIBOT_ENV_FILE": "",
+        "HOME": directory,
         "BOT_PROFILE": "yuki",
         "DISCORD_GUILD": "123456789012345678",
         "DIR_APP": str(Path(directory) / "apps"),
@@ -24,6 +25,10 @@ def _run_isolated(code: str, directory: str) -> subprocess.CompletedProcess[str]
         "DIR_OPT": str(Path(directory) / "opt"),
         "PUBLIC_BASE_URL": "https://example.test",
     }
+    if os.name == "nt":
+        # Winsock needs SystemRoot when asyncio imports _overlapped.
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        env["USERPROFILE"] = directory
     return subprocess.run(
         [sys.executable, "-c", code],
         cwd=directory,
@@ -31,6 +36,7 @@ def _run_isolated(code: str, directory: str) -> subprocess.CompletedProcess[str]
         text=True,
         capture_output=True,
         check=True,
+        timeout=30,
     )
 
 
@@ -68,6 +74,51 @@ assert "PUBLIC_IP" not in vars(config)
 """.replace("FIRST_MODULE", repr(first_module)),
                 directory,
             )
+        assert list(Path(directory).iterdir()) == []
+
+
+def test_importing_entry_points_defers_network_storage_and_logging(tmp_path: Path) -> None:
+    _run_isolated(
+        """
+import sys
+from unittest.mock import patch
+
+hook = sys.excepthook
+with patch("config.public_ip", side_effect=AssertionError("public IP lookup")), \\
+     patch("identity.Name_Cache._read", side_effect=AssertionError("name cache read")):
+    import main
+    import reset_gcmds
+    import config
+    assert "PUBLIC_IP" not in vars(config)
+    assert sys.excepthook is hook
+""",
+        str(tmp_path),
+    )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows startup guard")
+@pytest.mark.parametrize("module", ["main", "reset_gcmds"])
+def test_windows_launch_stops_before_runtime_setup(module: str) -> None:
+    with TemporaryDirectory() as directory:
+        result = _run_isolated(
+            f"""
+import os
+import runpy
+import sys
+
+del os.environ["BOT_PROFILE"]
+try:
+    runpy.run_module({module!r}, run_name="__main__")
+except SystemExit as exc:
+    assert exc.code == 2
+    assert "config" not in sys.modules
+else:
+    raise AssertionError("Windows startup was allowed")
+""",
+            directory,
+        )
+        assert "Windows not supported!" in result.stdout
         assert list(Path(directory).iterdir()) == []
 
 

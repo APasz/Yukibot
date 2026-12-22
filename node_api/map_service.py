@@ -395,7 +395,9 @@ class NodeMapService:
         return self._cached_store(self._annotation_stores, app.map_annotations_path, AppMapAnnotationStore)
 
     def _cached_store[T](self, stores: dict[Path, T], path: Path, factory: Callable[[Path], T]) -> T:
-        path = path.resolve()
+        # On Windows, resolving a file while its parent is being created can
+        # intermittently retain the extended path prefix and split the lock.
+        path = path.resolve() if path.is_symlink() else path.parent.resolve() / path.name
         with self._store_lock:
             store = stores.get(path)
             if store is None:

@@ -499,6 +499,13 @@ class NodeOperationService:
         self._pending_changes: deque[tuple[NodeOperationChange, tuple[str, ...]]] = deque()
         self._dispatching_changes = False
 
+    def close(self) -> None:
+        """Release the database after workers stop. Later use reopens it and runs recovery."""
+        with self._lock:
+            if self._database is not None:
+                self._database.close()
+                self._database = None
+
     def subscribe_changes(
         self,
         callback: Callable[[NodeOperationChange], None],
@@ -930,6 +937,8 @@ class NodeOperationService:
 
     def _cancel_pending(self, *, kind: NodeOperationKind | None, hard: bool) -> None:
         with self._lock:
+            if not self._tasks:
+                return
             self._ensure_database_locked()
             operation_ids: list[str] = []
             for operation_id in self._tasks:

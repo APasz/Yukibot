@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from typing import IO, Any, Callable, ClassVar, Generic, Protocol, TypeVar, cast
 
@@ -360,7 +361,6 @@ class App(Generic[ConfigT], ABC):
     file_errout: Path
     act_err_counts: dict[str, int] = {}
     act_err_threshold: int = 25
-    name_cache: Name_Cache = Name_Cache()
     am_receiver: "AM_Receiver | None" = None
     chat_relay_outbound: bool = False
     cmd_start: list[str]
@@ -390,6 +390,10 @@ class App(Generic[ConfigT], ABC):
     config_file_read_level_override: Power_Level | None = None
     config_file_write_level_override: Power_Level | None = None
     save_file_write_level_override: Power_Level | None = None
+
+    @cached_property
+    def name_cache(self) -> Name_Cache:
+        return Name_Cache()
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()

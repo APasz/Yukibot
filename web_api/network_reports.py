@@ -10,7 +10,7 @@ from uuid import UUID
 from diskcache import Cache
 from pydantic import ConfigDict
 
-from cache_safety import prepare_private_cache_directory
+from cache_safety import prepare_disk_cache_directory
 
 from .browser import BrowserIdentity
 from .network_models import (
@@ -34,7 +34,7 @@ class _StoredReportSummary(NetworkModel):
 class NetworkReportStore:
     def __init__(self, directory: Path) -> None:
         self._cache = Cache(
-            directory=prepare_private_cache_directory(directory),
+            directory=prepare_disk_cache_directory(directory),
             size_limit=64 * 1024 * 1024,
         )
 

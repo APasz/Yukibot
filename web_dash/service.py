@@ -332,6 +332,8 @@ class ModWebService(
             self._startup_error = xcp
             log.exception("Mod web server failed")
             self._startup_signal.set()
+        finally:
+            self._backend.node_api.operations.close()
 
     def _import_nicegui(self) -> tuple[ModWebFastApiApp, ModWebRouteUi]:
         try:

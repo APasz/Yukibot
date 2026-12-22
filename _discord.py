@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from functools import cached_property
 from logging import Logger
 from pathlib import Path
 from re import Pattern
@@ -1374,7 +1375,10 @@ class DC_Relay(metaclass=Singleton):
     _MAX_TRACKED_DISCORD_CHAT_MESSAGES: int = 5_000
     _QUEUE_WORKER_RESTART_DELAY_SECONDS: float = 1.0
     "channel: Apps"
-    names = Name_Cache()
+
+    @cached_property
+    def names(self) -> Name_Cache:
+        return Name_Cache()
 
     def __init__(self, bot: hikari.GatewayBot) -> None:
         self.bot = bot

@@ -9,9 +9,11 @@ This project now uses [`uv`](https://docs.astral.sh/uv/) for environment and dep
 
 ### Setup
 
+The lockfile expects [hikari_editor](https://github.com/APasz/hikari_editor) beside the Yukibot checkout. Clone it into `../hikari_editor` if it is missing.
+
 ```bash
 cp env.example .env
-uv sync
+uv sync --locked
 ```
 
 `uv` will create `.venv` automatically. The project requires Python `3.14+`.
@@ -21,9 +23,56 @@ Set `YUKIBOT_ENV_FILE` in the process environment to select another dotenv file;
 Importing `config` loads and validates environment settings without starting the process. `main.py` explicitly initialises public address discovery, directories, logging, and local user storage before loading application modules. Other entry points that run the application should call `runtime_startup.initialise_process()` before importing modules that capture runtime configuration. For compatibility, reading a public endpoint from `config` before startup resolves the runtime configuration on demand.
 Import identity types from `identity` and authority operations from `authority_service`; they are no longer re-exported from `config`.
 
+#### Windows development
+
+Use PowerShell from the repository root. The Windows x64 setup was tested with Git, uv, Node.js 24 and pnpm 11. After installing the tools, reopen your terminal or VS Code so it picks up the updated PATH. uv selects Python 3.14 from `.python-version` and creates `.venv` without changing the system Python.
+
+```powershell
+if (-not (Test-Path -LiteralPath ..\hikari_editor)) {
+    git clone https://github.com/APasz/hikari_editor.git ..\hikari_editor
+}
+uv sync --locked
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend build
+pnpm --dir frontend test
+```
+
+For local checks, create a git-ignored `.env` with the following values. The guild ID is a placeholder. Keep any existing `.env` and use `YUKIBOT_ENV_FILE` to select a separate file if needed. No Discord credentials are needed for these checks.
+
+```dotenv
+BOT_PROFILE=yuki
+DISCORD_GUILD=123456789012345678
+DIR_APP=dev_apps
+DIR_TMP=tmp
+DIR_OPT=opt
+INDEV=true
+PUBLIC_BASE_URL=http://127.0.0.1
+MOD_WEB_BIND_HOST=127.0.0.1
+NODE_API_BIND_HOST=127.0.0.1
+```
+
+```powershell
+uv run --locked ruff check .
+uv run --locked pytest -q checks/app_platform_check.py checks/main_check.py checks/reset_gcmds_check.py checks/config_startup_check.py
+uv run --locked pytest -q checks/cache_safety_check.py checks/mod_web_auth_check.py checks/home_frontend_check.py
+uv run --locked pytest -q checks/config_check.py::ConfigLoggingTests checks/startup_logging_check.py checks/operations_check.py checks/app_installer_check.py
+uv run --locked pytest --collect-only -q
+uv run --locked basedpyright --pythonplatform Windows --level error
+```
+
+The last command shows outstanding Windows issues. The default BasedPyright target is Linux. For browser checks, install headless Chromium with `uv run --locked playwright install --only-shell chromium`. Voice and music playback use `ffmpeg` on PATH.
+
 ### Platform compatibility
 
-Native Windows startup remains blocked in `config.py` while compatibility work continues. Bot and Portal support is assessed separately from managed games. Existing adapters default to Linux/x86_64; Factorio also supports Linux/ARM64.
+The bot and command reset modules can be imported for development without starting logging, looking up the public IP or loading the Discord name cache. Direct bot, Portal and command reset launches on Windows stop before reading application settings. Managed games declare platform support independently. Existing adapters default to Linux/x86_64. Factorio also supports Linux/ARM64.
+
+On Windows, private cache directories allow access only to the account running Yukibot, SYSTEM and local Administrators. Yukibot checks the directory owner and access rules before opening a private cache. The rules must cover new files and subdirectories. Yukibot rejects junctions, other reparse points and grants to other accounts.
+
+If the session cache at `.cache/mod_web_sessions` is rejected, set `MOD_WEB_SESSION_CACHE_DIR` to a fresh directory under a trusted, private parent. Avoid junctions and symbolic links anywhere in the path. An environment variable such as `%LOCALAPPDATA%\Yukibot\sessions` is expanded before validation. Yukibot leaves the old permissions and data untouched. A fresh session cache requires users to sign in again.
+
+The atomic file helpers in `_file.py` copy an existing file's Windows access rules to the staged file before writing data. Private writes use the same restricted set of accounts as private cache directories. New ordinary files inherit their parent directory's permissions.
+
+On Windows the current logs in `logs/` are hard links to the files in `logs/_user/`. Keep both directories on the same volume with hard link support. No symbolic link privilege is needed for logging.
 
 Adapters declare a non-empty `frozenset[AppPlatform]` through `App.supported_platforms`. Each immutable platform pairs an `AppOperatingSystem` (`LINUX`, `WINDOWS`, `MACOS`) with an `AppArchitecture` (`X86_64`, `ARM64`). Explicit pairs prevent support for Linux/ARM64 and Windows/x86_64 from accidentally enabling Windows/ARM64. These are code declarations, not instance configuration overrides. For example, an adapter verified on Linux/x86_64 and Windows/x86_64 would declare:
 
@@ -42,15 +91,14 @@ Factorio derives its supported platforms, native download target, and executable
 
 Frontend builds use `uv` to select Python, POSIX ownership imports are deferred until a game needs them, and dev-cluster PID checks use `psutil.pid_exists`. Archive imports, exports, and Modrinth download metadata share Windows-safe name validation. Generated frontend contracts use consistent LF line endings.
 
-The locked Python 3.14 dependency plan resolves for Windows x64 (`uv sync --locked --dry-run --python-platform x86_64-pc-windows-msvc --python 3.14 --no-python-downloads`). This checks the installation plan without installing or running Windows packages.
-
 Before removing the startup blocker, the remaining work includes:
 
 - Replacing POSIX FIFO use in `cmd_music.py` for generated audio.
 - Handling Windows Portal shutdown signals and dev-cluster process-tree termination.
-- Validating private cache access through Windows permissions rather than POSIX mode bits.
 - Providing platform-specific host reboot and updater behaviour. The updater currently assumes OpenSSH control sockets, optional `sshpass`, and POSIX remote commands; text sent to remote shells also needs explicit LF handling.
-- Running native Windows dependency installation, startup/shutdown, authentication/cache, file-operation, and frontend checks. Linux tests and Windows-targeted type analysis do not establish runtime compatibility.
+- Checking ZIP member names with Windows path separators and closing open files before moving or removing them.
+- Handling symbolic links used by game adapters and file operations on Windows accounts without the symlink privilege.
+- Verifying startup, shutdown, authentication, cache access, file operations and Portal browser tests on Windows. The locked Python installation, frontend build and Vitest suite have been exercised on Windows x64.
 
 ### Run
 

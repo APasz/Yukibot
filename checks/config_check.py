@@ -354,10 +354,62 @@ class ConfigLoggingTests(unittest.TestCase):
             self.assertEqual("", current_path.read_text(encoding="utf-8"))
             self.assertEqual("current session", first_archive_path.read_text(encoding="utf-8"))
             self.assertEqual("first prior session", second_archive_path.read_text(encoding="utf-8"))
-            self.assertTrue(current_link_path.is_symlink())
-            self.assertEqual(current_path, current_link_path.resolve())
+            self.assertTrue(current_link_path.samefile(current_path))
+            if os.name != "nt":
+                self.assertTrue(current_link_path.is_symlink())
             self.assertFalse((log_directory / "System.1.log").exists())
             self.assertFalse((log_directory / "System.2.log").exists())
+
+    def test_current_log_link_cannot_replace_the_log_itself(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            current = directory / "System.log"
+            current.write_text("keep", encoding="utf-8")
+            (directory / "user").mkdir()
+            alias = directory / "user" / ".." / current.name
+            with self.assertRaisesRegex(ValueError, "separate"):
+                config.SessionRotatingFileHandler(current, current_link_path=alias)
+            self.assertEqual(current.read_text(encoding="utf-8"), "keep")
+
+    def test_current_log_link_follows_the_new_session_and_preserves_the_previous_one(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            link = Path(temp_dir) / "System.log"
+            current = link.parent / "user" / link.name
+            for text in ("first", "second"):
+                handler = config.SessionRotatingFileHandler(current, legacy_path=link, current_link_path=link)
+                try:
+                    handler.emit(self._record(name="test", level=logging.INFO, pathname=__file__, message=text))
+                    self.assertTrue(link.samefile(current))
+                    self.assertEqual(link.read_text().strip(), text)
+                finally:
+                    handler.close()
+            self.assertEqual(current.with_suffix(".1.log").read_text().strip(), "first")
+
+    def test_failed_rotation_leaves_current_link_and_contents_intact(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            link = Path(temp_dir) / "System.log"
+            current = link.parent / "user" / link.name
+            handler = config.SessionRotatingFileHandler(current, legacy_path=link, current_link_path=link)
+            handler.close()
+            current.write_text("first", encoding="utf-8")
+
+            with patch.object(Path, "replace", side_effect=PermissionError("busy")):
+                with self.assertRaisesRegex(PermissionError, "busy"):
+                    config.SessionRotatingFileHandler(current, legacy_path=link, current_link_path=link)
+            self.assertTrue(link.samefile(current))
+            self.assertEqual(link.read_text(encoding="utf-8"), "first")
+
+    def test_link_collision_does_not_rotate_or_overwrite_unrelated_logs(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            link = Path(temp_dir) / "System.log"
+            current = link.parent / "user" / link.name
+            current.parent.mkdir()
+            current.write_text("current", encoding="utf-8")
+            link.write_text("other", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                config.SessionRotatingFileHandler(current, current_link_path=link)
+            self.assertEqual(link.read_text(encoding="utf-8"), "other")
+            self.assertEqual(current.read_text(encoding="utf-8"), "current")
 
     def test_session_log_handler_tolerates_concurrent_archive_rotation(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -385,7 +437,12 @@ class ConfigLoggingTests(unittest.TestCase):
             log_directory = Path(temp_dir)
             current_path = log_directory / "user" / "System.log"
             current_link_path = log_directory / "System.log"
-            current_link_path.symlink_to(current_path)
+            current_path.parent.mkdir()
+            current_path.touch()
+            if os.name == "nt":
+                current_link_path.hardlink_to(current_path)
+            else:
+                current_link_path.symlink_to(current_path)
             original_unlink = Path.unlink
 
             def _unlink_after_concurrent_removal(path: Path, missing_ok: bool = False) -> None:
@@ -401,8 +458,7 @@ class ConfigLoggingTests(unittest.TestCase):
                 )
             handler.close()
 
-            self.assertTrue(current_link_path.is_symlink())
-            self.assertEqual(current_path, current_link_path.resolve())
+            self.assertTrue(current_link_path.samefile(current_path))
 
     def test_machine_json_formatter_uses_utc_session_context(self) -> None:
         formatter = config.MachineJsonFormatter(node_name="yuki", bot_profile="yuki")

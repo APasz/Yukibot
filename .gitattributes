@@ -1,0 +1,2 @@
+# Match the frontend contract generators on Windows checkouts.
+frontend/src/generated/** text eol=lf

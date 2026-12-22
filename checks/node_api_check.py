@@ -283,6 +283,7 @@ from node_api.realtime_service import NodeRealtimeService
 from node_api.relay import NodeRelayTTSRequest, RemoteRelayTTSForwarder
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
 from node_api.route_contracts import DiscordHealthComponentState, DiscordHealthSnapshot, DiscordServiceState
+from node_api.http import NodeApiHttpService
 from node_api.service import NodeApiService
 from node_api.settings import NodeSettingEntry, NodeSettingForcedState, NodeSettingList
 from node_api.storage_routes import FACTORIO_MOD_SETTINGS_ACCESS_LEVEL
@@ -2011,6 +2012,15 @@ class NodeApiTests(unittest.TestCase):
             app_name=None,
             scopes=service.operation_api.stream_read_scopes(),
         )
+
+    def test_server_exit_releases_the_operation_database(self) -> None:
+        service = NodeApiHttpService()
+        server = Mock()
+        with patch.object(service._node_api.operations, "close") as close:
+            server.run.side_effect = close.assert_not_called
+            service._run_server(server)
+            server.run.assert_called_once_with()
+            close.assert_called_once_with()
 
     def test_shutdown_closes_state_subscriptions_after_realtime_extraction(self) -> None:
         service = NodeApiService()

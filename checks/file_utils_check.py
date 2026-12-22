@@ -11,8 +11,27 @@ import hikari
 
 import config
 
-from _file import File_Utils, atomic_write_bytes, atomic_write_files, read_log_tail
+from _file import File_Utils, _atomic_io_path, atomic_write_bytes, atomic_write_files, read_log_tail
 from checks.rar_helpers import RAR_FIXTURES, UNRAR_AVAILABLE, stored_rar
+
+if os.name == "nt":
+    import ntsecuritycon
+    import win32security
+
+    from checks.windows_acl_helpers import grant_everyone, granted_sids
+
+
+def _set_custom_permissions(path: Path) -> None:
+    if os.name == "nt":
+        grant_everyone(path, ntsecuritycon.FILE_READ_DATA)
+    else:
+        path.chmod(0o640)
+
+
+def _permissions(path: Path) -> int | set[str]:
+    if os.name == "nt":
+        return granted_sids(path)
+    return path.stat().st_mode & 0o777
 
 
 class FileUtilsTests(unittest.TestCase):
@@ -26,16 +45,54 @@ class FileUtilsTests(unittest.TestCase):
             self.assertTrue(tail.truncated)
             self.assertFalse(read_log_tail(pointer, max_lines=3).truncated)
 
+    def test_atomic_write_accepts_a_full_length_filename(self) -> None:
+        with TemporaryDirectory() as directory:
+            pointer = Path(directory) / ("a" * 251 + ".txt")
+            readable = _atomic_io_path(pointer)
+            try:
+                atomic_write_bytes(pointer, b"original")
+                atomic_write_bytes(pointer, b"updated")
+                self.assertEqual(readable.read_bytes(), b"updated")
+                self.assertEqual(list(pointer.parent.iterdir()), [pointer])
+            finally:
+                readable.unlink(missing_ok=True)
+
     def test_atomic_write_preserves_existing_permissions(self) -> None:
         with TemporaryDirectory() as temporary:
             pointer = Path(temporary) / "settings.json"
             pointer.write_bytes(b"old")
-            pointer.chmod(0o640)
+            _set_custom_permissions(pointer)
+            expected = _permissions(pointer)
 
             atomic_write_bytes(pointer, b"new")
 
             self.assertEqual(pointer.read_bytes(), b"new")
-            self.assertEqual(pointer.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(_permissions(pointer), expected)
+            self.assertEqual(list(pointer.parent.iterdir()), [pointer])
+
+    @unittest.skipUnless(os.name == "nt", "Windows access control")
+    def test_private_writes_reject_inherited_grants_and_keep_restricted_permissions(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            grant_everyone(root, ntsecuritycon.FILE_READ_DATA, win32security.OBJECT_INHERIT_ACE)
+            pointer = root / "private.json"
+            pointer.write_bytes(b"old")
+            self.assertIn("S-1-1-0", granted_sids(pointer))
+            atomic_write_bytes(pointer, b"private", private=True)
+            self.assertNotIn("S-1-1-0", granted_sids(pointer))
+            atomic_write_bytes(pointer, b"updated")
+            self.assertNotIn("S-1-1-0", granted_sids(pointer))
+            self.assertEqual(pointer.read_bytes(), b"updated")
+
+    @unittest.skipUnless(os.name == "nt", "Windows access control")
+    def test_unreadable_permissions_leave_original_file_intact(self) -> None:
+        with TemporaryDirectory() as temporary:
+            pointer = Path(temporary) / "settings.json"
+            pointer.write_bytes(b"original")
+            error = win32security.error(5, "GetFileSecurity", "Access denied")
+            with patch.object(win32security, "GetFileSecurity", side_effect=error), self.assertRaises(PermissionError):
+                atomic_write_bytes(pointer, b"new")
+            self.assertEqual(pointer.read_bytes(), b"original")
             self.assertEqual(list(pointer.parent.iterdir()), [pointer])
 
     def test_file_batch_stages_every_file_before_replacing_any(self) -> None:
@@ -54,7 +111,8 @@ class FileUtilsTests(unittest.TestCase):
             root = Path(temporary)
             first, new, last = (root / name for name in ("first", "new", "last"))
             first.write_bytes(b"original first")
-            first.chmod(0o640)
+            _set_custom_permissions(first)
+            expected = _permissions(first)
             last.write_bytes(b"original last")
 
             def replace(source: Path, target: Path) -> Path:
@@ -66,7 +124,7 @@ class FileUtilsTests(unittest.TestCase):
                 atomic_write_files({first: b"changed", new: b"created", last: b"changed"})
 
             self.assertEqual(first.read_bytes(), b"original first")
-            self.assertEqual(first.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(_permissions(first), expected)
             self.assertEqual(last.read_bytes(), b"original last")
             self.assertEqual(set(root.iterdir()), {first, last})
 
@@ -246,6 +304,16 @@ class FileUtilsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "conflicting paths"):
                     File_Utils.extract(archive_path, root / "Mods")
                 self.assertEqual(tuple((root / "Mods").iterdir()), ())
+
+    def test_zip_extraction_preserves_unrelated_permission_errors(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive_path = root / "ExampleMod.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("settings.xml", "settings")
+            with patch.object(Path, "open", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(PermissionError, "denied"):
+                    File_Utils._extract_zip_archive(archive_path, root)
 
     def test_failed_extraction_preserves_destination(self) -> None:
         for existing_destination in (False, True):

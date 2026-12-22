@@ -64,6 +64,7 @@ from apps._console import (
     execute_console_action,
 )
 from apps._instances import AppInstanceStore
+from apps._platform import AppPlatform
 from apps._scs_truck_simulator import ATS_PROFILE, ETS2_PROFILE
 from apps._settings import ChoiceOption, ChoiceSpec
 from apps.gmod import GMOD_DEFAULT_INSTALL_SUBFOLDER
@@ -124,6 +125,8 @@ class _RecordingReceiver(AM_Receiver):
 
 
 class _DummyApp(App[App_Config]):
+    supported_platforms = frozenset({AppPlatform.current()})
+
     _test_port_claims: tuple[AppPortClaim, ...] = ()
 
     @property

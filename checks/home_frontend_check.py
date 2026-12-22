@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -336,10 +337,22 @@ def test_cache_round_trip_is_private_and_bound_to_the_api_origin(
     assert recovered.updated_at == UPDATED
     assert recovered.availability is RemoteNodeAvailability.CONNECTING
     path = next(tmp_path.iterdir())
-    assert path.stat().st_mode & 0o077 == 0
-    path.chmod(0o644)
+    if os.name == "nt":
+        import ntsecuritycon
+
+        from checks.windows_acl_helpers import grant_everyone, granted_sids
+
+        assert granted_sids(path) == granted_sids(tmp_path)
+        grant_everyone(path, ntsecuritycon.FILE_READ_DATA)
+        assert "S-1-1-0" in granted_sids(path)
+    else:
+        assert path.stat().st_mode & 0o077 == 0
+        path.chmod(0o644)
     store.save(SNAPSHOT)
-    assert path.stat().st_mode & 0o077 == 0
+    if os.name == "nt":
+        assert granted_sids(path) == granted_sids(tmp_path)
+    else:
+        assert path.stat().st_mode & 0o077 == 0
     replacement = replace(NODE, api_base_url="https://different.example/api/node")
     assert (
         RemoteNodeStateStore(root=tmp_path, node=replacement).load(replacement) is None

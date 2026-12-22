@@ -25,6 +25,14 @@ import config
 from _async_utils import run_blocking, run_blocking_cancellable
 from archive_safety import extract_rar_entries, open_rar_archive, validated_archive_member_path, validated_rar_entries
 
+if os.name == "nt":
+    from contextlib import closing
+
+    import win32con
+    import win32file
+    import win32security
+    import winerror
+
 log: Logger = logging.getLogger(__name__)
 MOD_UPLOAD_STAGING_PREFIX = ".yukibot-mod-upload-"
 _DISK_SPACE_RESERVE_BYTES = 256 * 1024**2
@@ -77,10 +85,71 @@ def read_log_tail(path: Path, *, max_lines: int, max_bytes: int | None = None) -
     )
 
 
+def _atomic_io_path(path: Path) -> Path:
+    """Use the Windows extended namespace only when an absolute path reaches MAX_PATH."""
+    if os.name != "nt":
+        return path
+    absolute = os.path.abspath(path)
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")) or len(absolute.encode("utf-16-le")) < 260 * 2:
+        return path
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
+if os.name == "nt":
+    def _windows_file_attributes(pointer: Path, *, private: bool):
+        attributes = win32security.SECURITY_ATTRIBUTES()
+        attributes.bInheritHandle = False
+        if private:
+            # Match Python's private directory policy for the owner, SYSTEM and Administrators.
+            attributes.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", win32security.SDDL_REVISION_1
+            )
+        else:
+            try:
+                attributes.SECURITY_DESCRIPTOR = win32security.GetFileSecurity(
+                    str(pointer), win32security.DACL_SECURITY_INFORMATION
+                )
+            except win32security.error as exc:
+                if exc.winerror == winerror.ERROR_FILE_NOT_FOUND:
+                    return None  # New ordinary files inherit the parent directory's permissions.
+                raise
+        return attributes
+
+    def _stage_windows_file(pointer: Path, contents: bytes, *, private: bool) -> Path:
+        """Set access rules at creation, before writing any data to the temporary file."""
+        # The destination name may already fill the filesystem's component limit.
+        temporary = _atomic_io_path(pointer.with_name(f".yukibot-{uuid4().hex}.tmp"))
+        try:
+            handle = win32file.CreateFile(
+                str(temporary),
+                win32con.GENERIC_WRITE,
+                0,
+                _windows_file_attributes(pointer, private=private),
+                win32con.CREATE_NEW,
+                win32con.FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            try:
+                with closing(handle):
+                    _, written = win32file.WriteFile(int(handle), contents)
+                    if written != len(contents):
+                        raise OSError(f"Incomplete write to {temporary}")
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
+            return temporary
+        except win32security.error as exc:
+            raise OSError(None, exc.strerror, str(pointer), exc.winerror) from exc
+
+
 def _stage_file_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> Path:
+    if os.name == "nt":
+        return _stage_windows_file(pointer, contents, private=private)
     temporary: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(prefix=f".{pointer.name}-", dir=pointer.parent, delete=False) as handle:
+        with tempfile.NamedTemporaryFile(prefix=".yukibot-", suffix=".tmp", dir=pointer.parent, delete=False) as handle:
             temporary = Path(handle.name)
             handle.write(contents)
             if not private and pointer.exists():
@@ -93,7 +162,8 @@ def _stage_file_bytes(pointer: Path, contents: bytes, *, private: bool = False) 
 
 
 def atomic_write_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> None:
-    """Preserve existing permissions unless the caller needs an owner-only file."""
+    """Preserve existing permissions unless the caller requests private access."""
+    pointer = _atomic_io_path(pointer)
     temporary = _stage_file_bytes(pointer, contents, private=private)
     try:
         temporary.replace(pointer)
@@ -105,7 +175,7 @@ def atomic_write_files(contents: Mapping[Path, bytes]) -> None:
     """Stage related small files and roll back replacements if a later replacement fails."""
     destinations: dict[Path, bytes] = {}
     for pointer, data in contents.items():
-        destination = pointer.resolve()
+        destination = _atomic_io_path(pointer).resolve()
         if destination in destinations:
             raise ValueError(f"Multiple writes target the same file: {pointer}")
         destinations[destination] = data
@@ -191,7 +261,10 @@ class File_Utils:
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(member, "r") as source, target_path.open("xb") as target:
                         shutil.copyfileobj(source, target)
-                except (FileExistsError, NotADirectoryError, IsADirectoryError) as xcp:
+                except (FileExistsError, NotADirectoryError, IsADirectoryError, PermissionError) as xcp:
+                    # Windows reports access denied when a file entry collides with a directory.
+                    if isinstance(xcp, PermissionError) and not target_path.is_dir():
+                        raise
                     raise ValueError(f"Archive members have conflicting paths: {relative_path}") from xcp
 
     @staticmethod

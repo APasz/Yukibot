@@ -2634,8 +2634,9 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+        downloaded = Path("/tmp/cat.png")
         try:
-            with patch.object(File_Utils, "download_temp", new=AsyncMock(return_value=Path("/tmp/cat.png"))) as download_mock:
+            with patch.object(File_Utils, "download_temp", new=AsyncMock(return_value=downloaded)) as download_mock:
                 await relay.on_dc_message(cast(Any, ctx))
         finally:
             DC_Relay._chat_channels.clear()
@@ -2643,10 +2644,10 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(download_mock.await_count, 1)
         recorded_events = [call.args[0] for call in cast(Any, relay)._record_chat_event.call_args_list]
         self.assertEqual([event.room_id for event in recorded_events], ["minecraft_alpha", "minecraft_beta"])
-        self.assertEqual(recorded_events[0].attachments[0].uri, "/tmp/cat.png")
+        self.assertEqual(recorded_events[0].attachments[0].uri, str(downloaded))
         self.assertEqual(recorded_events[1].attachments[0].uri, "https://cdn.example.invalid/cat.png")
         sent_event, sent_app = cast(Any, relay)._send_chat_event_to_app.await_args.args
-        self.assertEqual(sent_event.attachments[0].uri, "/tmp/cat.png")
+        self.assertEqual(sent_event.attachments[0].uri, str(downloaded))
         self.assertIs(sent_app, first_app)
 
     async def test_on_dc_message_keeps_partial_attachment_downloads_and_appends_failure_notice(self) -> None:
@@ -2713,11 +2714,12 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+        downloaded = Path("/tmp/cat.png")
         try:
             with patch.object(
                 File_Utils,
                 "download_temp",
-                new=AsyncMock(side_effect=(Path("/tmp/cat.png"), RuntimeError("boom"))),
+                new=AsyncMock(side_effect=(downloaded, RuntimeError("boom"))),
             ):
                 await relay.on_dc_message(cast(Any, ctx))
             history = relay.chat_hub.history(app.name)
@@ -2730,7 +2732,7 @@ class DiscordRelayInboundMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sent_event.attachments), 2)
         self.assertEqual(
             {attachment.uri for attachment in sent_event.attachments},
-            {"/tmp/cat.png", "https://cdn.example.invalid/dog.png"},
+            {str(downloaded), "https://cdn.example.invalid/dog.png"},
         )
         self.assertIs(sent_app, app)
         self.assertEqual(len(history), 1)

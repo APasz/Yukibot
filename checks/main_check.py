@@ -19,6 +19,7 @@ import main
 from _manager import AppStartBlocker, AppStartBlockerKind, App_Manager
 from apps._app import App
 from apps._config import AppResourcePointProfile, App_Config
+from apps._platform import AppPlatform
 from maintenance import MaintenanceService
 from mirror_models import MirrorProject
 from relay_notices import BotLifecycleStage, RelayNoticeSeverity, render_system_notice_text
@@ -27,6 +28,7 @@ from restart_targets import RestartTarget
 
 
 class _FakeApp(App[App_Config]):
+    supported_platforms = frozenset({AppPlatform.current()})
     _is_running: bool = False
 
     def check_running(self) -> bool:

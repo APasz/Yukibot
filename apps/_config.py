@@ -2129,7 +2129,7 @@ class App_Config(BaseModel):
     settings_pointer: Path | None = None
     server_log_file: Path | None = None
     logs: InstanceLogs = Field(default_factory=InstanceLogs)
-    join_host: str = config.PUBLIC_ADDR
+    join_host: str = Field(default_factory=lambda: config.PUBLIC_ADDR)
     join_port: int | None = None
     api_host: str | None = None
     api_port: int | None = None

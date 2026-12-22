@@ -1501,6 +1501,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                     raise RuntimeError("Archive worker was not released.")
 
             with (
+                patch.object(AppPlatform, "current", return_value=LINUX_X86_64),
                 patch.object(updater, "fetch_latest_versions", new=AsyncMock(return_value={FactorioUpdateBranch.STABLE: (2, 1, 25)})),
                 patch.object(updater, "download_release", new=AsyncMock(return_value=archive)),
                 patch.object(updater, "_install_release_archive", side_effect=install),
@@ -1541,9 +1542,12 @@ class FactorioUpdaterTests(unittest.TestCase):
                 await asyncio.Future[None]()
                 return {}
 
-            with patch.object(updater, "fetch_latest_versions", new=discover):
+            with (
+                patch.object(AppPlatform, "current", return_value=LINUX_X86_64),
+                patch.object(updater, "fetch_latest_versions", new=discover),
+            ):
                 task = asyncio.create_task(updater.update_selected())
-                await entered.wait()
+                await asyncio.wait_for(entered.wait(), timeout=5)
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task

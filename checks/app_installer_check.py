@@ -4,6 +4,7 @@ import asyncio
 import logging
 import unittest
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -289,9 +290,10 @@ class AppInstallerCheck(unittest.TestCase):
         self.assertEqual(after.log_lines[-1], "Reusing a cached Undead Legacy archive.")
 
     def test_install_progress_is_readable_in_status_and_persisted_logs(self) -> None:
-        with TemporaryDirectory() as temporary:
+        with TemporaryDirectory() as temporary, ExitStack() as stack:
             database_path = Path(temporary) / "operations.sqlite3"
             operations = NodeOperationService(database_path=database_path)
+            stack.callback(operations.close)
             service = NodeAppInstallerService(
                 node_name=lambda: "node-a", invalidate_state_caches=Mock(), operations=operations
             )
@@ -328,7 +330,8 @@ class AppInstallerCheck(unittest.TestCase):
                 secret_values=("admin-secret",),
             )
             self.assertEqual(operations.get(operation.operation_id).state, NodeOperationState.CANCEL_REQUESTED)
-            persisted = NodeOperationService(database_path=database_path).get(operation.operation_id)
+            with closing(NodeOperationService(database_path=database_path)) as reopened:
+                persisted = reopened.get(operation.operation_id)
             self.assertEqual(persisted.log_lines[-1], "stderr: Warning: retrying ******")
             self.assertEqual(persisted.log_lines[-2], f"stdout: {status.summary}")
 
@@ -836,7 +839,7 @@ class AppInstallerCheck(unittest.TestCase):
 
     def test_failed_install_redacts_steam_and_recipe_secrets(self) -> None:
         async def _run() -> None:
-            with TemporaryDirectory() as temp_dir:
+            with TemporaryDirectory() as temp_dir, ExitStack() as stack:
                 manager = _InstallerManager(root=Path(temp_dir))
                 manager.recipe = replace(
                     manager.recipe,
@@ -856,10 +859,12 @@ class AppInstallerCheck(unittest.TestCase):
                 acl = Mock()
                 acl.perm_check = AsyncMock()
                 database_path = Path(temp_dir) / "operations.sqlite3"
+                operations = NodeOperationService(database_path=database_path)
+                stack.callback(operations.close)
                 service = NodeAppInstallerService(
                     node_name=lambda: "node-a",
                     invalidate_state_caches=Mock(),
-                    operations=NodeOperationService(database_path=database_path),
+                    operations=operations,
                 )
                 request = NodeAppInstallRequest(
                     scope="demo",
@@ -894,9 +899,8 @@ class AppInstallerCheck(unittest.TestCase):
                 status = service.install_status(job_id=queued.job_id)
                 self.assertEqual(status.state, NodeAppInstallState.FAILED)
                 self.assertEqual(status.detail, "****** ****** ******")
-                persisted = NodeOperationService(database_path=database_path).get(
-                    queued.job_id
-                )
+                with closing(NodeOperationService(database_path=database_path)) as reopened:
+                    persisted = reopened.get(queued.job_id)
                 persisted_text = "\n".join(
                     (persisted.detail or "", *persisted.log_lines)
                 )
@@ -1160,9 +1164,10 @@ class AppInstallerCheck(unittest.TestCase):
         asyncio.run(_run())
 
     def test_durable_operation_recovery_is_exposed_as_an_interrupted_install(self) -> None:
-        with TemporaryDirectory() as temp_dir:
+        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
             database_path = Path(temp_dir) / "operations.sqlite3"
             first_operations = NodeOperationService(database_path=database_path)
+            stack.callback(first_operations.close)
             operation = first_operations.create(
                 kind=NodeOperationKind.APP_INSTALL,
                 node_name="node-a",
@@ -1176,6 +1181,7 @@ class AppInstallerCheck(unittest.TestCase):
                 progress=NodeOperationProgress(summary="Installing.", phase="installing"),
             )
             recovered_operations = NodeOperationService(database_path=database_path)
+            stack.callback(recovered_operations.close)
             service = NodeAppInstallerService(
                 node_name=lambda: "node-a",
                 invalidate_state_caches=Mock(),

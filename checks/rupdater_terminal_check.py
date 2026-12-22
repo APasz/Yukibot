@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 import errno
-import fcntl
 import io
 import os
-import pty
 import re
 import select
 import signal
 import struct
 import subprocess
 import sys
-import termios
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -33,6 +30,7 @@ class _Terminal(io.StringIO):
         return 1
 
 
+@patch.dict(os.environ, TERM="xterm-256color")
 class RupdaterStatusTests(unittest.TestCase):
     def test_slow_warning_is_logged_once_per_stage_without_escape_sequences(self) -> None:
         terminal = io.StringIO()
@@ -223,10 +221,15 @@ class RupdaterStatusTests(unittest.TestCase):
             self.assertNotIn(rupdater.STATUS_SPINNER[0], log_text)
 
 
+@unittest.skipUnless(os.name == "posix", "Requires a POSIX pseudo-terminal")
 class RupdaterPtyTests(unittest.TestCase):
     def _run_in_terminal(
         self, update: str, *, action: Literal["resize", "prompt", "interrupt", "observe"] = "resize",
     ) -> tuple[str, str, int]:
+        import fcntl
+        import pty
+        import termios
+
         with TemporaryDirectory() as directory:
             master, slave = pty.openpty()
             process: subprocess.Popen[bytes] | None = None

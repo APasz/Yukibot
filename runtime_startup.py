@@ -3,16 +3,22 @@ from __future__ import annotations
 import json
 import logging
 import logging.config
+import os
 import sys
 import tempfile
 import warnings
 from threading import Lock
 
-import config
-
 
 _startup_lock = Lock()
 _started = False
+
+
+def require_supported_runtime() -> None:
+    """Reject unsupported launches before loading settings or installing logging."""
+    if os.name == "nt":
+        print("Windows not supported!")
+        raise SystemExit(2)
 
 
 def initialise_process() -> None:
@@ -25,6 +31,8 @@ def initialise_process() -> None:
 
 
 def _initialise_process() -> None:
+    import config
+
     config.initialise_runtime_config()
     from config import (
         ACTIVE_BOT_PROFILE,

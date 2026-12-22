@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import traceback
 import uuid
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
@@ -54,14 +56,24 @@ class SessionRotatingFileHandler(logging.FileHandler):
 
         file_path = Path(filename)
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        self._migrate_legacy_log(
-            legacy_path=None if legacy_path is None else Path(legacy_path),
-            file_path=file_path,
-            session_count=session_count,
-        )
+        link_path = None if current_link_path is None else Path(current_link_path)
+        legacy = None if legacy_path is None else Path(legacy_path)
+        # Resolve only the parents so a symlink to the log remains a distinct entry.
+        for alias in {link_path, legacy}:
+            if alias is not None and alias.parent.resolve() / alias.name == file_path.parent.resolve() / file_path.name:
+                raise ValueError("The current-log link and legacy path must be separate from the log file.")
+        previous_link = self._current_link(link_path, file_path, legacy)
+        if previous_link is not None and legacy == link_path:
+            legacy = None
+        self._migrate_legacy_log(legacy_path=legacy, file_path=file_path, session_count=session_count)
         self._rotate_session_logs(file_path, session_count=session_count)
-        if current_link_path is not None:
-            self._create_current_log_link(link_path=Path(current_link_path), file_path=file_path)
+        if link_path is not None:
+            # Leave the old link intact if migration or rotation fails.
+            if previous_link is not None:
+                with suppress(FileNotFoundError):
+                    if os.path.samestat(previous_link, link_path.lstat()):
+                        link_path.unlink()
+            self._create_current_log_link(link_path=link_path, file_path=file_path)
         super().__init__(file_path, mode=mode, encoding=encoding, delay=delay, errors=errors)
 
     @staticmethod
@@ -110,18 +122,38 @@ class SessionRotatingFileHandler(logging.FileHandler):
         legacy_path.replace(file_path)
 
     @staticmethod
+    def _current_link(link: Path | None, current: Path, legacy: Path | None) -> os.stat_result | None:
+        """Recognise an existing shortcut before treating a regular file as a legacy log."""
+        if link is None:
+            return None
+        try:
+            existing = link.lstat()
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(existing.st_mode):
+            return existing
+        if stat.S_ISREG(existing.st_mode):
+            try:
+                active = current.stat()
+            except FileNotFoundError:
+                if link == legacy:
+                    return None
+            else:
+                if os.name == "nt" and os.path.samestat(existing, active):
+                    return existing
+        raise RuntimeError(f"Cannot create current-log link: {link} already exists.")
+
+    @staticmethod
     def _create_current_log_link(*, link_path: Path, file_path: Path) -> None:
         link_path.parent.mkdir(parents=True, exist_ok=True)
-        if link_path.is_symlink():
-            try:
-                link_path.unlink()
-            except FileNotFoundError:
-                # Another profile can replace this shared current-log link between
-                # the symlink check and its removal.
-                pass
-        elif link_path.exists():
+        if link_path.exists():
             raise RuntimeError(f"Cannot create current-log link: {link_path} already exists.")
-        link_path.symlink_to(os.path.relpath(file_path, link_path.parent))
+        if os.name == "nt":
+            # Same-volume hard links work without the Windows symlink privilege.
+            file_path.touch()
+            link_path.hardlink_to(file_path)
+        else:
+            link_path.symlink_to(os.path.relpath(file_path, link_path.parent))
 
 
 class MachineJsonFormatter(logging.Formatter):
