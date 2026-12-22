@@ -16,6 +16,7 @@ from checks.rar_helpers import RAR_FIXTURES, UNRAR_AVAILABLE, stored_rar
 
 if os.name == "nt":
     import ntsecuritycon
+    import win32file
     import win32security
 
     from checks.windows_acl_helpers import grant_everyone, granted_sids
@@ -28,9 +29,12 @@ def _set_custom_permissions(path: Path) -> None:
         path.chmod(0o640)
 
 
-def _permissions(path: Path) -> int | set[str]:
+def _permissions(path: Path) -> int | str:
     if os.name == "nt":
-        return granted_sids(path)
+        info = win32security.DACL_SECURITY_INFORMATION
+        return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+            win32security.GetFileSecurity(str(path), info), win32security.SDDL_REVISION_1, info
+        )
     return path.stat().st_mode & 0o777
 
 
@@ -57,6 +61,18 @@ class FileUtilsTests(unittest.TestCase):
             finally:
                 readable.unlink(missing_ok=True)
 
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths")
+    def test_atomic_write_rejects_duplicate_windows_path_spellings(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            extended = Path("\\\\?\\" + str(path))
+            for existing in (False, True):
+                if existing:
+                    path.write_bytes(b"original")
+                with self.subTest(existing=existing), self.assertRaisesRegex(ValueError, "same file"):
+                    atomic_write_files({path: b"first", extended: b"second"})
+                self.assertEqual(path.read_bytes() if path.exists() else None, b"original" if existing else None)
+
     def test_atomic_write_preserves_existing_permissions(self) -> None:
         with TemporaryDirectory() as temporary:
             pointer = Path(temporary) / "settings.json"
@@ -70,6 +86,69 @@ class FileUtilsTests(unittest.TestCase):
             self.assertEqual(_permissions(pointer), expected)
             self.assertEqual(list(pointer.parent.iterdir()), [pointer])
 
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_unreadable_permissions_abort_single_and_batch_writes(self) -> None:
+        with TemporaryDirectory() as directory:
+            pointer = Path(directory) / "settings"
+            pointer.write_bytes(b"original")
+            pointer.chmod(0o640)
+            original_stat = os.stat
+
+            def deny_metadata(path: str | Path, *, follow_symlinks: bool = True) -> os.stat_result:
+                if Path(path) == pointer:
+                    raise PermissionError("cannot read mode")
+                return original_stat(path, follow_symlinks=follow_symlinks)
+
+            with patch.object(os, "stat", deny_metadata):
+                with self.assertRaisesRegex(PermissionError, "cannot read mode"):
+                    atomic_write_bytes(pointer, b"new")
+                with self.assertRaisesRegex(PermissionError, "cannot read mode"):
+                    atomic_write_files({pointer: b"new", pointer.with_suffix(".other"): b"other"})
+            self.assertEqual(pointer.read_bytes(), b"original")
+            self.assertEqual(_permissions(pointer), 0o640)
+            self.assertEqual(list(pointer.parent.iterdir()), [pointer])
+
+    @unittest.skipUnless(os.name == "nt", "Windows access control")
+    def test_moved_file_keeps_its_access_rules_and_future_inheritance(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shared = root / "shared"
+            shared.mkdir()
+            grant_everyone(shared, ntsecuritycon.FILE_READ_DATA, win32security.OBJECT_INHERIT_ACE)
+            source = root / "settings.json"
+            source.write_bytes(b"original")
+            pointer = source.replace(shared / source.name)
+            expected = _permissions(pointer)
+            self.assertNotIn("S-1-1-0", granted_sids(pointer))
+
+            atomic_write_bytes(pointer, b"updated")
+
+            self.assertEqual(_permissions(pointer), expected)
+            self.assertEqual(pointer.read_bytes(), b"updated")
+            grant_everyone(shared, ntsecuritycon.FILE_READ_ATTRIBUTES, win32security.OBJECT_INHERIT_ACE)
+            self.assertIn("S-1-1-0", granted_sids(pointer))
+
+    @unittest.skipUnless(os.name == "nt", "Windows access control")
+    def test_inexact_access_rules_abort_before_writing_any_data(self) -> None:
+        with TemporaryDirectory() as temporary:
+            pointer = Path(temporary) / "settings.json"
+            pointer.write_bytes(b"original")
+            _set_custom_permissions(pointer)
+            unrestricted = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                "D:(A;;FA;;;WD)", win32security.SDDL_REVISION_1
+            )
+            for private in (False, True):
+                with (
+                    self.subTest(private=private),
+                    patch.object(win32security, "GetSecurityInfo", return_value=unrestricted),
+                    patch.object(win32file, "WriteFile") as write,
+                ):
+                    with self.assertRaisesRegex(PermissionError, "preserve access rules"):
+                        atomic_write_bytes(pointer, b"updated", private=private)
+                    write.assert_not_called()
+                    self.assertEqual(pointer.read_bytes(), b"original")
+                    self.assertEqual(list(pointer.parent.iterdir()), [pointer])
+
     @unittest.skipUnless(os.name == "nt", "Windows access control")
     def test_private_writes_reject_inherited_grants_and_keep_restricted_permissions(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -80,7 +159,10 @@ class FileUtilsTests(unittest.TestCase):
             self.assertIn("S-1-1-0", granted_sids(pointer))
             atomic_write_bytes(pointer, b"private", private=True)
             self.assertNotIn("S-1-1-0", granted_sids(pointer))
+            expected = _permissions(pointer)
             atomic_write_bytes(pointer, b"updated")
+            self.assertEqual(_permissions(pointer), expected)
+            grant_everyone(root, ntsecuritycon.FILE_READ_ATTRIBUTES, win32security.OBJECT_INHERIT_ACE)
             self.assertNotIn("S-1-1-0", granted_sids(pointer))
             self.assertEqual(pointer.read_bytes(), b"updated")
 

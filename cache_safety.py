@@ -13,6 +13,7 @@ if os.name == "nt":
     import win32con
     import win32file
     import win32security
+    import winerror
 
     # Python's mkdir(mode=0o700) uses OWNER RIGHTS for the object's owner.
     _OWNER_RIGHTS = win32security.ConvertStringSidToSid("S-1-3-4")
@@ -21,7 +22,7 @@ if os.name == "nt":
     def _check_windows_parents(directory: Path) -> None:
         # OPEN_REPARSE_POINT only applies to the final path component. Check
         # existing parents from the root down before creating any children.
-        for parent in reversed(directory.absolute().parents):
+        for parent in reversed(directory.parents):
             if parent == parent.parent:
                 continue
             try:
@@ -71,7 +72,13 @@ if os.name == "nt":
 
     def _validate_windows_cache(directory: Path) -> None:
         """Check the owner before trusting OWNER RIGHTS, including on inherited grants."""
-        security = _directory_security(directory)
+        try:
+            security = _directory_security(directory)
+        except win32security.error as exc:
+            if exc.winerror not in (winerror.ERROR_FILE_NOT_FOUND, winerror.ERROR_PATH_NOT_FOUND):
+                raise
+            _create_cache_directory(directory)
+            security = _directory_security(directory)
         trusted = _trusted_owners()
         if security.GetSecurityDescriptorOwner() not in trusted:
             raise ValueError(f"Untrusted cache directory owner: {directory}")
@@ -107,22 +114,27 @@ def _create_cache_directory(directory: Path) -> None:
         directory.mkdir(mode=0o700, exist_ok=True)
 
 
-def prepare_private_cache_directory(directory: Path | None) -> str | None:
-    """Create and validate a cache directory that no other local user can write."""
-    if directory is None:
-        return None
+def _normalise_cache_path(directory: Path) -> Path:
+    # Win32 collapses '..' before looking up parents. Resolving symlinks here
+    # would hide junctions and change POSIX traversal semantics.
+    return Path(os.path.abspath(directory)) if os.name == "nt" else directory
+
+
+def _prepare_cache_directory(directory: Path) -> str:
     if os.name == "nt":
         try:
             _check_windows_parents(directory)
-            _create_cache_directory(directory)
             _validate_windows_cache(directory)
         except win32security.error as exc:
             raise ValueError(f"Cannot verify cache directory permissions: {directory}") from exc
     else:
-        if directory.is_symlink():
+        try:
+            mode = directory.lstat().st_mode
+        except FileNotFoundError:
+            _create_cache_directory(directory)
+            mode = directory.lstat().st_mode
+        if stat.S_ISLNK(mode):
             raise ValueError(f"Cache directory must not be a symlink: {directory}")
-        _create_cache_directory(directory)
-        mode = directory.stat().st_mode
         if not stat.S_ISDIR(mode):
             raise ValueError(f"Cache path is not a directory: {directory}")
         if mode & (stat.S_IWGRP | stat.S_IWOTH):
@@ -130,12 +142,19 @@ def prepare_private_cache_directory(directory: Path | None) -> str | None:
     return str(directory)
 
 
+def prepare_private_cache_directory(directory: Path | None) -> str | None:
+    """Create and validate a cache directory that no other local user can write."""
+    if directory is None:
+        return None
+    return _prepare_cache_directory(_normalise_cache_path(directory))
+
+
 def prepare_disk_cache_directory(directory: Path | None) -> str | None:
     """Validate the exact path diskcache will open after expanding the user and environment."""
     if directory is None:
         return None
     expanded = os.path.expandvars(os.path.expanduser(directory))
-    path = Path(expanded).absolute()
+    path = _normalise_cache_path(Path(expanded)).absolute()
     if not expanded or os.path.expandvars(os.path.expanduser(path)) != str(path):
         raise ValueError("Cache directory must expand to a single stable path.")
-    return prepare_private_cache_directory(path)
+    return _prepare_cache_directory(path)

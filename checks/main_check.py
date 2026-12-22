@@ -187,19 +187,29 @@ class RuntimeLoopTests(unittest.TestCase):
         self.enterContext(patch.object(uvloop, "new_event_loop", return_value=loop))
         return loop
 
-    def test_portal_runs_on_uvloop_and_closes_it(self) -> None:
-        loop = self._provide_uvloop()
-
+    def _check_portal_startup(self, expected_loop: asyncio.AbstractEventLoop | None = None) -> None:
         async def portal() -> None:
-            self.assertIs(asyncio.get_running_loop(), loop)
+            name_cache.assert_called_once_with()
+            if expected_loop is not None:
+                self.assertIs(asyncio.get_running_loop(), expected_loop)
 
         with (
             patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.PORTAL]),
             patch.object(config, "IS_SHUTTINGDOWN", False),
-            patch.object(main, "_run_portal", portal),
+            patch.object(main, "Name_Cache") as name_cache,
+            patch.object(main, "_run_portal", side_effect=portal) as run_portal,
         ):
-            main.main()
+            main._run()
+        run_portal.assert_awaited_once_with()
+
+    def test_portal_preloads_names_then_runs_on_uvloop_and_closes_it(self) -> None:
+        loop = self._provide_uvloop()
+        self._check_portal_startup(loop)
         self.assertTrue(loop.is_closed())
+
+    def test_portal_preloads_names_with_the_default_runner(self) -> None:
+        with patch.dict("sys.modules", {"uvloop": None}):
+            self._check_portal_startup()
 
     def test_gateway_owns_uvloop_even_when_startup_fails(self) -> None:
         loop = self._provide_uvloop()

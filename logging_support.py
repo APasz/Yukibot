@@ -6,10 +6,12 @@ import os
 import stat
 import traceback
 import uuid
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
+
+from file_locking import exclusive_file_lock
 
 LOG_SESSION_COUNT: Final[int] = 3
 LOG_SESSION_ID: Final[str] = uuid.uuid4().hex
@@ -38,6 +40,8 @@ class HumanLogFormatter(logging.Formatter):
 class SessionRotatingFileHandler(logging.FileHandler):
     """Keep the current session log and a fixed number of prior sessions."""
 
+    _closed: bool = False  # Set by logging.Handler.close().
+
     def __init__(
         self,
         filename: str | os.PathLike[str],
@@ -58,74 +62,82 @@ class SessionRotatingFileHandler(logging.FileHandler):
         file_path.parent.mkdir(parents=True, exist_ok=True)
         link_path = None if current_link_path is None else Path(current_link_path)
         legacy = None if legacy_path is None else Path(legacy_path)
-        # Resolve only the parents so a symlink to the log remains a distinct entry.
-        for alias in {link_path, legacy}:
-            if alias is not None and alias.parent.resolve() / alias.name == file_path.parent.resolve() / file_path.name:
-                raise ValueError("The current-log link and legacy path must be separate from the log file.")
-        previous_link = self._current_link(link_path, file_path, legacy)
-        if previous_link is not None and legacy == link_path:
-            legacy = None
-        self._migrate_legacy_log(legacy_path=legacy, file_path=file_path, session_count=session_count)
-        self._rotate_session_logs(file_path, session_count=session_count)
-        if link_path is not None:
-            # Leave the old link intact if migration or rotation fails.
-            if previous_link is not None:
-                with suppress(FileNotFoundError):
-                    if os.path.samestat(previous_link, link_path.lstat()):
-                        link_path.unlink()
-            self._create_current_log_link(link_path=link_path, file_path=file_path)
-        super().__init__(file_path, mode=mode, encoding=encoding, delay=delay, errors=errors)
+        if link_path is not None or legacy is not None:
+            self._check_log_paths(file_path, link_path, legacy, session_count)
+        # Individual renames are atomic, but overlapping rotations can overwrite
+        # the same archive. Hold the lock through opening the new session.
+        needs_lock = session_count > 1 or legacy is not None or link_path is not None
+        with exclusive_file_lock(file_path.parent / ".rotation.lock") if needs_lock else nullcontext():
+            previous_link = self._current_link(link_path, file_path, legacy)
+            if legacy is not None and (legacy != link_path or previous_link is None):
+                self._migrate_legacy_log(legacy, file_path, session_count=session_count)
+            self._rotate_session_logs(file_path, session_count=session_count)
+            if link_path is not None:
+                self._ensure_current_log_link(link_path, file_path, previous_link)
+            # A delayed open must preserve any records written since rotation.
+            if session_count > 1:
+                mode = "a"
+            super().__init__(file_path, mode=mode, encoding=encoding, delay=delay, errors=errors)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        # FileHandler reopens append-mode files even after logging.shutdown().
+        if not self._closed:
+            super().emit(record)
 
     @staticmethod
-    def _archive_path(file_path: Path, session_index: int) -> Path:
+    def _session_path(file_path: Path, session_index: int) -> Path:
+        if session_index == 0:
+            return file_path
         return file_path.with_name(f"{file_path.stem}.{session_index}{file_path.suffix}")
 
     @classmethod
+    def _check_log_paths(cls, current: Path, link: Path | None, legacy: Path | None, count: int) -> None:
+        """Reject overlapping log names before migration or rotation can overwrite one."""
+        # Resolve only parents so a symlink to the log remains a distinct entry.
+        def entries(path: Path, sessions: int) -> set[Path]:
+            base = path.parent.resolve() / path.name
+            return {cls._session_path(base, index) for index in range(sessions)}
+
+        active = entries(current, count)
+        old = entries(legacy, count) if legacy is not None else set[Path]()
+        if not active.isdisjoint(old):
+            raise ValueError("Legacy logs must be separate from current logs and their archives.")
+        if link is not None and link != legacy and not entries(link, 1).isdisjoint(active | old):
+            raise ValueError("The current-log link must be separate from the log and its archives.")
+
+    @classmethod
     def _rotate_session_logs(cls, file_path: Path, *, session_count: int) -> None:
-        for session_index in range(session_count - 1, 1, -1):
-            previous_path = cls._archive_path(file_path, session_index - 1)
-            if not previous_path.exists():
+        # Another profile may already have rotated any of these sessions.
+        for index in range(session_count - 1, 0, -1):
+            with suppress(FileNotFoundError):
+                cls._session_path(file_path, index - 1).replace(cls._session_path(file_path, index))
+
+    @classmethod
+    def _migrate_legacy_log(cls, legacy: Path, current: Path, *, session_count: int) -> None:
+        if legacy.is_file(follow_symlinks=False):
+            if current.exists():
+                raise RuntimeError(f"Cannot migrate {legacy}: {current} already exists.")
+            legacy.replace(current)
+        for index in range(session_count - 1, 0, -1):
+            source = cls._session_path(legacy, index)
+            if not source.is_file(follow_symlinks=False):
                 continue
-            try:
-                previous_path.replace(cls._archive_path(file_path, session_index))
-            except FileNotFoundError:
-                # Multiple bot profiles can start together and rotate the shared log directory.
-                # Another process may have already moved this archive after we checked it.
-                continue
-
-        if session_count > 1 and file_path.exists():
-            try:
-                file_path.replace(cls._archive_path(file_path, 1))
-            except FileNotFoundError:
-                # The active file can likewise be moved by a concurrent profile startup.
-                pass
-
-    @staticmethod
-    def _migrate_legacy_log(*, legacy_path: Path | None, file_path: Path, session_count: int) -> None:
-        if legacy_path is None:
-            return
-
-        for session_index in range(session_count - 1, 0, -1):
-            legacy_archive_path = SessionRotatingFileHandler._archive_path(legacy_path, session_index)
-            if not legacy_archive_path.exists():
-                continue
-            archive_path = SessionRotatingFileHandler._archive_path(file_path, session_index)
-            if archive_path.exists():
-                legacy_archive_path.unlink()
-            else:
-                legacy_archive_path.replace(archive_path)
-
-        if legacy_path.is_symlink() or not legacy_path.exists():
-            return
-        if file_path.exists():
-            raise RuntimeError(f"Cannot migrate {legacy_path}: {file_path} already exists.")
-        legacy_path.replace(file_path)
+            archive = cls._session_path(current, index)
+            with suppress(FileNotFoundError):
+                if archive.exists():
+                    source.unlink()
+                else:
+                    source.replace(archive)
 
     @staticmethod
     def _current_link(link: Path | None, current: Path, legacy: Path | None) -> os.stat_result | None:
         """Recognise an existing shortcut before treating a regular file as a legacy log."""
         if link is None:
             return None
+        active = None
+        if link == legacy or os.name == "nt":
+            with suppress(FileNotFoundError):
+                active = current.stat()
         try:
             existing = link.lstat()
         except FileNotFoundError:
@@ -133,27 +145,39 @@ class SessionRotatingFileHandler(logging.FileHandler):
         if stat.S_ISLNK(existing.st_mode):
             return existing
         if stat.S_ISREG(existing.st_mode):
-            try:
-                active = current.stat()
-            except FileNotFoundError:
-                if link == legacy:
-                    return None
-            else:
-                if os.name == "nt" and os.path.samestat(existing, active):
-                    return existing
+            if active is None and link == legacy:
+                return None
+            if os.name == "nt" and active is not None and os.path.samestat(existing, active):
+                return existing
         raise RuntimeError(f"Cannot create current-log link: {link} already exists.")
 
     @staticmethod
-    def _create_current_log_link(*, link_path: Path, file_path: Path) -> None:
+    def _ensure_current_log_link(link_path: Path, file_path: Path, previous: os.stat_result | None) -> None:
+        """Reuse an equivalent link and never remove a concurrent replacement."""
         link_path.parent.mkdir(parents=True, exist_ok=True)
-        if link_path.exists():
-            raise RuntimeError(f"Cannot create current-log link: {link_path} already exists.")
-        if os.name == "nt":
-            # Same-volume hard links work without the Windows symlink privilege.
-            file_path.touch()
-            link_path.hardlink_to(file_path)
-        else:
-            link_path.symlink_to(os.path.relpath(file_path, link_path.parent))
+        target = None if os.name == "nt" else Path(os.path.relpath(file_path, link_path.parent))
+        if previous is not None:
+            with suppress(FileNotFoundError):
+                if os.path.samestat(previous, link_path.lstat()):
+                    # A symlink follows the name across rotations. A hard link follows the archive.
+                    if target is not None and link_path.readlink() == target:
+                        return
+                    link_path.unlink()
+        try:
+            if target is None:
+                # Same-volume hard links work without the Windows symlink privilege.
+                file_path.touch()
+                link_path.hardlink_to(file_path)
+            else:
+                link_path.symlink_to(target)
+        except FileExistsError as exc:
+            if target is None:
+                matches = os.path.samestat(link_path.lstat(), file_path.stat())
+            else:
+                # A delayed handler may not have opened its target yet.
+                matches = link_path.is_symlink() and link_path.resolve() == file_path.resolve()
+            if not matches:
+                raise RuntimeError(f"Cannot create current-log link: {link_path} already exists.") from exc
 
 
 class MachineJsonFormatter(logging.Formatter):

@@ -56,6 +56,28 @@ class CacheSafetyTests(unittest.TestCase):
             else:
                 self.assertEqual(cache_directory.stat().st_mode & 0o777, 0o700)
 
+    def test_cache_rejects_an_existing_file_without_changing_it(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "sessions"
+            path.write_bytes(b"original")
+            with self.assertRaisesRegex(ValueError, "not a directory"):
+                prepare_private_cache_directory(path)
+            self.assertEqual(path.read_bytes(), b"original")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlinks")
+    def test_cache_rejects_symlinks_even_if_installed_during_creation(self) -> None:
+        with TemporaryDirectory() as directory:
+            link = Path(directory) / "sessions"
+            target = Path(directory) / "target"
+            target.mkdir(mode=0o700)
+            with patch("cache_safety._create_cache_directory", side_effect=lambda path: path.symlink_to(target)):
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    prepare_private_cache_directory(link)
+            target.rmdir()
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                prepare_private_cache_directory(link)
+            self.assertFalse(target.exists())
+
     @unittest.skipUnless(os.name == "posix", "POSIX mode bits")
     def test_group_or_world_writable_cache_directory_is_rejected(self) -> None:
         with TemporaryDirectory() as directory:
@@ -86,6 +108,7 @@ class WindowsCacheSafetyTests(unittest.TestCase):
                 ("O:SY", "no access control list"),
                 ("O:SYD:P(A;;FA;;;SY)", "extend to files"),
                 ("O:SYD:P(A;OICI;FA;;;SY)(A;;FR;;;WD)", "other accounts"),
+                ("O:SYD:P(A;OICI;FA;;;SY)(A;OIIO;FW;;;WD)", "other accounts"),
             ):
                 descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1)
                 with self.subTest(sddl=sddl), patch("cache_safety._directory_security", return_value=descriptor):
@@ -105,10 +128,22 @@ class WindowsCacheSafetyTests(unittest.TestCase):
             target.mkdir(mode=0o700)
             link = root / "cache"
             _winapi.CreateJunction(str(target), str(link))
-            for path in (link, link / "sessions" / "drafts"):
+            for path in (link, link / "sessions" / "drafts", root / "missing" / ".." / link.name / "sessions"):
                 with self.subTest(path=path), self.assertRaisesRegex(ValueError, "reparse point"):
                     prepare_private_cache_directory(path)
+            with patch.dict(os.environ, CACHE_ROOT=str(root / "missing" / ".." / link.name)):
+                with self.assertRaisesRegex(ValueError, "reparse point"):
+                    prepare_disk_cache_directory(Path("%CACHE_ROOT%") / "sessions")
             self.assertEqual(list(target.iterdir()), [])
+            self.assertFalse((root / "missing").exists())
+
+    def test_normalised_cache_path_is_returned_to_diskcache(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "missing" / ".." / "sessions"
+            self.assertEqual(prepare_disk_cache_directory(path), str(root / "sessions"))
+            self.assertTrue((root / "sessions").is_dir())
+            self.assertFalse((root / "missing").exists())
 
 
 if __name__ == "__main__":

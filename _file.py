@@ -15,7 +15,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from threading import Event
 from types import ModuleType
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 import aiofiles
@@ -28,10 +28,14 @@ from archive_safety import extract_rar_entries, open_rar_archive, validated_arch
 if os.name == "nt":
     from contextlib import closing
 
-    import win32con
     import win32file
     import win32security
     import winerror
+    import winnt
+
+    if TYPE_CHECKING:
+        # These extension types exist only in the pywin32 stubs.
+        from _win32typing import PySECURITY_ATTRIBUTES, PySECURITY_DESCRIPTOR  # pyright: ignore[reportMissingModuleSource]
 
 log: Logger = logging.getLogger(__name__)
 MOD_UPLOAD_STAGING_PREFIX = ".yukibot-mod-upload-"
@@ -85,12 +89,12 @@ def read_log_tail(path: Path, *, max_lines: int, max_bytes: int | None = None) -
     )
 
 
-def _atomic_io_path(path: Path) -> Path:
-    """Use the Windows extended namespace only when an absolute path reaches MAX_PATH."""
+def _atomic_io_path(path: Path, *, force_extended: bool = False) -> Path:
+    """Use the Windows extended namespace for long paths and batch identity checks."""
     if os.name != "nt":
         return path
     absolute = os.path.abspath(path)
-    if absolute.startswith(("\\\\?\\", "\\\\.\\")) or len(absolute.encode("utf-16-le")) < 260 * 2:
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")) or (not force_extended and len(absolute.encode("utf-16-le")) < 260 * 2):
         return path
     if absolute.startswith("\\\\"):
         return Path("\\\\?\\UNC\\" + absolute[2:])
@@ -98,41 +102,77 @@ def _atomic_io_path(path: Path) -> Path:
 
 
 if os.name == "nt":
-    def _windows_file_attributes(pointer: Path, *, private: bool):
-        attributes = win32security.SECURITY_ATTRIBUTES()
-        attributes.bInheritHandle = False
+    @dataclass(frozen=True, slots=True)
+    class _WindowsFilePermissions:
+        """Reuse one DACL snapshot for the replacement and any rollback copy."""
+
+        attributes: PySECURITY_ATTRIBUTES
+        expected_dacl: str
+        original: PySECURITY_DESCRIPTOR | None
+
+        def apply(self, temporary: Path, handle: int) -> None:
+            """Restore inheritance if needed and verify the open file before writing."""
+            info = win32security.DACL_SECURITY_INFORMATION
+            if self.original is not None:
+                win32security.SetFileSecurity(str(temporary), info, self.original)
+            staged = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT, info)
+            if _windows_dacl(staged) != self.expected_dacl:
+                raise PermissionError(f"Cannot preserve access rules for {temporary}")
+
+    def _windows_dacl(descriptor: PySECURITY_DESCRIPTOR) -> str:
+        return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+            descriptor, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION
+        )
+
+    def _private_descriptor() -> PySECURITY_DESCRIPTOR:
+        # Match Python's private directory policy for the owner, SYSTEM and Administrators.
+        return win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", win32security.SDDL_REVISION_1
+        )
+
+    def _file_permissions(pointer: Path, *, private: bool = False) -> _WindowsFilePermissions | None:
         if private:
-            # Match Python's private directory policy for the owner, SYSTEM and Administrators.
-            attributes.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-                "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", win32security.SDDL_REVISION_1
-            )
+            descriptor = _private_descriptor()
         else:
             try:
-                attributes.SECURITY_DESCRIPTOR = win32security.GetFileSecurity(
-                    str(pointer), win32security.DACL_SECURITY_INFORMATION
-                )
+                descriptor = win32security.GetFileSecurity(str(pointer), win32security.DACL_SECURITY_INFORMATION)
             except win32security.error as exc:
                 if exc.winerror == winerror.ERROR_FILE_NOT_FOUND:
-                    return None  # New ordinary files inherit the parent directory's permissions.
-                raise
-        return attributes
+                    return None  # New ordinary files inherit from their parent.
+                raise OSError(None, exc.strerror, str(pointer), exc.winerror) from exc
 
-    def _stage_windows_file(pointer: Path, contents: bytes, *, private: bool) -> Path:
-        """Set access rules at creation, before writing any data to the temporary file."""
+        attributes = win32security.SECURITY_ATTRIBUTES()
+        attributes.bInheritHandle = False
+        expected = _windows_dacl(descriptor)
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        if control & winnt.SE_DACL_PROTECTED:
+            attributes.SECURITY_DESCRIPTOR = descriptor
+            return _WindowsFilePermissions(attributes, expected, None)
+
+        # CreateFile would merge current parent grants into an unprotected DACL.
+        # Start protected, then restore the original rules before writing any data.
+        attributes.SECURITY_DESCRIPTOR = _private_descriptor()
+        if control & winnt.SE_DACL_AUTO_INHERITED:
+            descriptor.SetSecurityDescriptorControl(winnt.SE_DACL_AUTO_INHERIT_REQ, winnt.SE_DACL_AUTO_INHERIT_REQ)
+        return _WindowsFilePermissions(attributes, expected, descriptor)
+
+    def _stage_file_bytes(pointer: Path, contents: bytes, permissions: _WindowsFilePermissions | None) -> Path:
         # The destination name may already fill the filesystem's component limit.
         temporary = _atomic_io_path(pointer.with_name(f".yukibot-{uuid4().hex}.tmp"))
         try:
             handle = win32file.CreateFile(
                 str(temporary),
-                win32con.GENERIC_WRITE,
+                win32file.GENERIC_WRITE,
                 0,
-                _windows_file_attributes(pointer, private=private),
-                win32con.CREATE_NEW,
-                win32con.FILE_ATTRIBUTE_NORMAL,
+                permissions.attributes if permissions is not None else None,
+                win32file.CREATE_NEW,
+                win32file.FILE_ATTRIBUTE_NORMAL,
                 None,
             )
             try:
                 with closing(handle):
+                    if permissions is not None:
+                        permissions.apply(temporary, int(handle))
                     _, written = win32file.WriteFile(int(handle), contents)
                     if written != len(contents):
                         raise OSError(f"Incomplete write to {temporary}")
@@ -143,71 +183,85 @@ if os.name == "nt":
         except win32security.error as exc:
             raise OSError(None, exc.strerror, str(pointer), exc.winerror) from exc
 
+else:
+    def _file_permissions(pointer: Path, *, private: bool = False) -> int | None:
+        if private:
+            return None
+        try:
+            return stat.S_IMODE(pointer.stat().st_mode)
+        except FileNotFoundError:
+            return None
 
-def _stage_file_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> Path:
-    if os.name == "nt":
-        return _stage_windows_file(pointer, contents, private=private)
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(prefix=".yukibot-", suffix=".tmp", dir=pointer.parent, delete=False) as handle:
-            temporary = Path(handle.name)
-            handle.write(contents)
-            if not private and pointer.exists():
-                temporary.chmod(stat.S_IMODE(pointer.stat().st_mode))
-        return temporary
-    except BaseException:
-        if temporary is not None:
+    def _stage_file_bytes(pointer: Path, contents: bytes, permissions: int | None) -> Path:
+        handle = tempfile.NamedTemporaryFile(prefix=".yukibot-", suffix=".tmp", dir=pointer.parent, delete=False)
+        temporary = Path(handle.name)
+        try:
+            with handle:
+                handle.write(contents)
+                if permissions is not None:
+                    os.fchmod(handle.fileno(), permissions)
+        except BaseException:
             temporary.unlink(missing_ok=True)
-        raise
+            raise
+        return temporary
 
 
 def atomic_write_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> None:
     """Preserve existing permissions unless the caller requests private access."""
     pointer = _atomic_io_path(pointer)
-    temporary = _stage_file_bytes(pointer, contents, private=private)
+    temporary = _stage_file_bytes(pointer, contents, _file_permissions(pointer, private=private))
     try:
         temporary.replace(pointer)
-    finally:
+    except BaseException:
         temporary.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_destination(pointer: Path) -> Path:
+    """Follow symlinks to existing or new targets without masking resolution errors."""
+    return Path(os.path.realpath(_atomic_io_path(pointer), strict=os.path.ALLOW_MISSING))
 
 
 def atomic_write_files(contents: Mapping[Path, bytes]) -> None:
     """Stage related small files and roll back replacements if a later replacement fails."""
-    destinations: dict[Path, bytes] = {}
-    for pointer, data in contents.items():
-        destination = _atomic_io_path(pointer).resolve()
-        if destination in destinations:
-            raise ValueError(f"Multiple writes target the same file: {pointer}")
-        destinations[destination] = data
-    if len(destinations) == 1:
-        pointer, data = next(iter(destinations.items()))
-        atomic_write_bytes(pointer, data)
+    if len(contents) == 1:
+        pointer, data = next(iter(contents.items()))
+        atomic_write_bytes(_atomic_destination(pointer), data)
         return
 
+    destinations: dict[Path, tuple[Path, bytes]] = {}
+    for pointer, data in contents.items():
+        destination = _atomic_destination(pointer)
+        # Windows realpath retains an explicit extended prefix even for short paths.
+        key = _atomic_io_path(destination, force_extended=True)
+        if key in destinations:
+            raise ValueError(f"Multiple writes target the same file: {pointer}")
+        destinations[key] = (destination, data)
+
     staged: dict[Path, Path] = {}
-    backups: dict[Path, Path | None] = {}
+    backups: dict[Path, Path] = {}
     replaced: list[Path] = []
     try:
-        for pointer, data in destinations.items():
-            backups[pointer] = _stage_file_bytes(pointer, pointer.read_bytes()) if pointer.exists() else None
-            staged[pointer] = _stage_file_bytes(pointer, data)
-        failed_pointer: Path | None = None
+        for pointer, data in destinations.values():
+            permissions = _file_permissions(pointer)
+            if permissions is not None:
+                backups[pointer] = _stage_file_bytes(pointer, pointer.read_bytes(), permissions)
+            staged[pointer] = _stage_file_bytes(pointer, data, permissions)
         try:
-            for pointer, temporary in staged.items():
-                failed_pointer = pointer
-                temporary.replace(pointer)
+            for pointer, _ in destinations.values():
+                staged[pointer].replace(pointer)
+                del staged[pointer]
                 replaced.append(pointer)
         except BaseException as error:
             errors: list[BaseException] = [error]
             for pointer in reversed(replaced):
+                backup = backups.pop(pointer, None)
                 try:
-                    backup = backups[pointer]
                     if backup is None:
                         pointer.unlink()
                     else:
                         backup.replace(pointer)
                 except OSError as rollback_error:
-                    backup = backups.pop(pointer)
                     if backup is not None:
                         rollback_error.add_note(f"Original contents retained at {backup}.")
                     log.error("File rollback failed: file=%s recovery_copy=%s", pointer, backup)
@@ -215,12 +269,12 @@ def atomic_write_files(contents: Mapping[Path, bytes]) -> None:
             if len(errors) > 1:
                 raise BaseExceptionGroup("File replacement and rollback failed", errors) from None
             if replaced:
+                failed_pointer = next(iter(staged), None)
                 log.warning("File update rolled back: restored_files=%s failed_file=%s", len(replaced), failed_pointer)
             raise
     finally:
         for temporary in (*staged.values(), *backups.values()):
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
 
 
 class ArchiveKind(enum.StrEnum):

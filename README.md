@@ -55,6 +55,7 @@ NODE_API_BIND_HOST=127.0.0.1
 uv run --locked ruff check .
 uv run --locked pytest -q checks/app_platform_check.py checks/main_check.py checks/reset_gcmds_check.py checks/config_startup_check.py
 uv run --locked pytest -q checks/cache_safety_check.py checks/mod_web_auth_check.py checks/home_frontend_check.py
+uv run --locked pytest -q checks/file_utils_check.py -k "atomic_write or access_rules or private_writes or unreadable_permissions"
 uv run --locked pytest -q checks/config_check.py::ConfigLoggingTests checks/startup_logging_check.py checks/operations_check.py checks/app_installer_check.py
 uv run --locked pytest --collect-only -q
 uv run --locked basedpyright --pythonplatform Windows --level error
@@ -70,7 +71,7 @@ On Windows, private cache directories allow access only to the account running Y
 
 If the session cache at `.cache/mod_web_sessions` is rejected, set `MOD_WEB_SESSION_CACHE_DIR` to a fresh directory under a trusted, private parent. Avoid junctions and symbolic links anywhere in the path. An environment variable such as `%LOCALAPPDATA%\Yukibot\sessions` is expanded before validation. Yukibot leaves the old permissions and data untouched. A fresh session cache requires users to sign in again.
 
-The atomic file helpers in `_file.py` copy an existing file's Windows access rules to the staged file before writing data. Private writes use the same restricted set of accounts as private cache directories. New ordinary files inherit their parent directory's permissions.
+The atomic file helpers in `_file.py` preserve an existing Windows file's access rules and inheritance setting. Replacing a file does not add grants from its current folder, even if it was moved there. Later folder permission changes still apply if the file had inheritance enabled. Private writes disable inheritance and restrict access to the same accounts as private cache directories. New ordinary files inherit their parent directory's permissions.
 
 On Windows the current logs in `logs/` are hard links to the files in `logs/_user/`. Keep both directories on the same volume with hard link support. No symbolic link privilege is needed for logging.
 

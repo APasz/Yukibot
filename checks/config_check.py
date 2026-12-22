@@ -5,10 +5,12 @@ import logging
 import os
 import sys
 import unittest
-from contextlib import chdir
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir, closing, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from unittest.mock import Mock, call, patch
 
 import hikari
@@ -17,6 +19,7 @@ from modmux.models import Provider
 
 import authority_service
 import config
+import logging_support
 from _authority import AuthorityResource
 from apps._config import (
     App_Config,
@@ -360,30 +363,66 @@ class ConfigLoggingTests(unittest.TestCase):
             self.assertFalse((log_directory / "System.1.log").exists())
             self.assertFalse((log_directory / "System.2.log").exists())
 
-    def test_current_log_link_cannot_replace_the_log_itself(self) -> None:
+    def test_current_log_link_cannot_replace_the_log_or_its_archives(self) -> None:
         with TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
             current = directory / "System.log"
             current.write_text("keep", encoding="utf-8")
             (directory / "user").mkdir()
-            alias = directory / "user" / ".." / current.name
-            with self.assertRaisesRegex(ValueError, "separate"):
-                config.SessionRotatingFileHandler(current, current_link_path=alias)
+            for name in (current.name, "System.1.log", "System.2.log"):
+                alias = directory / "user" / ".." / name
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "separate"):
+                    config.SessionRotatingFileHandler(current, current_link_path=alias)
             self.assertEqual(current.read_text(encoding="utf-8"), "keep")
+
+    def test_legacy_archive_cannot_be_the_active_log(self) -> None:
+        with TemporaryDirectory() as directory:
+            legacy = Path(directory) / "System.log"
+            current = legacy.with_suffix(".1.log")
+            current.write_text("current")
+            with self.assertRaisesRegex(ValueError, "separate"):
+                config.SessionRotatingFileHandler(current, legacy_path=legacy)
+            self.assertEqual(current.read_text(), "current")
+
+    def _write_session(self, current: Path, link: Path | None, message: str) -> None:
+        with closing(config.SessionRotatingFileHandler(current, legacy_path=link, current_link_path=link)) as handler:
+            handler.emit(self._record(name="test", level=logging.INFO, pathname=__file__, message=message))
+            if link is not None:
+                self.assertTrue(link.samefile(current))
+
+    @staticmethod
+    def _link_log(link: Path, current: Path) -> None:
+        if os.name == "nt":
+            link.hardlink_to(current)
+        else:
+            link.symlink_to(current)
 
     def test_current_log_link_follows_the_new_session_and_preserves_the_previous_one(self) -> None:
         with TemporaryDirectory() as temp_dir:
             link = Path(temp_dir) / "System.log"
             current = link.parent / "user" / link.name
             for text in ("first", "second"):
-                handler = config.SessionRotatingFileHandler(current, legacy_path=link, current_link_path=link)
-                try:
-                    handler.emit(self._record(name="test", level=logging.INFO, pathname=__file__, message=text))
-                    self.assertTrue(link.samefile(current))
-                    self.assertEqual(link.read_text().strip(), text)
-                finally:
-                    handler.close()
+                self._write_session(current, link, text)
+                self.assertEqual(link.read_text().strip(), text)
             self.assertEqual(current.with_suffix(".1.log").read_text().strip(), "first")
+
+    def test_migration_rechecks_the_link_after_waiting_for_another_profile(self) -> None:
+        with TemporaryDirectory() as directory:
+            link = Path(directory) / "System.log"
+            current = link.parent / "user" / link.name
+            link.write_text("legacy")
+            lock = logging_support.exclusive_file_lock
+
+            def finish_migration(_lock: Path) -> nullcontext[None]:
+                with patch.object(logging_support, "exclusive_file_lock", lock):
+                    self._write_session(current, link, "first")
+                return nullcontext()
+
+            with patch.object(logging_support, "exclusive_file_lock", side_effect=finish_migration):
+                self._write_session(current, link, "second")
+            self.assertEqual(link.read_text().strip(), "second")
+            self.assertEqual(current.with_suffix(".1.log").read_text().strip(), "first")
+            self.assertEqual(current.with_suffix(".2.log").read_text(), "legacy")
 
     def test_failed_rotation_leaves_current_link_and_contents_intact(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -432,6 +471,70 @@ class ConfigLoggingTests(unittest.TestCase):
 
             self.assertEqual("current session", first_archive_path.read_text(encoding="utf-8"))
 
+    def test_concurrent_log_creation_preserves_existing_records(self) -> None:
+        with TemporaryDirectory() as directory:
+            handler = config.SessionRotatingFileHandler
+            rotate = handler._rotate_session_logs
+
+            def start_other_profile(path: Path, *, session_count: int) -> None:
+                rotate(path, session_count=session_count)
+                path.write_text("first\n")
+                if link is not None:
+                    self._link_log(link, path)
+
+            for link in (Path(directory) / "System.log", None):
+                current = Path(directory) / "user" / (link.name if link else "System.jsonl")
+                with self.subTest(link=link), patch.object(handler, "_rotate_session_logs", side_effect=start_other_profile):
+                    self._write_session(current, link, "second")
+                    self.assertEqual(current.read_text().splitlines(), ["first", "second"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permits rotating open files")
+    def test_overlapping_rotations_keep_all_retained_sessions(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "System.jsonl"
+            messages = ("one", "two", "three")
+            barrier = Barrier(len(messages), timeout=5)
+
+            def write(message: str) -> None:
+                barrier.wait()
+                self._write_session(path, None, message)
+
+            with ThreadPoolExecutor(max_workers=len(messages)) as pool:
+                list(pool.map(write, messages))
+            records = [line for log in path.parent.glob("*.jsonl") for line in log.read_text().splitlines()]
+            self.assertCountEqual(records, messages)
+
+    def test_closed_session_handler_does_not_reopen_the_log(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "System.log"
+            handler = config.SessionRotatingFileHandler(path, delay=True)
+            handler.close()
+            handler.emit(self._record(name="test", level=logging.INFO, pathname=__file__, message="late"))
+            self.assertFalse(path.exists())
+
+    def test_single_session_still_truncates_without_archiving(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "System.log"
+            path.write_text("prior session")
+            config.SessionRotatingFileHandler(path, session_count=1).close()
+            self.assertEqual(path.read_bytes(), b"")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_concurrent_unrelated_log_is_left_alone(self) -> None:
+        with TemporaryDirectory() as directory:
+            link = Path(directory) / "System.log"
+            current = link.parent / "user" / link.name
+
+            def create_unrelated_log(path: Path, *, session_count: int) -> None:
+                link.write_text("unrelated")
+
+            with (
+                patch.object(config.SessionRotatingFileHandler, "_rotate_session_logs", side_effect=create_unrelated_log),
+                self.assertRaisesRegex(RuntimeError, "already exists"),
+            ):
+                config.SessionRotatingFileHandler(current, current_link_path=link)
+            self.assertEqual(link.read_text(), "unrelated")
+
     def test_session_log_handler_tolerates_concurrent_current_link_removal(self) -> None:
         with TemporaryDirectory() as temp_dir:
             log_directory = Path(temp_dir)
@@ -439,10 +542,7 @@ class ConfigLoggingTests(unittest.TestCase):
             current_link_path = log_directory / "System.log"
             current_path.parent.mkdir()
             current_path.touch()
-            if os.name == "nt":
-                current_link_path.hardlink_to(current_path)
-            else:
-                current_link_path.symlink_to(current_path)
+            self._link_log(current_link_path, current_path)
             original_unlink = Path.unlink
 
             def _unlink_after_concurrent_removal(path: Path, missing_ok: bool = False) -> None:

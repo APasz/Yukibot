@@ -10,6 +10,7 @@ from pathlib import Path
 from requests import HTTPError
 
 import config
+from file_locking import exclusive_file_lock
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
     ModWebUserSettings,
@@ -21,7 +22,6 @@ from user_preferences import (
 from _authority import (
     AuthorityClient,
     AuthorityResource,
-    exclusive_file_lock,
     append_pending,
     pending_file_lock,
     read_json_object,

@@ -523,6 +523,8 @@ def _run() -> None:
     config.IS_SHUTTINGDOWN = False
     log.info(f"Running {os.getpid()}")
     profile = config.ACTIVE_BOT_PROFILE
+    # Initialise the shared cache before Portal request workers can race on first use.
+    name_cache = Name_Cache()
     if profile.name is config.BotProfileName.PORTAL:
         asyncio.run(_run_portal(), loop_factory=_runtime_loop_factory())
         return
@@ -552,7 +554,6 @@ def _run() -> None:
         intents=hikari.Intents.ALL_UNPRIVILEGED | hikari.Intents.ALL_PRIVILEGED,
     )
     app_manager = App_Manager()
-    name_cache = Name_Cache()
     alias_editor = AliasEditorService()
     app_editor = AppManageService()
     dashboard_editor = DashboardEditorService()
