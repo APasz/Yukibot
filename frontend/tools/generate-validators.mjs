@@ -3,6 +3,12 @@ import Ajv from 'ajv/dist/2020.js';
 import standaloneCode from 'ajv/dist/standalone/index.js';
 
 const generated = new URL('../src/generated/', import.meta.url);
+const { components } = JSON.parse(await readFile(new URL('openapi.json', generated), 'utf8'));
+await writeFile(
+  new URL('app-settings-page-sizes.ts', generated),
+  `// Generated from the AppSettingsPageSize schema.\nexport const appSettingsPageSizes = ${JSON.stringify(components.schemas.AppSettingsPageSize.enum)} as const;\n`,
+);
+
 const definitions = {};
 const contracts = {
   NotificationPayload: 'notification.schema.json',

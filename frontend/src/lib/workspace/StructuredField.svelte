@@ -1,103 +1,138 @@
 <script lang="ts">
-  import { hintLabels, type Setting, type StructuredSetting, type EditValues } from './settings';
+  import type { Dependency, Setting, StructuredSetting, EditValues } from './settings';
+  import SettingRow from './SettingRow.svelte';
+  import Icon from '../Icon.svelte';
   import SpawnPools from './SpawnPools.svelte';
   import StructuredInput from './StructuredInput.svelte';
 
   let {
     item,
     draft,
+    open,
+    reviewing,
+    toggle,
     settings,
     edits,
     error,
     invalidPath,
-    reason,
+    dependency,
     update,
   }: {
     item: StructuredSetting;
     draft?: StructuredSetting;
+    open: boolean;
+    reviewing: boolean;
+    toggle: () => void;
     settings: ReadonlyMap<string, Setting>;
     edits: EditValues;
     error?: string;
     invalidPath?: readonly (string | number)[];
-    reason?: string;
+    dependency?: Dependency;
     update: (field: StructuredSetting) => void;
   } = $props();
 
   const field = $derived(draft ?? item);
-  let open = $state(false);
+  const id = $props.id();
+  const action = $derived(
+    item.renderer === 'spawn-pools'
+      ? 'pools'
+      : item.shape.item_label
+        ? item.shape.item_label.toLowerCase() + 's'
+        : item.label,
+  );
+
+  function summary(data: StructuredSetting): string {
+    if (data.unavailable) return 'Unavailable';
+    if (data.renderer === 'spawn-pools')
+      return data.value.length
+        ? data.value.length + ' / ' + data.pools.length + ' overridden'
+        : 'Inherit family values';
+    if (!data.present) return 'Unset';
+    if (Array.isArray(data.value)) {
+      const noun = data.shape.item_label?.toLowerCase() ?? 'item';
+      return data.value.length + ' ' + noun + (data.value.length === 1 ? '' : 's');
+    }
+    if (data.value && typeof data.value === 'object')
+      return Object.keys(data.value).length + ' fields';
+    return String(data.value);
+  }
 </script>
 
-<details
-  data-editor={field.shape.editor}
-  data-invalid={error ? '' : undefined}
-  bind:open
-  class:changed={!!draft}
+<SettingRow
+  {item}
+  {error}
+  {dependency}
+  saved={summary(item)}
+  changed={!!draft}
+  undo={() => update(item)}
 >
-  <summary>
-    <strong>{field.label}</strong>
-    {#if field.renderer === 'spawn-pools'}
-      <span class="muted">{field.value.length} / {field.pools.length} overridden</span>
-    {:else if Array.isArray(field.value) && field.shape.item_label && !field.unavailable}
-      <span class="muted">{field.value.length}</span>
-    {/if}
-    {#if !field.can_edit}<span>Read only</span>{/if}
-    {#if draft}<span>Edited</span>{/if}
-    {#if reason}<span class="muted">{reason}</span>{/if}
-    {#if error}<span role="alert">{error}</span>{/if}
-    {#if field.renderer === 'generic' && !field.unavailable && field.empty_warning && Array.isArray(field.value) && !field.value.length}
-      <span class="warning" role="status">{field.empty_warning}</span>
-    {/if}
-  </summary>
-  {#if open}
-    <div class="info">
-      <div>
-        {field.description}
-        <div class="muted">
-          Requires {field.permission_level}
-          {#each hintLabels(field.shape) as hint}
-            · {hint}{/each}
-          {#if field.renderer === 'spawn-pools'}
-            · Inherit follows the family slider or stock.{/if}
-        </div>
-      </div>
-      {#if draft}<button onclick={() => update(item)}>Undo</button>{/if}
-    </div>
-    {#if field.unavailable}<p role="status">{field.unavailable}</p>{/if}
-    {#if field.renderer === 'spawn-pools'}
-      {@const current = field}
-      <fieldset disabled={!!reason}>
-        <SpawnPools
-          field={current}
-          {invalidPath}
-          {settings}
-          {edits}
-          update={(value) => update({ ...current, value })}
-        />
-      </fieldset>
-    {:else if field.unavailable || (!field.can_edit && !field.shape.item_label)}
-      <pre>{field.present ? JSON.stringify(field.value, null, 2) : 'Unset'}</pre>
-    {:else}
-      {@const current = field}
-      <fieldset disabled={!current.can_edit || !!reason} aria-label={current.label}>
-        <StructuredInput
-          label={current.label}
-          {invalidPath}
-          shape={current.shape}
-          value={current.present ? current.value : undefined}
-          update={(value) =>
-            update({ ...current, value: value ?? null, present: value !== undefined })}
-        />
-      </fieldset>
-    {/if}
+  <div class="summary">
+    <span class="muted">{summary(field)}</span>
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-controls={open ? id : undefined}
+      onclick={toggle}
+    >
+      {open ? 'Close' : !field.can_edit || field.unavailable ? 'View' : 'Edit'}
+      {action}
+      <Icon name={open ? 'chevron-down' : 'arrow-right'} />
+    </button>
+  </div>
+  {#if field.renderer === 'generic' && !field.unavailable && field.empty_warning && Array.isArray(field.value) && !field.value.length}
+    <span class="warning" role="status">{field.empty_warning}</span>
   {/if}
-</details>
+  {#snippet details()}
+    {#if field.renderer === 'spawn-pools'}<span>Inherit follows the family slider or stock.</span
+      >{/if}
+  {/snippet}
+  {#snippet editor()}
+    {#if open}
+      <div class="nested" {id}>
+        {#if field.unavailable}<p role="status">{field.unavailable}</p>{/if}
+        {#if field.renderer === 'spawn-pools'}
+          {@const current = field}
+          <fieldset disabled={!!dependency}>
+            <SpawnPools
+              field={current}
+              {reviewing}
+              {invalidPath}
+              {settings}
+              {edits}
+              update={(value) => update({ ...current, value })}
+            />
+          </fieldset>
+        {:else if field.unavailable || (!field.can_edit && !field.shape.item_label)}
+          <pre>{field.present ? JSON.stringify(field.value, null, 2) : 'Unset'}</pre>
+        {:else}
+          {@const current = field}
+          <fieldset
+            disabled={!current.can_edit || !!dependency}
+            aria-label={current.label + ' editor'}
+          >
+            <StructuredInput
+              label={current.label}
+              {invalidPath}
+              shape={current.shape}
+              value={current.present ? current.value : undefined}
+              update={(value) =>
+                update({ ...current, value: value ?? null, present: value !== undefined })}
+            />
+          </fieldset>
+        {/if}
+      </div>
+    {/if}
+  {/snippet}
+</SettingRow>
 
 <style>
-  details {
+  .nested {
     container-type: inline-size;
-    border-top: 1px solid var(--mod-border);
+    background: var(--mod-card-2);
+    border: 1px solid var(--mod-border-hot);
+    border-left: 3px solid var(--mod-accent);
+    margin: 4px var(--row-pad) 12px var(--indent);
     min-width: 0;
-    overflow-wrap: anywhere;
   }
   fieldset {
     border: 0;
@@ -105,49 +140,28 @@
     padding: 0;
     min-width: 0;
   }
-  .warning {
-    font-size: 0.84rem;
-    color: var(--mod-accent-text);
-  }
-  summary,
-  .info,
-  p,
-  pre {
-    padding: 10px 14px;
-  }
-  summary {
-    cursor: pointer;
-    font-size: 0.88rem;
-  }
-  span {
-    margin-left: 8px;
-    font-size: 0.8rem;
-  }
-  .info {
+  .summary {
     display: flex;
+    gap: 8px;
     align-items: center;
-    gap: 12px;
     justify-content: space-between;
     font-size: 0.8rem;
   }
-  .info .muted {
-    margin-top: 4px;
+  button {
+    white-space: normal;
+    padding-inline: 8px;
   }
-  .changed summary {
+  button[aria-expanded='true'],
+  .warning {
     color: var(--mod-accent-text);
-    background: var(--mod-accent-wash);
   }
-  [role='alert'],
-  p {
-    color: var(--mod-negative-text);
+  .warning {
+    font-size: 0.8rem;
   }
-  @container (max-width: 480px) {
-    .info {
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-  }
+  p,
   pre {
+    padding: 8px 12px;
     white-space: pre-wrap;
+    color: var(--mod-negative-text);
   }
 </style>

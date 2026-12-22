@@ -30,9 +30,11 @@ from checks.node_api_check import _attach_settings, _build_app, _DummyApp, _Dumm
 from checks.workspace_shell_check import BASE, NODE, USER
 from node_api.app_state import NodeAppEntry
 from node_api.service import NodeApiService
+from node_api.settings import NodeSettingEntry
 from node_api.settings_routes import register_settings_routes
 from node_auth import NodeApiScope
 from web_api.workspace_routes import create_workspace_router
+from web_api.workspace_shell import AppSettings
 from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
 
@@ -50,14 +52,15 @@ def test_structured_edits_are_lossless_and_distinguish_removal() -> None:
     edits = StructuredEdits.model_validate(payload)
     assert edits.model_dump(mode="json", exclude_unset=True) == payload
     assert StructuredEdits.model_validate_json(edits.model_dump_json()) == edits
-    for bad in (
+    invalid_edits: tuple[dict[str, object], ...] = (
         {"version": True, "changes": payload["changes"]},
         {"version": 1.0, "changes": payload["changes"]},
         {"version": 2, "changes": payload["changes"]},
         {"version": 1, "changes": {}},
         {"version": 1, "changes": {"field": {"op": "remove", "value": None}}},
         {"version": 1, "changes": {"field": {"op": "set"}}},
-    ):
+    )
+    for bad in invalid_edits:
         with pytest.raises(ValidationError):
             StructuredEdits.model_validate(bad)
     for number in (2**53, -(2**53), float("nan"), float("inf")):
@@ -151,9 +154,9 @@ def _submit_structured(node: NodeApiService, app: _DummyApp, field: StructuredFi
     asyncio.run(node._app_operations.edit_settings(app=app, actor_user_id=actor, edit=edit))
 
 
-def range_fixture() -> StructuredField:
+def range_fixture(*, maximum: float | None = None) -> StructuredField:
     schema = TypeAdapter(Annotated[
-        MinMax[Annotated[float, Field(ge=0, multiple_of=0.5)]],
+        MinMax[Annotated[float, Field(ge=0, le=maximum, multiple_of=0.5)]],
         Field(json_schema_extra={"x-unit": "seconds"}),
     ]).json_schema()
     return StructuredField(
@@ -166,6 +169,8 @@ def test_range_projection_preserves_units_and_validates_order_only_for_ranges() 
     field = range_fixture()
     shape = field.shape
     assert shape.is_range and shape.input_unit == "seconds"
+    with pytest.raises(ValidationError, match="unit must not be blank"):
+        project_setting_schema({"type": "integer", "x-unit": "   "})
     assert StructuredField.model_validate_json(field.model_dump_json()) == field
     shape.validate_value([0, 0], field.key, field.label, editing=True)
     invalid: tuple[tuple[SettingValue, int], ...] = (([2, 1], 1), ([-1, 0], 0), ([0, 1.25], 1))
@@ -298,11 +303,12 @@ def test_tuple_projection_preserves_lists_and_rejects_ambiguous_layouts() -> Non
         dict(fixed, prefixItems=[{"type": "unknown"}]), dict(fixed, maxItems=0),
     ):
         assert not project_setting_schema(unsupported).supported
-    for malformed in (
+    invalid_shapes: tuple[dict[str, object], ...] = (
         {"kind": "tuple"}, {"kind": "tuple", "positions": [], "ordered": False},
         {"kind": "tuple", "positions": [{"shape": {"kind": "int", "optional": True}}]},
         {"kind": "str", "positions": []},
-    ):
+    )
+    for malformed in invalid_shapes:
         with pytest.raises(ValidationError):
             SettingShape.model_validate(malformed)
 
@@ -334,7 +340,8 @@ def test_node_validates_tuple_positions_before_writing_and_keeps_bad_lengths_rea
             **field.value, "position": [0, -1.125, 4], "tint": [0, 255, 32, 0.75], "offset": None,
         })
         write.assert_called_once()
-        saved = _Marker.model_validate(write.call_args.args[0][field.key].value)
+        saved_change = SetValue.model_validate(write.call_args.args[0][field.key])
+        saved = _Marker.model_validate(saved_change.value)
         assert saved.position == (0, -1.125, 4) and saved.tint == (0, 255, 32, 0.75)
         for bad in ([1, 2], [1, 2, 3, 4], None, "1,2,3"):
             fields.return_value = (field.model_copy(update={"value": {**field.value, "position": bad}}),)
@@ -395,7 +402,7 @@ def test_conditional_members_follow_each_row_before_validation_and_write() -> No
         changed = [disabled, {**valid, "item": "stone"}]
         _submit_structured(node, app, field, changed)
         provider.assert_called_once()
-        assert write.call_args.args[0]["rewards"].value == changed
+        assert SetValue.model_validate(write.call_args.args[0][field.key]).value == changed
 
 
 def test_sibling_conditions_distinguish_absent_null_and_typed_values() -> None:
@@ -417,12 +424,14 @@ def test_sibling_conditions_distinguish_absent_null_and_typed_values() -> None:
     for invalid in (False, "0", 3):
         field = conditional_fixture().model_copy(update={"shape": shape, "value": {"mode": invalid}})
         assert not supports_edit(field)
-    for conditions in (
+    invalid_values: tuple[list[object], ...] = ([], [0, 0], [False], ["0"], [3], [0.5], [{}])
+    invalid_conditions: tuple[dict[str, object], ...] = (
         {"missing": rule}, {"internal": rule}, {"note": {**rule, "source": "missing"}},
         {"note": {**rule, "source": "internal"}}, {"mode": rule},
         {"note": rule, "mode": {"source": "note", "values": ["on"]}},
-        *({"note": {**rule, "values": values}} for values in ([], [0, 0], [False], ["0"], [3], [0.5], [{}])),
-    ):
+        *({"note": {**rule, "values": values}} for values in invalid_values),
+    )
+    for conditions in invalid_conditions:
         with pytest.raises(ValueError):
             project_setting_schema({**schema, "x-conditions": conditions})
 
@@ -541,10 +550,9 @@ def settings_fixture() -> tuple[NodeApiService, _DummyApp]:
     optional = app.settings.app.get_setting("auto_pause")
     assert optional
     optional.value = hikari.UNDEFINED
-    acl = Mock(spec=Access_Control)
-    acl.can.side_effect = lambda actor, required: required <= Power_Level.user
+    acl = Mock(spec=Access_Control, _guests_enabled=True, level_of=Mock(return_value=Power_Level.user))
+    acl.can = Access_Control.can.__get__(acl)
     acl.perm_check = Access_Control.perm_check.__get__(acl)
-    acl.level_of.return_value = Power_Level.user
     service = NodeApiService()
     service.set_acl(acl)
     return service, app
@@ -567,11 +575,45 @@ def test_setting_notifications_respect_both_privacy_flags(sensitive: bool, hidde
     assert result.setting.current_input_value == ("" if hidden else "submitted")
     assert result.setting.loaded_input_value == (None if private else "original")
     assert ("loaded_input_value" in result.setting.to_mapping()) is not private
+    assert ("default_input_value" in result.setting.to_mapping()) is not private
 
 
-def test_hidden_input_and_load_errors_do_not_echo_values() -> None:
+def test_settings_transport_preserves_blank_defaults_and_omitted_metadata() -> None:
+    node, app = settings_fixture()
+    listing = node.build_setting_list(app=app, actor_user_id=USER.discord_id)
+    welcome = next(item for item in listing.settings if item.key == "welcome")
+    data = welcome.to_mapping()
+    assert NodeSettingEntry.from_mapping(data).default_input_value == ""
+    del data["default_input_value"]
+    legacy = NodeSettingEntry.from_mapping(data)
+    assert legacy.default_input_value is None and legacy.source_label is None
+    with pytest.raises(ValueError, match="default_input_value"):
+        NodeSettingEntry.from_mapping({**data, "default_input_value": False})
+
+
+def test_nested_setting_distinguishes_missing_and_malformed_sections() -> None:
+    setting = Setting(IntSettingSpec(), "Max players", "max", ["server", "limits"], default=8)
+    data: dict[str, object] = {"server": {"name": "Alpha"}}
+    assert setting.get(data) == 8
+    assert data == {"server": {"name": "Alpha"}}
+    setting.update("12")
+    setting.set(data)
+    assert data == {"server": {"name": "Alpha", "limits": {"max": 12}}}
+    assert setting.get(data) == 12
+
+    data["server"] = {"limits": "invalid"}
+    for action in (setting.get, setting.set):
+        with pytest.raises(ValueError, match="limits.*max"):
+            action(data)
+    assert data["server"] == {"limits": "invalid"}
+
+
+@pytest.mark.parametrize("sensitive", [True, False])
+def test_hidden_input_and_load_errors_do_not_echo_values(sensitive: bool, caplog: pytest.LogCaptureFixture) -> None:
     item = Setting(
-        StringSettingSpec(raw_validator=lambda text: not text, do_hide=Power_Level.root),
+        StringSettingSpec(
+            raw_validator=lambda text: not text, is_sensitive=sensitive, do_hide=None if sensitive else Power_Level.root,
+        ),
         "Password", "password", [], default="",
     )
     for parse in (item.parse_input, item.load_value):
@@ -579,6 +621,11 @@ def test_hidden_input_and_load_errors_do_not_echo_values() -> None:
             parse("rejected-secret")
         assert "rejected-secret" not in str(error.value)
         assert error.value.__suppress_context__
+    with pytest.raises(ValueError, match="Password") as error:
+        item.get({"password": "rejected-secret"})
+    assert "rejected-secret" not in str(error.value)
+    assert error.value.__suppress_context__
+    assert "rejected-secret" not in caplog.text
 
 
 @pytest.mark.parametrize("invalid", ["nan", "-inf", "1e999"])
@@ -727,8 +774,8 @@ def test_batch_validation_permissions_disk_failure_and_conflicts() -> None:
 def test_direct_node_routes_never_return_submitted_values_on_bad_requests() -> None:
     node, app = settings_fixture()
     server = FastAPI()
-    auth = Mock()
-    auth.require_actor.return_value.require_actor_user_id.return_value = USER.discord_id
+    actor = Mock(require_actor_user_id=Mock(return_value=USER.discord_id))
+    auth = Mock(require_actor=Mock(return_value=actor))
     register_settings_routes(
         server, auth=auth, resolve_app=lambda _: app, operations=node._app_operations,
         api_prefix="/api", traffic_log=logging.getLogger(__name__),
@@ -766,20 +813,24 @@ def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
         response = client.get(url)
         assert response.status_code == 200
         assert "sample-secret" not in response.text
-        fields = {field["key"]: field for field in response.json()["settings"]}
-        assert fields["password"]["is_sensitive"] and fields["password"]["value_is_hidden"]
-        assert all("loaded_input_value" not in item for item in fields.values())
-        assert fields["visible"]["current_input_value"] == fields["listing"]["current_input_value"] == "Public"
-        assert fields["visible"]["choices"][0]["raw_value"] == "true"
-        assert fields["listing"]["choices"][1]["raw_value"] == "2"
-        assert fields["xp"]["allows_text_input"] and fields["xp"]["max_value"] is None
-        assert not fields["duration"]["allows_text_input"]
-        assert fields["max"]["min_value"] == "0" and fields["quests"]["min_value"] == "0"
-        assert fields["quests"]["hints"]["special_values"] == {"-1": "Unlimited"}
-        hints = fields["gravity"]["hints"]
-        assert hints["applies"] == "restart" and hints["step"] == "0.05" and hints["precision"] == 2
-        assert (fields["gravity"]["min_value"], fields["gravity"]["max_value"]) == ("-1.5", "2.5")
-        assert fields["welcome"]["max_length"] == 63
+        settings = AppSettings.model_validate_json(response.content)
+        fields = {field.key: field for field in settings.settings}
+        assert fields["password"].is_sensitive and fields["password"].value_is_hidden
+        assert all("loaded_input_value" not in item.model_fields_set for item in fields.values())
+        assert "default_input_value" not in fields["password"].model_fields_set
+        assert "default_input_value" not in fields["admin"].model_fields_set
+        assert fields["xp"].default_input_value == "100"
+        assert fields["visible"].current_input_value == fields["listing"].current_input_value == "Public"
+        assert fields["visible"].choices[0].raw_value == "true"
+        assert fields["listing"].choices[1].raw_value == "2"
+        assert fields["xp"].allows_text_input and fields["xp"].max_value is None
+        assert not fields["duration"].allows_text_input
+        assert fields["max"].min_value == "0" and fields["quests"].min_value == "0"
+        assert fields["quests"].hints.special_values == {"-1": "Unlimited"}
+        hints = fields["gravity"].hints
+        assert hints.applies == ApplyTiming.RESTART and hints.step == "0.05" and hints.precision == 2
+        assert (fields["gravity"].min_value, fields["gravity"].max_value) == ("-1.5", "2.5")
+        assert fields["welcome"].max_length == 63
         assert "no-store" in response.headers["cache-control"]
         assert auth.call_args.kwargs["required_level"] == Power_Level.user
         reveal = {"key": "password", "revision": listing.revision}
@@ -799,12 +850,13 @@ def test_settings_routes_redact_until_reveal_and_check_origin() -> None:
         assert remote.call_args.kwargs["json_payload"] == save
 
         issue = {"loc": ["structured", "changes", "app.rules", "value", 1, "port"], "msg": "Invalid port."}
-        upstream = Mock(status=400, text=AsyncMock(return_value=json.dumps({"detail": [issue]})))
+        upstream_text = AsyncMock(return_value=json.dumps({"detail": [issue]}))
+        upstream = Mock(status=400, text=upstream_text)
         remote.side_effect = asyncio.run(NodeHttpError.from_response(url, upstream))
         failure = client.post(url, json=save)
         assert failure.status_code == 400 and failure.json() == {"detail": [issue]}
         assert "no-store" in failure.headers["cache-control"]
-        upstream.text.return_value = json.dumps({"detail": [issue | {"input": "private-input"}]})
+        upstream_text.return_value = json.dumps({"detail": [issue | {"input": "private-input"}]})
         remote.side_effect = asyncio.run(NodeHttpError.from_response(url, upstream))
         assert "private-input" not in client.post(url, json=save).text
 

@@ -902,6 +902,7 @@ class NodeApiService:
             enabled=app.cfg.enabled,
             supports_mods=getattr(app, "mod_catalog", None) is not None,
             supports_configs=app.supports_config_files,
+            supports_settings=app.supports_settings,
             supports_console_actions=bool(
                 getattr(app, "supports_console_actions", False)
             ),
@@ -973,7 +974,6 @@ class NodeApiService:
             supports_save_uploads=app.supports_save_uploads,
             supports_save_rename=app.supports_save_rename,
             supports_blueprints=bool(getattr(app, "supports_blueprints", False)),
-            supports_settings=app.supports_settings,
             supports_updates=update_info is not None,
             steam_update_supported=app.steam_update_supported,
             supports_sevendays_sandbox_options=bool(

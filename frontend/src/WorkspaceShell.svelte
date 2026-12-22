@@ -175,7 +175,12 @@
         tabindex="0"
       >
         {#if tab.id === 'settings'}
-          <AppSettings {path} {unavailable} active={active === tab.id} />
+          <AppSettings
+            {path}
+            {unavailable}
+            active={active === tab.id}
+            defaultPageSize={initial.app_settings_page_size}
+          />
         {:else if tab.id === 'console'}
           <Console
             {path}

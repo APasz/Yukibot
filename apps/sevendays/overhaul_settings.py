@@ -211,4 +211,5 @@ def undead_legacy_settings() -> tuple[Setting[int] | Setting[bool], ...]:
     )
     for setting in settings:
         setting.group = SevenDaysSettingGroup.UNDEAD_LEGACY
+        setting.source_label = SevenDaysSettingGroup.UNDEAD_LEGACY.value
     return settings

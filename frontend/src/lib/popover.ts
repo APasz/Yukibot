@@ -33,3 +33,49 @@ export function observePopoverPosition(
     window.visualViewport?.removeEventListener('scroll', schedule);
   };
 }
+
+export function showTooltip(hint: HTMLElement): void {
+  // Older engines map unknown popover modes to manual, which loses Escape dismissal.
+  if (hint.popover === 'manual') hint.popover = 'auto';
+  hint.showPopover();
+  hint.scrollTop = 0;
+}
+
+/** Clamp the hint to the visible viewport and report whether it needs scrolling. */
+export function positionTooltip(hint: HTMLElement, trigger: HTMLElement, above = true): boolean {
+  const gap = 6;
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft ?? 0;
+  const top = viewport?.offsetTop ?? 0;
+  // The visual viewport can include the reserved scrollbar gutter.
+  const width = Math.min(
+    viewport?.width ?? innerWidth,
+    document.documentElement.getBoundingClientRect().width - left,
+  );
+  const height = viewport?.height ?? innerHeight;
+  const bounds = trigger.getBoundingClientRect();
+  if (
+    bounds.bottom <= top ||
+    bounds.top >= top + height ||
+    bounds.right <= left ||
+    bounds.left >= left + width
+  ) {
+    hint.hidePopover();
+    return false;
+  }
+  const availableAbove = bounds.top - top - 2 * gap;
+  const availableBelow = top + height - bounds.bottom - 2 * gap;
+  hint.style.maxWidth = `min(26rem, ${width - 2 * gap}px)`;
+  const desired = hint.scrollHeight + hint.offsetHeight - hint.clientHeight;
+  const useTop = above
+    ? availableAbove >= Math.min(desired, availableBelow)
+    : availableBelow < Math.min(desired, availableAbove);
+  hint.style.maxHeight = `${Math.max(0, useTop ? availableAbove : availableBelow)}px`;
+  const scrollable = hint.scrollHeight > hint.clientHeight;
+  hint.style.pointerEvents = scrollable ? 'auto' : 'none';
+  const centered = bounds.left + (bounds.width - hint.offsetWidth) / 2;
+  const rightLimit = left + width - hint.offsetWidth - gap;
+  hint.style.left = `${Math.max(left + gap, Math.min(centered, rightLimit))}px`;
+  hint.style.top = `${useTop ? bounds.top - hint.offsetHeight - gap : bounds.bottom + gap}px`;
+  return scrollable;
+}

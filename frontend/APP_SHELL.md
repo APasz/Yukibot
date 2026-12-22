@@ -36,11 +36,21 @@ Use a native checkbox and [SelectionLabel](src/lib/SelectionLabel.svelte) togeth
 
 ## Game settings
 
-[Settings](src/lib/workspace/AppSettings.svelte) loads when selected. Search by label, key, group or description. The info button expands a field's description, default and required access. A separate request checks permission before revealing a hidden value. Switching tabs hides revealed values and preserves edits in memory.
+[Settings](src/lib/workspace/AppSettings.svelte) shows saved values alongside editable drafts. Search by label, key, group, source or description. The default order keeps groups together and ranks exact key matches first when searching. Select a group and a source independently, or sort by name or source.
+
+The table starts with 32 rows per page. Set the account default in Settings → Appearance or change the row count for the current workspace in the table footer. Changing the row count keeps the first setting from the previous page in view. Switching pages and tabs preserves edits in memory.
+
+Click the setting name, saved value or space around the controls to open details. **Reset to** stages the adapter default as a draft. The row’s Undo restores the value from before local edits. The connected cells along the bottom show the key, group, source, edit permission and when the change applies. Hover, focus or tap a cell for its label. A separate request checks permission before revealing a hidden value. Switching tabs hides revealed values.
+
+Adapters can set `source_label` on a scalar or structured field independently of its group. The default is **Base game**. For example, Spawn Abundance supplies the **Outdoor Enemy Abundance** group. The node supplies `default_input_value` for editable, non-sensitive scalar settings with visible values. The table only offers Reset when it has a valid default for the entire control.
 
 **Changed** shows local edits and your pending node settings. **Discard** only removes browser edits. **Save all** also writes your existing pending changes on the node. **Reload** reads from disk and clears both sets of changes after confirmation. A stale revision blocks writes. **Discard & load latest** fetches current values without reloading the node from disk.
 
-Sliders follow the adapter's preset order. When custom values are allowed, the exact input beside the slider accepts values between or beyond presets within the declared limits. Long choice lists support search by label or raw value. Use `ChoiceSpec.discovered` for installed maps and saves. It disambiguates labels that match another label or stored value. Hidden values stay unchanged unless you enter a replacement or select **Clear on save**.
+Numeric inputs have a companion slider. Presets follow the adapter's order and strict presets accept only listed values. Custom values can fall between or beyond the presets within the declared limits. Focusing a slider preserves the exact value. From a custom value, Right or Up selects the next higher preset and Left or Down selects the next lower one. If there is no preset in that direction, the value stays unchanged. Other sliders use the declared bounds and step. Missing bounds grey out the slider and leave the exact input editable. Decimal fields with an exclusive bound also need a step or precision to give the slider a valid endpoint. Ranges share one track with two square handles connected to the exact inputs. Dragging one handle past the other pushes it along. If you reverse direction, the other handle stays at the furthest point reached. Typing compares each keystroke with the range at the start of the edit so partial numbers don’t move the other endpoint permanently.
+
+Set `input_unit` on the adapter to show units in **Saved**. The numeric input accepts plain numbers. A validation error briefly shakes the field and opens a message beside it without resizing the row. Reduced motion disables the animation. Escape dismisses the message. Hover over the field or focus it again to see the error.
+
+Long choice lists support search by label or raw value. Use `ChoiceSpec.discovered` for installed maps and saves. It disambiguates labels that match another label or stored value. Hidden values stay unchanged unless you enter a replacement or select **Clear on save**.
 
 File-backed settings apply on restart by default. Adapters override that timing for live changes and settings used only to generate new worlds. Live changes depend on a running, reachable game. Timing describes the game's behaviour and never triggers a restart.
 
@@ -60,7 +70,7 @@ On supported Undead Legacy installations, expand **Outdoor pools** beneath the f
 
 Clearing the list writes a single `*` deny rule with a Yukibot marker on its action. The editor shows **No rules · All destinations denied** only for an empty list or that exact placeholder. If the marker is removed, the rule becomes visible. Adding the first rule replaces the placeholder. The HTTP Enabled switch stays independent.
 
-A rejected save keeps the draft. **Review invalid settings** clears filters that hide errors and focuses the first invalid control or its collapsed section. The node returns validation issues with a message and a location. Scalar paths start with `["values", key]`. Structured paths start with `["structured", "changes", key, "value"]`, followed by property names and zero-based list or tuple indices. A dotted key occupies one segment. Related fields can share a message. The next edit clears these snapshot-specific errors and the next save checks the full draft again.
+A rejected save keeps the draft. **Review invalid settings** clears filters that hide errors and opens the relevant page and editor and focuses the first invalid control. The node returns validation issues with a message and a location. Scalar paths start with `["values", key]`. Structured paths start with `["structured", "changes", key, "value"]`, followed by property names and zero-based list or tuple indices. A dotted key occupies one segment. Related fields can share a message. The next edit clears these snapshot-specific errors and the next save checks the full draft again.
 
 The Portal and node must both support the revision-checked settings endpoint. The revision covers loaded values, available choices and your pending changes. The node checks related fields together after applying swaps and forced values to a private draft. The save bar names fields the node adjusted. Rejected edits never enter the node's pending settings or recent inputs.
 

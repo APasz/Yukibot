@@ -462,18 +462,13 @@ class _DummySettingsApp(App_Settings):
         self.loaded = False
         super().__init__(pointer, options)
 
-    def _load(self):
+    def _load(self) -> None:
         self.loaded = True
         for setting in self.options:
             if isinstance(setting.value, hikari.UndefinedType):
-                if setting.value_type is int:
-                    setting.value = setting.value_type(0)
-                elif setting.value_type is bool:
-                    setting.value = setting.value_type(False)
-                else:
-                    setting.value = setting.value_type("loaded")
+                setting.value = setting.default
 
-    def save(self):
+    def save(self) -> None:
         self.saved = True
 
 
@@ -5092,6 +5087,7 @@ class NodeApiTests(unittest.TestCase):
         server = FastAPI()
         service = NodeApiService()
         app = _build_app(Mock(), app_type=_RelayApp)
+        _attach_settings(app, _DummySettingsApp(Path(__file__), [_setting(int, "Max players", "max", value="8")]))
         app.set_activity_providers((_DayCounter(app),))
         app.cfg.disabled_activity_provider_ids = ("day",)
         with (
@@ -5111,6 +5107,8 @@ class NodeApiTests(unittest.TestCase):
             previews.assert_not_called()
         entry = NodeAppEntry.from_mapping(response.json())
         live_entry = service.build_app_entry(app)
+        self.assertTrue(live_entry.supports_settings)
+        self.assertEqual(entry.supports_settings, live_entry.supports_settings)
         self.assertEqual(entry.supports_chat, live_entry.supports_chat)
         self.assertEqual(entry.supports_console_actions, live_entry.supports_console_actions)
         self.assertEqual(entry.color_hex, live_entry.color_hex)

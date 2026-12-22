@@ -26,8 +26,16 @@ def required_string(payload: Mapping[str, object], key: str) -> str:
 
 
 def required_text(payload: Mapping[str, object], key: str) -> str:
-    value: object | None = payload.get(key)
-    if not isinstance(value, str):
+    value = optional_text(payload, key)
+    if value is None:
+        raise ValueError(f"{key} is invalid.")
+    return value
+
+
+def optional_text(payload: Mapping[str, object], key: str) -> str | None:
+    """An empty string is an explicit value, unlike an omitted or null field."""
+    value = payload.get(key)
+    if value is not None and not isinstance(value, str):
         raise ValueError(f"{key} is invalid.")
     return value
 

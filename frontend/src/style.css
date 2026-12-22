@@ -1130,6 +1130,22 @@ button.text-button {
   background: none;
   text-decoration: underline;
 }
+.tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  overscroll-behavior: contain;
+  overflow: auto;
+  padding: 7px 11px;
+  background: var(--mod-card-2);
+  color: var(--mod-text);
+  border: 1px solid var(--mod-border-hot);
+  border-top: 2px solid var(--mod-accent);
+  box-shadow: 0 3px 14px #0009;
+  font-size: 0.8rem;
+  white-space: pre-line;
+}
 .sr-only,
 .selection-row:has(> .selection-check) > input[type='checkbox'] {
   position: absolute;

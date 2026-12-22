@@ -11,11 +11,11 @@ import threading
 import tomllib
 import zipfile
 from asyncio.locks import Event
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TypeAlias, cast
+from typing import TypeAlias, TypeGuard, cast
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
 import hikari
@@ -38,6 +38,7 @@ from _discord import (
     render_plain_reference_prefix,
 )
 from _file import File_Utils
+from _json_data import decode_json
 from _minecraft_heads import minecraft_avatar_uri
 from _security import Power_Level
 from apps._logs import LogPattern, LogSource
@@ -64,6 +65,7 @@ from apps._config_files import AppConfigFileKind, AppConfigFileRoot
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
+from apps._instances import as_json_mapping
 from apps._mod import Mod, humanise_mod_identifier
 from apps._rcon import RconClient
 from apps._registry import AppRegistration
@@ -86,6 +88,7 @@ from apps._settings import (
     Setting,
     Setting_Group,
     Setting_Label,
+    Settings_Manager,
     SettingsConflictError,
     SettingsSnapshot,
     StringSettingSpec,
@@ -498,7 +501,7 @@ class MinecraftLoader(enum.StrEnum):
 
 
 class Minecraft_Setting_Group(Setting_Group):
-    computercraft = "ComputerCraft"
+    computercraft = computercraft.SOURCE_LABEL
 
 
 class MinecraftRecipeKind(enum.StrEnum):
@@ -600,8 +603,12 @@ def _normalise_minecraft_namespace(raw: str, *, field_name: str) -> str:
     return text
 
 
-def _normalise_recipe_count(raw: int, *, field_name: str, maximum: int = 64) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, int):
+def _is_integer(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _normalise_recipe_count(raw: object, *, field_name: str, maximum: int = 64) -> int:
+    if not _is_integer(raw):
         raise TypeError(f"{field_name} must be an integer.")
     if raw < 1 or raw > maximum:
         raise ValueError(f"{field_name} must be between 1 and {maximum}.")
@@ -633,9 +640,10 @@ def _write_text_atomically(path: Path, content: str) -> None:
 
 
 def _recipe_mapping(raw: object, *, label: str) -> Mapping[str, object]:
-    if not isinstance(raw, Mapping):
-        raise ValueError(f"{label} must be an object.")
-    return raw
+    mapping = as_json_mapping(raw)
+    if mapping is None:
+        raise ValueError(f"{label} must be an object with string keys.")
+    return mapping
 
 
 def _recipe_sequence(raw: object, *, label: str) -> Sequence[object]:
@@ -664,7 +672,7 @@ def _optional_recipe_int(payload: Mapping[str, object], key: str, *, label: str)
     raw = payload.get(key)
     if raw is None:
         return None
-    if isinstance(raw, bool) or not isinstance(raw, int):
+    if not _is_integer(raw):
         raise ValueError(f"{label} {key!r} must be an integer when provided.")
     return raw
 
@@ -870,8 +878,6 @@ class MinecraftShapedRecipe:
             pattern.append(raw_row)
         key: dict[str, MinecraftRecipeIngredient] = {}
         for symbol, raw_ingredient in raw_key.items():
-            if not isinstance(symbol, str):
-                raise ValueError("Shaped recipe key symbols must be strings.")
             key[symbol] = MinecraftRecipeIngredient.from_mapping(
                 _recipe_mapping(raw_ingredient, label="shaped recipe key ingredient")
             )
@@ -916,7 +922,7 @@ class MinecraftCookingRecipe:
         if self.experience is not None and self.experience < 0:
             raise ValueError("Cooking recipe experience must be non-negative.")
         if self.cooking_time_ticks is not None:
-            if isinstance(self.cooking_time_ticks, bool) or not isinstance(self.cooking_time_ticks, int):
+            if not _is_integer(self.cooking_time_ticks):
                 raise TypeError("Cooking time must be an integer tick count.")
             if self.cooking_time_ticks < 0:
                 raise ValueError("Cooking time must be non-negative.")
@@ -1254,7 +1260,7 @@ class MinecraftRecipeBook:
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "MinecraftRecipeBook":
         raw_schema_version = payload.get("schema_version")
-        if isinstance(raw_schema_version, bool) or not isinstance(raw_schema_version, int):
+        if not _is_integer(raw_schema_version):
             raise ValueError("Minecraft recipe book schema_version must be an integer.")
         raw_mutations = _recipe_sequence(payload.get("mutations"), label="recipe book mutations")
         return cls(
@@ -1283,12 +1289,12 @@ class MinecraftItemRegistrySnapshot:
     def __post_init__(self) -> None:
         if self.schema_version != _MINECRAFT_ITEM_REGISTRY_SCHEMA_VERSION:
             raise ValueError(f"Unsupported Minecraft item registry schema version: {self.schema_version}")
-        if not isinstance(self.item_types_classified, bool):
+        if type(self.item_types_classified) is not bool:
             raise TypeError("Minecraft item registry item_types_classified must be a boolean.")
         if self.block_item_ids and not self.item_types_classified:
             raise ValueError("Minecraft block item IDs require classified item type data.")
         if self.generated_at_epoch_ms is not None:
-            if isinstance(self.generated_at_epoch_ms, bool) or not isinstance(self.generated_at_epoch_ms, int):
+            if not _is_integer(self.generated_at_epoch_ms):
                 raise ValueError("Minecraft item registry generated_at_epoch_ms must be an integer.")
             if self.generated_at_epoch_ms < 0:
                 raise ValueError("Minecraft item registry generated_at_epoch_ms must not be negative.")
@@ -1324,7 +1330,7 @@ class MinecraftItemRegistrySnapshot:
     @classmethod
     def read(cls, path: Path) -> "MinecraftItemRegistrySnapshot":
         try:
-            raw_payload: object = json.loads(path.read_text(config.STR_ENCODE))
+            raw_payload: object = decode_json(path.read_text(config.STR_ENCODE))
         except json.JSONDecodeError as error:
             raise ValueError(f"Invalid Minecraft item registry JSON at {path}: {error}") from error
         except OSError as error:
@@ -1334,13 +1340,13 @@ class MinecraftItemRegistrySnapshot:
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "MinecraftItemRegistrySnapshot":
         raw_schema_version = payload.get("schema_version")
-        if isinstance(raw_schema_version, bool) or not isinstance(raw_schema_version, int):
+        if not _is_integer(raw_schema_version):
             raise ValueError("Minecraft item registry schema_version must be an integer.")
         raw_generated_at_epoch_ms = payload.get("generated_at_epoch_ms")
         if raw_generated_at_epoch_ms is None:
             generated_at_epoch_ms: int | None = None
         else:
-            if isinstance(raw_generated_at_epoch_ms, bool) or not isinstance(raw_generated_at_epoch_ms, int):
+            if not _is_integer(raw_generated_at_epoch_ms):
                 raise ValueError("Minecraft item registry generated_at_epoch_ms must be an integer.")
             generated_at_epoch_ms = raw_generated_at_epoch_ms
         raw_item_ids = _recipe_sequence(payload.get("item_ids"), label="minecraft item registry item ids")
@@ -2412,7 +2418,7 @@ def _parse_kubejs_event(line: str) -> KubeJsEvent | None:
     if match is None:
         return None
     try:
-        payload = json.loads(match.group("payload"))
+        payload = decode_json(match.group("payload"))
     except json.JSONDecodeError:
         return None
     if not isinstance(payload, dict):
@@ -2590,7 +2596,7 @@ async def _run_console_command(app: "Minecraft", command: str, *, success_text: 
     return ConsoleActionResult(summary=success_text)
 
 
-async def _console_save_all(app_obj: object, value: object | None) -> ConsoleActionResult:
+async def _console_save_all(app_obj: object, _value: object | None) -> ConsoleActionResult:
     app: Minecraft = cast(Minecraft, app_obj)
     return await _run_console_command(app, "save-all", success_text=f"{app.friendly}: world save requested.")
 
@@ -2602,7 +2608,7 @@ async def _request_graceful_stop(app: "Minecraft", *, save_delay_seconds: float 
     return await app._relay.send("stop")
 
 
-async def _console_stop_server(app_obj: object, value: object | None) -> ConsoleActionResult:
+async def _console_stop_server(app_obj: object, _value: object | None) -> ConsoleActionResult:
     app: Minecraft = cast(Minecraft, app_obj)
     response = await _request_graceful_stop(app)
     if response:
@@ -2859,9 +2865,9 @@ def _valid_world_name(level: str) -> bool:
     return bool(level.strip() and relative.parts) and not relative.anchor and ".." not in relative.parts and "\0" not in level
 
 
-def _world_path(directory: Path, level: str, *children: str) -> Path:
+def _world_path(directory: Path, level: object, *children: str) -> Path:
     """Resolve the exact Java level name and keep every managed path under its root."""
-    if not _valid_world_name(level):
+    if not isinstance(level, str) or not _valid_world_name(level):
         raise ValueError("Level Name must be a relative folder inside the instance.")
 
     def resolve_child(root: Path, name: str) -> Path:
@@ -2886,7 +2892,7 @@ def _validate_world_properties(directory: Path, source: str) -> None:
 
 
 def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[str], ...]:
-    return (
+    settings = (
         Setting[bool](
             BoolSettingSpec(),
             "HTTP Enabled",
@@ -2895,7 +2901,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             default=True,
             desc="Enables ComputerCraft's HTTP API, including wget and pastebin.",
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[bool](
             BoolSettingSpec(),
@@ -2904,7 +2909,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             [],
             default=True,
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[str](
             StringSettingSpec(_COMPUTERCRAFT_PROXY_TYPE_CHOICES),
@@ -2913,7 +2917,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             [],
             default="HTTP",
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[str](
             StringSettingSpec(allow_blank=True),
@@ -2922,7 +2925,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             [],
             default="",
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[int](
             IntSettingSpec(min_value=1, max_value=65_536),
@@ -2931,7 +2933,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             [],
             default=8080,
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[bool](
             BoolSettingSpec(),
@@ -2940,7 +2941,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             [],
             default=False,
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[int](
             IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
@@ -2950,7 +2950,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             default=64,
             desc="Wireless modem range at low altitude in clear weather, in metres.",
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[int](
             IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
@@ -2960,7 +2959,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             default=384,
             desc="Wireless modem range at maximum altitude in clear weather, in metres.",
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[int](
             IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
@@ -2970,7 +2968,6 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             default=64,
             desc="Wireless modem range at low altitude in stormy weather, in metres.",
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
         Setting[int](
             IntSettingSpec(min_value=0, max_value=_COMPUTERCRAFT_MODEM_MAX_RANGE),
@@ -2980,13 +2977,25 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
             default=384,
             desc="Wireless modem range at maximum altitude in stormy weather, in metres.",
             power_level=computercraft.ACCESS,
-            group=Minecraft_Setting_Group.computercraft,
         ),
     )
+    for setting in settings:
+        setting.group = Minecraft_Setting_Group.computercraft
+        setting.source_label = computercraft.SOURCE_LABEL
+    return settings
 
 
 class Minecraft_Settings(App_Settings):
     def __init__(self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None) -> None:
+        self._level_name = Setting[str](
+            StringSettingSpec(raw_validator=_valid_world_name, hints=SettingHints.for_reference("worlds", strict=False)),
+            "Level Name",
+            "level-name",
+            [],
+            default=_DEFAULT_WORLD,
+            desc="World folder relative to the instance directory. Nested folders are allowed.",
+            power_level=Power_Level.sudo,
+        )
         self._computer_craft = {setting.key: setting for setting in _computer_craft_settings()}
         self._computer_craft_source: tuple[str, Path] | None = None
         self._computer_craft_rules: StructuredField | None = None
@@ -3032,15 +3041,7 @@ class Minecraft_Settings(App_Settings):
                 default="survival",
                 power_level=Power_Level.sudo,
             ),
-            Setting[str](
-                StringSettingSpec(raw_validator=_valid_world_name, hints=SettingHints.for_reference("worlds", strict=False)),
-                "Level Name",
-                "level-name",
-                [],
-                default=_DEFAULT_WORLD,
-                desc="World folder relative to the instance directory. Nested folders are allowed.",
-                power_level=Power_Level.sudo,
-            ),
+            self._level_name,
             Setting[str](
                 StringSettingSpec(allow_blank=True, hints=NEW_WORLD_HINTS),
                 "Level Seed",
@@ -3126,7 +3127,7 @@ class Minecraft_Settings(App_Settings):
     @property
     def _computer_craft_available(self) -> bool:
         source = self._computer_craft_source
-        return source is not None and source[0] == self._settings_by_key["level-name"].value
+        return source is not None and source[0] == self._level_name.value
 
     def _clear_computer_craft(self) -> None:
         self.conditions = ()
@@ -3135,7 +3136,7 @@ class Minecraft_Settings(App_Settings):
         self._loaded_computer_craft_values = {}
 
     def _computer_craft_target(self) -> tuple[str, Path]:
-        level = self._settings_by_key["level-name"].require_value()
+        level = self._level_name.require_value()
         return level, _world_path(self.pointer.parent, level, "serverconfig", _COMPUTERCRAFT_CONFIG_FILE_NAME)
 
     def get_setting(self, ident: str) -> Setting | None:
@@ -3174,10 +3175,9 @@ class Minecraft_Settings(App_Settings):
         self._computer_craft_rules = document.rules_field(Minecraft_Setting_Group.computercraft.value)
         self._computer_craft_source = level_name, computer_craft_pointer
         self._loaded_computer_craft_values = self._computer_craft_values()
-        level = self._settings_by_key["level-name"]
         self.conditions = (
             SettingCondition(
-                source=level.key, values=(level.require_value(),),
+                source=self._level_name.key, values=(level_name,),
                 targets=(*self._computer_craft, computercraft.RULES_KEY), on_inactive="block",
                 reason=_COMPUTERCRAFT_WORLD_CHANGE,
             ),
@@ -3210,7 +3210,7 @@ class Minecraft_Settings(App_Settings):
     def save_structured(
         self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
     ) -> None:
-        if changes.keys() != {computercraft.RULES_KEY}:
+        if len(changes) != 1 or computercraft.RULES_KEY not in changes:
             raise ValueError("Unknown Minecraft structured setting.")
         revision = snapshot.structured_field(computercraft.RULES_KEY).source_revision if snapshot else None
         self.save(rules=changes[computercraft.RULES_KEY], rules_revision=revision)
@@ -3317,6 +3317,7 @@ class Minecraft(App[Minecraft_Config]):
         LogPattern("logs/kubejs/server.log", LogSource.MOD),
     )
     cfg_cls: type[Minecraft_Config] = Minecraft_Config
+    _runtime: MinecraftRuntimeInfo | None = None
     chat_relay_outbound = True
     relay_advancement_terms = RelayAdvancementTerms("Advancement", "Advancements")
     relay_notice_player_session_supported = True
@@ -3354,7 +3355,7 @@ class Minecraft(App[Minecraft_Config]):
             label=f"minecraft:{cfg.name}",
         )
         self._tail: Tailer | None = None
-        self._tail_machers = set()
+        self._tail_machers: set[Callable[[str], Awaitable[None]]] = set()
         self._minecraft_item_icon_archive_cache_lock = threading.Lock()
         self._kubejs_event_stream_ready = False
         self._server_ready: Event = asyncio.Event()
@@ -3362,7 +3363,6 @@ class Minecraft(App[Minecraft_Config]):
         self.am_receiver = Receiver(self)
         self._activities: Activities = Activities(self)
         self._matchers: Matchers = Matchers(self)
-        self._runtime: MinecraftRuntimeInfo | None = None
         self._apply_runtime_snapshot(
             _detect_minecraft_runtime(
                 directory=cfg.directory,
@@ -3518,7 +3518,7 @@ class Minecraft(App[Minecraft_Config]):
         return current_save
 
     def _world_directory_path(self, *children: str) -> Path:
-        manager = getattr(self, "settings", None)
+        manager: Settings_Manager | None = getattr(self, "settings", None)
         setting = manager.app.get_setting("level-name") if manager is not None else None
         level = setting.require_value() if setting is not None else _DEFAULT_WORLD
         return _world_path(self.directory, level, *children)
@@ -3529,7 +3529,7 @@ class Minecraft(App[Minecraft_Config]):
 
     @property
     def manager_status_lines(self) -> tuple[str, ...]:
-        runtime = getattr(self, "_runtime", None)
+        runtime = self._runtime
         lines = [
             f"scope: {self.scope}",
             f"version: {runtime.minecraft_version if runtime and runtime.minecraft_version else 'none'}",
@@ -3591,7 +3591,7 @@ class Minecraft(App[Minecraft_Config]):
         return self._squaremap_public_url()
 
     def _has_enabled_matching_mod(self, matcher: Callable[[str], bool]) -> bool:
-        mods = getattr(self, "mods", None)
+        mods = self.mods
         if mods is None:
             return False
         return any(matcher(mod.name) for mod in mods.list_mods(True))
@@ -3694,7 +3694,7 @@ class Minecraft(App[Minecraft_Config]):
         if not recipe_book_path.exists():
             return MinecraftRecipeBook.empty()
         try:
-            raw_payload: object = json.loads(recipe_book_path.read_text(config.STR_ENCODE))
+            raw_payload: object = decode_json(recipe_book_path.read_text(config.STR_ENCODE))
         except json.JSONDecodeError as xcp:
             raise ValueError(f"Invalid Minecraft recipe book JSON at {recipe_book_path}: {xcp}") from xcp
         except OSError as xcp:
@@ -3974,7 +3974,7 @@ class Minecraft(App[Minecraft_Config]):
         return True
 
     def _apply_runtime_snapshot(self, runtime: MinecraftRuntimeInfo | None, *, persist: bool) -> bool:
-        current_runtime = getattr(self, "_runtime", None)
+        current_runtime = self._runtime
         next_runtime = _overlay_runtime_info(current_runtime, runtime)
         if next_runtime == current_runtime or next_runtime is None:
             return False

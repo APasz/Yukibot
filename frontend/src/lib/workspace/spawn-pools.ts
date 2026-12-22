@@ -9,23 +9,31 @@ export function poolId(pool: Pick<Pool, 'biome' | 'group'>) {
   return pool.biome + '/' + pool.group;
 }
 
-export function indexByPool<T extends Pool | Rule>(items: readonly T[]): ReadonlyMap<string, T> {
+// Edits replace the rules array, sharing the installed pools and saved rules until reload.
+function cachedIndex<T, Index extends object>(build: (items: readonly T[]) => Index) {
+  const cache = new WeakMap<readonly T[], Index>();
+  return (items: readonly T[]): Index => {
+    const existing = cache.get(items);
+    if (existing) return existing;
+    const index = build(items);
+    cache.set(items, index);
+    return index;
+  };
+}
+
+function poolIndex<T extends Pool | Rule>(items: readonly T[]): ReadonlyMap<string, T> {
   const index = new Map<string, T>();
   for (const item of items) index.set(poolId(item), item);
   return index;
 }
 
-// Edits replace the draft but share the installed catalogue until the next snapshot.
-const catalogues = new WeakMap<readonly Pool[], ReadonlyMap<string, Pool>>();
-const problems = new WeakMap<PoolsField, ReadonlyMap<string, string>>();
-
-export function installedPools(pools: readonly Pool[]) {
-  const existing = catalogues.get(pools);
-  if (existing) return existing;
-  const index = indexByPool(pools);
-  catalogues.set(pools, index);
-  return index;
-}
+export const installedPools = cachedIndex(poolIndex<Pool>);
+export const rulesByPool = cachedIndex(poolIndex<Rule>);
+export const catalogueNames = cachedIndex(
+  (names: readonly string[]): ReadonlySet<string> => new Set(names),
+);
+type PoolIssue = { kind: 'catalogue' | 'share'; message: string };
+const problems = new WeakMap<PoolsField, ReadonlyMap<string, PoolIssue>>();
 
 function ruleIndex(rules: readonly Rule[], pool: Pool | Rule) {
   return rules.findIndex((rule) => rule.biome === pool.biome && rule.group === pool.group);
@@ -42,8 +50,13 @@ export function replaceRule(rules: readonly Rule[], next: Rule): Rule[] {
   return writeRule(rules, next, ruleIndex(rules, next));
 }
 
-export function setEnemy(rules: readonly Rule[], pool: Pool, enemy: string, percent?: number) {
+export function enemyOverride(rule: Rule | undefined, enemy: string) {
+  return rule && Object.hasOwn(rule.enemies, enemy) ? rule.enemies[enemy] : undefined;
+}
+
+export function setEnemy(rules: Rule[], pool: Pool, enemy: string, percent?: number) {
   const index = ruleIndex(rules, pool);
+  if (Object.is(enemyOverride(rules[index], enemy), percent)) return rules;
   const current: Rule = rules[index] ?? {
     biome: pool.biome,
     group: pool.group,
@@ -56,32 +69,37 @@ export function setEnemy(rules: readonly Rule[], pool: Pool, enemy: string, perc
   return writeRule(rules, { ...current, enemies }, index);
 }
 
-export function validShare(value: number) {
-  return Number.isInteger(value) && value >= 0 && value <= 100;
+export const shareScale = { min: 0, max: 100, step: 1 } as const;
+
+export function shareError(enemy: string, percent: number) {
+  if (!Number.isInteger(percent) || percent < shareScale.min || percent > shareScale.max)
+    return `${enemy} needs a whole percentage from ${shareScale.min} to ${shareScale.max}.`;
+}
+
+function ruleIssue(field: PoolsField, rule: Rule, pool?: Pool): PoolIssue | undefined {
+  if (!pool) return { kind: 'catalogue', message: 'Pool no longer installed.' };
+  if (rule.replacement_group && !catalogueNames(field.replacements).has(rule.replacement_group))
+    return { kind: 'catalogue', message: 'Unknown replacement ' + rule.replacement_group + '.' };
+  const enemies = catalogueNames(pool.enemies);
+  for (const [enemy, percent] of Object.entries(rule.enemies)) {
+    if (!enemies.has(enemy)) return { kind: 'catalogue', message: 'Unknown enemy ' + enemy + '.' };
+    const message = shareError(enemy, percent);
+    if (message) return { kind: 'share', message };
+  }
 }
 
 /** An installed mod can change while explicit rules still refer to the old catalogue. */
-export function poolIssues(field: PoolsField): ReadonlyMap<string, string> {
+export function poolIssues(field: PoolsField): ReadonlyMap<string, PoolIssue> {
   const existing = problems.get(field);
   if (existing) return existing;
-  const issues = new Map<string, string>();
+  const issues = new Map<string, PoolIssue>();
   problems.set(field, issues);
   if (!field.value.length) return issues;
   const pools = installedPools(field.pools);
   for (const rule of field.value) {
     const id = poolId(rule);
-    const pool = pools.get(id);
-    if (!pool) issues.set(id, 'Pool no longer installed.');
-    else if (rule.replacement_group && !field.replacements.includes(rule.replacement_group))
-      issues.set(id, 'Unknown replacement ' + rule.replacement_group + '.');
-    else {
-      for (const [enemy, percent] of Object.entries(rule.enemies)) {
-        if (!pool.enemies.includes(enemy)) issues.set(id, 'Unknown enemy ' + enemy + '.');
-        else if (!validShare(percent))
-          issues.set(id, enemy + ' needs a whole percentage from 0 to 100.');
-        if (issues.has(id)) break;
-      }
-    }
+    const issue = ruleIssue(field, rule, pools.get(id));
+    if (issue) issues.set(id, issue);
   }
   return issues;
 }

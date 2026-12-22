@@ -1452,6 +1452,7 @@ export interface components {
             group_id: string | null;
             /** Group Label */
             group_label: string | null;
+            source_label?: components["schemas"]["SettingSourceLabel"] | null;
             /**
              * Type Name
              * @enum {string}
@@ -1486,6 +1487,8 @@ export interface components {
             swap_group?: string | null;
             /** Default Text */
             default_text: string;
+            /** Default Input Value */
+            default_input_value?: string | null;
             /** Current Input Value */
             current_input_value: string;
             /** Loaded Input Value */
@@ -1522,6 +1525,8 @@ export interface components {
              */
             conditions: components["schemas"]["SettingCondition"][];
         };
+        /** @enum {unknown} */
+        AppSettingsPageSize: 8 | 16 | 32 | "all";
         /**
          * ApplyTiming
          * @enum {string}
@@ -2673,6 +2678,8 @@ export interface components {
         "ModWebAppearanceSettings-Input": {
             /** @default auto */
             workspace_mode: components["schemas"]["WorkspaceMode"];
+            /** @default 32 */
+            app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
             /** @default current */
             color_scheme: components["schemas"]["ModWebColorScheme"];
             /**
@@ -2698,6 +2705,8 @@ export interface components {
         "ModWebAppearanceSettings-Output": {
             /** @default auto */
             workspace_mode: components["schemas"]["WorkspaceMode"];
+            /** @default 32 */
+            app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
             /** @default current */
             color_scheme: components["schemas"]["ModWebColorScheme"];
             /**
@@ -2837,6 +2846,7 @@ export interface components {
             /**
              * @default {
              *       "workspace_mode": "auto",
+             *       "app_settings_page_size": 32,
              *       "color_scheme": "current",
              *       "tooltip_above_on_touch_device": true
              *     }
@@ -2875,6 +2885,7 @@ export interface components {
             /**
              * @default {
              *       "workspace_mode": "auto",
+             *       "app_settings_page_size": 32,
              *       "color_scheme": "current",
              *       "tooltip_above_on_touch_device": true
              *     }
@@ -4503,6 +4514,7 @@ export interface components {
             /** Item Label */
             item_label?: string | null;
         };
+        SettingSourceLabel: string;
         "SettingValue-Input": components["schemas"]["SettingScalar"] | components["schemas"]["SettingValue-Input"][] | {
             [key: string]: components["schemas"]["SettingValue-Input"];
         };
@@ -4658,6 +4670,7 @@ export interface components {
             description: string;
             /** Group Label */
             group_label: string;
+            source_label?: components["schemas"]["SettingSourceLabel"] | null;
             /** Permission Level */
             permission_level: string;
             shape: components["schemas"]["SettingShape"];
@@ -4769,6 +4782,7 @@ export interface components {
             description: string;
             /** Group Label */
             group_label: string;
+            source_label?: components["schemas"]["SettingSourceLabel"] | null;
             /** Permission Level */
             permission_level: string;
             shape: components["schemas"]["SettingShape"];
@@ -5038,6 +5052,7 @@ export interface components {
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];
             mode: components["schemas"]["WorkspaceMode"];
+            app_settings_page_size: components["schemas"]["AppSettingsPageSize"];
             /** Title */
             title: string;
             /** Scope */

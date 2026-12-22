@@ -129,6 +129,7 @@ def spawn_abundance_settings() -> tuple[Setting[int], ...]:
             default=DEFAULT_ABUNDANCE,
             power_level=_SPAWN_ACCESS,
             group=SevenDaysSettingGroup.SPAWN_ABUNDANCE,
+            source_label=SPAWN_ABUNDANCE_MOD.label,
             min_app_version=AppVersion(main=UNDEAD_LEGACY_RELEASE.game_version),
             max_app_version=AppVersion(main=UNDEAD_LEGACY_RELEASE.game_version),
             desc=(
@@ -314,7 +315,7 @@ def spawn_catalogue_revision(directory: Path) -> str:
 
 
 @lru_cache(maxsize=8)
-def _installed_pools(directory: Path, revision: str) -> tuple[tuple[OutdoorPool, ...], tuple[str, ...]]:
+def _installed_pools(directory: Path, _revision: str) -> tuple[tuple[OutdoorPool, ...], tuple[str, ...]]:
     """Cache only the small, immutable choices. The writer always validates against installed XML."""
     groups = _stock_groups(directory)
     classes = _stock_classes(directory)
@@ -376,6 +377,7 @@ def spawn_pools_field(directory: Path) -> SpawnPoolsField:
         )
     return SpawnPoolsField(
         key=SPAWN_POOLS_KEY, label="Outdoor pools", group_label=SevenDaysSettingGroup.SPAWN_ABUNDANCE.value,
+        source_label=SPAWN_ABUNDANCE_MOD.label,
         description=(
             "Retain a percentage of each enemy’s original share. Replacement covers the whole group. Restart to apply."
         ),

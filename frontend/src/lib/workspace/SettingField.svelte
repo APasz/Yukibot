@@ -5,28 +5,40 @@
   import { api, readSignal, validatedData, errorMessage } from '../api';
   import { settingsPath, validationMessages, type InstancePath } from './api';
   import {
-    booleanChoice,
+    adjacentPreset,
+    defaultValue,
+    displayValue,
+    namedPreset,
+    numericScale,
+    withUnit,
     durationLabel,
-    hintLabels,
     initialValue,
     sliderIndex,
     validationError,
     type ScalarField,
+    type PresetDirection,
+    type Dependency,
   } from './settings';
   import {
     endpointLabels,
     initialRange,
     moveEndpoint,
     rangeDraft,
+    rangeValues,
+    sameEdit,
+    upperScale,
     type Endpoints,
     type ScalarEdit,
   } from './ranges';
+  import SettingRow from './SettingRow.svelte';
+  import SettingError from './SettingError.svelte';
+  import SettingSlider from './SettingSlider.svelte';
   import SettingChoices from './SettingChoices.svelte';
 
   let {
     item,
     edit,
-    reason,
+    dependency,
     error,
     update,
     path,
@@ -35,7 +47,7 @@
   }: {
     item: ScalarField;
     edit?: ScalarEdit;
-    reason?: string;
+    dependency?: Dependency;
     error?: string;
     update: (value: ScalarEdit | undefined, clear?: boolean) => void;
     path: InstancePath;
@@ -43,15 +55,58 @@
     active: boolean;
   } = $props();
   const id = $props.id();
+  const errorId = id + '-error';
+  const unitId = $derived(item.input_unit ? id + '-unit' : undefined);
   const initial = $derived(item.extra ? initialRange(item, item.extra) : initialValue(item));
   let original: Endpoints<string> | undefined;
   const value = $derived(edit ?? initial);
   const text = $derived(typeof value === 'object' ? '' : String(value));
   const hidden = $derived(item.value_is_hidden);
-  const duration = $derived(!hidden && !error && durationLabel(item, text));
-  const disabled = $derived(!item.can_edit || !!reason);
-  const stop = $derived(!item.extra && item.uses_slider ? sliderIndex(item, text) : -1);
+  const duration = $derived(!hidden && !item.extra && item.hints.editor === 'duration');
+  const disabled = $derived(!item.can_edit || !!dependency);
+  const preset = $derived(item.uses_slider && !item.extra);
+  const namedStops = $derived(
+    preset && item.choices.some((choice) => namedPreset(choice, item.input_unit)),
+  );
+  const stop = $derived(preset ? sliderIndex(item, text) : -1);
   const stopLabel = $derived(item.choices[stop]?.label ?? 'Custom');
+  const caption = $derived((duration && durationLabel(item, text)) || (namedStops && stopLabel));
+  const scale = $derived(
+    preset
+      ? { min: 0, max: item.choices.length - 1, step: 1 }
+      : numericScale(
+          { ...item.hints, minimum: item.min_value, maximum: item.max_value },
+          item.type_name === 'int',
+        ),
+  );
+  const saved = $derived.by(() => {
+    const loaded = initialValue(item, item.loaded_input_value ?? item.current_input_value);
+    if (!item.extra) return displayValue(item, loaded);
+    const spread = initialValue(
+      item.extra,
+      item.extra.loaded_input_value ?? item.extra.current_input_value,
+    );
+    return withUnit(rangeValues(String(loaded), String(spread)).join('–'), item.input_unit);
+  });
+  const target = $derived.by(() => {
+    const base = defaultValue(item);
+    if (base === undefined) return;
+    if (!item.extra) return { label: displayValue(item, base), draft: base };
+    const spread = defaultValue(item.extra);
+    if (typeof initial !== 'object' || spread === undefined) return;
+    const pair = rangeValues(String(base), String(spread));
+    const draft = rangeDraft(initial, pair);
+    if (draft?.error) return;
+    return { label: withUnit(pair.join('–'), item.input_unit), draft };
+  });
+
+  const reset = $derived(
+    target && {
+      label: target.label,
+      disabled: disabled || sameEdit(value, target.draft ?? initial),
+      apply: () => update(target?.draft),
+    },
+  );
   const numeric = $derived(
     item.type_name === 'int' && item.min_value !== null && !item.min_value.startsWith('-')
       ? 'numeric'
@@ -63,6 +118,10 @@
   let showing = $state(false);
   let revealed = $state<string>();
   let failure = $state('');
+
+  function numberPosition(raw: string) {
+    return raw.trim() ? Number(raw) : NaN;
+  }
 
   function setEndpoint(index: number, next: string) {
     if (typeof initial !== 'object' || typeof value !== 'object')
@@ -80,6 +139,11 @@
     const choice = item.choices[index];
     if (!choice) throw new Error(`Invalid preset for ${item.label}.`);
     update(choice.raw_value);
+  }
+
+  function stepCustom(direction: PresetDirection) {
+    const next = adjacentPreset(item, text, direction);
+    if (next !== undefined) update(next);
   }
 
   $effect(() => {
@@ -110,318 +174,243 @@
   }
 </script>
 
-<div
-  class="setting"
-  data-editor={item.hints.editor}
-  data-invalid={error ? '' : undefined}
-  class:changed={edit !== undefined}
-  class:field-cell-wide={item.paragraph}
+<SettingRow
+  {item}
+  {saved}
+  {reset}
+  {error}
+  {dependency}
+  bind:expanded
+  changed={edit !== undefined}
+  undo={() => update(item.extra ? undefined : initial)}
 >
-  <div class="field-cell">
-    {#if typeof value === 'object'}
-      <div class="field-heading">
-        <span class="field-label">{item.label}</span>
-        {#if item.input_unit}<span class="field-note">{item.input_unit}</span>{/if}
-      </div>
-      <div class="range" role="group" aria-label={item.label}>
-        {#each endpointLabels as label, index}
-          {@const invalid =
-            value.error && value.invalidEndpoint != null
-              ? index === value.invalidEndpoint
-              : !!error}
-          <label
-            >{label}
-            <input
-              inputmode={numeric}
-              {disabled}
-              value={value.values[index]}
-              aria-invalid={invalid}
-              aria-describedby={invalid ? id + '-error' : undefined}
-              onfocus={() => {
-                if (typeof value === 'object') original = value.values;
-              }}
-              onblur={() => (original = undefined)}
-              oninput={(event) => setEndpoint(index, event.currentTarget.value)}
-            />
-          </label>
-        {/each}
-      </div>
-      {#if value.spread !== undefined}
-        <span class="field-note">Base {value.values[0]} + extra {value.spread}</span>
-      {/if}
-    {:else if typeof value === 'boolean'}
-      <label class="selection-row">
+  {#if typeof value === 'object'}
+    {@const pair = value}
+    <div class="numeric" role="group" aria-label={item.label}>
+      {#each endpointLabels as label, index}
+        {@const issue = pair.endpointErrors ? pair.endpointErrors[index] : error}
+        {@const endpointId = errorId + '-' + index}
         <input
-          type="checkbox"
-          aria-invalid={!!error}
-          aria-label={item.label}
+          class="exact"
+          aria-label={label}
+          inputmode={numeric}
+          spellcheck="false"
           {disabled}
-          checked={value}
-          onchange={(e) => update(e.currentTarget.checked)}
+          value={pair.values[index]}
+          aria-invalid={!!issue}
+          aria-describedby={issue ? endpointId : unitId}
+          onfocus={() => (original = pair.values)}
+          onblur={() => (original = undefined)}
+          oninput={(event) => setEndpoint(index, event.currentTarget.value)}
         />
-        <SelectionLabel text={item.label}>
-          <span class="field-note">{booleanChoice(item, value)?.label ?? String(value)}</span>
-        </SelectionLabel>
-      </label>
-    {:else}
-      <div class="field-heading">
-        <label for={id} class="field-label">{item.label}</label>
-        {#if item.input_unit}<span class="field-note">{item.input_unit}</span>{/if}
-        {#if duration}<span class="field-note">{duration}</span>{/if}
-        {#if item.max_length !== null && !hidden && !item.is_sensitive}
-          <span class="field-note">{Array.from(text).length} / {item.max_length}</span>
+        {#if issue}<SettingError id={endpointId} message={issue} />{/if}
+        {#if index === 0}
+          <SettingSlider
+            label={item.label}
+            {scale}
+            {disabled}
+            value={numberPosition(pair.values[0])}
+            upper={numberPosition(pair.values[1])}
+            upperScale={upperScale(pair, scale)}
+            update={(next, endpoint) => setEndpoint(endpoint, String(next))}
+          />
+        {/if}
+      {/each}
+    </div>
+  {:else if typeof value === 'boolean'}
+    <label class="selection-row">
+      <input
+        type="checkbox"
+        aria-invalid={!!error}
+        aria-describedby={error ? errorId : undefined}
+        aria-label={item.label}
+        {disabled}
+        checked={value}
+        onchange={(event) => update(event.currentTarget.checked)}
+      />
+      <SelectionLabel text={displayValue(item, value)} />
+    </label>
+  {:else if item.strict_choice && !preset}
+    <SettingChoices
+      {id}
+      errorId={error ? errorId : undefined}
+      {item}
+      {text}
+      {active}
+      {disabled}
+      {update}
+    />
+  {:else if item.paragraph && !hidden}
+    <textarea
+      {id}
+      {disabled}
+      rows="2"
+      {value}
+      aria-label={item.label}
+      aria-invalid={!!error}
+      aria-describedby={error ? errorId : undefined}
+      oninput={(event) => update(event.currentTarget.value)}
+    ></textarea>
+  {:else if !hidden && !item.is_sensitive && (item.type_name === 'int' || item.type_name === 'float')}
+    <div class="numeric">
+      {#if !preset && item.choices.length}
+        <SettingChoices {item} {text} {active} {disabled} {update} />
+      {/if}
+      <SettingSlider
+        {scale}
+        {disabled}
+        label={preset ? item.label : item.label + ' slider'}
+        value={preset ? (stop < 0 ? NaN : stop) : numberPosition(text)}
+        valueText={preset ? (stop < 0 ? 'Custom ' + text : stopLabel) : undefined}
+        stepCustom={preset ? stepCustom : undefined}
+        update={(next) => (preset ? chooseStop(next) : update(String(next)))}
+      />
+      <input
+        class="exact"
+        {id}
+        {disabled}
+        inputmode={numeric}
+        spellcheck="false"
+        {value}
+        aria-invalid={!!error}
+        aria-describedby={error ? errorId : unitId}
+        aria-label={preset ? item.label + ' numeric value' : item.label}
+        oninput={(event) => update(event.currentTarget.value)}
+      />
+    </div>
+  {:else}
+    <div class="control-group">
+      <input
+        {id}
+        {disabled}
+        type={hidden ? 'password' : 'text'}
+        aria-label={item.label}
+        placeholder={hidden ? (edit === '' ? 'Will clear on save' : 'Hidden') : undefined}
+        autocomplete={hidden ? 'new-password' : 'off'}
+        {value}
+        aria-invalid={!!error}
+        aria-describedby={error ? errorId : undefined}
+        oninput={(event) => update(event.currentTarget.value)}
+      />
+      {#if item.choices.length && item.allows_text_input}
+        <SettingChoices {item} {text} {active} {disabled} {update} />
+      {/if}
+    </div>
+  {/if}
+  {#if error && typeof value !== 'object'}<SettingError id={errorId} message={error} />{/if}
+  {#if unitId}<span id={unitId} hidden>{item.input_unit}</span>{/if}
+  {#if namedStops || duration}
+    <small class:concealed={!!error}>{caption || ''}</small>
+  {/if}
+  {#if item.max_length !== null && !hidden && !item.is_sensitive}
+    <small>{Array.from(text).length} / {item.max_length}</small>
+  {/if}
+
+  {#snippet details()}
+    {#if typeof value === 'object'}
+      <span class="math">
+        {#if value.spread !== undefined}Base {value.values[0]} + extra {value.spread}{/if}
+      </span>
+    {/if}
+    {#if hidden}
+      <div class="action-group">
+        {#if item.can_reveal_hidden_text}
+          <button
+            type="button"
+            disabled={!active}
+            aria-pressed={showing}
+            onclick={() => (showing = !showing)}
+          >
+            <Icon name={showing ? 'eye-off' : 'eye'} />{showing ? 'Hide' : 'Reveal current value'}
+          </button>
+        {/if}
+        {#if item.allows_blank_input && !disabled}
+          <button type="button" onclick={() => update('', true)}>Clear on save</button>
         {/if}
       </div>
-      {#if item.uses_slider}
-        <div class="slider" class:custom={stop < 0}>
-          <input
-            {id}
-            type="range"
-            aria-invalid={!item.allows_text_input && !!error}
-            min="0"
-            max={item.choices.length - 1}
-            step="1"
-            value={Math.max(0, stop)}
-            {disabled}
-            aria-valuetext={stop < 0 ? 'Custom ' + text : stopLabel}
-            oninput={(e) => chooseStop(e.currentTarget.valueAsNumber)}
-            onclick={(e) => {
-              // A custom value hides the thumb at zero. Clicking that stop emits no input event.
-              if (stop < 0) chooseStop(e.currentTarget.valueAsNumber);
-            }}
-            onkeydown={(e) => {
-              if (stop < 0 && e.key === 'Home') chooseStop(0);
-            }}
-          />
-          {#if item.allows_text_input}
-            <input
-              aria-label={item.label + ' numeric value'}
-              inputmode={numeric}
-              {disabled}
-              {value}
-              aria-invalid={!!error}
-              oninput={(e) => update(e.currentTarget.value)}
-            />
-          {/if}
-          <span>{stopLabel}</span>
-        </div>
-      {:else if item.strict_choice}
-        <SettingChoices {id} invalid={!!error} {item} {text} {active} {disabled} {update} />
-      {:else if item.paragraph && !hidden}
-        <textarea
-          {id}
-          {disabled}
-          rows="2"
-          {value}
-          aria-invalid={!!error}
-          oninput={(e) => update(e.currentTarget.value)}
-        ></textarea>
-      {:else}
-        <div class="control-group">
-          <input
-            {id}
-            {disabled}
-            type={hidden ? 'password' : 'text'}
-            placeholder={hidden ? (edit === '' ? 'Will clear on save' : 'Hidden') : undefined}
-            autocomplete={hidden ? 'new-password' : 'off'}
-            inputmode={numeric}
-            {value}
-            aria-invalid={!!error}
-            oninput={(e) => update(e.currentTarget.value)}
-          />
-          {#if item.choices.length && item.allows_text_input}
-            <SettingChoices {item} {text} {active} {disabled} {update} />
-          {/if}
-        </div>
+      {#if showing}
+        {#if failure}<p role="alert">{failure}</p>
+        {:else}<code>{revealed === undefined ? 'Loading…' : revealed || 'Blank'}</code>{/if}
       {/if}
-    {/if}
-  </div>
-  <div class="tools">
-    {#if disabled}<span title="Read only" aria-label="Read only"><Icon name="disabled" /></span
-      >{/if}
-    {#if item.has_pending_value}<span class="pending">Pending</span>{/if}
-    {#if edit !== undefined}
-      <button
-        type="button"
-        aria-label={'Undo ' + item.label}
-        title="Undo edit"
-        onclick={() => update(item.extra ? undefined : initial)}><Icon name="undo" /></button
+    {:else if !item.extra && !item.is_sensitive && item.can_edit && item.recent_inputs.length}
+      <select
+        aria-label={item.label + ' recent inputs'}
+        {disabled}
+        onchange={(event) => {
+          update(event.currentTarget.value);
+          event.currentTarget.selectedIndex = 0;
+        }}
       >
+        <option value="" disabled selected>Recent inputs</option>
+        {#each item.recent_inputs as input}<option value={input}>{input}</option>{/each}
+      </select>
     {/if}
-    <button
-      type="button"
-      class:open={expanded}
-      aria-expanded={expanded}
-      aria-controls={id + '-details'}
-      aria-label={item.label + ' details'}
-      title="Setting details"
-      onclick={() => (expanded = !expanded)}
-    >
-      <Icon name="info" />
-    </button>
-  </div>
-  {#if reason}<div class="muted reason">{reason}</div>{/if}
-  {#if error}<div id={id + '-error'} class="invalid" role="alert">{error}</div>{/if}
-  <div class="details" id={id + '-details'} hidden={!expanded}>
-    {#if expanded}
-      {#each item.extra ? [item, item.extra] : [item] as field}
-        {#if field.description}<p>{field.description}</p>{/if}
-        <div class="metadata">
-          <code>{field.key}</code>
-          {#if !hidden}<span>Default · {field.default_text || 'Blank'}</span>{/if}
-          {#if field.min_value !== null}<span>Min · {field.min_value}</span>{/if}
-          {#if field.max_value !== null}<span>Max · {field.max_value}</span>{/if}
-          {#if field.max_length !== null}<span>Limit · {field.max_length} characters</span>{/if}
-          {#each hintLabels(field.hints) as hint}<span>{hint}</span>{/each}
-          <span>{field.permission_level} to edit</span>
-        </div>
-      {/each}
-      {#if hidden}
-        <div class="action-group">
-          {#if item.can_reveal_hidden_text}
-            <button
-              type="button"
-              disabled={!active}
-              aria-pressed={showing}
-              onclick={() => (showing = !showing)}
-            >
-              <Icon name={showing ? 'eye-off' : 'eye'} />{showing ? 'Hide' : 'Reveal current value'}
-            </button>
-          {/if}
-          {#if item.allows_blank_input && !disabled}
-            <button type="button" onclick={() => update('', true)}>Clear on save</button>
-          {/if}
-        </div>
-        {#if showing}
-          {#if failure}<p role="alert">{failure}</p>
-          {:else}<code>{revealed === undefined ? 'Loading…' : revealed || 'Blank'}</code>{/if}
-        {/if}
-      {:else if !item.extra && !item.is_sensitive && item.can_edit && item.recent_inputs.length}
-        <select
-          aria-label={item.label + ' recent inputs'}
-          {disabled}
-          onchange={(e) => {
-            update(e.currentTarget.value);
-            e.currentTarget.selectedIndex = 0;
-          }}
-        >
-          <option value="" disabled selected>Recent inputs</option>
-          {#each item.recent_inputs as input}<option value={input}>{input}</option>{/each}
-        </select>
-      {/if}
-    {/if}
-  </div>
-</div>
+  {/snippet}
+</SettingRow>
 
 <style>
-  .setting {
-    min-width: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: minmax(56px, auto);
-    align-content: start;
-    background: var(--mod-card);
-    overflow-wrap: anywhere;
-  }
-  .changed {
-    border-inline-start: 3px solid var(--mod-accent);
-  }
-  .field-cell {
-    align-content: center;
-  }
-  .range {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr));
-    gap: 8px;
-    padding: 6px 12px;
-  }
-  .range input {
-    width: 100%;
-    margin-top: 4px;
-  }
   .selection-row {
-    height: 100%;
-    padding-inline: 12px;
+    border: 1px solid var(--mod-border-hot);
+    font-size: 0.8rem;
   }
-  .field-cell:has(.selection-row) {
-    align-content: stretch;
+  .selection-row:has(input:checked) {
+    border-color: var(--mod-accent-border);
   }
   textarea {
-    border: 0;
-    background: transparent;
     resize: vertical;
   }
-  .tools,
-  .metadata,
-  .slider {
+  .numeric {
+    --digits: 4.4rem;
     display: flex;
-    align-items: center;
   }
-  .tools {
+  .exact {
+    flex: 0 0 var(--digits);
+    outline-offset: -2px;
+    text-align: center;
+    padding-inline: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .numeric > :global(:is(select, button)) {
+    border-inline-end: 0;
+    width: auto;
+    max-width: 35%;
+    padding-inline: 5px;
+  }
+  small {
+    display: block;
+    font-size: 0.72rem;
     color: var(--mod-muted);
-    font-size: 0.7rem;
+    text-align: right;
+    padding-inline: 6px;
+    border-inline: 1px solid var(--mod-border-hot);
   }
-  .tools button {
-    width: var(--control-height);
-    padding: 0;
-    border: 0;
-    align-self: stretch;
-    background: transparent;
-    color: var(--mod-muted);
+  small,
+  .math {
+    min-height: 1lh;
   }
-  .tools button:hover,
-  .tools .open {
-    background: var(--mod-card-2);
-    color: var(--mod-text);
+  .concealed {
+    visibility: hidden;
   }
-  .changed button:first-of-type,
-  .pending {
+  .action-group {
+    flex-wrap: wrap;
+  }
+  .math {
+    font-size: 0.76rem;
     color: var(--mod-accent-text);
   }
-  .reason,
-  .details,
-  .invalid {
-    grid-column: 1 / -1;
-    padding: 8px 12px;
-    font-size: 0.78rem;
-  }
-  .details:not([hidden]) {
-    display: grid;
-    gap: 8px;
-    background: var(--mod-card-2);
-  }
-  .details p {
-    margin: 0;
-    white-space: pre-line;
-  }
-  .metadata {
-    flex-wrap: wrap;
-    gap: 4px 14px;
-    color: var(--mod-muted);
-  }
-  .invalid {
+  [role='alert'] {
     color: var(--mod-negative-text);
   }
-  .slider {
-    padding: 0 12px 4px;
-    gap: 8px;
-    color: var(--mod-text);
+  @container settings (max-width:800px) {
+    .numeric {
+      --digits: 4rem;
+    }
   }
-  .slider input[type='range'] {
-    flex: 1;
-    min-width: 45px;
-  }
-  .slider input:not([type='range']) {
-    max-width: 5em;
-    padding-inline: 6px;
-  }
-  .slider span {
-    max-width: 42%;
-  }
-  .custom input[type='range']::-webkit-slider-thumb {
-    opacity: 0;
-  }
-  .custom input[type='range']::-moz-range-thumb {
-    opacity: 0;
+  @container settings (max-width:640px) {
+    small {
+      order: -1;
+      border: 0;
+      padding: 0;
+    }
   }
 </style>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, type Snippet } from 'svelte';
-  import { observePopoverPosition } from './popover';
+  import { observePopoverPosition, positionTooltip, showTooltip } from './popover';
 
   let {
     tooltip,
@@ -29,7 +29,6 @@
   let above = $state(true);
   let scrollable = false;
   let dismissal: ReturnType<typeof setTimeout> | undefined;
-  const gap = 6;
   const hoverGraceMs = 150;
   const holdMs = 450;
   let hold: ReturnType<typeof setTimeout> | undefined;
@@ -84,12 +83,7 @@
   function show(touch: boolean): void {
     cancelDismissal();
     above = !touch || aboveOnTouch;
-    if (!open) {
-      // Older engines map unknown popover modes to manual, which loses Escape dismissal.
-      if (hint.popover === 'manual') hint.popover = 'auto';
-      hint.showPopover();
-      hint.scrollTop = 0;
-    }
+    if (!open) showTooltip(hint);
   }
 
   function scroll(event: KeyboardEvent): void {
@@ -112,35 +106,7 @@
   }
 
   function position(): void {
-    const viewport = window.visualViewport;
-    const left = viewport?.offsetLeft ?? 0;
-    const top = viewport?.offsetTop ?? 0;
-    const width = viewport?.width ?? document.documentElement.clientWidth;
-    const height = viewport?.height ?? innerHeight;
-    const bounds = trigger.getBoundingClientRect();
-    if (
-      bounds.bottom <= top ||
-      bounds.top >= top + height ||
-      bounds.right <= left ||
-      bounds.left >= left + width
-    ) {
-      hint.hidePopover();
-      return;
-    }
-    const availableAbove = bounds.top - top - 2 * gap;
-    const availableBelow = top + height - bounds.bottom - 2 * gap;
-    hint.style.maxWidth = `min(26rem, ${width - 2 * gap}px)`;
-    const desired = hint.scrollHeight + hint.offsetHeight - hint.clientHeight;
-    const useTop = above
-      ? availableAbove >= Math.min(desired, availableBelow)
-      : availableBelow < Math.min(desired, availableAbove);
-    hint.style.maxHeight = `${Math.max(0, useTop ? availableAbove : availableBelow)}px`;
-    scrollable = hint.scrollHeight > hint.clientHeight;
-    hint.style.pointerEvents = scrollable ? 'auto' : 'none';
-    const centered = bounds.left + (bounds.width - hint.offsetWidth) / 2;
-    const rightLimit = left + width - hint.offsetWidth - gap;
-    hint.style.left = `${Math.max(left + gap, Math.min(centered, rightLimit))}px`;
-    hint.style.top = `${useTop ? bounds.top - hint.offsetHeight - gap : bounds.bottom + gap}px`;
+    scrollable = positionTooltip(hint, trigger, above);
   }
 
   $effect(() => {
@@ -179,6 +145,7 @@
 <span
   bind:this={hint}
   {id}
+  class="tooltip"
   role="tooltip"
   popover="hint"
   onpointerenter={cancelDismissal}
@@ -188,22 +155,3 @@
 >
   {#if typeof tooltip === 'string'}{tooltip}{:else}{@render tooltip()}{/if}
 </span>
-
-<style>
-  [popover] {
-    position: fixed;
-    inset: auto;
-    margin: 0;
-    width: max-content;
-    overscroll-behavior: contain;
-    overflow: auto;
-    padding: 7px 11px;
-    background: var(--mod-card-2);
-    color: var(--mod-text);
-    border: 1px solid var(--mod-border-hot);
-    border-top: 2px solid var(--mod-accent);
-    box-shadow: 0 3px 14px #0009;
-    font-size: 0.8rem;
-    white-space: pre-line;
-  }
-</style>

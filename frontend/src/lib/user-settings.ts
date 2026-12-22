@@ -1,4 +1,5 @@
 import type { components } from '../generated/api';
+import { appSettingsPageSizes } from '../generated/app-settings-page-sizes';
 
 export const USER_SETTINGS_PATH = '/mod-web/settings';
 type Schemas = components['schemas'];
@@ -7,6 +8,13 @@ export type UserSettingsConfiguration = Schemas['UserSettingsConfiguration'];
 export type UserSettingsColorOption = Schemas['UserSettingsColorOption'];
 export type UserSettingsTimezoneOption = Schemas['UserSettingsTimezoneOption'];
 export type SettingsSection = 'appearance' | 'user-plate' | 'regional';
+export type AppSettingsPageSize = Schemas['AppSettingsPageSize'];
+
+export const pageSizeOptions = appSettingsPageSizes.map((size) => ({
+  size,
+  label: size === 'all' ? 'All rows' : `${size} rows`,
+}));
+export const minimumPageSize = appSettingsPageSizes[0];
 
 export function effectiveColor(settings: UserSettings, option: UserSettingsColorOption): string {
   return settings.appearance[option.key] ?? option.default;

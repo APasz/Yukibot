@@ -3901,6 +3901,16 @@
             ],
             "title": "Group Label"
           },
+          "source_label": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingSourceLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "type_name": {
             "type": "string",
             "enum": [
@@ -4014,6 +4024,17 @@
           "default_text": {
             "type": "string",
             "title": "Default Text"
+          },
+          "default_input_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Input Value"
           },
           "current_input_value": {
             "type": "string",
@@ -4144,6 +4165,14 @@
           "can_reload"
         ],
         "title": "AppSettings"
+      },
+      "AppSettingsPageSize": {
+        "enum": [
+          8,
+          16,
+          32,
+          "all"
+        ]
       },
       "ApplyTiming": {
         "type": "string",
@@ -7540,6 +7569,10 @@
             "$ref": "#/components/schemas/WorkspaceMode",
             "default": "auto"
           },
+          "app_settings_page_size": {
+            "$ref": "#/components/schemas/AppSettingsPageSize",
+            "default": 32
+          },
           "color_scheme": {
             "$ref": "#/components/schemas/ModWebColorScheme",
             "default": "current"
@@ -7616,6 +7649,10 @@
             "$ref": "#/components/schemas/WorkspaceMode",
             "default": "auto"
           },
+          "app_settings_page_size": {
+            "$ref": "#/components/schemas/AppSettingsPageSize",
+            "default": 32
+          },
           "color_scheme": {
             "$ref": "#/components/schemas/ModWebColorScheme",
             "default": "current"
@@ -7685,6 +7722,7 @@
         "type": "object",
         "required": [
           "workspace_mode",
+          "app_settings_page_size",
           "color_scheme",
           "tooltip_above_on_touch_device",
           "primary_color_hex",
@@ -7869,6 +7907,7 @@
             "$ref": "#/components/schemas/ModWebAppearanceSettings-Input",
             "default": {
               "workspace_mode": "auto",
+              "app_settings_page_size": 32,
               "color_scheme": "current",
               "tooltip_above_on_touch_device": true
             }
@@ -7918,6 +7957,7 @@
             "$ref": "#/components/schemas/ModWebAppearanceSettings-Output",
             "default": {
               "workspace_mode": "auto",
+              "app_settings_page_size": 32,
               "color_scheme": "current",
               "tooltip_above_on_touch_device": true
             }
@@ -12956,6 +12996,10 @@
         "title": "SettingShape",
         "description": "Supported JSON Schema subset. Unsupported branches remain readable but cannot be edited."
       },
+      "SettingSourceLabel": {
+        "type": "string",
+        "pattern": "\\S"
+      },
       "SettingValue-Input": {
         "anyOf": [
           {
@@ -13381,6 +13425,16 @@
             "type": "string",
             "title": "Group Label"
           },
+          "source_label": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingSourceLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "permission_level": {
             "type": "string",
             "title": "Permission Level"
@@ -13708,6 +13762,16 @@
           "group_label": {
             "type": "string",
             "title": "Group Label"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingSourceLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "permission_level": {
             "type": "string",
@@ -14543,6 +14607,9 @@
           "mode": {
             "$ref": "#/components/schemas/WorkspaceMode"
           },
+          "app_settings_page_size": {
+            "$ref": "#/components/schemas/AppSettingsPageSize"
+          },
           "title": {
             "type": "string",
             "title": "Title"
@@ -14677,6 +14744,7 @@
         "required": [
           "identity",
           "mode",
+          "app_settings_page_size",
           "title",
           "scope",
           "game",

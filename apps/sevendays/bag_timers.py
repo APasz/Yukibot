@@ -154,6 +154,7 @@ def bag_timer_settings() -> tuple[Setting[int], ...]:
             [],
             default=USE_GAME_DEFAULT,
             group=SevenDaysSettingGroup.BAG_TIMERS,
+            source_label=BAG_TIMER_MOD.label,
             min_app_version=AppVersion(main="1.4"),
             desc=(
                 f"{definition.description} Duration in real-time minutes while the area is loaded. "

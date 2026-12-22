@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -15,6 +15,7 @@ from country import Country
 _HEX_COLOR_PATTERN = re.compile(r"#[0-9a-fA-F]{6}$")
 USER_SETTINGS_SCHEMA_VERSION = 1
 type UserSettingsRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+type AppSettingsPageSize = Literal[8, 16, 32, "all"]
 
 
 class UserSettingsConflictError(ValueError):
@@ -47,6 +48,7 @@ class ModWebAppearanceSettings(_UserSettingsModel):
     """Stored appearance choices for the mod-web UI."""
 
     workspace_mode: WorkspaceMode = WorkspaceMode.AUTO
+    app_settings_page_size: AppSettingsPageSize = 32
     color_scheme: ModWebColorScheme = ModWebColorScheme.CURRENT
     tooltip_above_on_touch_device: bool = True
     primary_color_hex: str | None = None

@@ -1,41 +1,50 @@
 <script lang="ts">
+  import SettingSlider from './SettingSlider.svelte';
+  import SettingError from './SettingError.svelte';
   import { untrack } from 'svelte';
   import { initialValue, type Setting, type EditValues } from './settings';
   import {
-    indexByPool,
+    catalogueNames,
+    enemyOverride,
+    rulesByPool,
     installedPools,
     poolId,
     poolIssues,
     replaceRule,
     setEnemy,
-    validShare,
+    shareError,
+    shareScale,
     type PoolsField,
     type Rule,
   } from './spawn-pools';
 
   let {
     field,
+    reviewing,
     invalidPath,
     settings,
     edits,
     update,
   }: {
     field: PoolsField;
+    reviewing: boolean;
     invalidPath?: readonly (string | number)[];
     settings: ReadonlyMap<string, Setting>;
     edits: EditValues;
     update: (rules: Rule[]) => void;
   } = $props();
 
+  const errorPrefix = $props.id();
   const pools = $derived(field.pools);
   const biomes = $derived([...new Set(pools.map((pool) => pool.biome))]);
   const byId = $derived(installedPools(pools));
-  const rules = $derived(indexByPool(field.value));
+  const rules = $derived(rulesByPool(field.value));
   let selected = $state(untrack(() => field.value.map(poolId).find((id) => byId.has(id))));
   const pool = $derived((selected && byId.get(selected)) || pools[0]);
   const groups = $derived(pools.filter((item) => item.biome === pool?.biome));
   const rule = $derived(pool && rules.get(poolId(pool)));
   const family = $derived(pool?.family ? settings.get(pool.family) : undefined);
+  const familyEnemies = $derived(pool && catalogueNames(pool.family_enemies));
   const inherited = $derived.by(() => {
     if (!family) return 100;
     const input = String(edits.get(family.key) ?? initialValue(family)).trim();
@@ -46,13 +55,18 @@
   const rejected = $derived(
     typeof invalidPath?.[0] === 'number' ? field.value[invalidPath[0]] : undefined,
   );
+  const rejectedPath = $derived(rejected && rejected === rule ? invalidPath : undefined);
 
   $effect(() => {
+    const invalidPool = reviewing && issues.keys().next().value;
     if (rejected) selected = poolId(rejected);
+    else if (invalidPool) selected = invalidPool;
   });
 
   function override(enemy: string, percent?: number) {
-    if (pool && !disabled) update(setEnemy(field.value, pool, enemy, percent));
+    if (!pool || disabled) return;
+    const next = setEnemy(field.value, pool, enemy, percent);
+    if (next !== field.value) update(next);
   }
 
   function enemyLabel(name: string) {
@@ -62,14 +76,16 @@
 
 {#each field.value as saved (poolId(saved))}
   {@const id = poolId(saved)}
-  {#if issues.has(id) && !field.unavailable}
+  {@const issue = issues.get(id)}
+  {#if issue && !field.unavailable && (issue.kind === 'catalogue' || rule !== saved)}
     {@const installed = byId.get(id)}
     <div class="warning" role="alert">
-      {id} · {issues.get(id)}
+      {id} · {issue.message}
       {#if installed}
         <button onclick={() => (selected = id)}>Review</button>
         {#if !disabled}
-          {#each Object.keys(saved.enemies).filter((enemy) => !installed.enemies.includes(enemy)) as enemy}
+          {@const enemies = catalogueNames(installed.enemies)}
+          {#each Object.keys(saved.enemies).filter((enemy) => !enemies.has(enemy)) as enemy}
             <button onclick={() => update(setEnemy(field.value, installed, enemy))}
               >Remove {enemy}</button
             >
@@ -120,7 +136,7 @@
       >Pool replacement
       <select
         disabled={disabled || !rule}
-        aria-invalid={!!rejected && rejected === rule && invalidPath?.[1] === 'replacement_group'}
+        aria-invalid={rejectedPath?.[1] === 'replacement_group'}
         value={rule ? (rule.replacement_group ?? '') : (pool.replacement ?? '')}
         onchange={(event) => {
           if (rule)
@@ -140,11 +156,13 @@
   <div class="row heading" aria-hidden="true">
     <span>Enemy</span><span>Original share retained</span><span>Quick edits</span>
   </div>
-  {#each pool.enemies as enemy (poolId(pool) + '/' + enemy)}
+  {#each pool.enemies as enemy, index (poolId(pool) + '/' + enemy)}
     {@const label = enemyLabel(enemy)}
-    {@const percent = rule && Object.hasOwn(rule.enemies, enemy) ? rule.enemies[enemy] : undefined}
-    {@const member = pool.family_enemies.includes(enemy)}
+    {@const percent = enemyOverride(rule, enemy)}
+    {@const member = familyEnemies?.has(enemy)}
     {@const retained = percent ?? (member ? inherited : 100)}
+    {@const inputError = shareError(label, retained)}
+    {@const errorId = inputError ? errorPrefix + '-' + index : undefined}
     <div class="row" class:explicit={percent !== undefined}>
       <div title={enemy}>
         <strong>{label}</strong>
@@ -156,21 +174,28 @@
         </small>
       </div>
       <div class="share">
-        <div class="track" aria-hidden="true">
-          <div style:width={(validShare(retained) ? retained : 0) + '%'}></div>
-        </div>
+        <SettingSlider
+          label={label + ' share slider'}
+          scale={shareScale}
+          value={retained}
+          {disabled}
+          update={(next) => override(enemy, next)}
+        />
         <input
           aria-label={label + ' retained percentage'}
-          aria-invalid={!validShare(retained)}
+          aria-describedby={errorId}
+          aria-invalid={!!inputError ||
+            (rejectedPath?.[1] === 'enemies' && rejectedPath[2] === enemy)}
           type="number"
-          min="0"
-          max="100"
-          step="1"
+          {...shareScale}
           required
           {disabled}
           value={Number.isFinite(retained) ? retained : ''}
           oninput={(event) => override(enemy, event.currentTarget.valueAsNumber)}
         />%
+        {#if inputError && errorId}
+          <SettingError id={errorId} message={inputError} />
+        {/if}
       </div>
       <div class="quick" role="group" aria-label={label}>
         {#each [undefined, 0, 100] as value}
@@ -230,10 +255,13 @@
     align-items: center;
   }
   .share {
-    gap: 6px;
+    min-width: 0;
+    --focus-outline-offset: -2px;
   }
   input {
-    width: 5rem;
+    width: 4.2rem;
+    margin-inline-end: 6px;
+    padding-inline: 4px;
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
@@ -245,18 +273,6 @@
   [aria-pressed='true'] {
     background: var(--mod-accent-wash);
     border-color: var(--mod-accent-text);
-  }
-  .track {
-    flex: 1;
-    height: 5px;
-    background: var(--mod-border);
-  }
-  .track div {
-    height: 100%;
-    background: var(--mod-muted);
-  }
-  .explicit .track div {
-    background: var(--mod-accent-text);
   }
   small.zero,
   .warning,
@@ -278,9 +294,13 @@
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 6px;
     }
+    .row > div:first-child {
+      grid-column: 1/-1;
+    }
     .heading {
       display: none;
     }
+    .share,
     .quick {
       grid-column: 1 / -1;
     }

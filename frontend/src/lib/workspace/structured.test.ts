@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import {
   poolIssues,
   replaceRule,
-  indexByPool,
+  rulesByPool,
   poolId,
   setEnemy,
   type Pool,
@@ -14,6 +14,7 @@ import {
   positionLabel,
   sameValue,
   selectVariant,
+  shapeScale,
   startingValue,
   structuredError,
   structuredEdits,
@@ -71,12 +72,14 @@ test('a pool keeps explicit no-spawn until the last enemy inherits', () => {
   const saved = setEnemy([], snow, 'zombieBoe', 100);
   const rule = saved[0]!;
   expect(rule.replacement_group).toBe('ZombiesNight');
-  expect(setEnemy(saved, desert, 'zombieBoe')).toEqual(saved);
-  expect(setEnemy(saved, snow, 'zombieMoe')).toEqual(saved);
+  expect(setEnemy(saved, desert, 'zombieBoe')).toBe(saved);
+  expect(setEnemy(saved, snow, 'zombieMoe')).toBe(saved);
+  expect(setEnemy(saved, snow, 'zombieBoe', 100)).toBe(saved);
   const noSpawn = replaceRule(saved, { ...rule, replacement_group: null });
   const both = setEnemy(noSpawn, snow, 'zombieMoe', 0);
   const second = setEnemy(both, desert, 'zombieMoe', 70);
-  const rules = indexByPool(second);
+  const rules = rulesByPool(second);
+  expect(rulesByPool(second)).toBe(rules);
   expect(rules.get(poolId(snow))).toEqual({
     ...rule,
     replacement_group: null,
@@ -95,8 +98,11 @@ test('a pool keeps explicit no-spawn until the last enemy inherits', () => {
 test('changed installations flag incompatible rules without changing them', () => {
   const value = setEnemy(setEnemy([], snow, 'zombieBoe', 0), desert, 'zombieMoe', 25);
   const issues = poolIssues({ ...pools, pools: [{ ...snow, enemies: ['zombieMoe'] }], value });
-  expect(issues.get('snow/ZombiesAll')).toContain('zombieBoe');
-  expect(issues.get('desert/ZombiesAll')).toContain('no longer installed');
+  expect(issues.get('snow/ZombiesAll')?.message).toContain('zombieBoe');
+  expect(issues.get('desert/ZombiesAll')?.message).toContain('no longer installed');
+  expect(issues.get('snow/ZombiesAll')?.kind).toBe('catalogue');
+  const invalid = setEnemy([], snow, 'zombieBoe', 101);
+  expect(poolIssues({ ...pools, value: invalid }).get('snow/ZombiesAll')?.kind).toBe('share');
   expect(structuredError({ ...pools, pools: [snow], value })).toContain('desert/ZombiesAll');
   expect(setEnemy(value, snow, 'zombieBoe')).toEqual([value[1]]);
   expect(poolIssues({ ...pools, value }).size).toBe(0);
@@ -136,6 +142,14 @@ test('recursive defaults keep optional values absent and validate the edited pat
   expect(valueError(rules, { host: 'oops' }, 'rules')).toContain('wrong type');
   expect(startingValue({ ...base, kind: 'int', maximum: '30' })).toBe(0);
   expect(startingValue({ ...base, kind: 'int', maximum: '-1' })).toBe(-1);
+  const positive = {
+    ...base,
+    kind: 'int',
+    minimum: '0',
+    exclusive_minimum: true,
+    maximum: '5',
+  } as const;
+  expect(startingValue(positive)).toBe(1);
   expect(sameValue([draft, changed], [changed, draft])).toBe(false);
   expect(sameValue(draft, { action: 'allow', host: '' })).toBe(true);
 });
@@ -262,6 +276,11 @@ test('open numeric intervals exclude their endpoints and start inside the range'
     exclusive_maximum: true,
   };
   expect(startingValue(channel)).toBe(0.5);
+  expect(shapeScale(channel)).toEqual({ min: undefined, max: undefined, step: 'any' });
+  expect(shapeScale({ ...channel, precision: 2 })).toEqual({ min: 0.01, max: 0.99, step: 0.01 });
+  expect(shapeScale({ ...channel, step: '0.25' })).toEqual({ min: 0.25, max: 0.75, step: 0.25 });
+  expect(shapeScale({ ...channel, exclusive_minimum: false }).min).toBe(0);
+  expect(startingValue({ ...channel, minimum: '10', maximum: '20' })).toBe(15);
   expect(startingValue({ ...channel, step: '0.25' })).toBe(0.25);
   expect(startingValue({ ...channel, precision: 2 })).toBe(0.01);
   expect(startingValue({ ...channel, minimum: '-1', maximum: '0', step: '0.25' })).toBe(-0.25);

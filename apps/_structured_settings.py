@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterator
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from functools import cached_property
 from math import ceil, floor
-from typing import Annotated, Literal, Self
+from operator import is_none, not_
+from typing import Annotated, Literal, Self, TypedDict, cast
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictStr, ValidationError, model_validator
-from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from apps._setting_metadata import (
-    NumericBounds, ReferenceResolver, SettingHints, SettingPath, SettingsConflictError, SettingValidationError, numeric_bounds,
+    NumericBounds, ReferenceResolver, SettingHints, SettingPath, SettingSourceLabel, SettingsConflictError,
+    SettingValidationError, numeric_bounds, validate_input_unit,
 )
 
 
@@ -107,17 +108,17 @@ class SettingShape(SettingHints):
 
     kind: Literal["bool", "int", "float", "str", "object", "list", "tuple", "map", "variant", "unknown"]
     optional: bool = False
-    keep_on_omit: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
+    keep_on_omit: bool = Field(default_factory=bool, exclude_if=not_)
     nullable: bool = False
     null_label: str | None = None
     fields: dict[str, SettingShape] = Field(default_factory=dict)
-    conditions: dict[str, SiblingCondition] = Field(default_factory=dict, exclude_if=lambda rules: not rules)
+    conditions: dict[str, SiblingCondition] = Field(default_factory=dict, exclude_if=not_)
     # Round-trip metadata such as a row's original position is validated but has no editor control.
-    preserved_fields: dict[str, SettingShape] = Field(default_factory=dict, exclude_if=lambda fields: not fields, repr=False)
+    preserved_fields: dict[str, SettingShape] = Field(default_factory=dict, exclude_if=not_, repr=False)
     items: SettingShape | None = None
-    positions: tuple[TuplePosition, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
-    is_range: StrictBool = Field(default_factory=bool, exclude_if=lambda value: not value)
-    input_unit: str | None = Field(default=None, min_length=1, exclude_if=lambda unit: unit is None)
+    positions: tuple[TuplePosition, ...] | None = Field(default=None, exclude_if=is_none)
+    is_range: StrictBool = Field(default_factory=bool, exclude_if=not_)
+    input_unit: str | None = Field(default=None, min_length=1, exclude_if=is_none)
     keys: SettingShape | None = None
     variants: tuple[SettingShape, ...] = ()
     discriminator: str | None = None
@@ -125,8 +126,8 @@ class SettingShape(SettingHints):
     pattern: str | None = None
     minimum: str | None = None
     maximum: str | None = None
-    exclusive_minimum: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
-    exclusive_maximum: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
+    exclusive_minimum: bool = Field(default_factory=bool, exclude_if=not_)
+    exclusive_maximum: bool = Field(default_factory=bool, exclude_if=not_)
     min_length: int | None = None
     max_length: int | None = None
     unique: bool = False
@@ -136,6 +137,7 @@ class SettingShape(SettingHints):
     @model_validator(mode="after")
     def check_children(self) -> Self:
         self.check_kind(self.kind)
+        validate_input_unit(self.input_unit)
         if self.reference is not None and self.choices:
             raise ValueError("A reference cannot also declare a fixed enumeration.")
         if (self.exclusive_minimum and self.minimum is None) or (self.exclusive_maximum and self.maximum is None):
@@ -400,18 +402,61 @@ class SettingShape(SettingHints):
                     raise SettingValidationError.structured(key, f"{label} has an unknown field.", *path, name)
 
 
-def _project_bound(node: JsonSchemaValue, name: Literal["minimum", "maximum"]) -> tuple[str | None, bool]:
+type _SchemaPart = _SchemaNode | bool
+
+
+class _Discriminator(TypedDict):
+    propertyName: str
+
+
+# Pydantic exposes JSON Schema as dict[str, Any]. Only describe keywords read by this projector.
+_SchemaNode = TypedDict("_SchemaNode", {
+    "$defs": Mapping[str, _SchemaPart],
+    "$ref": str,
+    "type": str,
+    "title": str,
+    "anyOf": Sequence[_SchemaPart],
+    "oneOf": Sequence[_SchemaPart],
+    "discriminator": _Discriminator,
+    "properties": Mapping[str, _SchemaPart],
+    "required": Sequence[str],
+    "minProperties": int,
+    "maxProperties": int,
+    "additionalProperties": _SchemaPart,
+    "propertyNames": "_SchemaNode",
+    "patternProperties": Mapping[str, _SchemaPart],
+    "pattern": str,
+    "minLength": int,
+    "maxLength": int,
+    "items": _SchemaPart,
+    "prefixItems": Sequence[_SchemaPart],
+    "minItems": int,
+    "maxItems": int,
+    "uniqueItems": bool,
+    "enum": Sequence[object],
+    "const": object,
+    "multipleOf": int | float,
+    "minimum": int | float,
+    "maximum": int | float,
+    "exclusiveMinimum": int | float,
+    "exclusiveMaximum": int | float,
+    "x-preserve": bool,
+    "x-settings": object,
+}, total=False)
+
+
+def _project_bound(node: _SchemaNode, name: Literal["minimum", "maximum"]) -> tuple[str | None, bool]:
     """Use the tighter bound. Convert strict integer limits to the nearest allowed integer."""
     lower = name == "minimum"
     inclusive: int | float | None = node.get(name)
     exclusive: int | float | None = node.get("exclusiveMinimum" if lower else "exclusiveMaximum")
     if exclusive is not None and (inclusive is None or (exclusive >= inclusive if lower else exclusive <= inclusive)):
-        if node["type"] == "integer":
+        if node.get("type") == "integer":
             return str(floor(exclusive) + 1 if lower else ceil(exclusive) - 1), False
         return str(exclusive), True
     if inclusive is None:
         return None, False
-    if node["type"] == "integer":
+    if node.get("type") == "integer":
         return str(ceil(inclusive) if lower else floor(inclusive)), False
     return str(inclusive), False
 
@@ -426,16 +471,17 @@ _SHAPE_EXTENSIONS = {
 }
 
 
-def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
+def project_setting_schema(schema: Mapping[str, object]) -> SettingShape:
     """Expand local Pydantic definitions without evaluating arbitrary references or validators."""
-    definitions = schema.get("$defs", {})
+    root = cast(_SchemaNode, schema)
+    definitions = root.get("$defs", {})
 
-    def project(node: JsonSchemaValue | bool, seen: frozenset[str], *, optional: bool = False) -> SettingShape:
+    def project(node: _SchemaPart, seen: frozenset[str], *, optional: bool = False) -> SettingShape:
         shape = project_type(node, seen, optional=optional)
-        if not isinstance(node, dict):
+        if isinstance(node, bool):
             return shape
         # Pydantic can put presentation metadata on the reference, its target or a nullable wrapper.
-        updates = {attr: node[key] for key, attr in _SHAPE_EXTENSIONS.items() if key in node}
+        updates = {attr: node.get(key) for key, attr in _SHAPE_EXTENSIONS.items() if key in node}
         if "x-settings" in node:
             hints = SettingHints.model_validate(node["x-settings"])
             if hints.step is not None and shape.step is not None and hints.increment != shape.increment:
@@ -446,8 +492,8 @@ def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
         attributes = {name: getattr(shape, name) for name in SettingShape.model_fields}
         return SettingShape.model_validate(attributes | updates)
 
-    def project_type(node: JsonSchemaValue | bool, seen: frozenset[str], *, optional: bool) -> SettingShape:
-        def child(spec: JsonSchemaValue | bool) -> SettingShape:
+    def project_type(node: _SchemaPart, seen: frozenset[str], *, optional: bool) -> SettingShape:
+        def child(spec: _SchemaPart) -> SettingShape:
             return project(spec, seen)
 
         if isinstance(node, bool):
@@ -465,13 +511,15 @@ def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
                     "nullable": nullable or variants[0].nullable, "optional": optional,
                 })
             if variants:
+                discriminator = node.get("discriminator")
                 return SettingShape(
                     kind="variant", optional=optional, nullable=nullable, variants=variants,
-                    discriminator=node.get("discriminator", {}).get("propertyName"),
+                    discriminator=discriminator.get("propertyName") if discriminator is not None else None,
                 )
-        match node.get("type"):
+        kind = node.get("type")
+        match kind:
             case "object" if "properties" in node:
-                required = node.get("required", ())
+                required = frozenset(node.get("required", ()))
                 fields: dict[str, SettingShape] = {}
                 preserved: dict[str, SettingShape] = {}
                 for name, part in node["properties"].items():
@@ -483,7 +531,9 @@ def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
                 )
             case "object":
                 values = node.get("additionalProperties")
-                keys = {"type": "string", **node.get("propertyNames", {})}
+                keys: _SchemaNode = {"type": "string"}
+                if names := node.get("propertyNames"):
+                    keys.update(names)
                 patterns = node.get("patternProperties", {})
                 if len(patterns) == 1:
                     keys["pattern"], values = next(iter(patterns.items()))
@@ -496,10 +546,10 @@ def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
                 parts = node.get("prefixItems", ())
                 size = len(parts)
                 # A prefix alone permits both missing positions and an arbitrary tail.
-                maximum = node.get("maxItems")
+                max_items = node.get("maxItems")
                 if node.get("items") is False:
-                    maximum = min(size, node.get("maxItems", size))
-                if node.get("minItems", 0) == size == maximum:
+                    max_items = min(size, node.get("maxItems", size))
+                if node.get("minItems", 0) == size == max_items:
                     return SettingShape(
                         kind="tuple", optional=optional, unique=node.get("uniqueItems", False),
                         positions=tuple(TuplePosition(
@@ -507,9 +557,8 @@ def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
                         ) for part in parts),
                     )
             case "array" if "items" in node:
-                items = node["items"]
                 return SettingShape(
-                    kind="list", optional=optional, items=child(items),
+                    kind="list", optional=optional, items=child(node["items"]),
                     min_length=node.get("minItems"), max_length=node.get("maxItems"),
                     unique=node.get("uniqueItems", False),
                 )
@@ -519,7 +568,7 @@ def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
                 minimum, exclusive_minimum = _project_bound(node, "minimum")
                 maximum, exclusive_maximum = _project_bound(node, "maximum")
                 return SettingShape.model_validate({
-                    "kind": kinds[node["type"]], "optional": optional,
+                    "kind": kinds[kind], "optional": optional,
                     "choices": tuple(str(value).lower() if type(value) is bool else str(value) for value in choices),
                     "pattern": node.get("pattern"),
                     "min_length": node.get("minLength"), "max_length": node.get("maxLength"),
@@ -531,7 +580,7 @@ def project_setting_schema(schema: JsonSchemaValue) -> SettingShape:
                 pass
         return SettingShape(kind="unknown", optional=optional)
 
-    return project(schema, frozenset())
+    return project(root, frozenset())
 
 
 class StructuredFieldBase(_Contract):
@@ -539,6 +588,7 @@ class StructuredFieldBase(_Contract):
     label: str
     description: str
     group_label: str
+    source_label: SettingSourceLabel | None = Field(default=None, exclude_if=is_none)
     permission_level: str
     shape: SettingShape
     can_edit: bool = False

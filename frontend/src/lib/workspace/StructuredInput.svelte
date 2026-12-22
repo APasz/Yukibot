@@ -2,8 +2,10 @@
   import { tick } from 'svelte';
   import StructuredInput from './StructuredInput.svelte';
   import Icon from '../Icon.svelte';
+  import { nullSliderStop } from './settings';
   import { moveEndpoint, type Endpoints } from './ranges';
-  import { alignedBound, inputStep } from './settings';
+  import SettingSlider from './SettingSlider.svelte';
+  import SettingError from './SettingError.svelte';
   import {
     choiceText,
     fieldActive,
@@ -11,6 +13,7 @@
     objectValue,
     positionLabel,
     selectVariant,
+    shapeScale,
     startingValue,
     tupleColour,
     valueError,
@@ -26,14 +29,18 @@
     value,
     update,
     invalidPath,
+    parentLabel,
     inline = false,
+    endpoint = false,
   }: {
     label: string;
     shape: Shape;
     value: Data | undefined;
     update: (value: Data | undefined) => void;
     inline?: boolean;
+    endpoint?: boolean;
     invalidPath?: readonly (string | number)[];
+    parentLabel?: string;
   } = $props();
 
   // The empty input can represent null only if it cannot also be a string value.
@@ -75,8 +82,17 @@
   );
   const namedNull = $derived(inlineNull(shape) && (inlineNumber || value !== undefined));
   const rows: HTMLDivElement[] = [];
+  const firstControl = ':is(input:not([type=range]), select, textarea):enabled';
   const rejected = $derived(invalidPath?.length === 0);
-  const step = $derived(inputStep(shape));
+  const errorId = $props.id();
+  const inputError = $derived(
+    (value != null || namedNull) && scalar(shape) && !shape.choices.length && shape.kind !== 'bool'
+      ? valueError(shape, value, label)
+      : undefined,
+  );
+  const scale = $derived(shapeScale(shape));
+  const nullStop = $derived(namedNull ? nullSliderStop(scale) : undefined);
+  const sliderScale = $derived(nullStop == null ? scale : { ...scale, min: nullStop });
   const specials = $derived(Object.entries(shape.special_values ?? {}));
   const special = $derived(specials.some(([raw]) => Number(raw) === value));
 
@@ -97,14 +113,14 @@
     const button = row?.querySelector<HTMLButtonElement>(
       ':scope > .action-group > [data-move="' + delta + '"]:enabled',
     );
-    (button ?? row?.querySelector<HTMLElement>('input,select'))?.focus();
+    (button ?? row?.querySelector<HTMLElement>(firstControl))?.focus();
   }
 
   async function add(item: Shape) {
     const index = list.length;
     update([...list, startingValue(item)]);
     await tick();
-    rows[index]?.querySelector<HTMLElement>('input,select')?.focus();
+    rows[index]?.querySelector<HTMLElement>(firstControl)?.focus();
   }
 
   let original: Endpoints<number> | undefined;
@@ -199,31 +215,54 @@
         <input
           aria-label={label}
           value={String(value ?? '')}
-          aria-invalid={rejected || !!valueError(shape, value, label)}
+          aria-invalid={rejected || !!inputError}
+          aria-describedby={inputError ? errorId : undefined}
           oninput={(e) => update(e.currentTarget.value)}
         />
       {:else if shape.kind === 'int' || shape.kind === 'float'}
-        <input
-          type="number"
-          aria-label={label}
-          value={typeof value === 'number' && Number.isFinite(value) ? value : ''}
-          placeholder={value === undefined ? 'Unset' : (shape.null_label ?? undefined)}
-          aria-invalid={rejected || !!valueError(shape, value, label)}
-          min={special ? undefined : alignedBound(shape, 'min', step)}
-          max={special ? undefined : alignedBound(shape, 'max', step)}
-          step={special ? 'any' : (step ?? (shape.kind === 'int' ? 1 : 'any'))}
-          oninput={(e) => {
-            const input = e.currentTarget;
-            update(
-              namedNull && !input.value && !input.validity.badInput ? null : input.valueAsNumber,
-            );
-          }}
-        />
+        <div class="number" class:endpoint>
+          {#if !endpoint}
+            <SettingSlider
+              label={label + ' slider'}
+              scale={sliderScale}
+              value={typeof value === 'number' && !special && value !== nullStop
+                ? value
+                : value === null
+                  ? (nullStop ?? NaN)
+                  : NaN}
+              valueText={value === null ? (shape.null_label ?? undefined) : undefined}
+              update={(next) => update(next === nullStop ? null : next)}
+            />
+          {/if}
+          <input
+            type="number"
+            aria-label={label}
+            value={typeof value === 'number' && Number.isFinite(value) ? value : ''}
+            placeholder={value === undefined ? 'Unset' : (shape.null_label ?? undefined)}
+            aria-invalid={rejected || !!inputError}
+            aria-describedby={inputError ? errorId : undefined}
+            min={special ? undefined : scale.min}
+            max={special ? undefined : scale.max}
+            step={special ? 'any' : scale.step}
+            oninput={(e) => {
+              const input = e.currentTarget;
+              update(
+                namedNull && !input.value && !input.validity.badInput ? null : input.valueAsNumber,
+              );
+            }}
+          />
+        </div>
         {#each specials as [raw, title]}
           <button aria-pressed={value === Number(raw)} onclick={() => update(Number(raw))}
             >{title}</button
           >
         {/each}
+      {/if}
+      {#if inputError}
+        <SettingError
+          id={errorId}
+          message={parentLabel ? parentLabel + ' · ' + inputError : inputError}
+        />
       {/if}
       {#if shape.nullable && (!namedNull || value === undefined) && value !== null}<button
           onclick={() => update(null)}>Set {shape.null_label ?? 'null'}</button
@@ -289,14 +328,27 @@
         oninputcapture={shape.is_range ? beginRangeInput : undefined}
         onfocusout={() => (original = undefined)}
         class:tuple={inlineTuple}
+        class:range={shape.is_range}
         class:triple={shape.positions.length === 3}
         style:--positions={shape.positions.length}
         role="group"
         aria-label={label}
       >
         {#each shape.positions as position, index}
+          {#if shape.is_range && index === 1 && numericPair(list)}
+            <SettingSlider
+              {label}
+              scale={shapeScale(shape.positions[0]!.shape)}
+              upperScale={shapeScale(position.shape)}
+              value={list[0]}
+              upper={list[1]}
+              update={(next, handle) => replace(handle, next)}
+            />
+          {/if}
           <StructuredInput
             inline={inlineTuple}
+            endpoint={shape.is_range}
+            parentLabel={label}
             label={positionLabel(shape, index)}
             shape={position.shape}
             invalidPath={childError(index)}
@@ -316,6 +368,7 @@
           {#each columns as [name, child] (name)}
             <StructuredInput
               inline
+              parentLabel={rowLabel}
               invalidPath={invalidPath?.[0] === i && invalidPath[1] === name
                 ? invalidPath.slice(2)
                 : undefined}
@@ -389,11 +442,37 @@
   .tuple {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--column-min, 6.5rem)), 1fr));
-    max-width: calc(var(--positions) * 12rem);
+    max-width: calc(var(--positions) * 16rem);
     gap: 8px;
   }
   .tuple.triple {
-    --column-min: 5.25rem;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .tuple.range {
+    grid-template-columns: minmax(0, 5rem) minmax(3rem, 1fr) minmax(0, 5rem);
+    gap: 0;
+    align-items: end;
+    max-width: none;
+  }
+  .number {
+    display: flex;
+    --focus-outline-offset: -2px;
+    flex: 1 1 13rem;
+    min-width: 0;
+  }
+  .number input {
+    width: var(--number-width, 5rem);
+    padding-inline: 4px;
+  }
+  .entry :global(.inline:has(.number)) {
+    flex-basis: 12rem;
+  }
+  @container (max-width:730px) {
+    .tuple :global(.number) {
+      --number-width: 100%;
+      --slider-borders: 1px 1px 0;
+      display: grid;
+    }
   }
   .swatch {
     width: 3rem;
@@ -434,7 +513,7 @@
     font-size: 0.75rem;
     text-transform: capitalize;
   }
-  .inline :is(input, select) {
+  .inline .line > :is(input, select) {
     width: 100%;
   }
   [aria-invalid='true'] {

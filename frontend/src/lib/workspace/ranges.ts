@@ -3,6 +3,7 @@ import {
   integerValue,
   validationError,
   type EditValues,
+  type NumericScale,
   type ScalarField,
   type Setting,
   type Value,
@@ -78,15 +79,44 @@ export type RangeDraft = {
   extra: Setting;
   values: Endpoints<string>;
 } & (
-  { spread: string; error?: never } | { error: string; invalidEndpoint?: number; spread?: never }
+  | { spread: string; error?: never; endpointErrors?: never }
+  | { error: string; endpointErrors?: Endpoints<string | undefined>; spread?: never }
 );
 
 export type ScalarEdit = Value | RangeDraft;
 
+export function sameEdit(left: ScalarEdit, right: ScalarEdit) {
+  return (
+    left === right ||
+    (typeof left === 'object' &&
+      typeof right === 'object' &&
+      left.values[0] === right.values[0] &&
+      left.values[1] === right.values[1])
+  );
+}
+
+export function rangeValues(minimum: string, spread: string): Endpoints<string> {
+  return [minimum, String(BigInt(minimum) + BigInt(spread))];
+}
+
 export function initialRange(base: Setting, extra: Setting): RangeDraft {
   const minimum = String(initialValue(base));
   const spread = String(initialValue(extra));
-  return { base, extra, values: [minimum, String(BigInt(minimum) + BigInt(spread))], spread };
+  return { base, extra, values: rangeValues(minimum, spread), spread };
+}
+
+/** The stored step is relative to the minimum for the extra, and to zero for the base. */
+export function upperScale({ base, extra, values }: RangeDraft, scale: NumericScale): NumericScale {
+  if (scale.min == null || base.max_value == null) return scale;
+  const minimum = Number(values[0]);
+  const limit = Number(base.max_value);
+  if (!Number.isSafeInteger(minimum) || minimum < scale.min || minimum > limit) return scale;
+  const step = Number(extra.hints.step ?? 1);
+  const spread = Math.min(limit - minimum, Number(extra.max_value ?? Infinity));
+  // Keep the part below the minimum available for crossing the handles.
+  const min = scale.min + ((minimum - scale.min) % step);
+  const max = minimum + spread - (spread % step);
+  return min === scale.min && max === scale.max && step === scale.step ? scale : { min, max, step };
 }
 
 const boundsOnly = {};
@@ -94,18 +124,13 @@ const boundsOnly = {};
 export function rangeDraft(initial: RangeDraft, values: Endpoints<string>): RangeDraft | undefined {
   if (values[0] === initial.values[0] && values[1] === initial.values[1]) return;
   const { base, extra } = initial;
-  for (const [index, value] of values.entries()) {
-    // The base step applies to the stored minimum. The difference has its own step.
-    const error = validationError(base, value, index === 0 ? base.hints : boundsOnly);
-    if (error)
-      return {
-        base,
-        extra,
-        values,
-        invalidEndpoint: index,
-        error: endpointLabels[index] + ' · ' + error,
-      };
-  }
+  // The base step applies to the stored minimum. The difference has its own step.
+  const lower = validationError(base, values[0]);
+  const upper = validationError(base, values[1], boundsOnly);
+  const minimum = lower && endpointLabels[0] + ' · ' + lower;
+  const maximum = upper && endpointLabels[1] + ' · ' + upper;
+  const issue = minimum ?? maximum;
+  if (issue) return { base, extra, values, error: issue, endpointErrors: [minimum, maximum] };
   const spread = String(BigInt(values[1]) - BigInt(values[0]));
   if (spread === initial.spread && BigInt(values[0]) === BigInt(initial.values[0])) return;
   const error = validationError(extra, spread);

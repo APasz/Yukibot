@@ -7,13 +7,15 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic.config import ConfigDict
 
 from _security import Access_Control, Power_Level
-from apps._setting_metadata import DEFAULT_HINTS, SettingHints, numeric_bounds
+from apps._instances import as_json_mapping
+from apps._setting_metadata import DEFAULT_HINTS, SETTING_SOURCE_LABEL, SettingHints, numeric_bounds, validate_input_unit
 from apps._setting_models import NodeSettingChoice as NodeSettingChoice, NodeSettingForcedState as NodeSettingForcedState
 from apps._setting_models import SettingCondition, StructuredSettings
 from apps._settings import is_signed_int_text, validate_slider_choices
 from apps._node_api import (
     optional_int as _optional_int,
     optional_string as _optional_string,
+    optional_text as _optional_text,
     required_bool as _required_bool,
     required_int as _required_int,
     required_string as _required_string,
@@ -54,8 +56,10 @@ class NodeSettingEntry:
     choices: tuple[NodeSettingChoice, ...]
     recent_inputs: tuple[str, ...]
     loaded_input_value: str | None = None
+    default_input_value: str | None = field(default=None, kw_only=True)
     group_id: str | None = None
     group_label: str | None = None
+    source_label: str | None = field(default=None, kw_only=True)
     forced_states: tuple[NodeSettingForcedState, ...] = ()
     swap_group: str | None = None
     uses_slider: bool = False
@@ -68,14 +72,17 @@ class NodeSettingEntry:
 
     def __post_init__(self) -> None:
         self.hints.check_kind(self.type_name)
+        if self.default_input_value is not None and (self.value_is_hidden or self.is_sensitive or not self.can_edit):
+            raise ValueError("Reset values require a visible, non-sensitive editable setting.")
         if self.loaded_input_value is not None and (self.value_is_hidden or self.is_sensitive or not self.has_pending_value):
             raise ValueError("Loaded inputs require a visible, non-sensitive pending value.")
         if (self.group_id is None) != (self.group_label is None):
             raise ValueError("Node setting group id and label must either both be set or both be absent.")
-        if not isinstance(self.uses_slider, bool):
+        if self.source_label is not None:
+            SETTING_SOURCE_LABEL.validate_python(self.source_label)
+        if type(self.uses_slider) is not bool:
             raise ValueError("Node setting entry uses_slider is invalid.")
-        if self.input_unit is not None and (not isinstance(self.input_unit, str) or not self.input_unit.strip()):
-            raise ValueError("Node setting entry input_unit is invalid.")
+        validate_input_unit(self.input_unit)
         if self.max_length is not None and (self.type_name != "str" or self.max_length <= 0):
             raise ValueError("Text limits require a string setting and a positive length.")
         numeric_bounds(self.type_name, self.min_value, self.max_value)
@@ -96,7 +103,7 @@ class NodeSettingEntry:
     def check_random_extra(self, extra: NodeSettingEntry) -> None:
         """Both keys must support exact integer input under the same access rules."""
         if (
-            extra.group_id != self.group_id or extra.input_unit != self.input_unit
+            extra.group_id != self.group_id or extra.source_label != self.source_label or extra.input_unit != self.input_unit
             or extra.permission_level != self.permission_level or extra.min_value != "0"
             or any(
                 item.type_name != "int" or item.is_sensitive or item.value_is_hidden
@@ -138,9 +145,9 @@ class NodeSettingEntry:
             raise ValueError("Node setting entry choices are invalid.")
         choices: list[NodeSettingChoice] = []
         for raw_choice in raw_choices:
-            if not isinstance(raw_choice, Mapping):
+            if (entry := as_json_mapping(raw_choice)) is None:
                 raise ValueError("Node setting entry contained an invalid choice.")
-            choices.append(NodeSettingChoice.from_mapping(raw_choice))
+            choices.append(NodeSettingChoice.from_mapping(entry))
 
         raw_recent_inputs = payload.get("recent_inputs")
         if not isinstance(raw_recent_inputs, Sequence) or isinstance(raw_recent_inputs, (str, bytes)):
@@ -168,9 +175,9 @@ class NodeSettingEntry:
             raise ValueError("Node setting entry forced states are invalid.")
         forced_states: list[NodeSettingForcedState] = []
         for raw_state in raw_forced_states:
-            if not isinstance(raw_state, Mapping):
+            if (entry := as_json_mapping(raw_state)) is None:
                 raise ValueError("Node setting entry contained an invalid forced state.")
-            forced_states.append(NodeSettingForcedState.from_mapping(raw_state))
+            forced_states.append(NodeSettingForcedState.from_mapping(entry))
 
         return cls(
             key=_required_string(payload, "key"),
@@ -179,15 +186,14 @@ class NodeSettingEntry:
             permission_level=permission_level,
             permission_level_name=permission_level_name,
             default_text=_required_text(payload, "default_text"),
+            default_input_value=_optional_text(payload, "default_input_value"),
             description=_optional_string(payload, "description"),
             paragraph=_required_bool(payload, "paragraph"),
             is_sensitive=_required_bool(payload, "is_sensitive"),
             value_text=_required_text(payload, "value_text"),
             revealed_value_text=_required_text(payload, "revealed_value_text"),
             current_input_value=_required_text(payload, "current_input_value"),
-            loaded_input_value=(
-                _required_text(payload, "loaded_input_value") if payload.get("loaded_input_value") is not None else None
-            ),
+            loaded_input_value=_optional_text(payload, "loaded_input_value"),
             has_pending_value=has_pending_value,
             can_edit=_required_bool(payload, "can_edit"),
             value_is_hidden=_required_bool(payload, "value_is_hidden"),
@@ -199,6 +205,7 @@ class NodeSettingEntry:
             recent_inputs=tuple(recent_inputs),
             group_id=group_id,
             group_label=group_label,
+            source_label=_optional_string(payload, "source_label"),
             forced_states=tuple(forced_states),
             swap_group=_optional_string(payload, "swap_group"),
             uses_slider=_required_bool(payload, "uses_slider") if "uses_slider" in payload else False,
@@ -245,6 +252,10 @@ class NodeSettingEntry:
         }
         if self.loaded_input_value is not None:
             entry["loaded_input_value"] = self.loaded_input_value
+        if self.default_input_value is not None:
+            entry["default_input_value"] = self.default_input_value
+        if self.source_label is not None:
+            entry["source_label"] = self.source_label
         return entry
 
 
@@ -304,9 +315,9 @@ class NodeSettingList:
             raise ValueError("Node setting list settings are invalid.")
         settings: list[NodeSettingEntry] = []
         for raw_setting in raw_settings:
-            if not isinstance(raw_setting, Mapping):
+            if (entry := as_json_mapping(raw_setting)) is None:
                 raise ValueError("Node setting list contained an invalid setting entry.")
-            settings.append(NodeSettingEntry.from_mapping(raw_setting))
+            settings.append(NodeSettingEntry.from_mapping(entry))
         has_pending_changes = payload.get("has_pending_changes", False)
         if not isinstance(has_pending_changes, bool):
             raise ValueError("Node setting list has_pending_changes is invalid.")
@@ -364,8 +375,8 @@ class NodeSettingMutationResult:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSettingMutationResult:
-        raw_setting = payload.get("setting")
-        if not isinstance(raw_setting, Mapping):
+        raw_setting = as_json_mapping(payload.get("setting"))
+        if raw_setting is None:
             raise ValueError("Node setting mutation result setting is invalid.")
         return cls(
             app_name=_required_string(payload, "app_name"),

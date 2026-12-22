@@ -15,7 +15,7 @@
     text,
     active,
     disabled,
-    invalid = false,
+    errorId,
     update,
   }: {
     id?: string;
@@ -23,7 +23,7 @@
     text: string;
     active: boolean;
     disabled: boolean;
-    invalid?: boolean;
+    errorId?: string;
     update: (raw: string) => void;
   } = $props();
 
@@ -60,7 +60,8 @@
   <select
     {id}
     aria-label={label}
-    aria-invalid={invalid}
+    aria-invalid={!!errorId}
+    aria-describedby={errorId}
     {disabled}
     value={selected?.raw_value ?? ''}
     onchange={(e) => update(e.currentTarget.value)}
@@ -76,7 +77,7 @@
     class="picker"
     {disabled}
     aria-label={label}
-    aria-describedby={invalid && id ? id + '-error' : undefined}
+    aria-describedby={errorId}
     aria-haspopup="dialog"
     onclick={open}
   >
@@ -122,7 +123,9 @@
     border: 0;
   }
   .picker {
-    background: transparent;
+    width: 100%;
+    border: 1px solid var(--mod-border-hot);
+    background: var(--mod-bg);
     padding-inline: 12px;
     min-width: 0;
   }

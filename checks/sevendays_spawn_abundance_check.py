@@ -162,9 +162,16 @@ def test_horde_range_keys_survive_transport_and_require_compatible_settings(ul_r
     }
     base = by_key["WanderingHordeFrequency"]
     extra = by_key["WanderingHordeRange"]
+    assert base.source_label == extra.source_label == "Undead Legacy"
+    assert by_key["ChuckAbundance"].source_label == "Spawn Abundance"
+    with pytest.raises(ValidationError, match="string_pattern_mismatch"):
+        replace(base, source_label=" ")
+    with pytest.raises(ValueError, match="Reset values"):
+        replace(extra, is_sensitive=True, uses_slider=False)
     for pair in (
         (base,), (base, replace(extra, input_unit="minutes")), (base, replace(extra, min_value="1")),
-        (base, replace(extra, is_sensitive=True, uses_slider=False)),
+        (base, replace(extra, is_sensitive=True, uses_slider=False, default_input_value=None)),
+        (base, replace(extra, source_label="Other mod")),
         (base, extra, replace(base, key="duplicate")),
     ):
         with pytest.raises(ValueError, match="random range"):

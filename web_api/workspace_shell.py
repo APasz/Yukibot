@@ -1,6 +1,7 @@
 """Presentation contracts for an app's Svelte workspace."""
 
 from enum import StrEnum
+from operator import is_none
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -9,9 +10,9 @@ from apps._console_hints import ConsoleHints
 from apps._install_types import AppInstallProfile
 from apps._property_models import AppPropertyValues
 from mod_web_theme import BadgeTone
-from apps._setting_metadata import SettingHints
+from apps._setting_metadata import SettingHints, SettingSourceLabel
 from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, SettingCondition, StructuredSettings
-from user_preferences import WorkspaceMode
+from user_preferences import AppSettingsPageSize, WorkspaceMode
 
 from .browser_contracts import BrowserIdentity
 
@@ -84,6 +85,7 @@ class WorkspaceTab(WorkspaceModel):
 class WorkspaceShell(WorkspaceModel):
     identity: BrowserIdentity
     mode: WorkspaceMode
+    app_settings_page_size: AppSettingsPageSize
     title: str
     scope: str
     game: str
@@ -124,6 +126,7 @@ class AppSetting(WorkspaceModel):
     description: str | None
     group_id: str | None
     group_label: str | None
+    source_label: SettingSourceLabel | None = Field(default=None, exclude_if=is_none)
     type_name: Literal["str", "bool", "int", "float", "tuple"]
     paragraph: bool
     input_unit: str | None
@@ -140,8 +143,9 @@ class AppSetting(WorkspaceModel):
     forced_states: tuple[NodeSettingForcedState, ...]
     swap_group: str | None = None
     default_text: str
+    default_input_value: str | None = Field(default=None, exclude_if=is_none)
     current_input_value: str
-    loaded_input_value: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    loaded_input_value: str | None = Field(default=None, exclude_if=is_none)
     has_pending_value: bool
     permission_level: str
     can_edit: bool

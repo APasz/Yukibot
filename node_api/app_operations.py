@@ -17,14 +17,15 @@ from apps._setting_metadata import SettingValidationError
 from apps._setting_models import (
     SettingCondition, SettingReferencePage, SettingReferenceQuery, SettingsEdit, StructuredSettings, supports_edit,
 )
-from apps._app import App, AppStdoutTail
+from apps._app import App
+from apps._config import App_Config
 from apps._console import (
     ConsoleAction,
     ConsoleActionParameter,
     ConsoleActionResult,
     execute_console_action,
 )
-from apps._logs import LOG_PREVIEW_BYTES, InstanceLog, instance_logs
+from apps._logs import LOG_PREVIEW_BYTES, InstanceLog, LogSource, instance_logs
 from apps._settings import (
     FloatSettingSpec, IntSettingSpec, Setting, Settings_Manager, SettingsConflictError, SettingsSnapshot, StringSettingSpec,
 )
@@ -352,9 +353,11 @@ class NodeAppOperationsService:
             message=f"{app.friendly} settings reloaded from disk.",
         )
 
-    async def list_logs(self, app: App, actor_user_id: int) -> tuple[InstanceLog, ...]:
+    async def list_logs[C: App_Config](self, app: App[C], actor_user_id: int) -> tuple[InstanceLog, ...]:
         await self._require_access(actor_user_id, LOG_ACCESS)
-        restricted = frozenset() if self._require_acl().can(actor_user_id, Power_Level.root) else app.cfg.logs.root_only
+        restricted: frozenset[LogSource] = (
+            frozenset() if self._require_acl().can(actor_user_id, Power_Level.root) else app.cfg.logs.root_only
+        )
         return await run_blocking(instance_logs, app, restricted=restricted)
 
     def build_console_action_list(
@@ -394,7 +397,7 @@ class NodeAppOperationsService:
         max_lines: int = 200,
     ) -> NodeConsoleStdoutSnapshot:
         try:
-            stdout_tail: AppStdoutTail = app.read_stdout_tail(max_lines=max_lines, max_bytes=LOG_PREVIEW_BYTES)
+            stdout_tail = app.read_stdout_tail(max_lines=max_lines, max_bytes=LOG_PREVIEW_BYTES)
         except ValueError as xcp:
             raise self._http_exception(400, str(xcp)) from xcp
         except Exception as xcp:
@@ -539,6 +542,9 @@ class NodeAppOperationsService:
             permission_level=setting.power_level.name.title(),
             permission_level_name=setting.power_level.name,
             default_text="" if hidden else spec.label_text(setting.default),
+            default_input_value=(
+                spec.serialise_value(setting.default) if can_edit and not setting.redact_value else None
+            ),
             description=setting.desc,
             paragraph=setting.paragraph,
             is_sensitive=setting.is_sensitive,
@@ -564,6 +570,7 @@ class NodeAppOperationsService:
             recent_inputs=setting.recent_inputs_for(actor_user_id) if can_edit else (),
             group_id=setting.group.name if setting.group is not None else None,
             group_label=setting.group.value if setting.group is not None else None,
+            source_label=setting.source_label,
             forced_states=cls._setting_forced_states(setting, settings_manager=settings_manager, restricted_id=restricted_id),
             swap_group=setting.swap_group,
             uses_slider=spec.slider,

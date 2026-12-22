@@ -6,12 +6,19 @@ import {
   nativeEdits,
   pairRanges,
   rangeDraft,
+  upperScale,
 } from './ranges';
 import {
+  adjacentPreset,
   adjustedLabels,
   booleanChoice,
   change,
+  defaultValue,
   dependencyNotices,
+  displayValue,
+  groupedSettings,
+  nullSliderStop,
+  numericScale,
   durationLabel,
   numericError,
   inactiveConditions,
@@ -21,12 +28,26 @@ import {
   submittedValue,
   submittedValues,
   validationError,
-  visibleGroups,
+  visibleSettings,
+  type Field,
   type Condition,
   type Setting,
   type Settings,
   type Value,
 } from './settings';
+
+function changedSettings(items: Field[], edits: ReadonlyMap<string, unknown>, search: string) {
+  return visibleSettings(items, {
+    search,
+    filter: 'changed',
+    order: 'group',
+    source: null,
+    group: null,
+    edited: (key) => edits.has(key),
+    inactive: () => false,
+    invalid: () => false,
+  });
+}
 
 const slider: Setting = {
   hints: {},
@@ -60,6 +81,108 @@ const slider: Setting = {
   forced_states: [],
   recent_inputs: [],
 };
+
+test('defaults retain raw IDs and never expose hidden values', () => {
+  const item: Setting = {
+    ...slider,
+    type_name: 'str',
+    uses_slider: false,
+    default_text: 'Small',
+    hints: { reference: { source: 'maps', strict: true } },
+    default_input_value: '0.50',
+    strict_choice: true,
+    allows_text_input: false,
+  };
+  expect(defaultValue(item)).toBe('0.50');
+  expect(displayValue(item, '0.50')).toBe('Small');
+  expect(defaultValue({ ...item, default_input_value: 'missing' })).toBeUndefined();
+  expect(defaultValue({ ...item, default_input_value: null })).toBeUndefined();
+  expect(defaultValue({ ...item, value_is_hidden: true })).toBeUndefined();
+  expect(displayValue({ ...item, is_sensitive: true }, 'secret')).toBe('Hidden');
+});
+
+test('reset uses the original numeric choice for a serialised default', () => {
+  const item = { ...slider, default_input_value: '0.5' };
+  expect(defaultValue(item)).toBe(initialValue(item));
+  expect(defaultValue({ ...item, strict_choice: true, uses_slider: false })).toBe('0.50');
+});
+
+test('editable choices distinguish the node’s display label from a selected wire value', () => {
+  const item: Setting = {
+    ...slider,
+    type_name: 'str',
+    uses_slider: false,
+    choices: [
+      { label: 'normal', raw_value: 'custom' },
+      { label: 'Standard', raw_value: 'normal' },
+    ],
+    current_input_value: 'normal',
+    default_input_value: 'normal',
+  };
+  expect(initialValue(item)).toBe('custom');
+  expect(submittedValue(item, 'Standard')).toBe('normal');
+  expect(submittedValue(item, defaultValue(item)!)).toBe('normal');
+  expect(submittedValues([item], new Map([[item.key, 'normal']]))).toEqual({ scale: 'normal' });
+});
+
+test('numeric scales follow adapter precision, exclusive bounds and missing limits', () => {
+  expect(
+    numericScale(
+      { minimum: '0', maximum: '1', exclusive_minimum: true, step: '0.125', precision: 2 },
+      false,
+    ),
+  ).toEqual({ min: 0.25, max: 1, step: 0.25 });
+  expect(numericScale({ minimum: '1', step: '1.5' }, true)).toEqual({
+    min: 3,
+    max: undefined,
+    step: 3,
+  });
+});
+
+test('the named null stop is exactly one step before the minimum', () => {
+  expect(nullSliderStop({ min: 0.3, max: 1, step: 0.1 })).toBe(0.2);
+  expect(nullSliderStop({ min: -0.1, max: 1, step: 0.2 })).toBe(-0.3);
+  expect(nullSliderStop({ min: 1, max: 65535, step: 1 })).toBe(0);
+  expect(nullSliderStop({ min: 0, max: 1, step: 'any' })).toBeUndefined();
+});
+
+test('group and source are independent and an exact key outranks description matches', () => {
+  const first = {
+    ...slider,
+    group_label: 'Spawns',
+    source_label: 'Legacy',
+    description: 'Other count',
+  };
+  const second = { ...first, key: 'count', label: 'Enemies', source_label: 'Overhaul' };
+  const last = { ...first, key: 'difficulty', label: 'Difficulty', group_label: 'Gameplay' };
+  const groups = groupedSettings([first, last, second]);
+  expect(groups.get('Spawns')).toEqual([first, second]);
+  const rows = [...groups.values()].flat();
+  const query = {
+    filter: 'all',
+    order: 'group',
+    source: null,
+    group: null,
+    search: 'count',
+    edited: () => false,
+    inactive: () => false,
+    invalid: (key: string) => key === 'difficulty',
+  } as const;
+  expect(visibleSettings(rows, query)).toEqual([second, first, last]);
+  const prefix = { ...first, key: 'pool', label: 'Count limit' };
+  const contains = { ...last, key: 'night', label: 'Enemy count' };
+  expect(visibleSettings([first, contains, second, prefix, last], query)).toEqual([
+    second,
+    prefix,
+    contains,
+    first,
+    last,
+  ]);
+  expect(visibleSettings(rows, { ...query, group: 'Spawns', source: 'Legacy' })).toEqual([first]);
+  expect(visibleSettings(rows, { ...query, search: 'overhaul enemies' })).toEqual([second]);
+  expect(visibleSettings(rows, { ...query, order: 'label' })).toEqual([last, second, first]);
+  expect(visibleSettings(rows, { ...query, filter: 'errors' })).toEqual([last]);
+});
 
 test('stored reference IDs can outlive a choice and match another choice label', () => {
   const field: Setting = {
@@ -108,9 +231,7 @@ test('a paired range is one searchable field and writes only changed native inte
   const editors = pairRanges(fields, new Map(fields.map((item) => [item.key, item])), rangeBases);
   expect(rangeBases.get(extra.key)).toBe(base.key);
   expect(editors.map((item) => item.key)).toEqual(['delay', 'scale']);
-  expect(visibleGroups(editors, new Map(), 'jitter', null, 'changed').get('General')).toEqual([
-    editors[0],
-  ]);
+  expect(changedSettings(editors, new Map(), 'jitter')).toEqual([editors[0]]);
   const original = initialRange(base, extra);
   expect(original.values).toEqual(['5', '15']);
   const changes = (minimum: string, maximum: string) => {
@@ -119,9 +240,23 @@ test('a paired range is one searchable field and writes only changed native inte
   };
   expect(rangeDraft(original, ['5', '15'])).toBeUndefined();
   expect(rangeDraft(original, ['5', '015'])).toBeUndefined();
+  expect(rangeDraft(original, ['bad', ''])?.endpointErrors).toEqual([
+    'Minimum · Enter a whole number.',
+    'Maximum · Value required.',
+  ]);
   const stepped = initialRange({ ...base, hints: { ...base.hints, step: '5' } }, extra);
   expect(rangeDraft(stepped, ['5', '17'])?.spread).toBe('12');
   expect(rangeDraft(stepped, ['6', '17'])?.error).toContain('multiples');
+  const bounded = initialRange(
+    { ...stepped.base, max_value: '27' },
+    { ...extra, hints: { step: '2' } },
+  );
+  expect(upperScale(bounded, { min: 0, max: 25, step: 5 })).toEqual({ min: 1, max: 25, step: 2 });
+  expect(upperScale({ ...bounded, values: ['10', '20'] }, { min: 0, max: 25, step: 5 })).toEqual({
+    min: 0,
+    max: 26,
+    step: 2,
+  });
   expect(changes('5', '5')).toEqual({ jitter: '0' });
   expect(changes('8', '18')).toEqual({ delay: '8' });
   expect(changes('8', '15')).toEqual({ delay: '8', jitter: '7' });
@@ -152,6 +287,24 @@ test('custom slider values stay off the stops without rounding', () => {
   expect(sliderIndex(slider, '0.51')).toBe(-1);
   expect(validationError(slider, 'Infinity')).toBeDefined();
   expect(validationError(slider, '0.51')).toBeUndefined();
+  expect(adjacentPreset(slider, '0.51', 'higher')).toBe('2.00');
+  expect(adjacentPreset(slider, '0.51', 'lower')).toBe('0.50');
+  expect(adjacentPreset(slider, '3', 'higher')).toBeUndefined();
+  expect(adjacentPreset(slider, '3', 'lower')).toBe('2.00');
+  expect(adjacentPreset(slider, '', 'lower')).toBeUndefined();
+});
+
+test('custom keyboard steps preserve large integers and the selected preset spelling', () => {
+  const item = {
+    ...slider,
+    type_name: 'int' as const,
+    choices: [
+      { label: 'Low', raw_value: '9007199254740992' },
+      { label: 'High', raw_value: '9007199254740994' },
+    ],
+  };
+  expect(adjacentPreset(item, '9007199254740993', 'lower')).toBe('9007199254740992');
+  expect(adjacentPreset(item, '9007199254740993', 'higher')).toBe('9007199254740994');
 });
 
 test('integer stops are ordered presets, not limits or rounded approximations', () => {
@@ -167,6 +320,24 @@ test('integer stops are ordered presets, not limits or rounded approximations', 
     ],
   };
   expect(initialValue(multiplier)).toBe('100');
+  expect(submittedValue(multiplier, ' -00 ')).toBe('0');
+  expect(submittedValue(multiplier, '-1')).toBe('-1');
+  expect(submittedValue({ ...multiplier, type_name: 'str' }, '-0')).toBe('-0');
+  expect(displayValue(multiplier, '100')).toBe('100%');
+  expect(displayValue(multiplier, '137')).toBe('137%');
+  expect(
+    displayValue({ ...multiplier, choices: [{ label: 'Double', raw_value: '200' }] }, '200'),
+  ).toBe('200% · Double');
+  expect(
+    displayValue(
+      {
+        ...multiplier,
+        hints: { special_values: { '-1': 'Use default' } },
+        choices: [{ label: 'Use default', raw_value: '-1' }],
+      },
+      '-1',
+    ),
+  ).toBe('Use default');
   for (const value of ['137', '1000']) {
     expect(sliderIndex(multiplier, value)).toBe(-1);
     expect(submittedValue(multiplier, value)).toBe(value);
@@ -397,9 +568,7 @@ test('trader selections swap even when the other trader is filtered out', () => 
   change(config, edits, first, 'desert');
   expect(edits.get('b')).toBe('forest');
   expect(edits.has('independent')).toBe(false);
-  expect(visibleGroups(config.settings, edits, 'jen', null, 'changed').get('General')).toEqual([
-    first,
-  ]);
+  expect(changedSettings(config.settings, edits, 'jen')).toEqual([first]);
   change(config, edits, other, 'desert');
   expect(edits.size).toBe(0);
 });

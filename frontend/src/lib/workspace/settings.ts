@@ -13,17 +13,29 @@ export type StructuredSetting = Schemas['StructuredSetting'];
 export type Condition = Schemas['SettingCondition'];
 export type Value = string | boolean;
 export type EditValues = Pick<ReadonlyMap<string, Value>, 'get'>;
-export type Filter = 'all' | 'changed' | 'editable' | 'restricted';
+export type Field = ScalarField | StructuredSetting;
+export type Dependency = { reason: string; label: string; show: () => void };
+export type Filter = 'all' | 'changed' | 'editable' | 'restricted' | 'errors';
+export type Order = 'group' | 'label' | 'source';
 
-const timingLabels = {
+export const settingGroup = (item: Field) => item.group_label ?? 'General';
+export const settingSource = (item: Field) => item.source_label ?? 'Base game';
+
+export const timingLabels = {
   immediate: 'Live when running',
   restart: 'On restart',
   'new-world': 'New worlds only',
 } satisfies Record<Schemas['ApplyTiming'], string>;
 
-export function hintLabels(hints: Hints): string[] {
+export function hintLabels(item: Field): string[] {
+  const hints = 'shape' in item ? item.shape : item.hints;
   const labels: string[] = [];
-  if (hints.applies) labels.push(timingLabels[hints.applies]);
+  if ('type_name' in item) {
+    if (item.min_value !== null) labels.push('Min · ' + item.min_value);
+    if (item.max_value !== null) labels.push('Max · ' + item.max_value);
+    if (item.extra?.max_value != null) labels.push('Max extra · ' + item.extra.max_value);
+    if (item.max_length !== null) labels.push('Limit · ' + item.max_length + ' characters');
+  }
   if (hints.step) labels.push('Step · ' + hints.step);
   if (hints.precision != null) labels.push('Decimal places · up to ' + hints.precision);
   for (const [raw, label] of Object.entries(hints.special_values ?? {}))
@@ -65,8 +77,7 @@ export function booleanChoice(setting: Setting, value: boolean) {
   return setting.choices.find((choice) => booleanValue(choice.raw_value) === value);
 }
 
-/** Only the node's input text and editable combos may contain display labels. */
-function choiceValue(setting: Setting, text: string): string {
+function valueForLabel(setting: Setting, text: string): string {
   return setting.choices.find((item) => item.label === text)?.raw_value ?? text;
 }
 
@@ -74,15 +85,54 @@ export function submittedValue(setting: Setting, value: Value): string {
   if (typeof value === 'boolean') return booleanChoice(setting, value)?.raw_value ?? String(value);
   if (setting.hints.reference) return value;
   const text = value.trim();
-  return setting.allows_text_input && !setting.uses_slider ? choiceValue(setting, text) : text;
+  // BigInt treats -0 as zero, but unsigned integer adapters require digits only.
+  if (setting.type_name === 'int' && setting.min_value === '0' && /^-0+$/.test(text))
+    return setting.choices.some((choice) => choice.raw_value === text) ? text : '0';
+  if (!setting.allows_text_input || setting.uses_slider || !setting.choices.length) return text;
+  // Match ChoiceSpec.normalise_input. A stored value takes priority over a colliding label.
+  return setting.choices.some((choice) => choice.raw_value === text)
+    ? text
+    : valueForLabel(setting, text);
 }
 
-export function initialValue(setting: Setting): Value {
+export function initialValue(setting: Setting, input = setting.current_input_value): Value {
   if (setting.value_is_hidden) return '';
-  if (setting.hints.reference) return setting.current_input_value;
-  const raw = choiceValue(setting, setting.current_input_value);
+  if (setting.hints.reference) return input;
+  const raw = valueForLabel(setting, input);
   // Optional game booleans remain unset until the user explicitly picks a value.
   return setting.type_name === 'bool' && raw !== '' ? booleanValue(raw) : raw;
+}
+
+export function defaultValue(item: Setting): Value | undefined {
+  const raw = item.default_input_value;
+  if (raw == null || item.is_sensitive || item.value_is_hidden || !item.can_edit) return;
+  // The node serialises numeric defaults independently of the preset's spelling.
+  const numeric = item.type_name === 'int' || item.type_name === 'float';
+  const choice = numeric && item.choices.length ? item.choices[sliderIndex(item, raw)] : undefined;
+  const value = item.type_name === 'bool' ? booleanValue(raw) : (choice?.raw_value ?? raw);
+  return validationError(item, value) ? undefined : value;
+}
+
+export function displayValue(item: Setting, value: Value) {
+  if (item.is_sensitive || item.value_is_hidden) return 'Hidden';
+  if (typeof value === 'boolean')
+    return booleanChoice(item, value)?.label ?? (value ? 'Enabled' : 'Disabled');
+  const choice = item.choices.find((option) => option.raw_value === value);
+  if (choice && item.uses_slider && item.input_unit && !item.hints.special_values?.[value]) {
+    const amount = withUnit(value, item.input_unit);
+    return namedPreset(choice, item.input_unit) ? amount + ' · ' + choice.label : amount;
+  }
+  if (choice) return choice.label;
+  if (!value) return item.allows_blank_input ? 'Blank' : 'Unset';
+  return withUnit(value, item.input_unit);
+}
+
+export function withUnit(value: string, unit: string | null) {
+  return unit ? value + (unit === '%' ? '' : ' ') + unit : value;
+}
+
+export function namedPreset({ label, raw_value }: Setting['choices'][number], unit: string | null) {
+  return label !== raw_value && label !== withUnit(raw_value, unit);
 }
 
 export function integerValue(text: string) {
@@ -97,9 +147,36 @@ function numericValue(setting: Setting, text: string): bigint | number | undefin
 }
 
 export function sliderIndex(setting: Setting, input: string): number {
-  const value = numericValue(setting, input.trim());
+  const raw = input.trim();
+  const value = numericValue(setting, raw);
   if (value === undefined) return -1;
+  // Selecting a stop sends its exact spelling. Parse other stops only for custom numeric input.
+  const exact = setting.choices.findIndex((item) => item.raw_value === raw);
+  if (exact >= 0) return exact;
   return setting.choices.findIndex((item) => numericValue(setting, item.raw_value) === value);
+}
+
+export type PresetDirection = 'higher' | 'lower';
+
+/** Enter the presets from a custom amount without rounding it or assuming a uniform step. */
+export function adjacentPreset(setting: Setting, input: string, direction: PresetDirection) {
+  const value = numericValue(setting, input.trim());
+  if (value === undefined) return;
+  let nearest: number | bigint | undefined;
+  let result: string | undefined;
+  for (const choice of setting.choices) {
+    const stop = numericValue(setting, choice.raw_value);
+    if (stop === undefined) throw new Error('Invalid numeric preset for ' + setting.label);
+    const closer =
+      direction === 'higher'
+        ? stop > value && (nearest === undefined || stop < nearest)
+        : stop < value && (nearest === undefined || stop > nearest);
+    if (closer) {
+      nearest = stop;
+      result = choice.raw_value;
+    }
+  }
+  return result;
 }
 
 export function validationError(
@@ -144,8 +221,21 @@ function stepParts(amount: ReturnType<typeof decimal>, rawStep: string) {
   return { value, increment, places, remainder: value % increment };
 }
 
+function fromScaled(value: bigint, places: number) {
+  return Number(value + 'e' + -places);
+}
+
+/** Reserve the stop before the minimum for a named null, without binary subtraction drift. */
+export function nullSliderStop({ min, step }: NumericScale): number | undefined {
+  if (min == null || !Number.isFinite(min) || step === 'any' || !Number.isFinite(step) || step <= 0)
+    return;
+  const { value, increment, places } = stepParts(decimal(String(min)), String(step));
+  const stop = fromScaled(value - increment, places);
+  return stop < min ? stop : undefined;
+}
+
 /** Smallest increment allowed by both multipleOf and decimal precision. */
-export function inputStep({ step, precision }: NumericHints): string | undefined {
+function inputStep({ step, precision }: NumericHints): string | undefined {
   if (precision == null) return step ?? undefined;
   if (!step) return '1e-' + precision;
   const { coefficient, places } = decimal(step);
@@ -159,7 +249,7 @@ export function inputStep({ step, precision }: NumericHints): string | undefined
 }
 
 /** HTML steps start at min. JSON Schema multipleOf always starts at zero. */
-export function alignedBound(
+function alignedBound(
   shape: NumericHints,
   side: 'min' | 'max',
   step: string | undefined,
@@ -167,14 +257,31 @@ export function alignedBound(
   const raw = side === 'min' ? shape.minimum : shape.maximum;
   if (raw == null) return;
   const exclusive = side === 'min' ? shape.exclusive_minimum : shape.exclusive_maximum;
-  if (!step || Number(step) === 0) return Number(raw);
+  // A continuous open end has no legal first/last stop for the slider.
+  if (!step || Number(step) === 0) return exclusive ? undefined : Number(raw);
   const { value, increment, places, remainder } = stepParts(decimal(raw), step);
   let bound = value - remainder;
   const atLimit = exclusive && remainder === 0n;
   if (side === 'min' && (remainder > 0n || atLimit)) bound += increment;
   if (side === 'max' && (remainder < 0n || atLimit)) bound -= increment;
-  return Number(bound + 'e' + -places);
+  return fromScaled(bound, places);
 }
+
+/** The exact input and the slider share the same legal endpoints and increment. */
+export function numericScale(hints: NumericHints, integer: boolean): NumericScale {
+  const step = inputStep(integer ? { step: hints.step, precision: 0 } : hints);
+  return {
+    min: alignedBound(hints, 'min', step),
+    max: alignedBound(hints, 'max', step),
+    step: step ? Number(step) : 'any',
+  };
+}
+
+export type NumericScale = {
+  min: number | undefined;
+  max: number | undefined;
+  step: number | 'any';
+};
 
 export function numericError(
   value: number | bigint,
@@ -354,12 +461,12 @@ export function adjustedLabels(
 }
 
 // Snapshots are immutable. A pool catalogue can contain thousands of enemy names.
-const searchIndex = new WeakMap<Setting | StructuredSetting, string>();
+const searchIndex = new WeakMap<Field, string>();
 
-function searchableText(item: ScalarField | StructuredSetting, group: string): string {
+function searchableText(item: Field): string {
   const cached = searchIndex.get(item);
   if (cached !== undefined) return cached;
-  const terms = [group, item.label, item.key, item.description];
+  const terms = [settingGroup(item), settingSource(item), item.label, item.key, item.description];
   if ('extra' in item && item.extra)
     terms.push(item.extra.label, item.extra.key, item.extra.description);
   if ('pools' in item) {
@@ -370,34 +477,75 @@ function searchableText(item: ScalarField | StructuredSetting, group: string): s
   return text;
 }
 
-export function visibleGroups<T extends Setting | StructuredSetting>(
-  settings: readonly T[],
-  edits: Pick<ReadonlyMap<string, unknown>, 'has'>,
-  search: string,
-  group: string | null,
-  filter: Filter,
-  inactive?: ReadonlyMap<string, Condition>,
+/** Collect each rank in adapter order without re-scoring matches in a sort comparator. */
+function byRelevance(matches: readonly Field[], query: string): Field[] {
+  const exact: Field[] = [];
+  const prefixes: Field[] = [];
+  const labels: Field[] = [];
+  const other: Field[] = [];
+  for (const item of matches) {
+    if (
+      item.key.toLowerCase() === query ||
+      ('extra' in item && item.extra?.key.toLowerCase() === query)
+    ) {
+      exact.push(item);
+      continue;
+    }
+    const label = item.label.toLowerCase();
+    if (label.startsWith(query)) prefixes.push(item);
+    else if (label.includes(query)) labels.push(item);
+    else other.push(item);
+  }
+  return exact.concat(prefixes, labels, other);
+}
+
+export function visibleSettings(
+  fields: readonly Field[],
+  options: {
+    search: string;
+    group: string | null;
+    source: string | null;
+    filter: Filter;
+    order: Order;
+    edited: (key: string) => boolean;
+    inactive: (key: string) => boolean;
+    invalid: (key: string) => boolean;
+  },
 ) {
-  const words = search.trim().toLowerCase().split(/\s+/);
-  const result = new Map<string, T[]>();
-  for (const item of settings) {
-    const name = item.group_label ?? 'General';
-    if (group !== null && name !== group) continue;
+  const { group, source, filter, order } = options;
+  const query = options.search.trim().toLowerCase();
+  if (!query && group === null && source === null && filter === 'all' && order === 'group')
+    return fields;
+  const words = query.split(/\s+/);
+  const results = fields.filter((item) => {
+    if (group !== null && settingGroup(item) !== group) return false;
+    if (source !== null && settingSource(item) !== source) return false;
     if (
       filter === 'changed' &&
-      !edits.has(item.key) &&
+      !options.edited(item.key) &&
       !('has_pending_value' in item && item.has_pending_value)
     )
-      continue;
-    if (filter === 'editable' && (!item.can_edit || inactive?.has(item.key))) continue;
-    if (filter === 'restricted' && item.can_edit) continue;
-    if (search) {
-      const text = searchableText(item, name);
-      if (!words.every((word) => text.includes(word))) continue;
-    }
-    const entries = result.get(name);
+      return false;
+    if (filter === 'errors' && !options.invalid(item.key)) return false;
+    if (filter === 'editable' && (!item.can_edit || options.inactive(item.key))) return false;
+    if (filter === 'restricted' && item.can_edit) return false;
+    if (!query) return true;
+    const text = searchableText(item);
+    return words.every((word) => text.includes(word));
+  });
+  if (query && order === 'group' && results.length > 1) return byRelevance(results, query);
+  if (order === 'label') results.sort((a, b) => a.label.localeCompare(b.label));
+  if (order === 'source') results.sort((a, b) => settingSource(a).localeCompare(settingSource(b)));
+  return results;
+}
+
+export function groupedSettings(fields: readonly Field[]) {
+  const groups = new Map<string, Field[]>();
+  for (const item of fields) {
+    const name = settingGroup(item);
+    const entries = groups.get(name);
     if (entries) entries.push(item);
-    else result.set(name, [item]);
+    else groups.set(name, [item]);
   }
-  return result;
+  return groups;
 }

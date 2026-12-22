@@ -1,14 +1,8 @@
 import type { components } from '../../generated/api';
 import type { ValidationIssue } from '../api';
-import {
-  alignedBound,
-  inputStep,
-  numericError,
-  type Settings,
-  type StructuredSetting,
-} from './settings';
+import { numericScale, numericError, type Settings, type StructuredSetting } from './settings';
 import { endpointLabels } from './ranges';
-import { indexByPool, poolId, poolIssues } from './spawn-pools';
+import { poolId, poolIssues, rulesByPool } from './spawn-pools';
 
 type Schemas = components['schemas'];
 export type Shape = Schemas['SettingShape'];
@@ -76,11 +70,9 @@ export function sameValue(a: Data | undefined, b: Data | undefined): boolean {
 
 export function unchanged(before: StructuredSetting, next: StructuredSetting) {
   if (before.renderer === 'spawn-pools' && next.renderer === 'spawn-pools') {
-    const rules = indexByPool(before.value);
-    return (
-      rules.size === next.value.length &&
-      next.value.every((rule) => sameValue(rules.get(poolId(rule)), rule))
-    );
+    if (before.value.length !== next.value.length) return false;
+    const rules = rulesByPool(before.value);
+    return next.value.every((rule) => sameValue(rules.get(poolId(rule)), rule));
   }
   if (before.renderer === 'generic' && next.renderer === 'generic')
     return (
@@ -104,13 +96,21 @@ export function structuredEdits(
   };
 }
 
+// Editing another row leaves this immutable draft and its validation result intact.
+const formErrors = new WeakMap<StructuredSetting, string | undefined>();
+
 export function structuredError(field: StructuredSetting): string | undefined {
   if (field.renderer === 'spawn-pools') {
     const issue = poolIssues(field).entries().next().value;
-    if (issue) return issue.join(' · ');
+    if (issue) return issue[0] + ' · ' + issue[1].message;
     return;
   }
-  return valueError(field.shape, field.present ? field.value : undefined, field.label);
+  if (!formErrors.has(field))
+    formErrors.set(
+      field,
+      valueError(field.shape, field.present ? field.value : undefined, field.label),
+    );
+  return formErrors.get(field);
 }
 
 const patterns = new WeakMap<Shape, RegExp | null>();
@@ -206,6 +206,10 @@ function colourTuple(shape: Shape) {
 
 export function numericPair(values: Data[]): values is [number, number] {
   return values.length === 2 && typeof values[0] === 'number' && typeof values[1] === 'number';
+}
+
+export function shapeScale(shape: Shape) {
+  return numericScale(shape, shape.kind === 'int');
 }
 
 export function positionLabel(shape: Shape, index: number) {
@@ -404,9 +408,9 @@ export function startingValue(shape: Shape): Data {
     case 'int':
     case 'float': {
       if (choice !== undefined) return Number(choice);
-      const step = inputStep(shape);
-      const minimum = alignedBound(shape, 'min', step) ?? -Infinity;
-      const maximum = alignedBound(shape, 'max', step) ?? Infinity;
+      const scale = shapeScale(shape);
+      const minimum = scale.min ?? Number(shape.minimum ?? -Infinity);
+      const maximum = scale.max ?? Number(shape.maximum ?? Infinity);
       const start = Math.max(minimum, Math.min(0, maximum));
       if (
         (shape.exclusive_minimum && start === Number(shape.minimum)) ||

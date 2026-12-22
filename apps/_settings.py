@@ -11,7 +11,7 @@ from logging import Logger
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
-from typing import Any, Generic, TypeAlias, TypeVar, cast
+from typing import Any, Generic, Never, TypeAlias, TypeVar, cast
 
 import hikari
 from pydantic import TypeAdapter
@@ -21,8 +21,8 @@ from _file import atomic_write_files
 from _security import Power_Level
 from apps._config import App_Config, AppVersion, normalise_app_version
 from apps._setting_metadata import (
-    DEFAULT_HINTS, RESTART_HINTS, ReferenceOptions, ReferenceResolver, ReferenceSourceName, SettingHints,
-    SettingsConflictError as SettingsConflictError, SettingValidationError,
+    DEFAULT_HINTS, RESTART_HINTS, SETTING_SOURCE_LABEL, ReferenceOptions, ReferenceResolver, ReferenceSourceName, SettingHints,
+    SettingsConflictError as SettingsConflictError, SettingValidationError, validate_input_unit,
 )
 from apps._setting_models import SettingCondition, StructuredSetting, validate_change
 from apps._structured_settings import SettingChange
@@ -35,6 +35,12 @@ PERCENTAGE_SLIDER_STOPS = (0, 10, 20, 25, 40, 50, 75, 100)
 MULTIPLIER_SLIDER_STOPS = (*PERCENTAGE_SLIDER_STOPS, 125, 150, 200, 300)
 RECENT_INPUT_LIMIT = 25
 _SOURCE_NAME = TypeAdapter(ReferenceSourceName)
+
+
+def _setting_flag(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"Setting {name} must be a bool.")
+    return value
 
 
 def reference_ids(values: Iterable[str]) -> ReferenceOptions:
@@ -273,12 +279,9 @@ class SettingSpec(Generic[T]):
             )
         self.choice_spec = self._checked_choices(choice_spec)
         self.raw_validator: Callable[[str], bool] | None = raw_validator
-        self.slider: bool = slider
+        self.slider = _setting_flag(slider, "slider")
+        validate_input_unit(input_unit)
         self.input_unit: str | None = input_unit
-        if not isinstance(slider, bool):
-            raise TypeError("Setting slider must be a bool.")
-        if input_unit is not None and (not isinstance(input_unit, str) or not input_unit.strip()):
-            raise ValueError("Setting input unit must not be blank.")
         if slider and (python_type not in {int, float} or is_sensitive or do_hide is not None):
             raise ValueError("Sliders require a visible numeric setting.")
 
@@ -406,6 +409,7 @@ class SettingSpec(Generic[T]):
         raise ValueError("Blank input is not supported for this setting type.")
 
     def parse(self, raw_value: str) -> T:
+        del raw_value
         raise NotImplementedError
 
     def validate_value(self, value: T) -> None:
@@ -614,6 +618,7 @@ class Setting(Generic[T]):
     default: T
     power_level: Power_Level
     group: Setting_Group | None
+    source_label: str | None
     desc: str | None
     paragraph: bool
     min_app_version: AppVersion | None
@@ -633,6 +638,7 @@ class Setting(Generic[T]):
         value: T | hikari.UndefinedType = hikari.UNDEFINED,
         power_level: Power_Level = Power_Level.admin,
         group: Setting_Group | None = None,
+        source_label: str | None = None,
         desc: str | None = None,
         paragraph: bool = False,
         min_app_version: AppVersion | str | None = None,
@@ -656,6 +662,7 @@ class Setting(Generic[T]):
         if group is not None and not isinstance(group, Setting_Group):
             raise TypeError("Setting group must be a Setting_Group value or None.")
         self.group = group
+        self.source_label = SETTING_SOURCE_LABEL.validate_python(source_label) if source_label is not None else None
         self.desc = desc
         if paragraph and self.spec.slider:
             raise ValueError("Slider settings cannot use paragraph input.")
@@ -664,9 +671,7 @@ class Setting(Generic[T]):
         self.max_app_version = normalise_app_version(max_app_version)
         self.forced_state_rules = tuple(forced_state_rules)
         self.swap_group = swap_group
-        if not isinstance(show_in_settings, bool):
-            raise TypeError("Setting show_in_settings must be a bool.")
-        self.show_in_settings = show_in_settings
+        self.show_in_settings = _setting_flag(show_in_settings, "show_in_settings")
         if (
             self.min_app_version is not None
             and self.max_app_version is not None
@@ -686,32 +691,32 @@ class Setting(Generic[T]):
         raw = self.spec.serialise_value(value)
         return self.spec.parse_loaded_input(raw) if self.spec.hints.reference else self.spec.parse_input(raw)
 
-    def get(self, data: dict[str, Any]) -> T | hikari.UndefinedType:
+    def _section(self, data: dict[str, object], *, create: bool) -> dict[str, object]:
+        for key in self.path:
+            child = data.setdefault(key, {}) if create else data[key]
+            if not isinstance(child, dict):
+                raise ValueError(f"Expected an object at {key!r} while accessing setting {self.key!r}.")
+            data = cast(dict[str, object], child)
+        return data
+
+    def get(self, data: dict[str, object]) -> T | hikari.UndefinedType:
         try:
-            for key in self.path:
-                data = data[key]
-            raw_value = data.get(self.key, hikari.UNDEFINED)
+            raw_value = self._section(data, create=False).get(self.key, hikari.UNDEFINED)
         except KeyError:
-            log.warning("App setting missing, using default @ %s", "/".join((*self.path, self.key)))
-            self.value = self.default
-            return self.default
+            raw_value = hikari.UNDEFINED
         if isinstance(raw_value, hikari.UndefinedType):
             log.warning("App setting missing, using default @ %s", "/".join((*self.path, self.key)))
             self.value = self.default
             return self.default
         try:
-            value = self.spec.parse_loaded_input(self.spec.serialise_value(cast(T, raw_value)))
-        except Exception as xcp:
-            log.exception("Loading setting value failed: %s > %s", type(raw_value), self.type_name)
-            raise ValueError(f"Invalid stored value for {self.label}: {xcp}") from xcp
-        self.value = value
-        return value
+            text = self.spec.serialise_value(cast(T, raw_value))
+        except Exception as error:
+            self._raise_invalid_value(error, stored=True)
+        self.load_value(text)
+        return self.value
 
-    def set(self, data: dict[str, Any]) -> None:
-        value = self.require_value()
-        for key in self.path:
-            data = data.setdefault(key, {})
-        data[self.key] = value
+    def set(self, data: dict[str, object]) -> None:
+        self._section(data, create=True)[self.key] = self.require_value()
 
     def normalise_input(self, value: str) -> str:
         return self.spec.normalise_input(value)
@@ -827,11 +832,8 @@ class Setting(Generic[T]):
             return self.value
         try:
             parsed_value = self.spec.parse_input(value, allow_reference_labels=allow_reference_labels)
-        except Exception as xcp:
-            log.warning("Invalid setting input: key=%s type=%s", self.key, self.type_name)
-            if self.redact_value:
-                raise ValueError(f"Invalid value for {self.label}.") from None
-            raise ValueError(f"Invalid value for {self.label}: {xcp}") from xcp
+        except Exception as error:
+            self._raise_invalid_value(error, stored=False)
         if not value.strip() and not self.allows_blank_input:
             raise ValueError("Setting value must not be empty.")
         return parsed_value
@@ -852,11 +854,15 @@ class Setting(Generic[T]):
     def load_value(self, value: str) -> None:
         try:
             self.value = self.spec.parse_loaded_input(value)
-        except Exception as xcp:
-            log.warning("Invalid stored setting: key=%s type=%s", self.key, self.type_name)
-            if self.redact_value:
-                raise ValueError(f"Invalid stored value for {self.label}.") from None
-            raise ValueError(f"Invalid stored value for {self.label}: {xcp}") from xcp
+        except Exception as error:
+            self._raise_invalid_value(error, stored=True)
+
+    def _raise_invalid_value(self, error: Exception, *, stored: bool) -> Never:
+        reason = "Invalid stored value" if stored else "Invalid value"
+        log.warning("%s: key=%s type=%s", reason, self.key, self.type_name)
+        if self.redact_value:
+            raise ValueError(f"{reason} for {self.label}.") from None
+        raise ValueError(f"{reason} for {self.label}: {error}") from error
 
     def __str__(self) -> str:
         return self.label
@@ -867,7 +873,7 @@ class Setting(Generic[T]):
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Setting):
             return NotImplemented
-        return self.value == other.value
+        return self.value == cast(Setting[object], other).value
 
     def __lt__(self, other: object) -> bool:
         if not isinstance(other, Setting):
@@ -884,12 +890,12 @@ class Setting(Generic[T]):
 
 
 class App_Settings:
-    _settings_by_label: dict[str, Setting[Any]]
-    _settings_by_key: dict[str, Setting[Any]]
+    _settings_by_label: dict[str, Setting[object]]
+    _settings_by_key: dict[str, Setting[object]]
     conditions: tuple[SettingCondition, ...] = ()
     default_hints = RESTART_HINTS
 
-    def hints_for(self, spec: SettingSpec[Any]) -> SettingHints:
+    def hints_for(self, spec: SettingSpec[T]) -> SettingHints:
         if spec.hints is DEFAULT_HINTS:
             return self.default_hints
         if spec.hints.applies is not None:
@@ -899,7 +905,8 @@ class App_Settings:
     def __init__(
         self,
         pointer: Path,
-        options: list[Setting[Any]],
+        # Adapters register mixed value types. Mutable Setting[T] is invariant in T.
+        options: Sequence[Setting[Any]],
         *,
         version_getter: Callable[[], AppVersion | None] | None = None,
     ) -> None:
@@ -910,10 +917,10 @@ class App_Settings:
         self._settings_by_key = {}
         self._choice_specs: list[StringSettingSpec] = []
         self._reference_sources: dict[str, Callable[[], ReferenceOptions]] = {}
-        self._swap_groups: dict[str, list[Setting[Any]]] = {}
+        self._swap_groups: dict[str, list[Setting[object]]] = {}
         self._version_getter = version_getter
 
-        self._options: list[Setting[Any]] = sorted(options)
+        self._options: list[Setting[object]] = sorted(options)
         for setting in self._options:
             key = setting.key.casefold()
             if not key.strip() or key in self._settings_by_key:
@@ -971,13 +978,13 @@ class App_Settings:
         return self._version_getter()
 
     @property
-    def available_options(self) -> list[Setting[Any]]:
+    def available_options(self) -> list[Setting[object]]:
         """Return supported settings without discovering maps or saves for their controls."""
         app_version = self.app_version
         return [setting for setting in self._options if setting.supports_app_version(app_version)]
 
     @property
-    def options(self) -> list[Setting[Any]]:
+    def options(self) -> list[Setting[object]]:
         """Return available settings with up-to-date controls for editing."""
         self.refresh_choices()
         return self.available_options
@@ -988,7 +995,7 @@ class App_Settings:
             spec.choice_spec = spec.read_choices()
 
     @property
-    def settings_page_options(self) -> list[Setting[Any]]:
+    def settings_page_options(self) -> list[Setting[object]]:
         """Return settings intentionally exposed on the ordinary Settings page."""
 
         return [setting for setting in self.options if setting.show_in_settings]
@@ -1001,7 +1008,7 @@ class App_Settings:
     def _load(self) -> None:
         raise NotImplementedError
 
-    def save(self):
+    def save(self) -> object:
         raise NotImplementedError
 
     @property
@@ -1048,12 +1055,13 @@ class App_Settings:
         self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
     ) -> None:
         """Persist structured changes and the prepared scalar values in the same transaction."""
+        del changes, snapshot
         raise ValueError("This app does not support structured edits.")
 
     def apply_draft_update(
         self,
         *,
-        setting: Setting[Any],
+        setting: Setting[T],
         value: object,
         drafts: dict[str, DraftSettingValue],
     ) -> None:
@@ -1067,7 +1075,7 @@ class App_Settings:
         self._set_draft(setting, value, drafts)
 
     @staticmethod
-    def _set_draft(setting: Setting[Any], value: object, drafts: dict[str, DraftSettingValue]) -> None:
+    def _set_draft(setting: Setting[T], value: object, drafts: dict[str, DraftSettingValue]) -> None:
         if value == setting.value:
             drafts.pop(setting.key, None)
             return
@@ -1075,8 +1083,9 @@ class App_Settings:
 
     def validate_draft(self, resolved: Mapping[str, object], edits: Mapping[str, object]) -> None:
         """Check relationships after all edits, implicit changes and forced values have settled."""
+        del resolved, edits
 
-    def _setting_for_exact_key(self, setting_key: str) -> Setting[Any] | None:
+    def _setting_for_exact_key(self, setting_key: str) -> Setting[object] | None:
         return self._settings_by_key.get(setting_key.casefold())
 
     def inactive_conditions(self, resolved: Mapping[str, object]) -> tuple[SettingCondition, ...]:
@@ -1092,7 +1101,7 @@ class App_Settings:
 
     @staticmethod
     def _normalise_declared_setting_value(
-        setting: Setting[Any],
+        setting: Setting[object],
         value: SettingStateValue,
         *,
         context: str,
@@ -1137,7 +1146,7 @@ class App_Settings:
                     )
 
     def resolve_draft_values(
-        self, drafts: Mapping[str, DraftSettingValue], *, options: Sequence[Setting[Any]] | None = None,
+        self, drafts: Mapping[str, DraftSettingValue], *, options: Sequence[Setting[object]] | None = None,
     ) -> dict[str, object]:
         supported_settings = self.options if options is None else options
         explicit = {
@@ -1202,7 +1211,7 @@ class App_Settings:
     def friendly_options(self) -> list[str]:
         return [s.label for s in self.options]
 
-    def get_setting(self, ident: str) -> Setting[Any] | None:
+    def get_setting(self, ident: str) -> Setting[object] | None:
         ident = ident.casefold()
         setting = self._settings_by_key.get(ident) or self._settings_by_label.get(ident)
         if setting is None or not setting.supports_app_version(self.app_version):
@@ -1264,7 +1273,7 @@ class Settings_Manager:
         if not had_version_getter:
             self.app.load()
 
-    def _current_options(self, *, refresh_choices: bool = True) -> list[Setting[Any]]:
+    def _current_options(self, *, refresh_choices: bool = True) -> list[Setting[object]]:
         """Prune unavailable drafts. Only edits and editor snapshots need catalogue discovery."""
         options = self.app.options if refresh_choices else self.app.available_options
         if not self._drafts:
@@ -1307,7 +1316,7 @@ class Settings_Manager:
     def pending_change_count(self, actor_user_id: int) -> int:
         return len(self._resolved_drafts(actor_user_id))
 
-    def has_pending_value(self, actor_user_id: int, setting: Setting[Any]) -> bool:
+    def has_pending_value(self, actor_user_id: int, setting: Setting[T]) -> bool:
         return setting.key in self._resolved_drafts(actor_user_id)
 
     def pending_change_level(self, actor_user_id: int) -> Power_Level | None:
@@ -1316,7 +1325,7 @@ class Settings_Manager:
 
     @staticmethod
     def _draft_change_level(
-        drafts: Mapping[str, object], options: Sequence[Setting[Any]],
+        drafts: Mapping[str, object], options: Sequence[Setting[object]],
     ) -> Power_Level | None:
         return max((setting.power_level for setting in options if setting.key in drafts), default=None)
 
@@ -1334,7 +1343,7 @@ class Settings_Manager:
         return cast(T, draft_value)
 
     def _resolved_drafts(
-        self, actor_user_id: int, options: Sequence[Setting[Any]] | None = None,
+        self, actor_user_id: int, options: Sequence[Setting[object]] | None = None,
     ) -> dict[str, object]:
         if options is None:
             options = self._current_options(refresh_choices=False)
@@ -1361,7 +1370,7 @@ class Settings_Manager:
         )
 
     def revision(
-        self, actor_user_id: int, *, options: Sequence[Setting[Any]] | None = None,
+        self, actor_user_id: int, *, options: Sequence[Setting[object]] | None = None,
         structured: Iterable[StructuredSetting] | None = None,
     ) -> str:
         """Bind the editor to loaded values, choices and this actor's drafts without exposing secrets."""
@@ -1392,7 +1401,7 @@ class Settings_Manager:
         return setting.spec.label_text(self.value_for(setting, actor_user_id))
 
     def _prepare_edits(
-        self, actor_key: int, edits: Sequence[tuple[Setting[T], str]], options: Sequence[Setting[Any]],
+        self, actor_key: int, edits: Sequence[tuple[Setting[T], str]], options: Sequence[Setting[object]],
         *, allow_reference_labels: bool, saving: bool = False, structured: Mapping[str, SettingChange] | None = None,
         snapshot: SettingsSnapshot | None = None,
     ) -> tuple[dict[str, DraftSettingValue], dict[str, object]]:
@@ -1535,7 +1544,7 @@ class Settings_Manager:
             draft_value = drafts.get(setting.key, hikari.UNDEFINED)
             if isinstance(draft_value, hikari.UndefinedType):
                 continue
-            setting.value = cast(Any, draft_value)
+            setting.value = draft_value
         try:
             if structured:
                 self.app.save_structured(structured, snapshot=snapshot)

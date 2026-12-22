@@ -1,11 +1,11 @@
 """Round-trip the current world's ComputerCraft settings without rebuilding unmanaged TOML."""
 
 import tomllib
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping, MutableMapping, MutableSequence, Sequence
 from functools import cached_property
 from hashlib import blake2b
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal, TypeGuard, cast
 
 import tomlkit
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
@@ -19,9 +19,10 @@ from apps._structured_settings import SettingChange, StructuredField, project_se
 
 type Scalar = bool | int | str
 type _Table = MutableMapping[str, object]
-type _RuleTable = Table | InlineTable
+type _RuleRows = MutableSequence[_Table]
 
 ACCESS = Power_Level.sudo
+SOURCE_LABEL = "ComputerCraft"
 RULES_KEY = "computercraft.http.rules"
 _EMPTY_MARKER = "# Yukibot: empty HTTP rule list"
 _DENY_ALL = {"host": "*", "action": "deny"}
@@ -65,13 +66,39 @@ def _validate_rules(value: object, *, editing: bool = False) -> list[_Rule]:
         raise ValueError(f"{name} · {issue['msg']}") from None
 
 
-def _marked_action(row: _RuleTable) -> String | None:
+def _is_table(value: object) -> TypeGuard[_Table]:
+    return isinstance(value, MutableMapping)
+
+
+def _is_rule_array(value: object) -> TypeGuard[_RuleRows]:
+    if not isinstance(value, (AoT, Array)):
+        return False
+    rows = cast(Sequence[object], value)
+    return all(isinstance(row, (Table, InlineTable)) for row in rows)
+
+
+def _marked_action(row: _Table) -> String | None:
     action = row.get("action")
     return action if isinstance(action, String) and action.trivia.comment == _EMPTY_MARKER else None
 
 
-def _is_placeholder(rows: AoT | Array) -> bool:
+def _is_placeholder(rows: Sequence[_Table]) -> bool:
     return len(rows) == 1 and rows[0] == _DENY_ALL and _marked_action(rows[0]) is not None
+
+
+def _update_rule(row: _Table, changes: Mapping[str, object]) -> None:
+    for key, value in changes.items():
+        current = row.get(key)
+        if key == "action":
+            current = _Rule.normalise_action(current)
+        if value is None:
+            if key in row:
+                del row[key]
+        elif current != value:
+            row[key] = value
+    # A formerly generated placeholder may have acquired a port or siblings on disk.
+    if (action := _marked_action(row)) is not None:
+        action.trivia.comment = action.trivia.comment_ws = ""
 
 
 class ComputerCraftConfig:
@@ -96,12 +123,12 @@ class ComputerCraftConfig:
     def _table(self, path: str) -> _Table:
         current: object = self._document
         for part in path.split("."):
-            if not isinstance(current, MutableMapping) or part not in current:
+            if not _is_table(current) or part not in current:
                 raise ValueError(f"ComputerCraft TOML table {path!r} is missing.")
             current = current[part]
-        if not isinstance(current, MutableMapping):
+        if not _is_table(current):
             raise ValueError(f"ComputerCraft TOML table {path!r} is invalid.")
-        return cast(_Table, current)
+        return current
 
     def _scalar_target(self, key: str) -> tuple[_Table, str]:
         path, _, name = key.removeprefix("computercraft.").rpartition(".")
@@ -119,9 +146,9 @@ class ComputerCraftConfig:
             return str(value)
         raise ValueError(f"ComputerCraft TOML setting {key!r} must be a string, integer or boolean.")
 
-    def _rows(self) -> AoT | Array:
+    def _rows(self) -> _RuleRows:
         rows = self._table("http").get("rules")
-        if not isinstance(rows, (AoT, Array)) or not all(isinstance(row, (Table, InlineTable)) for row in rows):
+        if not _is_rule_array(rows):
             raise ValueError("ComputerCraft http.rules must be an array of tables.")
         return rows
 
@@ -140,6 +167,7 @@ class ComputerCraftConfig:
             unavailable = str(error)
         return StructuredField(
             key=RULES_KEY, label="HTTP rules", group_label=group, permission_level=ACCESS.name,
+            source_label=SOURCE_LABEL,
             description=(
                 "Earlier matches take priority. Use a host, wildcard or CIDR range. "
                 "Inherit leaves the action to later matches. Other options move with each rule."
@@ -157,35 +185,28 @@ class ComputerCraftConfig:
         if not rules:
             http = self._table("http")
             http["rules"] = [_DENY_ALL]
-            self._rows()[0]["action"].comment(_EMPTY_MARKER)
+            action = self._rows()[0]["action"]
+            if not isinstance(action, String):
+                raise ValueError("Could not mark the empty ComputerCraft rule list.")
+            action.comment(_EMPTY_MARKER)
             return
 
-        originals: dict[int, _RuleTable] = {} if _is_placeholder(rows) else dict(enumerate(rows))
-        updated: list[_RuleTable] = []
+        originals: dict[int, _Table] = {} if _is_placeholder(rows) else dict(enumerate(rows))
+        updated: list[_Table] = []
+        array_of_tables = isinstance(rows, AoT)
         for position, rule in enumerate(rules, 1):
             if rule.source_index is None:
-                row = tomlkit.table() if isinstance(rows, AoT) else tomlkit.inline_table()
+                row = tomlkit.table() if array_of_tables else tomlkit.inline_table()
             else:
                 row = originals.pop(rule.source_index, None)
                 if row is None:
                     raise SettingValidationError.structured(
                         RULES_KEY, f"HTTP rule {position} has a duplicate or unknown source.", position - 1, "source_index",
                     )
-            for key, value in rule.model_dump(exclude={"source_index"}, exclude_unset=True).items():
-                current = row.get(key)
-                if key == "action":
-                    current = _Rule.normalise_action(current)
-                if value is None:
-                    if key in row:
-                        del row[key]
-                elif current != value:
-                    row[key] = value
-            # A formerly generated placeholder may have acquired a port or siblings on disk.
-            if (action := _marked_action(row)) is not None:
-                action.trivia.comment = action.trivia.comment_ws = ""
+            _update_rule(row, rule.model_dump(exclude={"source_index"}, exclude_unset=True))
             updated.append(row)
 
-        if isinstance(rows, AoT):
+        if array_of_tables:
             rows[:] = updated
         else:
             # TOMLKit preserves inline array formatting with individual assignments.

@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from re import Pattern
 from threading import Event, Lock
 from types import MappingProxyType
-from typing import Any, Final, cast
+from typing import Final, cast
 from urllib.parse import quote, unquote, urlsplit
 
 import hikari
@@ -35,6 +35,7 @@ from _discord import (
     render_plain_reference_prefix,
 )
 from _file import File_Utils, atomic_write_files
+from _json_data import decode_json
 from _security import Power_Level
 from apps._logs import LogPattern, LogSource
 from apps._app import (
@@ -63,6 +64,7 @@ from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfi
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
+from apps._instances import as_json_object
 from apps._mod import Mod
 from apps._registry import AppRegistration
 from apps._save_files import (
@@ -423,9 +425,10 @@ def _sevendays_version_supports_sandbox_options(app_version: AppVersion | None) 
 
 
 def _json_object(raw_value: object, *, label: str) -> dict[str, object]:
-    if not isinstance(raw_value, dict):
+    payload = as_json_object(raw_value)
+    if payload is None:
         raise ValueError(f"{label} must be a JSON object")
-    return raw_value
+    return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,7 +442,7 @@ class SevenDaysSandboxOption:
 
     def __post_init__(self) -> None:
         for field_name in ("section", "key", "value_label", "default_label"):
-            value = getattr(self, field_name)
+            value = cast(object, getattr(self, field_name))
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Sandbox option {field_name} must be a non-empty string")
             object.__setattr__(self, field_name, value.strip())
@@ -487,10 +490,10 @@ class SevenDaysSandboxOptionsSnapshot:
     def from_mapping(cls, payload: dict[str, object]) -> "SevenDaysSandboxOptionsSnapshot":
         schema_version = _required_mapping_int(payload, "schema_version")
         raw_options = payload.get("options")
-        if isinstance(raw_options, str) or not isinstance(raw_options, list | tuple):
+        if not isinstance(raw_options, list | tuple):
             raise ValueError("Sandbox options snapshot options must be a sequence")
         options: list[SevenDaysSandboxOption] = []
-        for raw_option in raw_options:
+        for raw_option in cast(Sequence[object], raw_options):
             options.append(SevenDaysSandboxOption.from_mapping(_json_object(raw_option, label="Sandbox option")))
         return cls(
             schema_version=schema_version,
@@ -900,7 +903,7 @@ def parse_gamestat_value(raw_value: str) -> GameStatValue:
         return None
 
     try:
-        parsed_value = ast.literal_eval(raw_value)
+        parsed_value = cast(object, ast.literal_eval(raw_value))
     except SyntaxError, TypeError, ValueError:
         return raw_value
 
@@ -1385,7 +1388,7 @@ async def _send_console_command(
     return ConsoleActionResult(summary=success_text, text=response_text, source=ConsoleResponseSource.TELNET)
 
 
-async def _console_saveworld(app_obj: object, value: object | None) -> ConsoleActionResult:
+async def _console_saveworld(app_obj: object, _value: object | None) -> ConsoleActionResult:
     app = cast(SevenDays, app_obj)
     return await _send_console_command(app, "saveworld", success_text=f"{app.friendly}: world save requested.")
 
@@ -1398,7 +1401,7 @@ async def _request_graceful_shutdown(app: "SevenDays") -> tuple[bool, bool]:
     return (save_sent, shutdown_sent)
 
 
-async def _console_shutdown(app_obj: object, value: object | None) -> ConsoleActionResult:
+async def _console_shutdown(app_obj: object, _value: object | None) -> ConsoleActionResult:
     app = cast(SevenDays, app_obj)
     save_sent, shutdown_sent = await _request_graceful_shutdown(app)
     if not save_sent:
@@ -1536,7 +1539,7 @@ _SEVENDAYS_ADMIN_ADD_PARAMETER = ConsoleActionParameter[SevenDaysAdminAddRequest
     max_length=160,
 )
 
-async def _console_check_undead_legacy(app_obj: object, value: object | None) -> ConsoleActionResult:
+async def _console_check_undead_legacy(app_obj: object, _value: object | None) -> ConsoleActionResult:
     app = cast(SevenDays, app_obj)
     app._require_maintenance_idle()
     async with app._maintenance_lock:
@@ -1556,7 +1559,7 @@ async def _console_check_undead_legacy(app_obj: object, value: object | None) ->
     )
 
 
-async def _console_repair_undead_legacy(app_obj: object, value: object | None) -> ConsoleActionResult:
+async def _console_repair_undead_legacy(app_obj: object, _value: object | None) -> ConsoleActionResult:
     app = cast(SevenDays, app_obj)
     if app.check_running():
         raise RuntimeError("Stop the server before repairing Undead Legacy.")
@@ -1953,7 +1956,9 @@ def _game_definitions(pointer: Path, selector: str) -> Mapping[str, str]:
     names: list[str] = []
     try:
         with pointer.open("rb") as stream:
-            for event, element in ET.iterparse(stream, events=("start", "end")):
+            # ElementTree types the payload as Any when events are selected explicitly.
+            events = cast("Iterable[tuple[str, ET.Element[str]]]", ET.iterparse(stream, events=("start", "end")))
+            for event, element in events:
                 if event == "start":
                     if not tags and element.tag != target[0]:
                         raise ValueError("Unexpected game definitions root.")
@@ -1996,6 +2001,11 @@ class SevenDays_Settings(App_Settings):
         self._world_catalogue: _WorldCatalogue | None = None
         self.rwgmixer_pointer = rwgmixer_pointer or pointer.parent / "Data" / "Config" / "rwgmixer.xml"
         multiplier = IntSettingSpec.with_slider(MULTIPLIER_SLIDER_STOPS, input_unit="%")
+        slots = IntSettingSpec(input_unit="slots")
+        blocks = IntSettingSpec(input_unit="blocks")
+        days = IntSettingSpec(input_unit="days")
+        hours = IntSettingSpec(input_unit="h")
+        minutes = IntSettingSpec(input_unit="minutes")
         options = [
             Setting[str](
                 StringSettingSpec(),
@@ -2053,7 +2063,7 @@ class SevenDays_Settings(App_Settings):
                 desc="How the server appears in the browser.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                IntSettingSpec(input_unit="KiB/s"),
                 "World Transfer Speed (KiB/s)",
                 "ServerMaxWorldTransferSpeedKiBs",
                 [],
@@ -2062,7 +2072,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Maximum first-time world download rate per client in KiB/s. Game networking may impose a lower effective rate.",
             ),
             Setting[int](
-                IntSettingSpec(min_value=1),
+                IntSettingSpec(min_value=1, input_unit="players"),
                 Setting_Label.max_player,
                 "ServerMaxPlayerCount",
                 [],
@@ -2070,7 +2080,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Maximum concurrent players.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                slots,
                 "Reserved Slots",
                 "ServerReservedSlots",
                 [],
@@ -2079,7 +2089,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Slots reserved for players with the required permission level.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                slots,
                 "Admin Slots",
                 "ServerAdminSlots",
                 [],
@@ -2096,7 +2106,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Spawn protection applies while the player is at or below this level.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                hours,
                 "Player Safe Zone Hours",
                 "PlayerSafeZoneHours",
                 [],
@@ -2121,7 +2131,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Require players to keep the character profile they first joined with.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                blocks,
                 "Bedroll Dead Zone Size",
                 "BedrollDeadZoneSize",
                 [],
@@ -2129,7 +2139,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Radius of the no-spawn zone around a bedroll.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                days,
                 "Bedroll Expiry Time",
                 "BedrollExpiryTime",
                 [],
@@ -2138,9 +2148,10 @@ class SevenDays_Settings(App_Settings):
             ),
             Setting[int](
                 IntSettingSpec(
-                    ChoiceSpec(ChoiceOption("-1", "Disabled"), strict=False),
+                    hints=SettingHints(special_values={"-1": "Disabled"}),
+                    input_unit="days",
                     allow_negative=True,
-                    raw_validator=lambda value: int(value) >= -1,
+                    min_value=0,
                 ),
                 "Chunk Reset Time",
                 "MaxChunkAge",
@@ -2190,7 +2201,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Maximum active land claims per player.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                blocks,
                 "Land Claim Size",
                 "LandClaimSize",
                 [],
@@ -2198,7 +2209,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Protected keystone area size in blocks.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                blocks,
                 "Land Claim Dead Zone",
                 "LandClaimDeadZone",
                 [],
@@ -2206,7 +2217,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Minimum block distance between unrelated land claims.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                days,
                 "Land Claim Expiry Time",
                 "LandClaimExpiryTime",
                 [],
@@ -2238,7 +2249,7 @@ class SevenDays_Settings(App_Settings):
                 desc="Protected block durability multiplier while the owner is offline. `0` is infinite.",
             ),
             Setting[int](
-                IntSettingSpec(),
+                minutes,
                 "Land Claim Offline Delay",
                 "LandClaimOfflineDelay",
                 [],
@@ -2354,7 +2365,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                minutes,
                 "Day Night Length",
                 "DayNightLength",
                 [],
@@ -2362,7 +2373,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                hours,
                 "Day Light Length",
                 "DayLightLength",
                 [],
@@ -2515,7 +2526,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                days,
                 "Blood Moon Frequency",
                 "BloodMoonFrequency",
                 [],
@@ -2523,7 +2534,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                days,
                 "Blood Moon Range",
                 "BloodMoonRange",
                 [],
@@ -2556,7 +2567,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(allow_negative=True),
+                IntSettingSpec(allow_negative=True, input_unit="days"),
                 "Loot Respawn Days",
                 "LootRespawnDays",
                 [],
@@ -2564,7 +2575,7 @@ class SevenDays_Settings(App_Settings):
                 max_app_version=AppVersion(main="2.6"),
             ),
             Setting[int](
-                IntSettingSpec(),
+                hours,
                 "Air Drop Frequency",
                 "AirDropFrequency",
                 [],
@@ -2733,7 +2744,7 @@ class SevenDays_Settings(App_Settings):
     def _rwgmixer_tree(self) -> ET.ElementTree[ET.Element[str]]:
         if not self.rwgmixer_pointer.exists():
             raise FileNotFoundError(f"7D2D rwgmixer.xml missing: {self.rwgmixer_pointer}")
-        return cast("ET.ElementTree[ET.Element[str]]", ET.parse(self.rwgmixer_pointer))
+        return ET.parse(self.rwgmixer_pointer)
 
     @staticmethod
     def _find_trader_adjustments(root: ET.Element) -> dict[str, ET.Element]:
@@ -2748,7 +2759,7 @@ class SevenDays_Settings(App_Settings):
             adjustments[partial_name] = element
         return adjustments
 
-    def _setting_for_key(self, key: str) -> Setting[Any]:
+    def _setting_for_key(self, key: str) -> Setting[object]:
         setting = self.get_setting(key)
         if setting is None:
             raise ValueError(f"Missing expected 7D2D setting: {key}")
@@ -2789,7 +2800,7 @@ class SevenDays_Settings(App_Settings):
                 raise SettingValidationError.scalar(key, "Trader biome assignments must cover each biome exactly once.")
 
     def resolve_draft_values(
-        self, drafts: Mapping[str, DraftSettingValue], *, options: Sequence[Setting[Any]] | None = None,
+        self, drafts: Mapping[str, DraftSettingValue], *, options: Sequence[Setting[object]] | None = None,
     ) -> dict[str, object]:
         resolved = super().resolve_draft_values(drafts, options=options)
         world = resolved.get(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
@@ -2905,7 +2916,7 @@ class SevenDays_Settings(App_Settings):
             setting = self.get_setting(key)
             if setting is None:
                 continue
-            value = cast(object, setting.require_value())
+            value = setting.require_value()
             if type(value) is not int:
                 raise TypeError(f"{setting.label} must be a whole number.")
             setting.spec.validate_value(value)
@@ -2927,7 +2938,7 @@ class SevenDays_Settings(App_Settings):
     def save_structured(
         self, changes: Mapping[str, SettingChange], *, snapshot: SettingsSnapshot | None = None,
     ) -> None:
-        if changes.keys() != {SPAWN_POOLS_KEY}:
+        if len(changes) != 1 or SPAWN_POOLS_KEY not in changes:
             raise ValueError("Unknown 7D2D structured setting.")
         field = snapshot.structured_field(SPAWN_POOLS_KEY) if snapshot else next(iter(self.structured_fields()), None)
         if not isinstance(field, SpawnPoolsField):
@@ -3046,6 +3057,7 @@ class SevenDays(App[App_Config]):
         LogPattern("BepInEx/LogOutput.log", LogSource.MOD),
     )
     _profile_migration_active: bool = False
+    _startup_sandbox_options_task: asyncio.Task[None] | None = None
     chat_relay_outbound = True
     relay_notice_player_session_supported = True
     relay_notice_player_death_supported = True
@@ -3130,7 +3142,6 @@ class SevenDays(App[App_Config]):
         self._console_response_matchers: set[Callable[[str], Awaitable[None]]] = set()
         self._console_response_resetters: set[Callable[[], None]] = set()
         self._server_ready = asyncio.Event()
-        self._startup_sandbox_options_task: asyncio.Task[None] | None = None
         self._telnet_startup_error: str | None = None
         self._startup_error: str | None = None
         self.am_receiver = Receiver(self)
@@ -3729,7 +3740,7 @@ class SevenDays(App[App_Config]):
             log.exception("Failed to clean up %s for %s", label, self.name)
 
     async def _cleanup_runtime_components(self) -> None:
-        startup_sandbox_options_task = getattr(self, "_startup_sandbox_options_task", None)
+        startup_sandbox_options_task = self._startup_sandbox_options_task
         self._startup_sandbox_options_task = None
         if startup_sandbox_options_task is not None:
             startup_sandbox_options_task.cancel()
@@ -3894,7 +3905,7 @@ class SevenDays(App[App_Config]):
         return bool(await self._relay.send(_SEVENDAYS_SANDBOX_OPTIONS_COMMANDS))
 
     def _schedule_startup_sandbox_options_request(self) -> None:
-        existing_task = getattr(self, "_startup_sandbox_options_task", None)
+        existing_task = self._startup_sandbox_options_task
         if existing_task is not None and not existing_task.done():
             return
         self._startup_sandbox_options_task = asyncio.create_task(
@@ -3926,13 +3937,13 @@ class SevenDays(App[App_Config]):
         except Exception:
             log.exception("%s failed while requesting 7D2D sandbox options during startup", self.name)
         finally:
-            if getattr(self, "_startup_sandbox_options_task", None) is asyncio.current_task():
+            if self._startup_sandbox_options_task is asyncio.current_task():
                 self._startup_sandbox_options_task = None
 
     def load_sandbox_options_snapshot(self) -> SevenDaysSandboxOptionsSnapshot:
         pointer = self.sandbox_options_path
         try:
-            raw_payload: object = json.loads(pointer.read_text(config.STR_ENCODE))
+            raw_payload = decode_json(pointer.read_text(config.STR_ENCODE))
         except json.JSONDecodeError as xcp:
             raise ValueError(f"Invalid 7D2D sandbox options JSON at {pointer}: {xcp}") from xcp
         except OSError as xcp:

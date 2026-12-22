@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from functools import cached_property
+from operator import is_none
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, TypeAdapter, model_validator
@@ -22,9 +23,17 @@ class ApplyTiming(StrEnum):
 _NAME_PATTERN = r"^[a-z][a-z0-9-]*$"
 type SettingPath = tuple[str | int, ...]
 type EditorName = Annotated[str, Field(pattern=_NAME_PATTERN)]
+type SettingSourceLabel = Annotated[str, Field(pattern=r"\S")]
 type ReferenceSourceName = Annotated[str, Field(pattern=_NAME_PATTERN, max_length=64)]
 type ReferenceOptions = Mapping[str, str]
 type ReferenceResolver = Callable[[str], ReferenceOptions]
+
+SETTING_SOURCE_LABEL = TypeAdapter(SettingSourceLabel)
+
+
+def validate_input_unit(value: object) -> None:
+    if value is not None and (not isinstance(value, str) or not value.strip()):
+        raise ValueError("Setting input unit must not be blank.")
 
 
 class SettingReference(BaseModel):
@@ -121,8 +130,8 @@ class SettingHints(BaseModel):
 
     applies: ApplyTiming | None = None
     editor: EditorName | None = None
-    reference: SettingReference | None = Field(default=None, exclude_if=lambda value: value is None)
-    random_extra_key: str | None = Field(default=None, min_length=1, exclude_if=lambda key: key is None)
+    reference: SettingReference | None = Field(default=None, exclude_if=is_none)
+    random_extra_key: str | None = Field(default=None, min_length=1, exclude_if=is_none)
     step: str | None = None
     precision: StrictInt | None = Field(default=None, ge=0)
     special_values: dict[str, str] = Field(default_factory=dict)

@@ -11,11 +11,13 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 import httpx
 import pytest
 from fastapi import Request
+
+from _json_data import decode_json
 
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, FloatRect, Locator, Page, Route
@@ -34,7 +36,7 @@ pytestmark = pytest.mark.skipif(
 def workspace_preview(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+        _, port = cast(tuple[str, int], listener.getsockname())
     url = f"http://127.0.0.1:{port}"
     log_path = tmp_path_factory.mktemp("workspace-preview") / "server.log"
     env = {**os.environ, "BOT_PROFILE": "yuki"}
@@ -180,10 +182,14 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     page.go_forward()
     expect(draft).to_have_value("unsaved change")
     wait_streams(chat=0, console=1)
-    initial_count = page.request.get(f"{workspace_preview}/clicked").json()
+
+    def click_count() -> int:
+        return int(page.request.get(f"{workspace_preview}/clicked").text())
+
+    initial_count = click_count()
     page.get_by_role("button", name="Start", exact=True).click()
     deadline = time.monotonic() + 5
-    while page.request.get(f"{workspace_preview}/clicked").json() != initial_count + 1:
+    while click_count() != initial_count + 1:
         if time.monotonic() >= deadline:
             pytest.fail("Start action was not delivered.")
         time.sleep(0.05)
@@ -220,7 +226,8 @@ def test_chat_rechecks_the_viewer_before_sending_a_resumed_draft(
 
     def other_account(route: Route) -> None:
         response = route.fetch()
-        data = response.json()
+        data = decode_json(response.body())
+        assert isinstance(data, dict) and isinstance(data["identity"], dict)
         data["identity"]["user_id"] = "another-user"
         route.fulfill(response=response, json=data)
 
@@ -390,12 +397,16 @@ def test_retry_spinner_finishes_a_turn_on_fast_failure_and_success(
     ):
         retry.click()
     expect(retry).to_be_enabled()
-    spins = page.evaluate("window.spins")
+
+    def spin_count() -> int:
+        return cast(int, page.evaluate("window.spins"))
+
+    spins = spin_count()
     assert spins >= 1 if motion == "normal" else spins == 0
     retry.click()
     expect(page.get_by_label("Friendly name", exact=True)).to_be_visible()
     expect(toast).to_have_count(0)
-    additional = page.evaluate("window.spins") - spins
+    additional = spin_count() - spins
     assert additional >= 1 if motion == "normal" else additional == 0
 
 
@@ -1156,9 +1167,9 @@ def test_information_strip_reserves_spare_width_for_version(
     for width in (320, 390, 800, 801, 1120, 1680):
         page.set_viewport_size({"width": width, "height": 800})
         assert facts.evaluate("el => el.scrollWidth <= el.clientWidth")
-        node, game, points, relay = facts.get_by_role("button").evaluate_all(
+        node, game, points, relay = cast(list[int], facts.get_by_role("button").evaluate_all(
             "buttons => buttons.map(b => b.clientWidth)"
-        )
+        ))
         assert game > max(node, points, relay)
         assert (
             facts.get_by_title("Chat relay")
@@ -1341,6 +1352,352 @@ def test_workspace_scroll_and_details(
         expect(page.get_by_title("example.test:26900")).to_be_visible()
 
 
+def _all_settings(page: Page) -> Locator:
+    editor = page.get_by_role("tabpanel", name="Settings")
+    editor.get_by_label("Rows per page").select_option("all")
+    return editor
+
+
+def _assert_connected(*controls: Locator, stacked: bool = False) -> None:
+    axis, size, cross, extent = ("y", "height", "x", "width") if stacked else ("x", "width", "y", "height")
+    boxes = [control.bounding_box() for control in controls]
+    for first, second in pairwise(boxes):
+        assert first and second
+        assert first[axis] + first[size] == pytest.approx(second[axis], abs=0.5)
+        assert first[cross] == pytest.approx(second[cross], abs=0.5)
+        assert first[extent] == pytest.approx(second[extent], abs=0.5)
+
+
+def test_settings_page_size_override_is_local_to_the_workspace(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings&rows=16")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    size = editor.get_by_label("Rows per page")
+    rows = editor.locator("[data-setting]")
+    expect(size).to_have_value("16")
+    expect(rows).to_have_count(16)
+    size.select_option("all")
+    expect(editor.get_by_role("button", name="Next page")).to_have_count(0)
+    with page.expect_response("**/api/workspace/*/*/config"):
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(size).to_have_value("all")
+    page.reload()
+    expect(size).to_have_value("16")
+    expect(rows).to_have_count(16)
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_settings_table_navigation_and_connected_details(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=outdoor&tab=settings")
+    expect(page.get_by_role("tab", name="Settings")).to_have_attribute("aria-selected", "true")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    rows = editor.locator("[data-setting]")
+    size = editor.get_by_label("Rows per page")
+    expect(size).to_have_value("32")
+    expect(rows).to_have_count(32)
+    for label in ("Source", "Settings group", "Filter settings", "Order", "Rows per page"):
+        select = editor.get_by_label(label, exact=True)
+        select.focus()
+        expect(select).to_have_css("outline-offset", "-2px")
+    size.select_option("8")
+    expect(rows).to_have_count(8)
+    first = rows.first.get_attribute("data-setting")
+    assert first
+    editor.get_by_role("button", name="Next page").click()
+    expect(rows.first).not_to_have_attribute("data-setting", first)
+    for count in ("32", "16", "all"):
+        anchor = rows.first.get_attribute("data-setting")
+        assert anchor
+        anchored = editor.locator(f'[data-setting="{anchor}"]')
+        expect(anchored.locator(".entry")).to_be_focused()
+        size.select_option(count)
+        expect(anchored.locator(".entry")).to_be_focused()
+        expect(anchored).to_be_in_viewport(ratio=1)
+        assert anchored.evaluate("""row => {
+            const {left, top, width, height} = row.getBoundingClientRect();
+            return row.contains(document.elementFromPoint(left + width / 2, top + Math.min(10, height / 2)));
+        }""")
+        if count != "all":
+            editor.get_by_role("button", name="Next page").press("Enter")
+    editor.get_by_label("Source", exact=True).select_option(label="Spawn Abundance")
+    group = editor.get_by_label("Settings group")
+    group.select_option(label="Undead Legacy")
+    expect(rows).to_have_count(0)
+    group.select_option(label="Outdoor Enemy Abundance")
+    expect(rows).to_have_count(3)
+    row = editor.locator('[data-setting="ChuckAbundance"]')
+    exact = row.get_by_label("Chuck Abundance numeric value")
+    expect(row.locator(".saved")).to_have_text("100%")
+    _assert_connected(row.locator(".track"), exact)
+    before = row.bounding_box()
+    control = exact.bounding_box()
+    assert before and control
+    inset = before["y"] + before["height"] - control["y"] - control["height"]
+    assert inset == pytest.approx(0, abs=0.5)
+    if width == 1280:
+        assert control["height"] == 32
+        assert before["height"] == control["height"] + 1
+        assert before["x"] + before["width"] - control["x"] - control["width"] == pytest.approx(46, abs=0.5)
+    else:
+        assert control["height"] >= 44
+        track = row.locator(".track").bounding_box()
+        assert track
+        assert track["x"] - before["x"] == pytest.approx(9, abs=0.5)
+        assert before["x"] + before["width"] - control["x"] - control["width"] == pytest.approx(9, abs=0.5)
+    exact.fill("0a")
+    expect(row.get_by_role("alert")).to_be_visible()
+    undo = row.get_by_role("button", name="Undo Chuck Abundance")
+    expect(undo).to_have_css("width", "32px" if width == 1280 else "44px")
+    after = row.bounding_box()
+    assert after and before["height"] == after["height"]
+    exact.fill("37")
+    reset = row.get_by_role("button", name="Reset to 100%")
+    expect(reset).to_have_count(0)
+    row.locator(".saved").click()
+    expect(reset).to_be_enabled()
+    cells = row.locator(".facts").get_by_role("button")
+    expect(cells).to_have_text([
+        "ChuckAbundance", "Outdoor Enemy Abundance", "Spawn Abundance", "Admin to edit", "On restart",
+    ])
+    tooltip = row.get_by_role("tooltip")
+    expect(tooltip).to_have_count(0)
+    for index, label in enumerate(("Key", "Group", "Source", "Permission", "Applies")):
+        cells.nth(index).hover()
+        expect(tooltip).to_have_text(label)
+    page.keyboard.press("Escape")
+    expect(tooltip).to_have_count(0)
+    reset.press("Tab")
+    expect(cells.first).to_be_focused()
+    expect(tooltip).to_have_text("Key")
+    reset.click()
+    expect(exact).to_have_value("100")
+    expect(reset).to_be_disabled()
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    exact.fill("31")
+    editor.get_by_role("button", name="Review changes").click()
+    expect(rows).to_have_count(1)
+    expect(exact).to_have_value("31")
+    editor.get_by_role("button", name="Show all", exact=True).click()
+    editor.get_by_label("Search settings").fill("WorldGenSeed")
+    seed = editor.locator('[data-setting="WorldGenSeed"]')
+    note = seed.locator(".note")
+    if width == 1280:
+        _assert_connected(seed.locator("[data-draft]"), note, stacked=True)
+    for side in ("left", "right"):
+        expect(note).to_have_css(f"border-{side}-width", "1px" if width == 1280 else "0px")
+    editor.get_by_role("button", name="Active World Save", exact=True).click()
+    expect(editor.get_by_role("combobox", name="Active World Save", exact=True)).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_settings_filters_keep_an_active_edit_mounted(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 820})
+    page.goto(f"{workspace_preview}/?app_name=editable&search=xp")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    number = editor.get_by_label("XP multiplier numeric value")
+    filtering = editor.get_by_label("Filter settings")
+    number.fill("invalid")
+    for mode, value in (("errors", "125"), ("changed", "1000")):
+        filtering.focus()
+        filtering.select_option(mode)
+        number.select_text()
+        number.press_sequentially(value)
+        expect(number).to_be_focused()
+        expect(number).to_have_value(value)
+        expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+    number.fill("100")
+    number.blur()
+    expect(number).to_have_count(0)
+    filtering.select_option("all")
+    number.fill("invalid")
+    filtering.focus()
+    filtering.select_option("errors")
+    number.fill("125")
+    save = editor.get_by_role("button", name="Save", exact=True)
+    assert _submit_settings(page, save).values == {"xp": "125"}
+
+
+@pytest.mark.parametrize("key", ["ChuckAbundance", "WanderingHordeEnemyCount"])
+def test_settings_touch_sliders_distinguish_scrolling_from_edits(
+    workspace_preview: str, browser: Browser, key: str,
+) -> None:
+    from playwright.sync_api import expect
+
+    with browser.new_page(has_touch=True, viewport={"width": 360, "height": 740}) as page:
+        page.goto(f"{workspace_preview}/?app_name=outdoor")
+        editor = _all_settings(page)
+        row = editor.locator(f'[data-setting="{key}"]')
+        track = row.locator(".track")
+        exact = row.get_by_role("textbox").last
+        saved = exact.input_value()
+        touch = page.context.new_cdp_session(page)
+
+        def swipe(dx: int, dy: int) -> None:
+            track.evaluate("el => el.scrollIntoView({block:'center'})")
+            before = cast(float, page.evaluate("scrollY"))
+            box = track.bounding_box()
+            assert box
+            x, y = box["x"] + box["width"] * 0.75, box["y"] + box["height"] / 2
+            for i in range(5):
+                touch.send("Input.dispatchTouchEvent", {
+                    "type": "touchMove" if i else "touchStart",
+                    "touchPoints": [{"x": x + i * dx, "y": y + i * dy}],
+                })
+            touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            if dy:
+                page.wait_for_function("before => scrollY > before", arg=before)
+
+        track.tap()
+        expect(exact).not_to_have_value(saved)
+        tapped = exact.input_value()
+        swipe(8, 0)
+        expect(exact).not_to_have_value(tapped)
+        dragged = exact.input_value()
+        swipe(1, -20)
+        expect(exact).to_have_value(dragged)
+
+        row.locator(".saved").tap()
+        row.locator(".facts").get_by_role("button").first.tap()
+        expect(row.get_by_role("tooltip")).to_have_text("Keys" if key == "WanderingHordeEnemyCount" else "Key")
+
+
+def test_settings_chunk_reset_validates_days_and_disabled(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor&search=MaxChunkAge")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    days = editor.get_by_role("textbox", name="Chunk Reset Time", exact=True)
+    save = editor.get_by_role("button", name="Save", exact=True)
+    days.fill("-2")
+    expect(days).to_have_attribute("aria-invalid", "true")
+    expect(save).to_be_disabled()
+    for value in ("0", "-1"):
+        days.fill(value)
+        expect(days).to_have_attribute("aria-invalid", "false")
+    expect(editor.get_by_role("combobox", name="Chunk Reset Time presets")).to_have_value("-1")
+
+
+def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor&search=WanderingHordeEnemyRange")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    row = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
+    minimum = row.get_by_label("Minimum", exact=True)
+    maximum = row.get_by_label("Maximum", exact=True)
+    track = row.locator(".track")
+    track.scroll_into_view_if_needed()
+    bounds = track.bounding_box()
+    assert bounds
+    y = bounds["y"] + bounds["height"] / 2
+    thumb = cast(float, track.evaluate("el => parseFloat(getComputedStyle(el).getPropertyValue('--thumb'))"))
+    lower = row.get_by_role("slider", name="Minimum")
+    start, end = cast(list[int], lower.evaluate("el => [+el.min, +el.max]"))
+
+    def center(value: int) -> float:
+        return bounds["x"] + thumb / 2 + (bounds["width"] - thumb) * (value - start) / (end - start)
+
+    # Pressing the edge of a thumb should focus it without editing the range.
+    offset = thumb / 2 - 1
+    page.mouse.click(center(5) + offset, y)
+    expect(lower).to_be_focused()
+    expect(minimum).to_have_value("5")
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    # A drag keeps the furthest crossed value, even when the pointer doubles back.
+    page.mouse.down()
+    page.mouse.move(center(20) + offset, y, steps=5)
+    page.mouse.move(center(10) + offset, y, steps=5)
+    page.mouse.up()
+    expect(minimum).to_have_value("10")
+    expect(maximum).to_have_value("20")
+    minimum.fill("33")
+    expect(maximum).to_have_value("33")
+    # Even a grab on the left edge of a shared thumb can drag the upper handle right.
+    page.mouse.move(center(33) - 5, y)
+    page.mouse.down()
+    page.mouse.move(center(48), y, steps=8)
+    page.mouse.up()
+    expect(minimum).to_have_value("33")
+    assert int(maximum.input_value()) > 45
+    lower.press("ArrowLeft")
+    expect(minimum).to_have_value("32")
+    editor.get_by_role("button", name="Wandering Horde Enemies details").click()
+    editor.get_by_role("button", name="Reset to 5–15").click()
+    expect(minimum).to_have_value("5")
+    expect(maximum).to_have_value("15")
+    editor.get_by_label("Search settings").fill("WanderingHordeFrequency")
+    expect(editor.get_by_role("slider").first).to_be_disabled()
+    expect(editor.get_by_role("slider").last).to_be_disabled()
+    editor.get_by_label("Maximum", exact=True).fill("80")
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_settings_validation_flyover_keeps_the_table_still(
+    workspace_preview: str, page: Page, width: int,
+) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 900})
+    reduced_motion = width == 360
+    page.emulate_media(reduced_motion="reduce" if reduced_motion else "no-preference")
+    page.goto(f"{workspace_preview}/?app_name=outdoor&search=Slots")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    row = editor.locator('[data-setting="ServerAdminSlots"]')
+    slots = row.get_by_role("textbox", name="Admin Slots")
+    expect(slots).to_have_value("0")
+    expect(slots).to_have_accessible_description("slots")
+    expect(editor.locator(".saved")).to_have_text(["0 slots", "0 slots"])
+    expect(row.locator(".numeric")).to_have_text("")
+    slots.focus()
+    before = row.bounding_box()
+    footer = editor.locator("footer")
+    bar = footer.bounding_box()
+    slots.fill("0a")
+    message = row.get_by_role("alert")
+    expect(message).to_have_text("Enter a whole number.")
+    expect(message).to_be_in_viewport()
+    expect(slots).to_have_accessible_description("Enter a whole number.")
+    expect(slots).to_have_attribute("aria-invalid", "true")
+    expect(slots).to_be_focused()
+    if reduced_motion:
+        expect(slots).to_have_css("animation-name", "none")
+    else:
+        expect(slots).not_to_have_css("animation-name", "none")
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    assert row.bounding_box() == before
+    assert footer.bounding_box() == bar
+    assert message.evaluate("""hint => {
+        const box = hint.getBoundingClientRect();
+        const input = hint.closest('[data-setting]').querySelector('input.exact').getBoundingClientRect();
+        return box.left >= 0 && box.right <= document.documentElement.getBoundingClientRect().right &&
+            (box.bottom <= input.top || box.top >= input.bottom);
+    }""")
+    slots.press("Escape")
+    expect(message).to_be_hidden()
+    expect(slots).to_have_value("0a")
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(slots).to_be_focused()
+    expect(message).to_be_visible()
+    slots.blur()
+    expect(message).to_be_hidden()
+    slots.hover()
+    expect(message).to_be_visible()
+    slots.fill("2")
+    expect(message).to_have_count(0)
+    expect(slots).to_have_attribute("aria-invalid", "false")
+    expect(slots).to_have_accessible_description("slots")
+    expect(row.locator(".saved")).to_have_text("0 slots")
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+
+
 @pytest.mark.parametrize("width", [360, 1280])
 def test_app_settings_edits_and_permissions(
     workspace_preview: str, page: Page, width: int,
@@ -1350,12 +1707,26 @@ def test_app_settings_edits_and_permissions(
     page.set_viewport_size({"width": width, "height": 820})
     page.goto(f"{workspace_preview}/?app_name=editable")
     expect(page.get_by_role("tab", name="Settings")).to_have_attribute("aria-selected", "true")
-    editor = page.get_by_role("tabpanel", name="Settings")
+    editor = _all_settings(page)
     name = editor.get_by_label("Server Name", exact=True)
     expect(name).to_have_value("Alpha")
+    assert editor.locator("[data-draft]").evaluate_all("""cells => {
+        const edges = cells.map(cell => {
+            const control = cell.querySelector('.numeric')
+                ? cell.querySelector('.exact:last-of-type')
+                : cell.firstElementChild;
+            return control.getBoundingClientRect().right;
+        });
+        return Math.max(...edges) - Math.min(...edges) < 1;
+    }""")
     expect(editor.get_by_label("Admin Only", exact=True)).to_be_disabled()
     expect(editor.get_by_text("sample-secret")).to_have_count(0)
     editor.get_by_role("button", name="Password details").click()
+    expect(editor.get_by_role("button", name="Reset to")).to_have_count(0)
+    password = editor.locator('[data-setting="password"]')
+    expect(password.locator(".facts").get_by_role("button")).to_have_text([
+        "password", "General", "Base game", "Guest to edit", "On restart",
+    ])
     editor.get_by_role("button", name="Reveal current value").click()
     expect(editor.get_by_text("sample-secret")).to_be_visible()
     name.fill("Beta")
@@ -1363,7 +1734,7 @@ def test_app_settings_edits_and_permissions(
     page.get_by_role("tab", name="Settings").click()
     expect(name).to_have_value("Beta")
     expect(editor.get_by_text("sample-secret")).to_have_count(0)
-    editor.get_by_text("Map Rendering", exact=True).click()
+    editor.get_by_role("checkbox", name="Map Rendering", exact=True).press("Space")
     expect(editor.get_by_text("Map Rendering requires Webdashboard.", exact=False)).to_be_visible()
     search = editor.get_by_label("Search settings")
     search.fill("xp")
@@ -1377,6 +1748,19 @@ def test_app_settings_edits_and_permissions(
     expect(save).to_be_disabled()
     number.fill("125")
     expect(slider).to_have_attribute("aria-valuetext", "Custom 125")
+    slider.focus()
+    expect(number).to_have_value("125")
+    slider.press("ArrowRight")
+    expect(number).to_have_value("200")
+    number.fill("123")
+    slider.press("ArrowLeft")
+    expect(number).to_have_value("100")
+    number.fill("250")
+    slider.press("ArrowUp")
+    expect(number).to_have_value("250")
+    slider.press("ArrowDown")
+    expect(number).to_have_value("200")
+    number.fill("125")
     slider.press("Home")
     expect(number).to_have_value("50")
     number.fill("125")
@@ -1385,7 +1769,7 @@ def test_app_settings_edits_and_permissions(
     expect(editor.locator(".setting")).to_have_count(3)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     save.click()
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     expect(name).to_have_value("Beta")
     expect(number).to_have_value("125")
     expect(editor.get_by_role("checkbox", name="Webdashboard")).to_be_checked()
@@ -1442,14 +1826,14 @@ def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
 
     page.set_viewport_size({"width": width, "height": 820})
     page.goto(f"{workspace_preview}/?app_name=editable")
-    editor = page.get_by_role("tabpanel", name="Settings")
+    editor = _all_settings(page)
     save = editor.get_by_role("button", name="Save", exact=True)
     visibility = editor.get_by_role("checkbox", name="Visibility")
     expect(visibility).to_be_checked()
     optional = editor.get_by_role("combobox", name="Auto Pause")
     expect(optional).to_have_value("")
     optional.select_option(label="Disabled")
-    editor.get_by_text("Visibility", exact=True).click()
+    visibility.press("Space")
     expect(editor.get_by_text("Private", exact=True)).to_be_visible()
     listing = editor.get_by_role("combobox", name="Server Listing")
     expect(listing).to_have_value("2")
@@ -1485,7 +1869,11 @@ def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
     welcome.fill(message)
     duration = editor.get_by_role("slider", name="Duration")
     expect(duration).to_have_attribute("aria-valuetext", "1h")
-    expect(editor.get_by_label("Duration numeric value")).to_have_count(0)
+    duration_input = editor.get_by_label("Duration numeric value")
+    expect(duration_input).to_have_value("60")
+    duration_input.fill("45")
+    expect(save).to_be_disabled()
+    duration_input.fill("60")
     duration.press("ArrowRight")
     expect(duration).to_have_attribute("aria-valuetext", "30m")
     editor.get_by_label("XP multiplier numeric value").fill("1000")
@@ -1496,7 +1884,7 @@ def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
         "auto_pause": "false", "visible": "false", "listing": "0", "level": "level-17", "quests": "7", "gravity": "-0.75",
         "welcome": message, "duration": "30", "xp": "1000",
     }
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     expect(visibility).not_to_be_checked()
     expect(editor.get_by_role("checkbox", name="Auto Pause")).not_to_be_checked()
     expect(listing).to_have_value("0")
@@ -1511,7 +1899,7 @@ def test_scalar_settings_round_trip_raw_values_and_preserve_hidden_inputs(
     expect(editor.get_by_text("sample-secret")).to_be_visible()
     editor.get_by_role("button", name="Clear on save").click()
     assert _submit_settings(page, save).values == {"password": ""}
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("width", [360, 1280])
@@ -1525,7 +1913,7 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
     editor = page.get_by_role("tabpanel", name="Settings")
     editor.get_by_label("Search settings").fill("abundance")
     editor.get_by_label("Chuck Abundance numeric value").fill("25")
-    editor.get_by_text("Outdoor pools", exact=True).click()
+    editor.get_by_role("button", name="Edit pools").click()
     biome = editor.get_by_role("combobox", name="Biome", exact=True)
     group = editor.get_by_role("combobox", name="Outdoor group")
     replacement = editor.get_by_role("combobox", name="Pool replacement")
@@ -1535,21 +1923,29 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
     expect(replacement).to_be_disabled()
     feral = editor.get_by_label("Chuck Feral retained percentage")
     expect(feral).to_have_value("25")
+    editor.get_by_role("slider", name="Chuck Feral share slider", exact=True).press("ArrowRight")
+    expect(feral).to_have_value("26")
     actions = editor.get_by_role("group", name="Chuck Feral", exact=True)
     actions.get_by_role("button", name="100%").click()
     expect(replacement).to_have_value("ZombiesNight")
     replacement.select_option(label="No spawn")
     group.select_option("snow/ZombiesAll")
     boe = editor.get_by_label("Boe retained percentage")
+    boe.focus()
+    before = boe.bounding_box()
     boe.fill("101")
     expect(save).to_be_disabled()
+    expect(editor.get_by_role("alert")).to_contain_text("Boe needs a whole percentage")
+    after = boe.bounding_box()
+    assert before and after and before["y"] == after["y"]
     biome.select_option("desert")
     group.select_option("desert/ZombiesAll")
     expect(boe).to_have_value("100")
     expect(save).to_be_disabled()
     boe.fill("44")
-    biome.select_option("snow")
-    group.select_option("snow/ZombiesAll")
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(group).to_have_value("snow/ZombiesAll")
+    expect(boe).to_be_focused()
     expect(boe).to_have_value("101")
     boe.fill("0")
     page.get_by_role("tab", name="Console").click()
@@ -1566,7 +1962,7 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
         {"biome": "snow", "group": "ZombiesAll", "replacement_group": None, "enemies": {"zombieBoe": 0}},
         {"biome": "desert", "group": "ZombiesAll", "replacement_group": None, "enemies": {"zombieBoe": 44}},
     ]}}}
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     expect(actions.get_by_role("button", name="100%")).to_have_attribute("aria-pressed", "true")
     actions.get_by_role("button", name="Inherit").click()
     expect(feral).to_have_value("25")
@@ -1579,7 +1975,7 @@ def test_app_settings_outdoor_pools(workspace_preview: str, page: Page, width: i
     expect(editor.get_by_text("Outdoor pools", exact=True)).to_be_visible()
     removed = _submit_settings(page, save)
     assert removed.structured and removed.structured.changes[SPAWN_POOLS_KEY].op == "remove"
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("width", [360, 1280])
@@ -1592,7 +1988,7 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     page.goto(f"{workspace_preview}/?app_name=minecraft")
     editor = page.get_by_role("tabpanel", name="Settings")
     editor.get_by_label("Search settings").fill("HTTP rules")
-    editor.get_by_text("HTTP rules", exact=True).click()
+    editor.get_by_role("button", name="Edit rules").click()
     save = editor.get_by_role("button", name="Save", exact=True)
     first = editor.get_by_role("group", name="Rule 1", exact=True)
     second = editor.get_by_role("group", name="Rule 2", exact=True)
@@ -1605,7 +2001,15 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     expect(third.get_by_label("host")).to_be_focused()
     third.get_by_label("host").fill("*.example.test")
     third.get_by_label("action").select_option("allow")
-    port = third.get_by_label("port")
+    port = third.get_by_label("port", exact=True)
+    port_slider = third.get_by_role("slider", name="port slider", exact=True)
+    port_slider.press("ArrowRight")
+    expect(port).to_have_value("1")
+    port.fill("0")
+    expect(port).to_have_attribute("aria-invalid", "true")
+    port_slider.press("Home")
+    expect(port).to_have_value("")
+    expect(port).to_have_attribute("aria-invalid", "false")
     port.fill("65536")
     expect(save).to_be_disabled()
     port.fill("443")
@@ -1617,8 +2021,8 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     edit = _submit_settings(page, save)
     assert edit.structured and edit.structured.changes[RULES_KEY].op == "set"
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
-    port = second.get_by_label("port")
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
+    port = second.get_by_label("port", exact=True)
     expect(port).to_have_value("443")
     expect(second.get_by_role("button", name="Unset")).to_have_count(0)
     port.fill("")
@@ -1628,7 +2032,7 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     assert change.op == "set" and isinstance(change.value, list)
     rule = change.value[1]
     assert isinstance(rule, dict) and rule["port"] is None
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     expect(port).to_have_value("")
     expect(port).to_have_attribute("placeholder", "Any")
     for row in (third, second, first):
@@ -1637,7 +2041,7 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     expect(warning).to_be_visible()
     empty = _submit_settings(page, save)
     assert empty.structured and empty.structured.changes[RULES_KEY].model_dump() == {"op": "set", "value": []}
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     editor.get_by_role("button", name="Reload").click()
     expect(editor.get_by_text("Reloaded from disk", exact=True)).to_be_visible()
     expect(warning).to_be_visible()
@@ -1646,7 +2050,7 @@ def test_app_settings_computercraft_rules(workspace_preview: str, page: Page, wi
     first.get_by_label("host").fill("*")
     expect(first.get_by_label("action")).to_have_value("deny")
     save.click()
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     expect(first.get_by_label("host")).to_have_value("*")
     expect(warning).to_have_count(0)
 
@@ -1655,8 +2059,8 @@ def test_rejected_spawn_replacement_returns_to_the_affected_pool(workspace_previ
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?app_name=outdoor")
-    editor = page.get_by_role("tabpanel", name="Settings")
-    editor.get_by_text("Outdoor pools", exact=True).click()
+    editor = _all_settings(page)
+    editor.get_by_role("button", name="Edit pools").click()
     editor.get_by_role("combobox", name="Biome", exact=True).select_option("snow")
     group = editor.get_by_role("combobox", name="Outdoor group")
     group.select_option("snow/EnemyAnimalsSnow")
@@ -1670,9 +2074,17 @@ def test_rejected_spawn_replacement_returns_to_the_affected_pool(workspace_previ
     expect(replacement).to_have_attribute("aria-invalid", "true")
     expect(editor.get_by_text("No eligible replacements for snow/EnemyAnimalsSnow", exact=False)).to_be_visible()
     expect(save).to_be_disabled()
+    # Re-selecting the active override doesn't change the rejected draft.
+    editor.get_by_role("button", name="0%", exact=True, pressed=True).click()
+    expect(replacement).to_have_attribute("aria-invalid", "true")
+    expect(save).to_be_disabled()
+    group.select_option("snow/ZombiesAll")
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(group).to_have_value("snow/EnemyAnimalsSnow")
+    expect(replacement).to_be_focused()
     replacement.select_option(label="No spawn")
     save.click()
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("width", [360, 1280])
@@ -1681,18 +2093,22 @@ def test_horde_ranges_round_trip_exact_inputs(workspace_preview: str, page: Page
 
     page.set_viewport_size({"width": width, "height": 860})
     page.goto(f"{workspace_preview}/?app_name=outdoor")
-    editor = page.get_by_role("tabpanel", name="Settings")
+    editor = _all_settings(page)
     count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
-    minimum = count.get_by_label("Minimum")
-    maximum = count.get_by_label("Maximum")
+    minimum = count.get_by_label("Minimum", exact=True)
+    maximum = count.get_by_label("Maximum", exact=True)
     timer = editor.get_by_role("group", name="Wandering Horde Frequency", exact=True)
+    expect(editor.locator('[data-setting="WanderingHordeFrequency"] .saved')).to_have_text("16–24 h")
+    expect(timer).to_have_text("")
     expect(minimum).to_have_value("5")
     expect(maximum).to_have_value("15")
-    expect(timer.get_by_label("Minimum")).to_have_value("16")
-    expect(timer.get_by_label("Maximum")).to_have_value("24")
+    _assert_connected(minimum, count.locator(".track"), maximum)
+    expect(timer.get_by_label("Minimum", exact=True)).to_have_value("16")
+    expect(timer.get_by_label("Maximum", exact=True)).to_have_value("24")
     search = editor.get_by_label("Search settings")
     search.fill("WanderingHordeEnemyRange")
-    expect(editor.get_by_role("slider")).to_have_count(0)
+    expect(editor.get_by_role("slider")).to_have_count(2)
+    editor.get_by_role("button", name="Wandering Horde Enemies details").click()
     maximum.fill("")
     maximum.press_sequentially("20")
     expect(minimum).to_have_value("5")
@@ -1718,37 +2134,68 @@ def test_horde_ranges_round_trip_exact_inputs(workspace_preview: str, page: Page
     maximum.fill("65")
     expect(save).to_be_disabled()
     expect(editor.get_by_text("Maximum · Enter at most 64.")).to_be_visible()
+    expect(maximum).to_have_accessible_description("Maximum · Enter at most 64.")
     editor.get_by_role("button", name="Review invalid settings").click()
     expect(maximum).to_be_focused()
     filtering.select_option("all")
-    maximum.fill("64")
+    count.get_by_role("slider", name="Maximum").press("End")
+    expect(maximum).to_have_value("64")
     minimum.fill("60")
     search.fill("")
-    timer.get_by_label("Minimum").fill("17")
-    timer.get_by_label("Maximum").fill("26")
+    timer.get_by_label("Minimum", exact=True).fill("17")
+    timer.get_by_label("Maximum", exact=True).fill("26")
     expect(editor.get_by_text("2 unsaved")).to_be_visible()
+    editor.get_by_role("button", name="Wandering Horde Enemies details").click()
+    editor.get_by_role("button", name="Wandering Horde Frequency details").click()
     expect(editor.get_by_text("Base 60 + extra 4", exact=True)).to_be_visible()
     expect(editor.get_by_text("Base 17 + extra 9", exact=True)).to_be_visible()
     assert _submit_settings(page, save).values == {
         "WanderingHordeEnemyCount": "60", "WanderingHordeEnemyRange": "4",
         "WanderingHordeFrequency": "17", "WanderingHordeRange": "9",
     }
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     editor.get_by_role("button", name="Reload", exact=True).click()
     expect(editor.get_by_text("Reloaded from disk")).to_be_visible()
     expect(minimum).to_have_value("60")
     expect(maximum).to_have_value("64")
-    expect(timer.get_by_label("Maximum")).to_have_value("26")
+    expect(timer.get_by_label("Maximum", exact=True)).to_have_value("26")
+
+
+def test_horde_range_errors_follow_each_endpoint(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    page.goto(f"{workspace_preview}/?app_name=outdoor&search=WanderingHordeEnemyRange")
+    editor = page.get_by_role("tabpanel", name="Settings")
+    count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
+    minimum = count.get_by_label("Minimum", exact=True)
+    maximum = count.get_by_label("Maximum", exact=True)
+    minimum.fill("bad")
+    maximum.focus()
+    expect(editor.get_by_role("alert")).to_have_count(0)
+    maximum.fill("65")
+    expect(minimum).to_have_attribute("aria-invalid", "true")
+    expect(maximum).to_have_attribute("aria-invalid", "true")
+    expect(editor.get_by_role("alert")).to_have_text("Maximum · Enter at most 64.")
+    minimum.focus()
+    expect(editor.get_by_role("alert")).to_have_text("Minimum · Enter a whole number.")
+    minimum.fill("6")
+    expect(editor.get_by_role("alert")).to_have_count(0)
+    expect(minimum).to_have_attribute("aria-invalid", "false")
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(maximum).to_be_focused()
+    expect(editor.get_by_role("alert")).to_have_text("Maximum · Enter at most 64.")
+    maximum.fill("20")
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
 
 
 def test_app_settings_rejected_horde_extra_marks_range(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?app_name=outdoor")
-    editor = page.get_by_role("tabpanel", name="Settings")
+    editor = _all_settings(page)
     count = editor.get_by_role("group", name="Wandering Horde Enemies", exact=True)
-    minimum = count.get_by_label("Minimum")
-    maximum = count.get_by_label("Maximum")
+    minimum = count.get_by_label("Minimum", exact=True)
+    maximum = count.get_by_label("Maximum", exact=True)
     maximum.fill("22")
     issue = {"loc": ["values", "WanderingHordeEnemyRange"], "msg": "Extra rejected."}
     page.route("**/settings", lambda route: route.fulfill(status=400, json={"detail": [issue]}))
@@ -1773,8 +2220,8 @@ def test_app_settings_rejected_rule_highlights_exact_input(workspace_preview: st
     from apps.minecraft.computercraft import RULES_KEY
 
     page.goto(f"{workspace_preview}/?app_name=minecraft")
-    editor = page.get_by_role("tabpanel", name="Settings")
-    editor.get_by_text("HTTP rules", exact=True).click()
+    editor = _all_settings(page)
+    editor.get_by_role("button", name="Edit rules").click()
     host = editor.get_by_role("group", name="Rule 2", exact=True).get_by_label("host")
     host.fill("api.test")
     issue = {"loc": ["structured", "changes", RULES_KEY, "value", 1, "host"], "msg": "Host rejected."}
@@ -1795,7 +2242,7 @@ def test_app_settings_conditions_drop_inactive_world_edits(workspace_preview: st
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?app_name=outdoor")
-    editor = page.get_by_role("tabpanel", name="Settings")
+    editor = _all_settings(page)
     world = editor.get_by_label("Active World Save", exact=True)
     name = editor.get_by_label("Fresh Save Name", exact=True)
     size = editor.get_by_label("World Gen Size", exact=True)
@@ -1828,14 +2275,14 @@ def test_app_settings_conditions_drop_inactive_world_edits(workspace_preview: st
     expect(seed).to_have_value(stored_seed)
     name.fill("NewSave")
     assert _submit_settings(page, save).values == {"GameWorld": "new-rwg", "GameName": "NewSave"}
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
 
 
 def test_fresh_world_restores_the_loaded_name_after_a_pending_save_selection(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?app_name=outdoor&pending_save=1")
-    editor = page.get_by_role("tabpanel", name="Settings")
+    editor = _all_settings(page)
     world = editor.get_by_label("Active World Save", exact=True)
     name = editor.get_by_label("Fresh Save Name", exact=True)
     expect(name).to_have_value("Other")
@@ -1850,7 +2297,7 @@ def test_fresh_world_restores_the_loaded_name_after_a_pending_save_selection(wor
     world.select_option("new-rwg")
     edit = _submit_settings(page, editor.get_by_role("button", name="Save all", exact=True))
     assert edit.values == {"GameWorld": "new-rwg"}
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     editor.get_by_role("button", name="Reload").click()
     expect(editor.get_by_text("Reloaded from disk", exact=True)).to_be_visible()
     expect(name).to_have_value("Review")
@@ -1860,14 +2307,20 @@ def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview:
     from playwright.sync_api import expect
 
     page.goto(f"{workspace_preview}/?app_name=minecraft")
-    editor = page.get_by_role("tabpanel", name="Settings")
+    editor = _all_settings(page)
     level = editor.get_by_label("Level Name", exact=True)
     enabled = editor.get_by_role("checkbox", name="Http Enabled", exact=True)
     save = editor.get_by_role("button", name="Save", exact=True)
     editor.get_by_label("Max Players", exact=True).fill("25")
-    editor.get_by_text("Http Enabled", exact=True).click()
-    editor.get_by_text("HTTP rules", exact=True).click()
+    enabled.press("Space")
+    editor.get_by_role("button", name="Edit rules").click()
     host = editor.get_by_role("group", name="Rule 1", exact=True).get_by_label("host")
+    host.fill("bad host")
+    level.fill("other")
+    editor.get_by_role("button", name="Review invalid settings").click()
+    expect(level).to_be_focused()
+    level.fill("world")
+    expect(host).to_have_value("bad host")
     host.fill("example.test")
     level.fill("other")
     expect(host).to_be_disabled()
@@ -1885,7 +2338,7 @@ def test_app_settings_block_and_preserve_world_specific_edits(workspace_preview:
     expect(enabled).to_be_checked()
     edit = _submit_settings(page, save)
     assert edit.values == {"level-name": "other", "max-players": "25"} and edit.structured is None
-    expect(editor.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(editor.locator("footer").get_by_text("Saved", exact=True)).to_be_visible()
     expect(enabled).to_have_count(0)
 
 
@@ -1900,7 +2353,7 @@ def _open_structured_editor(workspace_preview: str, page: Page, field: Structure
     page.route("**/settings", lambda route: route.fulfill(json=listing.model_dump(mode="json")))
     page.goto(f"{workspace_preview}/?app_name=editable")
     editor = page.get_by_role("tabpanel", name="Settings")
-    editor.locator("summary").get_by_text(field.label).click()
+    editor.get_by_role("button", name=re.compile(r"^Edit ")).click()
     return editor
 
 
@@ -1927,6 +2380,7 @@ def test_fixed_tuple_inputs_and_mixed_colour_ranges(workspace_preview: str, page
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     coordinates.get_by_label("Y", exact=True).fill("-3.125")
     alpha = tint.get_by_label("Alpha", exact=True)
+    _assert_connected(tint.locator(".track").last, alpha, stacked=width == 360)
     alpha.fill("2")
     expect(save).to_be_disabled()
     expect(preview).to_have_count(0)
@@ -1946,24 +2400,35 @@ def test_fixed_tuple_inputs_and_mixed_colour_ranges(workspace_preview: str, page
     }
 
 
-def test_range_tuple_tracks_crossed_endpoints(workspace_preview: str, page: Page) -> None:
+@pytest.mark.parametrize("limit", [None, 60])
+def test_range_tuple_tracks_crossed_endpoints(workspace_preview: str, page: Page, limit: int | None) -> None:
     from playwright.sync_api import expect
 
     from checks.app_settings_check import range_fixture
 
-    field = range_fixture()
+    field = range_fixture(maximum=limit)
     editor = _open_structured_editor(workspace_preview, page, field)
     timer = editor.get_by_role("group", name=field.label, exact=True)
-    minimum = timer.get_by_label("Minimum")
-    maximum = timer.get_by_label("Maximum")
+    minimum = timer.get_by_label("Minimum", exact=True)
+    maximum = timer.get_by_label("Maximum", exact=True)
     expect(minimum).to_have_value("1.5")
     expect(maximum).to_have_value("3")
+    expect(timer.get_by_role("slider")).to_have_count(2)
+    lower = timer.get_by_role("slider", name="Minimum")
+    if limit is None:
+        expect(lower).to_be_disabled()
+    else:
+        lower.press("ArrowRight")
+        expect(minimum).to_have_value("2")
+        minimum.fill("1.5")
     expect(editor.get_by_text("seconds", exact=True)).to_be_visible()
     save = editor.get_by_role("button", name="Save", exact=True)
     minimum.fill("3.75")
     expect(maximum).to_have_value("3")
+    expect(timer.get_by_role("alert")).to_contain_text("Minimum")
     expect(save).to_be_disabled()
     minimum.blur()
+    expect(timer.get_by_role("alert")).to_have_count(0)
     minimum.fill("4.5")
     expect(maximum).to_have_value("4.5")
     minimum.press("ArrowDown")
@@ -1979,6 +2444,67 @@ def test_range_tuple_tracks_crossed_endpoints(workspace_preview: str, page: Page
     }
 
 
+def test_decimal_sliders_need_reachable_endpoints(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._structured_settings import StructuredField, project_setting_schema
+
+    interval = {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}
+    field = StructuredField(
+        key="weights", label="Weights", group_label="Example", description="Decimal weights",
+        permission_level="admin", can_edit=True, value={"free": 0.5, "stepped": 0.5, "optional": 0.4},
+        shape=project_setting_schema({
+            "type": "object", "required": ["free", "stepped"],
+            "properties": {
+                "free": interval, "stepped": {**interval, "multipleOf": 0.25},
+                "optional": {
+                    "anyOf": [{"type": "number", "minimum": 0.3, "maximum": 1, "multipleOf": 0.1}, {"type": "null"}],
+                    "x-null-label": "Default",
+                },
+            },
+        }),
+    )
+    editor = _open_structured_editor(workspace_preview, page, field)
+    expect(editor.get_by_role("slider", name="free slider")).to_be_disabled()
+    exact = editor.get_by_role("spinbutton", name="free")
+    exact.fill("0")
+    expect(exact).to_have_attribute("aria-invalid", "true")
+    exact.fill("0.123")
+    stepped = editor.get_by_role("slider", name="stepped slider")
+    stepped.press("Home")
+    expect(editor.get_by_role("spinbutton", name="stepped")).to_have_value("0.25")
+    stepped.press("End")
+    expect(editor.get_by_role("spinbutton", name="stepped")).to_have_value("0.75")
+    optional = editor.get_by_role("slider", name="optional slider")
+    optional.press("Home")
+    expect(editor.get_by_role("spinbutton", name="optional")).to_have_value("")
+    optional.press("ArrowRight")
+    expect(editor.get_by_role("spinbutton", name="optional")).to_have_value("0.3")
+    optional.press("ArrowLeft")
+    edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
+    assert edit.structured and edit.structured.changes[field.key].model_dump() == {
+        "op": "set", "value": {"free": 0.123, "stepped": 0.75, "optional": None},
+    }
+
+
+def test_range_sliders_respect_individual_limits_and_steps(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from checks.app_settings_check import range_fixture
+
+    field = range_fixture(maximum=10)
+    assert field.shape.positions
+    low, high = field.shape.positions
+    upper = high.model_copy(update={"shape": high.shape.model_copy(update={"minimum": "2", "step": "1"})})
+    shape = field.shape.model_copy(update={"positions": (low, upper)})
+    editor = _open_structured_editor(workspace_preview, page, field.model_copy(update={"shape": shape}))
+    editor.get_by_role("slider", name="Minimum").press("ArrowLeft")
+    expect(editor.get_by_label("Minimum", exact=True)).to_have_value("1")
+    editor.get_by_role("slider", name="Maximum").press("Home")
+    expect(editor.get_by_label("Maximum", exact=True)).to_have_value("2")
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+
+
 def test_conditional_properties_change_only_their_own_row(workspace_preview: str, page: Page) -> None:
     from playwright.sync_api import expect
 
@@ -1992,7 +2518,7 @@ def test_conditional_properties_change_only_their_own_row(workspace_preview: str
     first.get_by_label("message").fill("Disabled")
     expect(second.get_by_label("message")).to_have_value("None")
     second.get_by_label("enabled").check()
-    expect(second.get_by_label("count")).to_have_value("1")
+    expect(second.get_by_label("count", exact=True)).to_have_value("1")
     second.get_by_label("item", exact=True).fill("stone")
     edit = _submit_settings(page, editor.get_by_role("button", name="Save", exact=True))
     assert edit.structured and edit.structured.changes["rewards"].model_dump() == {
@@ -2155,18 +2681,15 @@ def _serve_preview(port: int) -> None:
     from user_preferences import (
         ModWebAppearanceSettings,
         ModWebUserSettings,
-        WorkspaceMode,
     )
     from web_api.browser import BrowserIdentity, BrowserUtilityLink
     from web_api.chat_models import ChatConfiguration, ChatSnapshot
+    from web_api.home_models import HomeAvailability
     from web_api.properties_routes import create_properties_router
     from web_api.workspace_routes import create_workspace_router
     from web_api.workspace_shell import ConsoleConnection
     from web_dash.constants import _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS
-    from web_dash.remote_node_monitor import (
-        RemoteNodeAvailability,
-        RemoteNodeMonitorSnapshot,
-    )
+    from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
     from web_dash.service import ModWebService
     from web_dash.types import ModWebConsoleStdoutUpdate, ModWebNodeLink
 
@@ -2226,11 +2749,13 @@ def _serve_preview(port: int) -> None:
         supports_chat=False,
         supports_console_actions=False,
     )
-    editable = replace(entry, name="editable", supports_settings=True)
+    settings_node, settings_app = settings_fixture()
+    editable = replace(
+        entry, name="editable", supports_settings=settings_node.build_property_entry(settings_app).supports_settings,
+    )
     outdoor = replace(editable, name="outdoor")
     minecraft = replace(editable, name="minecraft", scope="minecraft")
     entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft)}
-    settings_node, settings_app = settings_fixture()
 
     async def read_entry(
         node: ModWebNodeLink,
@@ -2239,6 +2764,7 @@ def _serve_preview(port: int) -> None:
         *,
         properties_only: bool = False,
     ) -> NodeAppEntry:
+        del node, user, properties_only
         return entries[app_name]
 
     service._remote_app_entry_async = read_entry
@@ -2257,6 +2783,7 @@ def _serve_preview(port: int) -> None:
         timeout_seconds: float = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
     ) -> NodeAppMutationResult:
         nonlocal count
+        del user, timeout_seconds
         if mutation.action == NodeAppMutationAction.START:
             count += 1
         return NodeAppMutationResult(
@@ -2357,6 +2884,7 @@ def _serve_preview(port: int) -> None:
         raw_value: str | None,
         user: ModWebUser,
     ) -> NodeConsoleActionExecutionResult:
+        del user
         return NodeConsoleActionExecutionResult(
             app_name,
             entry.friendly,
@@ -2377,13 +2905,13 @@ def _serve_preview(port: int) -> None:
         callbacks: list[Callable[[T], None]],
         *,
         on_update: Callable[[T], None],
-        **kwargs: object,
+        **_kwargs: object,
     ) -> Callable[[], None]:
         callbacks.append(on_update)
         return lambda: callbacks.remove(on_update)
 
     def subscribe_output(
-        *, on_update: Callable[[ModWebConsoleStdoutUpdate], None], **kwargs: object
+        *, on_update: Callable[[ModWebConsoleStdoutUpdate], None], **_kwargs: object
     ) -> Callable[[], None]:
         on_update(ModWebConsoleStdoutUpdate(ConsoleConnection.LIVE, output))
         return subscription(output_callbacks, on_update=on_update)
@@ -2411,9 +2939,9 @@ def _serve_preview(port: int) -> None:
             callback(
                 RemoteNodeMonitorSnapshot(
                     node,
-                    RemoteNodeAvailability.OFFLINE
+                    HomeAvailability.OFFLINE
                     if offline
-                    else RemoteNodeAvailability.ONLINE,
+                    else HomeAvailability.ONLINE,
                 )
             )
 
@@ -2435,7 +2963,7 @@ def _serve_preview(port: int) -> None:
     ]
 
     async def stream_logs(
-        *, path: str, json_payload: object, **kwargs: object
+        *, path: str, json_payload: object, **_kwargs: object
     ) -> StreamingResponse:
         from node_api.logs import LogArchive
 
@@ -2451,7 +2979,7 @@ def _serve_preview(port: int) -> None:
     service._remote_stream_response_async = AsyncMock(side_effect=stream_logs)
 
     async def profiles(
-        *, path: str, json_payload: object = None, **kwargs: object
+        *, path: str, json_payload: object = None, **_kwargs: object
     ) -> dict[str, object]:
         if path.endswith("/settings"):
             if json_payload is None:
@@ -2594,8 +3122,14 @@ def _serve_preview(port: int) -> None:
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
+    defaults = ModWebAppearanceSettings()
+
     @app.get("/")
-    def preview(request: Request, app_name: str = entry.name) -> RedirectResponse:
+    def preview(
+        request: Request,
+        app_name: str = entry.name,
+        rows: int | Literal["all"] = defaults.app_settings_page_size,
+    ) -> RedirectResponse:
         nonlocal settings_node, settings_app
         if app_name == editable.name:
             settings_node, settings_app = settings_fixture()
@@ -2615,11 +3149,10 @@ def _serve_preview(port: int) -> None:
             settings_node, settings_app, _ = minecraft_fixture(Path(mkdtemp(dir=directory)), user.discord_id)
         service._backend.user_settings_for = Mock(
             return_value=ModWebUserSettings(
-                appearance=ModWebAppearanceSettings(
-                    workspace_mode=WorkspaceMode(
-                        request.query_params.get("mode", "auto")
-                    )
-                )
+                appearance=ModWebAppearanceSettings.model_validate({
+                    "workspace_mode": request.query_params.get("mode", defaults.workspace_mode),
+                    "app_settings_page_size": rows,
+                })
             )
         )
         return RedirectResponse(
@@ -2635,4 +3168,4 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--serve", type=int, required=True)
-    _serve_preview(parser.parse_args().serve)
+    _serve_preview(cast(int, parser.parse_args().serve))

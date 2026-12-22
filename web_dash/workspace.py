@@ -147,6 +147,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         return WorkspaceShell(
             identity=self.browser_identity_for(user, settings=settings),
             mode=settings.appearance.workspace_mode,
+            app_settings_page_size=settings.appearance.app_settings_page_size,
             scope=scope,
             game=_app_display_name(scope, entry.install_profile),
             install_profile=entry.install_profile,

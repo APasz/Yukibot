@@ -10,6 +10,7 @@
   import { redirectToSignIn, signInHref } from './lib/signin';
   import {
     effectiveColor,
+    pageSizeOptions,
     resetSettingsSection,
     settingsEqual,
     USER_SETTINGS_PATH,
@@ -220,7 +221,7 @@
                   </div>
                 {/each}
               </div>
-              <label class="colour-field workspace-mode">
+              <label class="colour-field workspace-preference">
                 <span id="settings-workspace-label">App header</span>
                 <select
                   aria-labelledby="settings-workspace-label"
@@ -229,6 +230,17 @@
                   <option value="auto">Auto · Shrink on scroll</option>
                   <option value="library">Library</option>
                   <option value="compact">Compact</option>
+                </select>
+              </label>
+              <label class="colour-field workspace-preference">
+                <span id="settings-page-size-label">App settings page size</span>
+                <select
+                  aria-labelledby="settings-page-size-label"
+                  bind:value={draft.appearance.app_settings_page_size}
+                >
+                  {#each pageSizeOptions as { size, label }}
+                    <option value={size}>{label}</option>
+                  {/each}
                 </select>
               </label>
               <label class="selection-row">
@@ -465,11 +477,16 @@
     min-width: 0;
     background: var(--mod-card);
   }
-  .workspace-mode {
+  .workspace-preference {
+    --focus-outline-offset: -2px;
     grid-template-columns: 1fr minmax(0, 190px);
     align-items: center;
+    column-gap: 4px;
     padding-left: 8px;
     color: var(--mod-text);
+  }
+  .workspace-preference select {
+    align-self: stretch;
   }
   .colour-field label {
     display: flex;

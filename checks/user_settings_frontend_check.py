@@ -157,7 +157,9 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
 ) -> None:
     client, store, _, _ = settings
     profile = configuration(settings).profile
+    assert profile.values.appearance.app_settings_page_size == 32
     payload = profile.model_dump(mode="json")
+    payload["values"]["appearance"]["app_settings_page_size"] = "all"
     payload["values"]["appearance"]["primary_color_hex"] = "#22c55e"
     payload["values"]["appearance"]["tooltip_above_on_touch_device"] = False
     payload["values"]["country"] = "AU"
@@ -169,6 +171,7 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert response.status_code == 200, response.text
     saved = store.get(user_id=42)
     assert saved.appearance.primary_color_hex == "#22C55E"
+    assert saved.appearance.app_settings_page_size == "all"
     assert not saved.appearance.tooltip_above_on_touch_device and not saved.web_chat.use_24_hour_time
     assert saved.country is config.Country.AUSTRALIA
     assert saved.user_plate.icon_only
@@ -203,6 +206,10 @@ def test_stale_save_and_invalid_forms_do_not_write_partial_settings(
         response = client.put("/api/user-settings", headers=AUTH, json=payload)
         assert response.status_code == 422
         assert store.get(user_id=42) == original.values
+    payload = original.model_dump(mode="json")
+    payload["values"]["appearance"]["app_settings_page_size"] = 17
+    assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
+    assert store.get(user_id=42) == original.values
     payload = original.model_dump(mode="json")
     payload["values"]["user_plate"]["visible_actions"] = ["settings", "settings"]
     assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
@@ -889,6 +896,13 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             tooltip_preference = page.get_by_role("checkbox", name="Touch tooltips above controls", exact=True)
             header_mode = page.get_by_label("App header", exact=True)
             expect(header_mode).to_have_value("auto")
+            page_size = page.get_by_label("App settings page size", exact=True)
+            expect(page_size).to_have_value("32")
+            page_size.select_option("all")
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_enabled()
+            page.get_by_role("button", name="Reset appearance", exact=True).click()
+            expect(page_size).to_have_value("32")
+            expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             page.get_by_text("Touch tooltips above controls", exact=True).click()
             expect(tooltip_preference).not_to_be_checked()
             tooltip_preference.press("Space")
@@ -912,6 +926,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#8B5CF6")
             set_accent("#22c55e")
             header_mode.select_option("compact")
+            page_size.select_option("16")
             page.get_by_text("Touch tooltips above controls", exact=True).click()
             page.get_by_label("Timezone", exact=True).fill("Melbourne")
             page.get_by_label("Time format", exact=True).select_option(label="12-hour · 2:30 PM")
@@ -925,6 +940,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert store.get(user_id=42).country is config.Country.AUSTRALIA
             assert store.get(user_id=42).user_plate.icon_only
             assert store.get(user_id=42).appearance.workspace_mode == "compact"
+            assert store.get(user_id=42).appearance.app_settings_page_size == 16
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-info')") == "#60A5FA"
@@ -964,11 +980,13 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
             expect(page.get_by_label("Country", exact=True)).to_have_value("JP")
             page.get_by_role("button", name="Reset appearance", exact=True).click()
+            expect(page_size).to_have_value("32")
             expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             page.get_by_label("Accent colour", exact=True).fill("#22C55E")
             page.get_by_label("Accent colour", exact=True).fill("invalid")
             page.get_by_role("button", name="Reload saved settings").click()
+            expect(page_size).to_have_value("16")
             expect(page.get_by_label("Country", exact=True)).to_have_value("FR")
             expect(page.get_by_label("Accent colour", exact=True)).to_have_value("#22C55E")
             expect(page.get_by_label("Accent colour", exact=True)).to_have_attribute("aria-invalid", "false")
