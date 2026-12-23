@@ -7,12 +7,14 @@
     placeholder,
     count,
     input = $bindable(),
+    onkeydown,
   }: {
     value: string;
     label: string;
     placeholder: string;
     count?: number;
     input?: HTMLInputElement;
+    onkeydown?: (event: KeyboardEvent) => void;
   } = $props();
 </script>
 
@@ -21,6 +23,7 @@
   <input
     type="search"
     bind:this={input}
+    {onkeydown}
     aria-label={label}
     {placeholder}
     bind:value

@@ -68,6 +68,9 @@
     'log-in': 'M14 3h7v18h-7 M3 12h13 M10 6l6 6-6 6',
     folder: 'M3 7V4h6l3 3h9v13H3z M3 11h18',
     compare: 'M3 4h7v16H3z M14 4h7v16h-7z',
+    wrap: 'M3 5h18 M3 11h14a4 4 0 0 1 0 8h-5 M15 16l-3 3 3 3 M3 17h4',
+    lock: 'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',
+    right: 'M9 6l6 6-6 6',
     stop: 'M5 5h14v14H5z',
     settings:
       'M3 6h4 M11 6h10 M3 12h10 M17 12h4 M3 18h4 M11 18h10 M7 4h4v4H7z M13 10h4v4h-4z M7 16h4v4H7z',

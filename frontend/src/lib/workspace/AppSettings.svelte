@@ -35,12 +35,12 @@
   let {
     path,
     active,
-    unavailable,
+    disabledReason,
     defaultPageSize,
   }: {
     path: InstancePath;
     active: boolean;
-    unavailable: boolean;
+    disabledReason?: string;
     defaultPageSize: AppSettingsPageSize;
   } = $props();
   let config = $state.raw<Settings>();
@@ -149,10 +149,13 @@
     }
     return issues;
   });
+  const unavailable = $derived(!!disabledReason);
   const blocked = $derived(!!pending || unavailable || stale);
   const changed = $derived(!!editCount || !!config?.pending_change_count);
-  export function hasLocalEdits() {
-    return editCount > 0 || pending === 'save' || pending === 'reload';
+  export function writeBlockReason() {
+    if (pending === 'save' || pending === 'reload')
+      return 'Waiting for Settings to finish updating…';
+    if (editCount) return 'Save or discard your Settings edits before continuing.';
   }
 
   const canSave = $derived(
@@ -409,7 +412,7 @@
         {:else}
           <button disabled={!!pending || unavailable} onclick={load}>Retry</button>
         {/if}
-      {:else}{unavailable ? 'Waiting for the node…' : 'Loading settings…'}{/if}
+      {:else}{disabledReason ?? 'Loading settings…'}{/if}
     </div>
   {:else}
     <div class="panel toolbar">
@@ -538,7 +541,7 @@
     <footer class="save-bar">
       <div class="save-bar-status" aria-live="polite">
         {#if pending}<Icon name="spinner" />{pending === 'save' ? 'Saving…' : 'Loading…'}
-        {:else if unavailable}Node unavailable
+        {:else if disabledReason}{disabledReason}
         {:else}
           {#if editCount}<strong>{editCount} unsaved</strong>{/if}
           {#if config.pending_change_count}<span>{config.pending_change_count} pending on node</span

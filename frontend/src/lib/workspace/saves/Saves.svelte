@@ -25,7 +25,7 @@
     unavailable,
     userId,
     running,
-    settingsBusy,
+    selectionBlock,
     selecting = $bindable(false),
   }: {
     path: InstancePath;
@@ -33,7 +33,7 @@
     unavailable: boolean;
     userId: string;
     running: boolean | null;
-    settingsBusy: boolean;
+    selectionBlock?: string;
     selecting?: boolean;
   } = $props();
 
@@ -61,7 +61,7 @@
       // A power transition or a completed Settings write can change the available actions.
       void refreshVersion;
       void running;
-      void settingsBusy;
+      void selectionBlock;
       const reply = await api.GET(`${savesPath}/catalogue`, { params: { path }, signal });
       signal.throwIfAborted();
       if ([401, 403, 404].includes(reply.response.status)) {
@@ -96,7 +96,7 @@
   });
 
   const run: Run = async (action, request) => {
-    if (blocked || (action === 'select' && settingsBusy)) return;
+    if (blocked || (action === 'select' && selectionBlock)) return;
     writing = true;
     selecting = action === 'select';
     error = '';
@@ -165,7 +165,7 @@
       {path}
       {blocked}
       {writing}
-      {settingsBusy}
+      {selectionBlock}
       {proposed}
       refreshing={listing.loading}
       refresh={() => {
@@ -185,7 +185,7 @@
           <button disabled={writing} onclick={() => preview()}>Cancel</button>
           <button
             class="primary"
-            disabled={blocked || settingsBusy}
+            disabled={blocked || !!selectionBlock}
             onclick={() => change('select', draft)}
           >
             <Icon name={selecting ? 'spinner' : 'check'} />Apply change
@@ -207,7 +207,7 @@
           row={detail.row}
           terrain={detail.terrain}
           downloadOnly={panel.kind === 'download'}
-          {settingsBusy}
+          {selectionBlock}
           {change}
         />
       {/if}

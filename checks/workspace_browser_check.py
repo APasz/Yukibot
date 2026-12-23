@@ -22,6 +22,7 @@ from _json_data import decode_json
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, FloatRect, Locator, Page, Route
 
+    from apps._config_models import ConfigDocument
     from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
     from apps._setting_models import SettingsEdit
     from apps._structured_settings import StructuredField
@@ -127,7 +128,7 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     page.get_by_label("Notification history").click()
     expect(page.get_by_role("dialog", name="Notification history")).to_be_visible()
     page.keyboard.press("Escape")
-    expect(tabs.get_by_role("tab")).to_have_text(["Console", "Mods", "Chat"])
+    expect(tabs.get_by_role("tab")).to_have_text(["Console", "Mods", "Configs", "Chat"])
     expect(page.get_by_label("Command", exact=True)).to_be_visible()
     assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
     expect(page.locator(".node.down")).to_have_text("erin")
@@ -236,6 +237,447 @@ def test_chat_rechecks_the_viewer_before_sending_a_resumed_draft(
     chat.click()
     expect(page.get_by_text("Account changed. Reload this page.")).to_be_visible()
     expect(draft).to_have_count(0)
+
+
+def _hold_request(page: Page, pattern: str, trigger: Callable[[], None]) -> Route:
+    """Let the test switch panels or edit again before completing a request."""
+    pending: list[Route] = []
+    page.route(pattern, lambda route: pending.append(route), times=1)
+    with page.expect_request(pattern):
+        trigger()
+    (route,) = pending
+    return route
+
+
+CONFIG_SERVER_ID = "opaque&server"
+
+
+def _edit_config(panel: Locator) -> Locator:
+    content = panel.get_by_role("textbox", name="Draft server.properties")
+    content.press("Control+End")
+    content.press_sequentially("rate=30")
+    return content
+
+
+def _serve_configs(page: Page, *, single: bool = False, binary: bool = False) -> dict[str, ConfigDocument]:
+    from datetime import UTC, datetime
+    from urllib.parse import parse_qs, urlsplit
+
+    from apps._config_models import (
+        AppConfigFileKind,
+        ConfigAction,
+        ConfigCatalogue,
+        ConfigDocument,
+        ConfigEntry,
+        ConfigRoot,
+        ConfigRootMode,
+    )
+
+    server = ConfigRoot(
+        id="server",
+        label="Server",
+        kind=AppConfigFileKind.GAME,
+        mode=ConfigRootMode.FILE,
+        can_create=False,
+        can_download=True,
+        suffixes=(".properties",),
+    )
+    mods = ConfigRoot(
+        id="scripts",
+        label="KubeJS",
+        kind=AppConfigFileKind.MOD,
+        mode=ConfigRootMode.TREE,
+        can_create=True,
+        can_download=True,
+        suffixes=(".js",),
+    )
+    roots = (server,) if single else (server, mods)
+    files: dict[str, ConfigDocument] = {}
+
+    def add(root: ConfigRoot, key: str, path: str, text: str, *, locked: bool = False) -> None:
+        entry = ConfigEntry(
+            id=key,
+            root_id=root.id,
+            root_label=root.label,
+            relative_path=path,
+            kind=root.kind,
+            size_bytes=len(text.encode()),
+            modified_at=datetime.now(UTC),
+            actions=(ConfigAction.READ,) if locked else tuple(ConfigAction),
+            disabled={ConfigAction.WRITE: "Managed by Yukibot."} if locked else {},
+        )
+        files[key] = ConfigDocument(file=entry, revision="a" * 64, content=text)
+
+    add(server, CONFIG_SERVER_ID, "server.properties", "# Server\nplayers=12\nwhitelist=false\n")
+    if not single:
+        add(mods, "protected", "events/managed.js", "// Managed", locked=True)
+        add(mods, "rails", "events/rail.js", "const speed = 42;")
+
+    def catalogue(route: Route) -> None:
+        data = ConfigCatalogue(
+            app_name="example",
+            app_friendly="Example",
+            node="erin",
+            roots=roots,
+            configs=tuple(doc.file for doc in files.values()),
+            can_manage_mod_settings=binary,
+        )
+        route.fulfill(json=data.model_dump(mode="json"))
+
+    def read(route: Route) -> None:
+        key = parse_qs(urlsplit(route.request.url).query)["file_id"][0]
+        route.fulfill(json=files[key].model_dump(mode="json"))
+
+    page.route("**/configs/catalogue", catalogue)
+    page.route("**/configs/file?*", read)
+    return files
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_configs_catalogue_and_revision_review(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    from apps._config_models import ConfigWrite
+
+    page.set_viewport_size({"width": width, "height": 920})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    files = _serve_configs(page)
+    page.goto(f"{workspace_preview}/?tab=configs")
+    panel = page.locator("#app-configs-panel")
+    panel.get_by_role("button", name="KubeJS", exact=True).click()
+    panel.get_by_role("button", name="KubeJS/events").click()
+    expect(panel.get_by_text("rail.js", exact=True)).to_be_visible()
+    assert panel.locator("tbody .record button.node").first.evaluate("(node) => node.clientWidth >= 160")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        panel.screenshot(path=f"/tmp/yukibot-catalogue-{width}.png")
+    search = panel.get_by_label("Search files")
+    search.fill("managed")
+    search.press("Enter")
+    expect(panel.get_by_text("Managed by Yukibot.")).to_be_visible()
+    expect(panel.locator(".cm-content")).to_have_attribute("contenteditable", "false")
+    panel.get_by_role("button", name="Files", exact=True).click()
+    search.fill("server.properties")
+    search.press("Enter")
+    content = panel.get_by_role("textbox", name="Draft server.properties")
+    expect(content).to_have_attribute("contenteditable", "true")
+    expect(panel.locator(".cm-editor")).to_have_css("background-color", "rgb(0, 0, 0)")
+    content.click()
+    page.keyboard.press("Control+Home")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("End")
+    page.keyboard.type("0")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        panel.screenshot(path=f"/tmp/yukibot-editor-{width}.png")
+    page.get_by_role("tab", name="Console").click()
+    page.get_by_role("tab", name="Configs").click()
+    expect(content).to_contain_text("players=120")
+    if width > 700:
+        compare = panel.get_by_role("button", name="Compare with saved file")
+        compare.click()
+        expect(panel.locator(".cm-merge-a")).to_contain_text("players=12")
+        expect(panel.locator(".cm-merge-b")).to_contain_text("players=120")
+        compare.click()
+        content.press("Control+z")
+        expect(content).not_to_contain_text("players=120")
+        content.press("Control+y")
+        expect(content).to_contain_text("players=120")
+    else:
+        panel.get_by_role("button", name="File actions").click()
+        page.get_by_role("dialog").get_by_role("button", name="Compare with saved file").click()
+        panel.get_by_role("button", name="Saved", exact=True).click()
+        expect(panel.locator(".cm-merge-a")).to_be_visible()
+        expect(panel.locator(".cm-merge-b")).not_to_be_visible()
+        panel.get_by_role("button", name="Draft", exact=True).click()
+        expect(panel.locator(".cm-merge-b")).to_be_visible()
+    panel.get_by_role("button", name="Review", exact=True).click()
+    expect(panel.locator(".review")).to_contain_text("players=120")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    files[CONFIG_SERVER_ID] = files[CONFIG_SERVER_ID].model_copy(
+        update={"revision": "b" * 64, "content": "# Server\nplayers=16\nwhitelist=false\n"}
+    )
+    page.route("**/configs/write", lambda route: route.fulfill(status=412, json={"detail": "Config changed."}), times=1)
+    save = panel.get_by_role("button", name="Save", exact=True)
+    with page.expect_request("**/configs/write") as request:
+        save.click()
+    assert request.value.post_data_json == {
+        "id": CONFIG_SERVER_ID,
+        "revision": "a" * 64,
+        "content": "# Server\nplayers=120\nwhitelist=false\n",
+    }
+    expect(save).to_be_disabled()
+    expect(panel.locator(".review")).to_contain_text("players=16")
+    expect(panel.locator(".review")).to_contain_text("players=120")
+    panel.get_by_role("button", name="Use latest as base").click()
+
+    def write(route: Route) -> None:
+        payload = ConfigWrite.model_validate(route.request.post_data_json)
+        files[CONFIG_SERVER_ID] = files[CONFIG_SERVER_ID].model_copy(
+            update={"revision": "c" * 64, "content": payload.content}
+        )
+        route.fulfill(json=files[CONFIG_SERVER_ID].model_dump(mode="json"))
+
+    page.route("**/configs/write", write)
+    with page.expect_request("**/configs/write") as request:
+        save.click()
+    assert ConfigWrite.model_validate(request.value.post_data_json).revision == "b" * 64
+    expect(content).to_contain_text("players=120")
+    expect(panel.get_by_text("No changes")).to_be_visible()
+    assert not errors
+
+
+def test_configs_create_and_delete(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._config_models import ConfigCreate, ConfigDeleted
+
+    files = _serve_configs(page)
+    created = "new & opaque"
+    name = "events/local.js"
+
+    def create(route: Route) -> None:
+        payload = ConfigCreate.model_validate(route.request.post_data_json)
+        source = files["rails"]
+        entry = source.file.model_copy(update={"id": created, "relative_path": payload.relative_path})
+        files[created] = source.model_copy(update={"file": entry, "content": payload.content})
+        route.fulfill(json=files[created].model_dump(mode="json"))
+
+    def delete(route: Route) -> None:
+        del files[created]
+        result = ConfigDeleted(id=created, message="Removed.")
+        route.fulfill(json=result.model_dump(mode="json"))
+
+    page.route("**/configs/create", create)
+    page.route("**/configs/delete", delete)
+    page.goto(f"{workspace_preview}/?tab=configs")
+    panel = page.locator("#app-configs-panel")
+    panel.get_by_role("button", name="New file", exact=True).click()
+    field = page.get_by_label("Relative path")
+    field.fill("events/rail.js")
+    expect(page.get_by_text("This file already exists.")).to_be_visible()
+    field.fill(name)
+    page.get_by_role("button", name="Start draft").click()
+    content = panel.locator(".cm-content")
+    content.click()
+    page.keyboard.type("const first = 12;")
+    panel.get_by_role("button", name="Files", exact=True).click()
+    expect(panel.get_by_text("1 unsaved").first).to_be_visible()
+    panel.get_by_role("button", name="Resume draft").click()
+    expect(content).to_contain_text("const first = 12;")
+    panel.get_by_role("button", name="Review", exact=True).click()
+    with page.expect_request("**/configs/create") as request:
+        panel.get_by_role("button", name="Create", exact=True).click()
+    assert request.value.post_data_json == {"root_id": "scripts", "relative_path": name, "content": "const first = 12;"}
+    expect(panel.get_by_text("No changes")).to_be_visible()
+    panel.get_by_role("button", name="File actions").click()
+    page.get_by_role("button", name="Delete file").click()
+    with page.expect_request("**/configs/delete") as request:
+        page.get_by_role("button", name="Delete", exact=True).click()
+    assert request.value.post_data_json == {"id": created, "revision": "a" * 64}
+    expect(panel.get_by_label("Search files")).to_be_visible()
+    expect(panel.get_by_text("3 files", exact=True)).to_be_visible()
+
+
+def test_configs_keep_settings_drafts(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    _serve_configs(page, single=True)
+    page.goto(f"{workspace_preview}/?app_name=editable&search=xp")
+    field = page.get_by_label("XP multiplier numeric value")
+    field.fill("125")
+    page.get_by_role("tab", name="Configs").click()
+    panel = page.locator("#app-configs-panel")
+    content = _edit_config(panel)
+    save = panel.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_disabled()
+    expect(panel.get_by_text("Save or discard your Settings edits", exact=False)).to_be_visible()
+    page.get_by_role("tab", name="Settings").click()
+    expect(field).to_have_value("125")
+    page.get_by_role("tabpanel", name="Settings").get_by_role("button", name="Discard").click()
+    page.get_by_role("tab", name="Configs").click()
+    expect(content).to_contain_text("rate=30")
+    expect(save).to_be_enabled()
+
+
+def test_configs_recheck_after_background_settings_save(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    files = _serve_configs(page, single=True)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=configs&search=xp")
+    panel = page.locator("#app-configs-panel")
+    content = _edit_config(panel)
+    page.get_by_role("tab", name="Settings").click()
+    page.get_by_label("XP multiplier numeric value").fill("125")
+    settings = page.get_by_role("tabpanel", name="Settings")
+    route = _hold_request(page, "**/settings", settings.get_by_role("button", name="Save", exact=True).click)
+    with page.expect_response("**/configs/file?*"):
+        page.get_by_role("tab", name="Configs").click()
+    expect(content).to_contain_text("rate=30")
+    expect(panel.get_by_text("Waiting for Settings to finish updating…")).to_be_visible()
+    save = panel.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_disabled()
+    files[CONFIG_SERVER_ID] = files[CONFIG_SERVER_ID].model_copy(update={"content": "players=42", "revision": "b" * 64})
+    route.fulfill(response=route.fetch())
+    panel.get_by_role("button", name="Review latest").click()
+    expect(panel.locator(".review")).to_contain_text("players=42")
+    expect(panel.locator(".review")).to_contain_text("rate=30")
+    expect(save).to_be_disabled()
+
+
+def test_configs_write_holds_settings_and_next_start(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps.factorio import Factorio
+
+    _serve_configs(page, single=True)
+    _serve_saves(page, Factorio.save_policy, _save_row("a.zip", configured=True), _save_row("b.zip"))
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=configs&search=xp")
+    panel = page.get_by_role("tabpanel", name="Configs")
+    content = _edit_config(panel)
+    route = _hold_request(page, "**/configs/write", panel.get_by_role("button", name="Save", exact=True).click)
+    waiting = page.get_by_role("tabpanel").get_by_text("Waiting for Configs to finish saving…")
+    page.get_by_role("tab", name="Saves").click()
+    expect(waiting).to_be_visible()
+    expect(page.get_by_role("button", name=re.compile("Preview next start"))).to_have_count(0)
+    page.get_by_role("tab", name="Settings").click()
+    expect(waiting).to_be_visible()
+    route.fulfill(status=400, json={"detail": "Invalid value."})
+    expect(page.get_by_label("XP multiplier numeric value")).to_be_enabled()
+    page.get_by_role("tab", name="Configs").click()
+    expect(panel.get_by_text("Invalid value.")).to_be_visible()
+    expect(content).to_contain_text("rate=30")
+    expect(panel.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+
+
+def test_configs_reload_keeps_draft_until_read_succeeds(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    files = _serve_configs(page, single=True)
+    page.goto(f"{workspace_preview}/?tab=configs")
+    panel = page.locator("#app-configs-panel")
+    content = _edit_config(panel)
+
+    def reload() -> None:
+        panel.get_by_role("button", name="File actions").click()
+        page.get_by_role("button", name="Reload from disk").click()
+        page.get_by_role("button", name="Discard & reload").click()
+
+    page.route("**/configs/file?*", lambda route: route.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    with page.expect_response("**/configs/file?*") as failed:
+        reload()
+    assert failed.value.status == 503
+    expect(panel.get_by_role("button", name="Retry file")).to_be_visible()
+    expect(content).to_contain_text("rate=30")
+    expect(panel.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    files[CONFIG_SERVER_ID] = files[CONFIG_SERVER_ID].model_copy(update={"content": "players=42", "revision": "b" * 64})
+    route = _hold_request(page, "**/configs/file?*", reload)
+    content.press("Control+End")
+    page.keyboard.type("0")
+    route.fulfill(json=files[CONFIG_SERVER_ID].model_dump(mode="json"))
+    expect(panel.get_by_role("button", name="Review latest")).to_be_visible()
+    expect(content).to_contain_text("rate=300")
+    reload()
+    expect(content).to_have_text("players=42")
+    expect(panel.get_by_text("No changes")).to_be_visible()
+
+
+def test_configs_review_pages_and_restores_deleted_lines(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    files = _serve_configs(page, single=True)
+    lines = [f"setting{i}=0" for i in range(1, 170)]
+    files[CONFIG_SERVER_ID] = files[CONFIG_SERVER_ID].model_copy(update={"content": "\n".join(lines)})
+    page.goto(f"{workspace_preview}/?tab=configs")
+    panel = page.get_by_role("tabpanel", name="Configs")
+    content = panel.get_by_role("textbox", name="Draft server.properties")
+    content.press("Control+a")
+    content.press("Backspace")
+    content.press("Control+s")
+    review = panel.locator(".review")
+    expect(review.get_by_role("button", name="Restore deleted line 2", exact=True)).to_be_visible()
+    review.evaluate("node => node.scrollTop = node.scrollHeight")
+    panel.get_by_role("button", name="Next", exact=True).click()
+    expect(review.get_by_text("setting81=0", exact=True)).to_be_in_viewport()
+    review.get_by_role("button", name="Restore deleted line 82").click()
+    panel.get_by_role("button", name="Edit", exact=True).click()
+    expect(content).to_contain_text("setting82=0")
+
+
+def test_configs_binary_settings(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._config_models import NodeFactorioModSettings
+
+    _serve_configs(page, binary=True)
+    state = NodeFactorioModSettings(app_name="example", app_friendly="Example", node="erin", file_exists=False)
+
+    def respond(route: Route) -> None:
+        nonlocal state
+        if route.request.method == "POST":
+            state = state.model_copy(update={"file_exists": route.request.url.endswith("/upload")})
+        route.fulfill(json=state.model_dump(mode="json"))
+
+    page.route("**/configs/mod-settings", respond)
+    page.route("**/configs/mod-settings/*", respond)
+    page.goto(f"{workspace_preview}/?tab=configs")
+    panel = page.locator("#app-configs-panel")
+    panel.get_by_role("button", name="mod-settings.dat").click()
+    expect(panel.locator(".cm-editor")).to_have_count(0)
+    panel.get_by_role("button", name="Upload").click()
+    dialog = page.get_by_role("dialog")
+    field = dialog.locator("input[type=file]")
+    field.set_input_files({"name": "example.dat", "mimeType": "application/octet-stream", "buffer": b"settings"})
+    submit = dialog.get_by_role("button", name="Upload")
+    expect(submit).to_be_disabled()
+    field.set_input_files({"name": "mod-settings.dat", "mimeType": "application/octet-stream", "buffer": b"settings"})
+    with page.expect_request("**/mod-settings/upload") as upload:
+        submit.click()
+    assert b'name="upload"; filename="mod-settings.dat"' in (upload.value.post_data_buffer or b"")
+    expect(panel.get_by_role("link", name="Download")).to_have_attribute("href", re.compile("/mod-settings/download$"))
+    panel.get_by_role("button", name="Reset").click()
+    dialog.get_by_role("button", name="Reset", exact=True).click()
+    expect(panel.get_by_text("Using default mod settings", exact=False)).to_be_visible()
+
+
+def test_configs_editor_preferences_and_restore(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    files = _serve_configs(page, single=True)
+    doc = files[CONFIG_SERVER_ID]
+    files[CONFIG_SERVER_ID] = doc.model_copy(
+        update={
+            "file": doc.file.model_copy(update={"relative_path": "settings.json"}),
+            "content": '{\n  "players": 20,\n  "options": { "enabled": true }\n}',
+        }
+    )
+    page.goto(f"{workspace_preview}/?tab=configs")
+    panel = page.locator("#app-configs-panel")
+    content = panel.locator(".cm-content")
+    expect(content.get_by_text('"enabled"', exact=True).last).to_have_css("color", "rgb(255, 203, 107)")
+    panel.get_by_role("button", name="Wrap lines").click()
+    expect(content).not_to_have_class(re.compile("cm-lineWrapping"))
+    panel.get_by_role("button", name="Find in file").click()
+    find = panel.locator(".cm-search input[name=search]")
+    find.press_sequentially("enabled")
+    expect(panel.locator(".cm-searchMatch").first).to_be_visible()
+    find.press("Escape")
+    content.click()
+    page.keyboard.press("Control+Home")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("End")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.type("0")
+    content.press("Control+s")
+    restore = panel.get_by_role("button", name="Restore line 2")
+    restore.click()
+    expect(content).not_to_contain_text("200")
+    expect(panel.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    content.press("Control+z")
+    expect(content).to_contain_text("200")
+    content.press("Control+y")
+    expect(content).not_to_contain_text("200")
+    page.reload()
+    expect(panel.get_by_role("button", name="Wrap lines")).to_have_attribute("aria-pressed", "false")
 
 
 def _save_row(name: str, *, world: str | None = None, terrain: bool = False, configured: bool = False) -> SaveRow:
@@ -822,7 +1264,11 @@ def test_workspace_preserves_app_tab_deep_links(
     tabs = page.get_by_role("tablist", name="App sections")
     chat = tabs.get_by_role("tab", name="Chat")
     expect(chat).to_have_attribute("aria-selected", "true")
+    _serve_configs(page)
     chat.press("ArrowLeft")
+    configs = tabs.get_by_role("tab", name="Configs")
+    expect(configs).to_have_attribute("aria-selected", "true")
+    configs.press("ArrowLeft")
     mods = tabs.get_by_role("tab", name="Mods")
     expect(mods).to_have_attribute("aria-selected", "true")
     mods.press("ArrowLeft")
@@ -830,6 +1276,8 @@ def test_workspace_preserves_app_tab_deep_links(
     expect(page).to_have_url(re.compile(r"[?&]tab=console(?:&|$)"))
     assert "dev_api=1" in page.url
     page.goto(f"{workspace_preview}/?tab=configs")
+    expect(configs).to_have_attribute("aria-selected", "true")
+    page.goto(f"{workspace_preview}/?tab=unknown")
     expect(tabs.get_by_role("tab", name="Console")).to_have_attribute(
         "aria-selected", "true"
     )
@@ -3330,6 +3778,7 @@ def _serve_preview(port: int) -> None:
         entry,
         name="gmod",
         scope="gmod",
+        supports_configs=False,
         supports_chat=False,
         supports_console_actions=False,
     )

@@ -2,6 +2,8 @@ import type { Snippet } from 'svelte';
 import type { components } from '../../../generated/api';
 import type { IconName } from '../../Icon.svelte';
 import { workspaceUrl, type InstancePath } from '../api';
+import { quantity } from '../files';
+export { formatModified, quantity } from '../files';
 
 type Schema = components['schemas'];
 export type Catalogue = Schema['SaveCatalogue'];
@@ -40,9 +42,6 @@ interface Group {
   terrain?: Row;
 }
 
-export const settingsWarning =
-  'Save or discard your Settings edits before changing the next start.';
-
 const types = {
   archive: { label: 'Save archive', icon: 'save' },
   world: { label: 'World folder', icon: 'folder' },
@@ -66,10 +65,6 @@ export function displayName(row: Row) {
 export function fullName(row: Row) {
   const name = displayName(row);
   return row.world ? row.world + ' / ' + name : name;
-}
-
-export function quantity(count: number, unit: string) {
-  return count + ' ' + unit + (count === 1 ? '' : 's');
 }
 
 export function totalSize(rows: readonly Row[]): number | null {
@@ -193,15 +188,6 @@ export function downloadUrl(path: InstancePath, row: Row, portable = true) {
   return workspaceUrl(path) + '/saves/download?' + query;
 }
 
-const modifiedDate = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-});
-
-export function formatModified(modified: string | number) {
-  return modifiedDate.format(typeof modified === 'string' ? Date.parse(modified) : modified);
-}
-
-export function selectable(row: Row, settingsBusy: boolean) {
-  return !settingsBusy && !row.configured && row.actions.includes('select');
+export function selectable(row: Row, selectionBlock?: string) {
+  return !selectionBlock && !row.configured && row.actions.includes('select');
 }

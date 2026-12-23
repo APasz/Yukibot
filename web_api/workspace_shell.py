@@ -74,6 +74,7 @@ class WorkspaceRuntime(WorkspaceModel):
 class WorkspaceSection(StrEnum):
     MODS = "mods"
     SAVES = "saves"
+    CONFIGS = "configs"
     CONSOLE = "console"
     CHAT = "chat"
     SETTINGS = "settings"

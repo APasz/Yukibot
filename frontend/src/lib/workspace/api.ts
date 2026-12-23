@@ -5,6 +5,7 @@ export const propertiesPath = `${workspacePath}/properties` as const;
 export const settingsPath = `${workspacePath}/settings` as const;
 export const modsPath = `${workspacePath}/mods` as const;
 export const savesPath = `${workspacePath}/saves` as const;
+export const configsPath = `${workspacePath}/configs` as const;
 export const logsPath = `${workspacePath}/logs` as const;
 export const consolePath = `${workspacePath}/console` as const;
 export type InstancePath = paths[typeof propertiesPath]['get']['parameters']['path'];

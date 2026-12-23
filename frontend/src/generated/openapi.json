@@ -18733,6 +18733,7 @@
         "enum": [
           "mods",
           "saves",
+          "configs",
           "console",
           "chat",
           "settings"

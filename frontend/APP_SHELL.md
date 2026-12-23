@@ -20,7 +20,7 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Saves appears between Mods and Chat for supported games at User level or higher. Mods and Chat are available from Visitor level on games that support each feature. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
+[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Mods and Chat are available from Visitor level on games that support each feature. Saves and Configs appear between Mods and Chat. Saves requires User level. Configs follows the lowest read level reported by the node for that app. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) keeps panel drafts in memory. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
@@ -30,9 +30,23 @@ Live connections retry automatically. One dismissible [notification](src/lib/not
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
+## Configs
+
+The [Configs panel](src/lib/workspace/configs/Configs.svelte) loads on first use at `?tab=configs`. **Files** groups game and mod sources. Search matches source labels and relative paths and opens matching branches. Press Enter to open the first available file in the visible tree. Clearing the search restores the previous tree. A lone file opens in **Edit** when there are no other folder actions.
+
+**New file** starts an in-memory draft. No file is created until you save it. Switch files or tabs freely. Downloads include only saved content. Leaving the page clears drafts.
+
+**Review** compares the saved and draft versions and lets you restore individual lines. You can undo a restoration in the editor. Use **Compare** for a full side-by-side view. On narrow screens, open **Compare** from **File actions** and switch between **Saved** and **Draft**.
+
+If the file or its destination has changed, compare the latest version and explicitly accept it as the base before saving again. **Discard & reload** replaces the draft only after a successful read. If you keep typing during the read, the editor preserves those edits.
+
+Save or discard local Settings edits before writing, creating or deleting configs. The same rule applies to Factorio binary uploads and resets. While a write is in progress, Settings and next-start selection wait for it to finish. Returning to Settings reloads the node's values.
+
+The editor loads CodeMirror and [Flat Black](src/lib/workspace/configs/flat-black.ts) on demand. Register new highlighters in [languages.ts](src/lib/workspace/configs/languages.ts). The node owns syntax validation. **File actions** controls font size, tab width and wrapping. Only those preferences persist locally per account.
+
 ## Configs API
 
-The [Portal routes](../web_api/config_routes.py) under `/api/workspace/{node_name}/{app_name}/configs` are ready for the Configs tab. The [node](../node_api/configs.py) checks access on every request. Editing is available while the game runs.
+The Configs tab uses the [Portal routes](../web_api/config_routes.py) under `/api/workspace/{node_name}/{app_name}/configs`. The [node](../node_api/configs.py) checks access on every request. Editing is available while the game runs.
 
 1. Load `GET /catalogue`. Use each root's creation and download flags and each file's `actions` and `disabled` reasons. Treat IDs and revisions as opaque.
 2. Open `GET /file?file_id=…`. Retain the returned `revision` with the draft and show any `warning` or `write_notice`.

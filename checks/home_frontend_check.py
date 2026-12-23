@@ -61,6 +61,7 @@ ENTRY = NodeAppEntry(
     supports_mods=True,
     supports_saves=True,
     supports_configs=True,
+    config_read_level=Power_Level.user,
     supports_chat=True,
     supports_settings=True,
     supports_console_actions=True,
@@ -227,7 +228,8 @@ def test_offline_projection_retains_apps_and_point_budgets_without_probes(
     assert app["players"] == ["Finch", "Moss"]
     assert app["scope_label"] == "Minecraft"
     capabilities = {item["id"]: item for item in app["capabilities"]}
-    assert set(capabilities) == {"chat", "console", "mods", "saves", "settings"}
+    assert set(capabilities) == {"chat", "console", "mods", "saves", "configs", "settings"}
+    assert capabilities["configs"]["href"].endswith("?tab=configs")
     assert capabilities["saves"]["href"].endswith("?tab=saves")
     assert capabilities["mods"]["href"].endswith("?tab=mods")
     assert capabilities["settings"]["href"].endswith("?tab=settings")

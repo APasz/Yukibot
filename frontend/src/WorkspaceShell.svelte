@@ -61,6 +61,14 @@
 
   let settings = $state<ReturnType<typeof AppSettings>>();
   let selectingSave = $state(false);
+  let writingConfig = $state(false);
+  const selectionPending = $derived(
+    selectingSave ? 'Waiting for the next start to be updated…' : undefined,
+  );
+  const configPending = $derived(
+    writingConfig ? 'Waiting for Configs to finish saving…' : undefined,
+  );
+  const settingsBlock = $derived(settings?.writeBlockReason());
 
   function readTab() {
     return new URL(location.href).searchParams.get('tab')?.trim().toLowerCase();
@@ -182,7 +190,7 @@
           <AppSettings
             bind:this={settings}
             {path}
-            unavailable={unavailable || selectingSave}
+            disabledReason={unavailable ? 'Node unavailable' : (selectionPending ?? configPending)}
             active={active === tab.id}
             defaultPageSize={initial.app_settings_page_size}
           />
@@ -224,8 +232,25 @@
                 active={active === tab.id}
                 userId={initial.identity.user_id}
                 running={runtime.running}
-                settingsBusy={settings?.hasLocalEdits() ?? false}
+                selectionBlock={configPending ?? settingsBlock}
                 bind:selecting={selectingSave}
+              />
+            {/snippet}
+          </DeferredPanel>
+        {:else if tab.id === 'configs'}
+          <DeferredPanel
+            active={active === tab.id}
+            label={tab.label}
+            load={() => import('./lib/workspace/configs/Configs.svelte')}
+          >
+            {#snippet children(Configs)}
+              <Configs
+                {path}
+                {unavailable}
+                active={active === tab.id}
+                userId={initial.identity.user_id}
+                writeBlock={selectionPending ?? settingsBlock}
+                bind:writing={writingConfig}
               />
             {/snippet}
           </DeferredPanel>

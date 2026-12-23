@@ -65,6 +65,7 @@ _SETTINGS = WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings")
 _CONSOLE = WorkspaceTab(id=WorkspaceSection.CONSOLE, label="Console")
 _MODS = WorkspaceTab(id=WorkspaceSection.MODS, label="Mods")
 _SAVES = WorkspaceTab(id=WorkspaceSection.SAVES, label="Saves")
+_CONFIGS = WorkspaceTab(id=WorkspaceSection.CONFIGS, label="Configs")
 _CHAT = WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat")
 
 
@@ -83,6 +84,8 @@ def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTa
         tabs.append(_MODS)
     if entry.supports_saves and level >= _CONTROL_LEVEL:
         tabs.append(_SAVES)
+    if entry.supports_configs and level >= entry.config_read_level:
+        tabs.append(_CONFIGS)
     if entry.supports_chat:
         tabs.append(_CHAT)
     return tuple(tabs)

@@ -229,6 +229,9 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         assert [tab.id for tab in visitor.tabs] == ["mods", "chat"]
         assert visitor.chat_url == "/mod-web/nodes/erin/chat/example"
         assert not visitor.properties and not visitor.logs
+        read.return_value = replace(entry, config_read_level=Power_Level.visitor)
+        assert [tab.id for tab in config().tabs] == ["mods", "configs", "chat"]
+        read.return_value = entry
         backend.user_level.return_value = Power_Level.user
         assert [tab.id for tab in config().tabs] == ["settings", "console", "mods", "saves", "chat"]
         backend.user_level.return_value = Power_Level.admin
@@ -238,14 +241,14 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         assert client.post(BASE + "/logs/archive", data={"ids": log_id}).status_code == 403
         backend.user_level.return_value = Power_Level.sudo
         operator = config()
-        assert [tab.id for tab in operator.tabs] == ["settings", "console", "mods", "saves", "chat"]
+        assert [tab.id for tab in operator.tabs] == ["settings", "console", "mods", "saves", "configs", "chat"]
         assert operator.properties and operator.logs
         assert operator.cpu and operator.cpu.running == 0 and operator.cpu.startup == 3
         assert operator.ram and operator.ram.running == operator.ram.startup == 6
         response = client.post(BASE + "/console", json=command, headers={"Origin": "https://other.test"})
         assert response.status_code == 403
         read.return_value = replace(
-            entry, supports_mods=False, supports_saves=False, supports_chat=False,
+            entry, supports_mods=False, supports_saves=False, supports_chat=False, supports_configs=False,
             supports_console_actions=False, supports_settings=False,
         )
         assert client.get(BASE + "/settings").status_code == 404

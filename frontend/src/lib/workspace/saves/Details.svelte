@@ -6,7 +6,6 @@
   import { offered } from '../api';
   import {
     selectable,
-    settingsWarning,
     displayName,
     downloadUrl,
     fullName,
@@ -26,7 +25,7 @@
     terrain,
     current,
     downloadOnly,
-    settingsBusy,
+    selectionBlock,
     change,
     blocked,
     writing,
@@ -37,7 +36,7 @@
     terrain?: Row;
     current?: Row;
     downloadOnly: boolean;
-    settingsBusy: boolean;
+    selectionBlock?: string;
     change: (action: Change, row: Row) => void;
   } = $props();
 
@@ -50,14 +49,14 @@
     return downloadOnly ? 'Download save' : type.label;
   });
   const size = $derived(portable && terrain ? totalSize([row, terrain]) : row.size_bytes);
-  const canSelect = $derived(selectable(row, settingsBusy));
+  const canSelect = $derived(selectable(row, selectionBlock));
   const reasons = $derived(
     new Set([
       row.warning,
       row.disabled.download,
       !downloadOnly && row.disabled.delete,
       !downloadOnly && row.disabled.select,
-      !downloadOnly && settingsBusy && offered(row, 'select') && settingsWarning,
+      !downloadOnly && offered(row, 'select') && selectionBlock,
     ]),
   );
 </script>
@@ -82,8 +81,8 @@
     {/if}
     {#if !allowed}
       <p class="notice warning" role="alert">
-        {action === 'select' && settingsBusy
-          ? settingsWarning
+        {action === 'select' && selectionBlock
+          ? selectionBlock
           : (row.disabled[action] ?? 'This action is no longer available.')}
       </p>
     {/if}

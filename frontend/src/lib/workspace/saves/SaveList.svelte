@@ -4,7 +4,6 @@
   import { offered, type InstancePath } from '../api';
   import {
     selectable,
-    settingsWarning,
     displayName,
     downloadUrl,
     fullName,
@@ -22,7 +21,7 @@
     path,
     blocked,
     writing,
-    settingsBusy,
+    selectionBlock,
     proposed,
     refreshing,
     refresh,
@@ -32,7 +31,7 @@
     path: InstancePath;
     blocked: boolean;
     writing: boolean;
-    settingsBusy: boolean;
+    selectionBlock?: string;
     proposed?: string;
     refreshing: boolean;
     refresh: () => void;
@@ -42,8 +41,8 @@
 
   const format = $derived(catalogue.policy.format);
   const selectionReason = $derived(
-    settingsBusy && catalogue.rows.some((row) => offered(row, 'select'))
-      ? settingsWarning
+    selectionBlock && catalogue.rows.some((row) => offered(row, 'select'))
+      ? selectionBlock
       : catalogue.rows.find((row) => row.disabled.select)?.disabled.select,
   );
   const tones = [
@@ -138,7 +137,7 @@
       {@const label = fullName(row)}
       {@const sizeText = row.size_bytes === null ? null : bytes(row.size_bytes)}
       {@const pending = proposed === row.id}
-      {@const canSelect = selectable(row, settingsBusy)}
+      {@const canSelect = selectable(row, selectionBlock)}
       {@const details = () => open({ kind: 'details', id: row.id })}
       {@const reason = row.warning || row.disabled.download}
       {@const title = (canSelect ? 'Preview next start with ' : 'Details for ') + label}
