@@ -1604,7 +1604,7 @@ class ModWebAppPageMixin(
         try:
             return ModWebModSortOrder(raw_order)
         except ValueError:
-            return ModWebModSortOrder.NEWEST
+            return ModWebModSortOrder.SOURCE
 
     @staticmethod
     def _replace_browser_query_value(*, ui: ModWebUi, param_name: str, value: str) -> None:
@@ -1638,7 +1638,7 @@ class ModWebAppPageMixin(
         cls._replace_browser_query_value(
             ui=ui,
             param_name=_APP_MOD_SORT_QUERY_PARAM,
-            value="" if order is ModWebModSortOrder.NEWEST else order.value,
+            value="" if order is ModWebModSortOrder.SOURCE else order.value,
         )
 
     @staticmethod
@@ -2032,17 +2032,11 @@ class ModWebAppPageMixin(
         include_builtin: bool = False,
         include_client: bool = True,
     ) -> str:
-        ordered_mods = tuple(
-            sorted(
-                (
-                    entry
-                    for entry in mods
-                    if (include_disabled or entry.placement is not ModPlacement.SERVER_DISABLED)
-                    and (include_builtin or entry.mod_type is not ModType.BUILTIN)
-                    and (include_client or entry.mod_type is not ModType.CLIENT)
-                ),
-                key=lambda entry: (entry.friendly.casefold(), entry.name.casefold()),
-            )
+        filtered_mods = tuple(
+            entry for entry in mods
+            if (include_disabled or entry.placement is not ModPlacement.SERVER_DISABLED)
+            and (include_builtin or entry.mod_type is not ModType.BUILTIN)
+            and (include_client or entry.placement is not ModPlacement.CLIENT_ONLY)
         )
 
         def is_optional(entry: NodeModEntry) -> bool:
@@ -2094,25 +2088,25 @@ class ModWebAppPageMixin(
 
         match output_format:
             case ModWebModlistFormat.PLAINTEXT:
-                body = "\n".join(display_line(entry, lambda value: value) for entry in ordered_mods)
+                body = "\n".join(display_line(entry, lambda value: value) for entry in filtered_mods)
                 return f"{plaintext_heading}\n\n{body}" if body else plaintext_heading
             case ModWebModlistFormat.JSON:
-                payload = [structured_item(entry) for entry in ordered_mods]
+                payload = [structured_item(entry) for entry in filtered_mods]
                 return json.dumps(payload, ensure_ascii=False, indent=4)
             case ModWebModlistFormat.JSONL:
-                return "\n".join(json.dumps(structured_item(entry), ensure_ascii=False) for entry in ordered_mods)
+                return "\n".join(json.dumps(structured_item(entry), ensure_ascii=False) for entry in filtered_mods)
             case ModWebModlistFormat.CSV:
                 columns = ["name"]
                 if include_version:
                     columns.append("version")
                 if include_filename:
                     columns.append("filename")
-                if any(is_optional(entry) for entry in ordered_mods):
+                if any(is_optional(entry) for entry in filtered_mods):
                     columns.append("optional")
                 output = StringIO(newline="")
                 writer = csv.writer(output, lineterminator="\n")
                 writer.writerow(columns)
-                for entry in ordered_mods:
+                for entry in filtered_mods:
                     item = structured_item(entry)
                     row: list[object] = []
                     for column in columns:
@@ -2133,7 +2127,7 @@ class ModWebAppPageMixin(
                 header = f"| {' | '.join(columns)} |"
                 separator = f"| {' | '.join('---' for _column in columns)} |"
                 rows: list[str] = [header, separator]
-                for entry in ordered_mods:
+                for entry in filtered_mods:
                     display_name = markdown_cell(entry.friendly)
                     if is_optional(entry):
                         display_name = f"{display_name} [Optional]"
@@ -2151,7 +2145,7 @@ class ModWebAppPageMixin(
                 body = "\n".join(rows)
                 return f"{heading}\n\n{body}"
             case ModWebModlistFormat.MARKDOWN_COMMONMARK:
-                body = "\n".join(f"- {display_line(entry, markdown_text)}" for entry in ordered_mods)
+                body = "\n".join(f"- {display_line(entry, markdown_text)}" for entry in filtered_mods)
                 heading = (
                     f"# {markdown_text(instance_name)} [{markdown_text(version_label)}]"
                     if include_pack_version
@@ -2160,7 +2154,7 @@ class ModWebAppPageMixin(
                 return f"{heading}\n\n{body}" if body else heading
             case ModWebModlistFormat.DISCORD:
                 lines: list[str] = []
-                for entry in ordered_mods:
+                for entry in filtered_mods:
                     parts = [f"**{discord_text(entry.friendly)}**"]
                     if is_optional(entry):
                         parts.append("[Optional]")
@@ -2514,7 +2508,7 @@ class ModWebAppPageMixin(
         search_query: str = "",
         on_search: Callable[[ModWebValueContainer], None] | None = None,
         show_sort: bool = False,
-        sort_order: ModWebModSortOrder = ModWebModSortOrder.NEWEST,
+        sort_order: ModWebModSortOrder = ModWebModSortOrder.SOURCE,
         on_sort: Callable[[ModWebValueContainer], None] | None = None,
     ) -> _ModWebModToolbarBindings:
         can_upload_mod: bool = upload_mod is not None and self._user_has_level(user, Power_Level.user)

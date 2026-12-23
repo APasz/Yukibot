@@ -181,6 +181,14 @@ class ModPropertiesEdit(NodeModPropertiesUpdateRequest):
     action: Literal[ModAction.UPDATE_PROPERTIES]
 
 
+class ModDescriptionEdit(BaseModel):
+    """Only a catalogue annotation. It cannot change the source or its files."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    action: Literal[ModAction.UPDATE_DESCRIPTION]
+    description: str | None
+
+
 class ModClientRequirement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -190,7 +198,7 @@ class ModClientRequirement(BaseModel):
 
 class ModEdit(ModRequest):
     id: ModId
-    change: ModNotesEdit | ModPropertiesEdit | ModClientRequirement = Field(discriminator="action")
+    change: ModNotesEdit | ModPropertiesEdit | ModDescriptionEdit | ModClientRequirement = Field(discriminator="action")
 
 
 class ModRow(BaseModel):
@@ -200,6 +208,7 @@ class ModRow(BaseModel):
     source: ModSourceKind
     name: str
     friendly: str
+    title_truncated: bool = False
     description: str | None
     version: str | None
     origin: str
@@ -209,6 +218,7 @@ class ModRow(BaseModel):
     placement: ModPlacement
     client_required: bool
     client_pack_eligible: bool
+    can_change_pack_inclusion: bool = False
     client_pack: ClientPackConfig
     download_block_reason: ModDownloadBlockReason | None
     download_block_label: str | None
@@ -237,6 +247,7 @@ class ModCatalogue(BaseModel):
     can_refresh: bool
     pack_settings: ModPackSettings | None
     can_publish_pack: bool
+    can_download_private_packs: bool = False
     published_version: str | None
     pack_dirty: bool
 

@@ -52,6 +52,8 @@ from apps._launcher_metadata import (
 )
 from apps._mod import Mod, Mod_Manager, ModUploadRollbackError, RunningModClassificationError
 from apps._mod_catalog import ModAction, ModCatalog, ModInventoryEntry, ModSourceKind
+from apps._mod_metadata import ModIdentity, ModIdentityKind, ScopeModMetadataStore
+from apps._mod_models import ModReference
 from apps.factorio import FactorioModPortalCandidate, FactorioVanillaMod
 from apps.sevendays import Mod_7D2D
 from apps.sevendays.mod_upload import PreparedModComponent, prepare_mod_archive
@@ -92,6 +94,29 @@ class ModUploadPaths(Protocol):
         actor_user_id: int,
         placement: ModPlacement,
     ) -> mod_contracts.NodeModUploadBatchResult: ...
+
+
+def _remote_identity(reference: ModReference) -> ModIdentity:
+    return ModIdentity(kind=ModIdentityKind.PROVIDER, namespace=reference.source.value, value=reference.source_key)
+
+
+def _description_store(app: App) -> ScopeModMetadataStore:
+    return ScopeModMetadataStore.for_scope(app.cfg.apps_dir, app.scope or app.name)
+
+
+def _annotated_entries(app: App, entries: Iterable[ModInventoryEntry]) -> Iterable[ModInventoryEntry]:
+    """Overlay shared descriptions without mutating cached source snapshots."""
+    store = None
+    for entry in entries:
+        if entry.reference.source is not ModSourceKind.LOCAL:
+            if store is None:
+                store = _description_store(app)
+                store.refresh()
+            shared = store.resolve((_remote_identity(entry.reference),))
+            if shared and shared.description:
+                overrides = entry.metadata_overrides.model_copy(update={"description": shared.description})
+                entry = replace(entry, description=shared.description, metadata_overrides=overrides)
+        yield entry
 
 
 def _http_exception(status_code: int, detail: str) -> HTTPException:
@@ -667,7 +692,9 @@ class NodeModService:
             cached = self._inventory_cache.get(app_key)
             if not fresh and cached is not None and now - cached.captured_at_seconds < _MOD_INVENTORY_CACHE_TTL_SECONDS:
                 return cached
-            if not fresh and cached is not None and await self.local_inventory_unchanged(app, cached):
+            # A review bypasses the TTL, but an unchanged filesystem stamp still
+            # proves the local snapshot current. Remote sources have no such stamp.
+            if cached is not None and await self.local_inventory_unchanged(app, cached):
                 inventory = replace(cached, captured_at_seconds=time.monotonic())
             else:
                 inventory = await self._refresh_inventory(app)
@@ -705,7 +732,7 @@ class NodeModService:
             if isinstance(app, Gmod)
             else None
         )
-        mods = tuple(self._inventory_entry_to_node_entry(entry) for entry in entries)
+        mods = tuple(self._inventory_entry_to_node_entry(entry) for entry in _annotated_entries(app, entries))
         statuses = tuple(
             mod_contracts.NodeModSourceStatus.from_source_status(
                 status,
@@ -1989,6 +2016,37 @@ class NodeModService:
         except ValueError as xcp:
             raise _http_exception(409, str(xcp)) from xcp
 
+    async def update_description(
+        self, *, app: App, entry: mod_contracts.NodeModEntry, actor_user_id: int, description: str | None,
+    ) -> None:
+        await mod_contracts.require_mod_permission(
+            self._require_acl(), actor_user_id,
+            mod_contracts.required_mod_mutation_level(mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES),
+        )
+
+        def save() -> None:
+            if entry.source is ModSourceKind.LOCAL:
+                manager = app.has_mod_manager
+                mod = reviewed_mod(manager, entry)
+                manager.shared_metadata.save_description(mod.metadata_identities(scope=manager.scope), description)
+                mod.cfg.metadata_overrides = mod.cfg.metadata_overrides.model_copy(update={"description": description or None})
+            else:
+                _description_store(app).save_description((_remote_identity(entry.reference),), description)
+
+        try:
+            await run_blocking_owned(save)
+        except OSError as error:
+            log.exception("Failed to save mod description for %s/%s", app.name, entry.id)
+            raise _http_exception(500, "Could not write the shared mod description.") from error
+        except (ValueError, RuntimeError) as error:
+            raise _http_exception(409, "Could not save the description. Refresh the catalogue and retry.") from error
+        finally:
+            self._invalidate_mod_inventory(app.name)
+        traffic_log.info(
+            "Node API mod description updated: node=%s app=%s mod=%s actor=%s",
+            self._node_name(), app.name, entry.name, actor_user_id,
+        )
+
     async def update_mod_properties(
         self,
         *,
@@ -2203,4 +2261,5 @@ class NodeModService:
             artifact_available=entry.artifact_available,
             artifact_revision=artifact_revision,
             client_required=entry.client_required,
+            title_truncated=entry.title_truncated,
         )

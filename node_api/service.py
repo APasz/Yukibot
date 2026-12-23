@@ -901,6 +901,7 @@ class NodeApiService:
             running=app.check_running(),
             enabled=app.cfg.enabled,
             supports_mods=getattr(app, "mod_catalog", None) is not None,
+            client_pack_published_version=app.cfg.client_pack_published_version,
             supports_configs=app.supports_config_files,
             supports_settings=app.supports_settings,
             supports_console_actions=bool(
@@ -981,7 +982,6 @@ class NodeApiService:
             ),
             supports_names=supports_name_groups(app),
             client_pack_content_dirty=app.cfg.client_pack_content_dirty,
-            client_pack_published_version=app.cfg.client_pack_published_version,
             client_pack_next_version=app.next_client_pack_version,
             client_pack_published_changelog=app.cfg.client_pack_published_changelog,
             client_pack_releases=app.client_pack_releases,

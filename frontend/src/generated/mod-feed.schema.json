@@ -1,0 +1,765 @@
+{
+  "$defs": {
+    "AppModCapabilities": {
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ModDistributionMode"
+        },
+        "supports_raw_download": {
+          "default": false,
+          "title": "Supports Raw Download",
+          "type": "boolean"
+        },
+        "supports_mod_updates": {
+          "default": false,
+          "title": "Supports Mod Updates",
+          "type": "boolean"
+        },
+        "supports_client_only": {
+          "default": false,
+          "title": "Supports Client Only",
+          "type": "boolean"
+        },
+        "supports_client_pack": {
+          "default": false,
+          "title": "Supports Client Pack",
+          "type": "boolean"
+        },
+        "supports_launcher_formats": {
+          "default": false,
+          "title": "Supports Launcher Formats",
+          "type": "boolean"
+        },
+        "include_client_overrides": {
+          "default": false,
+          "title": "Include Client Overrides",
+          "type": "boolean"
+        },
+        "launcher_metadata_providers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Provider"
+          },
+          "title": "Launcher Metadata Providers",
+          "type": "array"
+        },
+        "requires_client_name_files": {
+          "default": false,
+          "title": "Requires Client Name Files",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "AppModCapabilities",
+      "type": "object"
+    },
+    "CatalogueSource": {
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ModSourceKind"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "healthy": {
+          "title": "Healthy",
+          "type": "boolean"
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Warning"
+        },
+        "using_cached_entries": {
+          "title": "Using Cached Entries",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "label",
+        "healthy",
+        "warning",
+        "using_cached_entries"
+      ],
+      "title": "CatalogueSource",
+      "type": "object"
+    },
+    "ClientPackConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "included_in_client": {
+          "default": true,
+          "title": "Included In Client",
+          "type": "boolean"
+        },
+        "policy": {
+          "$ref": "#/$defs/ClientPackPolicy",
+          "default": "required"
+        },
+        "choice_group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice Group"
+        },
+        "default_choice": {
+          "default": false,
+          "title": "Default Choice",
+          "type": "boolean"
+        },
+        "default_selected": {
+          "default": false,
+          "title": "Default Selected",
+          "type": "boolean"
+        }
+      },
+      "title": "ClientPackConfig",
+      "type": "object"
+    },
+    "ClientPackKubeJsScript": {
+      "additionalProperties": false,
+      "properties": {
+        "relative_path": {
+          "title": "Relative Path",
+          "type": "string"
+        },
+        "included": {
+          "default": true,
+          "title": "Included",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "relative_path"
+      ],
+      "title": "ClientPackKubeJsScript",
+      "type": "object"
+    },
+    "ClientPackMetadataConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Description",
+          "type": "string"
+        },
+        "filename_template": {
+          "default": "{pack_name}-{version}",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Filename Template",
+          "type": "string"
+        },
+        "include_servers_dat": {
+          "default": true,
+          "title": "Include Servers Dat",
+          "type": "boolean"
+        },
+        "include_options_txt": {
+          "default": true,
+          "title": "Include Options Txt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ClientPackMetadataConfig",
+      "type": "object"
+    },
+    "ClientPackPolicy": {
+      "enum": [
+        "required",
+        "optional",
+        "alternative"
+      ],
+      "title": "ClientPackPolicy",
+      "type": "string"
+    },
+    "ModAction": {
+      "description": "An action that a source can support for one inventory entry.",
+      "enum": [
+        "download",
+        "check_update",
+        "enable",
+        "disable",
+        "toggle_coremod",
+        "toggle_download_block",
+        "update_properties",
+        "update_description",
+        "update_notes",
+        "update_client_required",
+        "delete"
+      ],
+      "title": "ModAction",
+      "type": "string"
+    },
+    "ModCatalogue": {
+      "properties": {
+        "revision": {
+          "title": "Revision",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/CatalogueSource"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "mods": {
+          "items": {
+            "$ref": "#/$defs/ModRow"
+          },
+          "title": "Mods",
+          "type": "array"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/AppModCapabilities"
+        },
+        "upload_limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeModUploadLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inspect_uploads": {
+          "title": "Inspect Uploads",
+          "type": "boolean"
+        },
+        "can_refresh": {
+          "title": "Can Refresh",
+          "type": "boolean"
+        },
+        "pack_settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModPackSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "can_publish_pack": {
+          "title": "Can Publish Pack",
+          "type": "boolean"
+        },
+        "can_download_private_packs": {
+          "default": false,
+          "title": "Can Download Private Packs",
+          "type": "boolean"
+        },
+        "published_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Published Version"
+        },
+        "pack_dirty": {
+          "title": "Pack Dirty",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "revision",
+        "sources",
+        "mods",
+        "capabilities",
+        "upload_limits",
+        "inspect_uploads",
+        "can_refresh",
+        "pack_settings",
+        "can_publish_pack",
+        "published_version",
+        "pack_dirty"
+      ],
+      "title": "ModCatalogue",
+      "type": "object"
+    },
+    "ModDistributionMode": {
+      "enum": [
+        "none",
+        "raw_enabled",
+        "side_aware_generic_client_pack",
+        "minecraft_launcher_pack",
+        "server_push",
+        "external_manifest"
+      ],
+      "title": "ModDistributionMode",
+      "type": "string"
+    },
+    "ModDownloadBlockReason": {
+      "enum": [
+        "server_only",
+        "builtin",
+        "artifact",
+        "other"
+      ],
+      "title": "ModDownloadBlockReason",
+      "type": "string"
+    },
+    "ModMetadataOverrides": {
+      "additionalProperties": false,
+      "description": "Optional operator-supplied mod metadata shown in place of detected values.",
+      "properties": {
+        "friendly_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Friendly Name"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Origin"
+        },
+        "added": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Added"
+        }
+      },
+      "title": "ModMetadataOverrides",
+      "type": "object"
+    },
+    "ModPackSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientPackMetadataConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kubejs_scripts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ClientPackKubeJsScript"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kubejs Scripts"
+        }
+      },
+      "title": "ModPackSettings",
+      "type": "object"
+    },
+    "ModPageLink": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "url"
+      ],
+      "title": "ModPageLink",
+      "type": "object"
+    },
+    "ModPlacement": {
+      "enum": [
+        "server_enabled",
+        "server_disabled",
+        "client_only"
+      ],
+      "title": "ModPlacement",
+      "type": "string"
+    },
+    "ModProgress": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ModAction"
+        },
+        "completed": {
+          "title": "Completed",
+          "type": "integer"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "completed",
+        "total"
+      ],
+      "title": "ModProgress",
+      "type": "object"
+    },
+    "ModRow": {
+      "description": "Public catalogue fields. Node paths and launcher file credentials stay on the node.",
+      "properties": {
+        "id": {
+          "maxLength": 2048,
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ModSourceKind"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "friendly": {
+          "title": "Friendly",
+          "type": "string"
+        },
+        "title_truncated": {
+          "default": false,
+          "title": "Title Truncated",
+          "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "added": {
+          "format": "date-time",
+          "title": "Added",
+          "type": "string"
+        },
+        "size_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Size Bytes"
+        },
+        "mod_type": {
+          "$ref": "#/$defs/ModType"
+        },
+        "placement": {
+          "$ref": "#/$defs/ModPlacement"
+        },
+        "client_required": {
+          "title": "Client Required",
+          "type": "boolean"
+        },
+        "client_pack_eligible": {
+          "title": "Client Pack Eligible",
+          "type": "boolean"
+        },
+        "can_change_pack_inclusion": {
+          "default": false,
+          "title": "Can Change Pack Inclusion",
+          "type": "boolean"
+        },
+        "client_pack": {
+          "$ref": "#/$defs/ClientPackConfig"
+        },
+        "download_block_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModDownloadBlockReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "download_block_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Download Block Label"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Notes"
+        },
+        "mod_pages": {
+          "items": {
+            "$ref": "#/$defs/ModPageLink"
+          },
+          "title": "Mod Pages",
+          "type": "array"
+        },
+        "metadata_overrides": {
+          "$ref": "#/$defs/ModMetadataOverrides"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ModAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "disabled": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ModAction"
+          },
+          "title": "Disabled",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "name",
+        "friendly",
+        "description",
+        "version",
+        "origin",
+        "added",
+        "size_bytes",
+        "mod_type",
+        "placement",
+        "client_required",
+        "client_pack_eligible",
+        "client_pack",
+        "download_block_reason",
+        "download_block_label",
+        "notes",
+        "mod_pages",
+        "metadata_overrides",
+        "actions",
+        "disabled"
+      ],
+      "title": "ModRow",
+      "type": "object"
+    },
+    "ModSourceKind": {
+      "description": "A backend that supplies managed mods for an app.",
+      "enum": [
+        "local",
+        "steam_workshop",
+        "scs_server_packages"
+      ],
+      "title": "ModSourceKind",
+      "type": "string"
+    },
+    "ModType": {
+      "enum": [
+        "regular",
+        "coremod",
+        "builtin",
+        "server",
+        "client",
+        "yukibot"
+      ],
+      "title": "ModType",
+      "type": "string"
+    },
+    "NodeModUploadLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Max Bytes",
+          "type": "integer"
+        },
+        "max_extracted_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Max Extracted Bytes",
+          "type": "integer"
+        },
+        "max_file_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Max File Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_bytes",
+        "max_extracted_bytes",
+        "max_file_bytes"
+      ],
+      "title": "NodeModUploadLimits",
+      "type": "object"
+    },
+    "Provider": {
+      "description": "Supported mod provider identifiers.",
+      "enum": [
+        "MODRINTH",
+        "CURSEFORGE",
+        "NEXUSMODS",
+        "WUBE",
+        "MODIO",
+        "STEAM",
+        "TRANSPORTFEVERNET"
+      ],
+      "title": "Provider",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "catalogue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModCatalogue"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "progress": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModProgress"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "user_id": {
+      "title": "User Id",
+      "type": "string"
+    },
+    "heartbeat_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Heartbeat Seconds",
+      "type": "number"
+    }
+  },
+  "required": [
+    "catalogue",
+    "progress",
+    "user_id",
+    "heartbeat_seconds"
+  ],
+  "title": "ModPanelFeed",
+  "type": "object"
+}

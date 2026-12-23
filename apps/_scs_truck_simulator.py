@@ -1230,6 +1230,7 @@ class ScsServerPackageModSource:
                     client_pack_eligible=False,
                     artifact=None,
                     client_required=not optional,
+                    title_truncated=not full_name,
                     description=description,
                     mod_pages=(
                         ModPageLink(

@@ -1,15 +1,14 @@
 """Browser API for the per-instance Mods panel."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from apps._mod_models import ModPlacement, ModSourceKind
 from apps._mod_workspace import (
     ModBatch,
     ModEdit,
-    ModFeed,
     ModOutcome,
     ModPackEdit,
     ModPackSaved,
@@ -33,6 +32,7 @@ from .browser import (
     no_browser_cache,
     require_same_origin,
 )
+from .mod_models import ModListOptions, ModPackDetails, ModPanelFeed
 
 if TYPE_CHECKING:
     from web_dash.app_mods import ModWebModsMixin
@@ -50,8 +50,18 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
         return backend
 
     @router.get("/catalogue", operation_id="workspace_mods")
-    async def catalogue(request: Request, node_name: str, app_name: str, known: str | None = None) -> ModFeed:
+    async def catalogue(request: Request, node_name: str, app_name: str, known: str | None = None) -> ModPanelFeed:
         return await service().catalogue(request, node_name, app_name, known)
+
+    @router.get("/pack", operation_id="workspace_mod_pack_details")
+    async def pack_details(request: Request, node_name: str, app_name: str) -> ModPackDetails:
+        return await service().mod_pack_details(request, node_name, app_name)
+
+    @router.get("/list", operation_id="workspace_mod_list")
+    async def mod_list(
+        request: Request, node_name: str, app_name: str, options: Annotated[ModListOptions, Query()]
+    ) -> str:
+        return await service().mod_list_text(request, node_name, app_name, options)
 
     @router.get("/events", include_in_schema=False)
     async def events(request: Request, node_name: str, app_name: str, known: str | None = None) -> StreamingResponse:

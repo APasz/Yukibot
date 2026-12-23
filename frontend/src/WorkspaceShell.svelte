@@ -58,6 +58,12 @@
   let propertiesOpen = $state(untrack(() => initial.properties && requested === 'properties'));
   const active = $derived(tabs.find((tab) => tab.id === requested)?.id ?? tabs[0]?.id);
 
+  const loadMods = () => import('./lib/workspace/mods/Mods.svelte');
+  let modsPanel = $state.raw<ReturnType<typeof loadMods>>();
+  $effect(() => {
+    if (active === 'mods') modsPanel ??= loadMods();
+  });
+
   function readTab() {
     return new URL(location.href).searchParams.get('tab')?.trim().toLowerCase();
   }
@@ -190,6 +196,23 @@
             logs={initial.logs}
             userId={initial.identity.user_id}
           />
+        {:else if tab.id === 'mods' && modsPanel}
+          {#await modsPanel}
+            <p class="panel muted" role="status">Loading mods…</p>
+          {:then { default: Mods }}
+            <Mods
+              {path}
+              {unavailable}
+              active={active === tab.id}
+              userId={initial.identity.user_id}
+              defaultPageSize={initial.app_settings_page_size}
+            />
+          {:catch}
+            <div class="notice error" role="alert">
+              Could not load the Mods tab.
+              <button onclick={() => location.reload()}>Reload page</button>
+            </div>
+          {/await}
         {:else if tab.id === 'chat'}
           <Chat
             nodeName={initial.node}

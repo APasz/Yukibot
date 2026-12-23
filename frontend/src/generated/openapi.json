@@ -3420,7 +3420,222 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ModFeed"
+                  "$ref": "#/components/schemas/ModPanelFeed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/pack": {
+      "get": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Pack Details",
+        "operationId": "workspace_mod_pack_details",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPackDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Configure Pack",
+        "operationId": "workspace_save_client_pack",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModPackEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModPackSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/mods/list": {
+      "get": {
+        "tags": [
+          "mods"
+        ],
+        "summary": "Mod List",
+        "operationId": "workspace_mod_list",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "output_format",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ModWebModlistFormat"
+            }
+          },
+          {
+            "name": "include_version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "boolean",
+              "title": "Include Version"
+            }
+          },
+          {
+            "name": "include_filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "boolean",
+              "title": "Include Filename"
+            }
+          },
+          {
+            "name": "include_disabled",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "boolean",
+              "title": "Include Disabled"
+            }
+          },
+          {
+            "name": "include_builtin",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "boolean",
+              "title": "Include Builtin"
+            }
+          },
+          {
+            "name": "include_client",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "boolean",
+              "title": "Include Client"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "title": "Response Workspace Mod List"
                 }
               }
             }
@@ -3543,67 +3758,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ModOutcome"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/workspace/{node_name}/{app_name}/mods/pack": {
-      "put": {
-        "tags": [
-          "mods"
-        ],
-        "summary": "Configure Pack",
-        "operationId": "workspace_save_client_pack",
-        "parameters": [
-          {
-            "name": "node_name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Node Name"
-            }
-          },
-          {
-            "name": "app_name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "App Name"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ModPackEdit"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ModPackSaved"
                 }
               }
             }
@@ -8483,6 +8637,7 @@
           "toggle_coremod",
           "toggle_download_block",
           "update_properties",
+          "update_description",
           "update_notes",
           "update_client_required",
           "delete"
@@ -8581,6 +8736,11 @@
             "type": "boolean",
             "title": "Can Publish Pack"
           },
+          "can_download_private_packs": {
+            "type": "boolean",
+            "title": "Can Download Private Packs",
+            "default": false
+          },
           "published_version": {
             "anyOf": [
               {
@@ -8633,6 +8793,34 @@
         ],
         "title": "ModClientRequirement"
       },
+      "ModDescriptionEdit": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "update_description",
+            "title": "Action"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "description"
+        ],
+        "title": "ModDescriptionEdit",
+        "description": "Only a catalogue annotation. It cannot change the source or its files."
+      },
       "ModDistributionMode": {
         "type": "string",
         "enum": [
@@ -8676,6 +8864,9 @@
                 "$ref": "#/components/schemas/ModPropertiesEdit"
               },
               {
+                "$ref": "#/components/schemas/ModDescriptionEdit"
+              },
+              {
                 "$ref": "#/components/schemas/ModClientRequirement"
               }
             ],
@@ -8684,6 +8875,7 @@
               "propertyName": "action",
               "mapping": {
                 "update_client_required": "#/components/schemas/ModClientRequirement",
+                "update_description": "#/components/schemas/ModDescriptionEdit",
                 "update_notes": "#/components/schemas/ModNotesEdit",
                 "update_properties": "#/components/schemas/ModPropertiesEdit"
               }
@@ -8698,37 +8890,6 @@
           "change"
         ],
         "title": "ModEdit"
-      },
-      "ModFeed": {
-        "properties": {
-          "catalogue": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ModCatalogue"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "progress": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ModProgress"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "catalogue",
-          "progress"
-        ],
-        "title": "ModFeed",
-        "description": "Omit the inventory when the subscriber already has this revision."
       },
       "ModMetadataOverrides": {
         "properties": {
@@ -8856,6 +9017,40 @@
         ],
         "title": "ModOutcome"
       },
+      "ModPackDetails": {
+        "properties": {
+          "releases": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Releases"
+          },
+          "file_previews": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "File Previews"
+          },
+          "suggested_changelog": {
+            "type": "string",
+            "title": "Suggested Changelog"
+          },
+          "has_scripts": {
+            "type": "boolean",
+            "title": "Has Scripts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "releases",
+          "file_previews",
+          "suggested_changelog",
+          "has_scripts"
+        ],
+        "title": "ModPackDetails"
+      },
       "ModPackEdit": {
         "properties": {
           "metadata": {
@@ -8975,6 +9170,47 @@
           "url"
         ],
         "title": "ModPageLink"
+      },
+      "ModPanelFeed": {
+        "properties": {
+          "catalogue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModCatalogue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "heartbeat_seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Heartbeat Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "catalogue",
+          "progress",
+          "user_id",
+          "heartbeat_seconds"
+        ],
+        "title": "ModPanelFeed"
       },
       "ModPlacement": {
         "type": "string",
@@ -9156,6 +9392,11 @@
             "type": "string",
             "title": "Friendly"
           },
+          "title_truncated": {
+            "type": "boolean",
+            "title": "Title Truncated",
+            "default": false
+          },
           "description": {
             "anyOf": [
               {
@@ -9211,6 +9452,11 @@
           "client_pack_eligible": {
             "type": "boolean",
             "title": "Client Pack Eligible"
+          },
+          "can_change_pack_inclusion": {
+            "type": "boolean",
+            "title": "Can Change Pack Inclusion",
+            "default": false
           },
           "client_pack": {
             "$ref": "#/components/schemas/ClientPackConfig"
@@ -9584,6 +9830,19 @@
           "light"
         ],
         "title": "ModWebColorScheme"
+      },
+      "ModWebModlistFormat": {
+        "type": "string",
+        "enum": [
+          "plaintext",
+          "discord",
+          "json",
+          "jsonl",
+          "markdown_gfm",
+          "markdown_commonmark",
+          "csv"
+        ],
+        "title": "ModWebModlistFormat"
       },
       "ModWebNotificationType": {
         "type": "string",
@@ -16559,6 +16818,7 @@
       "WorkspaceSection": {
         "type": "string",
         "enum": [
+          "mods",
           "console",
           "chat",
           "settings"

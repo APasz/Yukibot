@@ -94,6 +94,10 @@ class _ClientPackHashCache:
 class NodeClientPackService:
     """Owns client-pack configuration plus mod archive assembly and downloads."""
 
+    @staticmethod
+    def inclusion_level(mod_type: ModType) -> Power_Level:
+        return Power_Level.sudo if mod_type is ModType.YUKIBOT else Power_Level.admin
+
     def __init__(
         self,
         *,
@@ -272,8 +276,9 @@ class NodeClientPackService:
             return "No regular options.txt file exists in client overrides."
         try:
             return options_path.read_text(encoding="utf-8", errors="replace")
-        except OSError as xcp:
-            return f"Could not read {options_path}: {xcp}"
+        except OSError:
+            logging.getLogger(__name__).warning("Could not read %s", options_path, exc_info=True)
+            return "Could not read options.txt in client overrides."
 
     def file_previews(self, app: App[ConfigT]) -> tuple[ClientPackFilePreview, ...]:
         metadata = self.metadata(app)
@@ -441,7 +446,7 @@ class NodeClientPackService:
             previous_dirty = cfg.client_pack_content_dirty
             previous_configs: dict[str, ClientPackConfig] = {}
             changes: dict[str, ClientPackConfig] = {}
-            requires_sudo = False
+            required_level = Power_Level.admin
             cancelled = False
             try:
                 for item in update.mods:
@@ -449,15 +454,12 @@ class NodeClientPackService:
                     previous = mod.cfg.client_pack
                     if previous == item.client_pack:
                         continue
-                    if (
-                        mod.mod_type is ModType.YUKIBOT
-                        and previous.included_in_client != item.client_pack.included_in_client
-                    ):
-                        requires_sudo = True
+                    if previous.included_in_client != item.client_pack.included_in_client:
+                        required_level = max(required_level, self.inclusion_level(mod.mod_type))
                     previous_configs[item.mod_name] = previous
                     changes[item.mod_name] = item.client_pack
-                if requires_sudo:
-                    await require_mod_permission(acl, actor_user_id, Power_Level.sudo)
+                if required_level > Power_Level.admin:
+                    await require_mod_permission(acl, actor_user_id, required_level)
                 if changes:
                     # Defer disconnects until both the mod database and instance settings are saved.
                     cancelled = await wait_with_deferred_cancellation(

@@ -38,6 +38,8 @@
     more: 'M5 12h.01 M12 12h.01 M19 12h.01',
     expand: 'M9 3H3v6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6',
     close: 'm6 6 12 12 M6 18 18 6',
+    trash: 'M4 7h16 M6 7l1 14h10l1-14 M9 7V4h6v3 M10 11v6 M14 11v6',
+    checklist: 'M9 6h12 M9 12h12 M9 18h12 M2 5l2 2 3-4 M2 11l2 2 3-4 M2 17l2 2 3-4',
     marker: 'M5 21V3h14l-3 5 3 5H5',
     spinner: 'M12 3a9 9 0 1 1-9 9',
     check: 'm5 12 4 4L19 6',

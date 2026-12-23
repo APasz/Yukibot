@@ -20,7 +20,7 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Chat is available from Visitor level on games that support it. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
+[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Mods and Chat are available from Visitor level on games that support each feature. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) keeps panel drafts in memory. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
@@ -30,15 +30,20 @@ Live connections retry automatically. One dismissible [notification](src/lib/not
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
-## Mods backend
+## Mods
 
-The [Mods routes](../web_api/mod_routes.py) are available under `/api/workspace/{node_name}/{app_name}/mods`. The tab stays hidden until its panel is ready. Use the generated API types for requests and [the shared models](../apps/_mod_workspace.py) for the field definitions.
+The [Mods panel](src/lib/workspace/mods/Mods.svelte) loads on first use and opens at `?tab=mods` for instances with a mod catalogue. It uses the App Settings row count as its initial page size. Tables and copied lists default to source order. Search, filtering and sorting run locally. Selection spans pages and **Select page** only changes the visible page. Expand a row to see descriptions, notes, filenames, project links and permitted actions. Downloads and Workshop links stay on the right, including on phones.
 
-- Load `GET /catalogue` and subscribe to `/events?known=<revision>` while visible. A snapshot with a null catalogue keeps the previous rows. A null progress value ends the progress display.
+ETS2 and ATS preserve export order across searches and filters. Workshop IDs are searchable and visible in expanded rows. A truncated export title ends in an ellipsis. Sudo users can edit descriptions in **Properties** even for built-ins and Workshop or exported packages. The node shares these annotations across instances of the same game and leaves the source files unchanged. Clear an override to restore the detected description.
+
+The [Mods routes](../web_api/mod_routes.py) are available under `/api/workspace/{node_name}/{app_name}/mods`. Use the generated API types for requests and [the shared models](../apps/_mod_workspace.py) for the field definitions.
+
+- Load `GET /catalogue` and subscribe to `/events?known=<revision>` while visible. Pass the current revision in `?known=` on subsequent reads. A snapshot with a null catalogue keeps the previous rows. A null progress value ends the progress display.
 - Key rows by opaque ID. Show `actions` and the reasons in `disabled`. Send the reviewed revision with edits, batches, archive selections, pack configuration and publication. On HTTP 412 reload and ask the operator to review the changes. A batch checks the whole selection first and returns an outcome for each attempted item.
 - Send files as repeated multipart `upload` fields. A failed installation rolls back the whole upload. For supported bundles, use `?inspect=true` and apply or discard the preview on the same node. Replacements must be explicit. If a 7D2D upload and an installed folder have different game IDs, remove the old mod first.
 - Resume an archive with the original selection and revision, `Range` and the original ETag in `If-Range`. The original owner can finish a retained download after a mod is blocked, provided they still have download access.
-- Save client-pack settings with `PUT /pack`. Publish the reviewed revision with a changelog using `POST /publish`. Visitors can download raw mods and published client packs. Server and admin packs require sudo. Downloading never publishes.
+- Use `GET /list` for formatted mod lists and `GET /pack` for release notes and published file previews.
+- The table shows effective pack eligibility. Properties retains each saved policy even while a mod is disabled. Use `can_change_pack_inclusion` to gate inclusion changes. Save client-pack settings with `PUT /pack`. Publish the reviewed revision with a changelog using `POST /publish`. Visitors can download raw mods and published client packs. Server and admin packs require sudo. Downloading never publishes.
 - Publication covers every eligible mod, including optional files, alternative groups and their default selections. Republish existing packs with choices once after the upgrade. The publisher controls whether Minecraft packs may include `options.txt` and `servers.dat`. Players can omit either file. Files the publisher excludes stay out of downloads and previews.
 
 The first local scan assigns IDs to existing JSONL records. An external rename preserves an installation only when a stored game ID matches exactly one old and one new entry in that scan. Operator names, descriptions, classification and links are shared within the game on one node. Stop every instance using the mod before changing its type or download block. Notes, placement and client-pack choices stay with each installation.

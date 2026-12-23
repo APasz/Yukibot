@@ -607,11 +607,7 @@ class Mod_Manager:
         self.scope = (app_cfg.scope or self.app_name).strip().casefold()
         self.index: dict[str, Mod] = {}
 
-        scope_slug = re.sub(r"[^a-z0-9_.-]+", "-", self.scope).strip("-.") or "unknown"
-        self.shared_metadata = ScopeModMetadataStore(
-            scope=self.scope,
-            path=app_cfg.apps_dir / f"mod-metadata;{scope_slug}.json",
-        )
+        self.shared_metadata = ScopeModMetadataStore.for_scope(app_cfg.apps_dir, self.scope)
 
         if db_path:
             self.db_path = db_path
@@ -1264,6 +1260,8 @@ class Mod_Manager:
             raise ValueError("Detected mod types cannot be changed")
         if download_block_reason is ModDownloadBlockReason.BUILTIN:
             raise ValueError("The built-in download block reason is reserved for detected built-in mods")
+        if download_block_reason is ModDownloadBlockReason.SERVER_ONLY:
+            raise ValueError("Choose Server only under Type. Use an explicit download block to restrict downloads.")
         return await self._edit_properties(
             mod, mod_type=mod_type, reason=download_block_reason, metadata_overrides=metadata_overrides,
             mod_pages=mod_pages, client_pack=client_pack, platforms=platforms, enrich=True,
@@ -1435,11 +1433,11 @@ class Mod_Manager:
             case False:
                 return [mod for mod in mods if mod.cfg.placement is ModPlacement.SERVER_DISABLED]
 
-    def list_mods_json(self) -> list[Mod] | Mapping[str, str]:
-        return {name: mod.cfg.model_dump_json(indent=4) for name, mod in self.index.items()}
+    def list_mods_json(self) -> dict[str, str]:
+        return {mod.name: mod.cfg.model_dump_json(indent=4) for mod in self.list_mods()}
 
     def list_names(self, state: bool | None = None) -> list[str]:
-        return sorted((mod.name for mod in self.list_mods(state)), key=str.lower)
+        return [mod.name for mod in self.list_mods(state)]
 
 
 # AiviA APasz

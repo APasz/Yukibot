@@ -4,6 +4,7 @@
 
   let {
     title,
+    titlePrefix,
     busy = false,
     layout = 'modal',
     expandable = false,
@@ -16,6 +17,7 @@
     children,
   }: {
     title: string;
+    titlePrefix?: string;
     busy?: boolean;
     layout?: 'modal' | 'drawer';
     expandable?: boolean;
@@ -87,7 +89,13 @@
   {onclose}
 >
   <div class="dialog-heading">
-    <h2 id={titleId}>{title}</h2>
+    <h2 id={titleId} class:prefixed={!!titlePrefix}>
+      {#if titlePrefix}
+        <span class="title-prefix" title={titlePrefix}>{titlePrefix}</span>
+        <span class="header-separator" aria-hidden="true">/</span>
+      {/if}
+      {title}
+    </h2>
     <div class="dialog-actions action-group">
       {@render headerActions?.()}
       <button type="button" aria-label={closeLabel} disabled={busy} onclick={() => dialog.close()}
@@ -141,6 +149,21 @@
     margin: 0;
     padding: 12px var(--panel-padding);
     font-size: 1.2rem;
+  }
+  .prefixed {
+    overflow-wrap: normal;
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+  }
+  .title-prefix {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
   }
   .dialog-actions {
     margin-left: auto;

@@ -5011,6 +5011,7 @@ class NodeApiTests(unittest.TestCase):
         ):
             service.register_routes(server)
             app.cfg.notes = "Current settings"
+            app.cfg.client_pack_published_version = "2026-07-03"
             response = asyncio.run(_asgi_request(
                 server, method="GET", path=f"/api/node/apps/{app.name}?properties_only=true", headers={},
             ))
@@ -5020,6 +5021,7 @@ class NodeApiTests(unittest.TestCase):
             previews.assert_not_called()
         entry = NodeAppEntry.from_mapping(response.json())
         live_entry = service.build_app_entry(app)
+        self.assertEqual(entry.client_pack_published_version, "2026-07-03")
         self.assertTrue(live_entry.supports_settings)
         self.assertEqual(entry.supports_settings, live_entry.supports_settings)
         self.assertEqual(entry.supports_chat, live_entry.supports_chat)

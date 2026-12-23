@@ -19,12 +19,14 @@ from apps._mod_models import (
     ModPlacement,
     ModSourceKind,
     ModType,
+    mod_pages_in_display_order,
 )
 from apps._mod_workspace import (
     CatalogueSource,
     ModBatch,
     ModCatalogue,
     ModClientRequirement,
+    ModDescriptionEdit,
     ModEdit,
     ModFeed,
     ModNotesEdit,
@@ -40,6 +42,7 @@ from apps._mod_workspace import (
     ModSelection,
 )
 from apps.factorio.node_api import NodeModUpdateStatus
+from apps.minecraft.pack_export import PackPurpose
 
 from .client_pack import NodeClientPackService
 from .mod import (
@@ -50,6 +53,7 @@ from .mod import (
     NodeModEntry,
     NodeModMutationAction,
     TimedModInventory,
+    required_mod_download_level,
     required_mod_mutation_level,
 )
 from .mod_files import reviewed_mod
@@ -70,6 +74,10 @@ def _actions(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -
     """Use the same policy for rendering and preflight. Missing actions are forbidden."""
     actions: dict[ModAction, str | None] = {}
     local = entry.source is ModSourceKind.LOCAL
+    if (not local or entry.mod_type is ModType.BUILTIN) and level >= required_mod_mutation_level(
+        NodeModMutationAction.UPDATE_PROPERTIES
+    ):
+        actions[ModAction.UPDATE_DESCRIPTION] = None
     capabilities = app.mod_capabilities
     if (
         local
@@ -110,7 +118,10 @@ def _row(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -> Mo
         name=entry.name,
         friendly=entry.friendly,
         version=entry.version,
-        description=entry.description,
+        title_truncated=entry.title_truncated,
+        # The legacy export summary duplicates the structured order and player requirement.
+        description=entry.metadata_overrides.description
+        if entry.source is ModSourceKind.SCS_SERVER_PACKAGES else entry.description,
         origin=entry.origin,
         added=entry.added_at,
         size_bytes=entry.size_bytes if entry.artifact_available else None,
@@ -118,13 +129,19 @@ def _row(app: App, entry: NodeModEntry, level: Power_Level, running: bool) -> Mo
         placement=entry.placement,
         client_required=entry.client_required,
         client_pack_eligible=entry.client_pack_eligible,
+        can_change_pack_inclusion=(
+            app.mod_capabilities.supports_client_pack
+            and entry.source is ModSourceKind.LOCAL
+            and entry.mod_type is not ModType.BUILTIN
+            and level >= NodeClientPackService.inclusion_level(entry.mod_type)
+        ),
         client_pack=entry.client_pack,
         download_block_reason=ModDownloadBlockReason(entry.download_block_reason)
-        if entry.download_block_reason
+        if entry.download_block_reason and not entry.downloadable
         else None,
         download_block_label=entry.download_block_label,
         notes=entry.notes,
-        mod_pages=entry.mod_pages,
+        mod_pages=mod_pages_in_display_order(entry.mod_pages),
         metadata_overrides=entry.metadata_overrides,
         actions=tuple(action for action, reason in actions.items() if reason is None),
         disabled={action: reason for action, reason in actions.items() if reason is not None},
@@ -198,6 +215,7 @@ class NodeModWorkspace:
                 if can_publish
                 else None,
                 can_publish_pack=can_publish,
+                can_download_private_packs=app.mods is not None and level >= required_mod_download_level(PackPurpose.SERVER),
                 published_version=app.cfg.client_pack_published_version,
                 pack_dirty=app.cfg.client_pack_content_dirty,
             )
@@ -297,6 +315,11 @@ class NodeModWorkspace:
         async with self.service.scope_lock(app):
             change = edit.change
             (entry,) = await self._select(app, actor, edit.revision, (edit.id,), change.action)
+            if isinstance(change, ModDescriptionEdit):
+                await self.service.update_description(
+                    app=app, entry=entry, actor_user_id=actor, description=change.description
+                )
+                return ModOutcome(id=edit.id, success=True, message=f"Updated description for {entry.friendly}.")
             if isinstance(change, ModClientRequirement):
                 result = await self.service.update_gmod_workshop_item_client_required(
                     app=app,

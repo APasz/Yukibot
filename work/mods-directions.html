@@ -1,0 +1,732 @@
+<div id="yk-mod-concepts">
+  <div class="viz-carousel" aria-label="Yukibot Mods layouts">
+    <section data-variant="Inspector" aria-label="Inspector layout"><div class="yk" data-view="inspect" aria-label="Inspector"></div></section>
+    <section data-variant="Compact table" aria-label="Compact table layout" hidden><div class="yk" data-view="table" aria-label="Compact table"></div></section>
+    <section data-variant="Placement board" aria-label="Placement board layout" hidden><div class="yk" data-view="board" aria-label="Placement board"></div></section>
+    <section data-variant="Library" aria-label="Library layout" hidden><div class="yk" data-view="gallery" aria-label="Library"></div></section>
+  </div>
+</div>
+<style>
+#yk-mod-concepts .yk {
+  --paper:light-dark(#f3f3f6,#07070a); --surface:light-dark(#fff,#101014);
+  --raised:light-dark(#f9f9fc,#18181e); --line:light-dark(#e2e2e9,#2b2b33);
+  --hot:light-dark(#cacaD6,#42424d); --ink:light-dark(#1a1922,#f4f4f7);
+  --sub:light-dark(#626273,#aaaab7); --violet:#8b5cf6;
+  --accent-ink:light-dark(color-mix(in srgb,var(--violet) 68%,#181326),color-mix(in srgb,var(--violet) 49%,#fff));
+  --tint:color-mix(in srgb,var(--violet) 12%,var(--surface));
+  --tint-edge:color-mix(in srgb,var(--violet) 52%,var(--line));
+  --good:light-dark(#167655,#69d9a7); --cool:light-dark(#2563ad,#82b7ff);
+  --gold:light-dark(#94500c,#f0b054); --bad:light-dark(#b13b46,#fb959b);
+  --gutter:16px; --spacing:1; --corners:3px;
+  container: yuki / inline-size; height:680px; position:relative; isolation:isolate;
+  display:flex; flex-direction:column; border:1px solid var(--hot); overflow:hidden;
+  background:var(--paper); color:var(--ink); text-align:left; font:400 13px/1.4 Inter,ui-sans-serif,system-ui,sans-serif;
+  font-variant-numeric:tabular-nums; -webkit-font-smoothing:antialiased;
+}
+#yk-mod-concepts .yk * { box-sizing:border-box; min-width:0; scrollbar-color:var(--hot) transparent; scrollbar-width:thin }
+#yk-mod-concepts .yk :is(h2,h3,h4,p) { margin:0; color:inherit; font:inherit }
+#yk-mod-concepts .yk :is(button,select,input,textarea) { font:inherit; color:inherit; margin:0; border-radius:0; line-height:inherit; letter-spacing:inherit }
+#yk-mod-concepts .yk button { display:inline-flex; align-items:center; justify-content:center; gap:7px; flex-shrink:0; border:0; background:none; padding:0; text-align:left; font-weight:550; font-size:12px }
+#yk-mod-concepts .yk button:disabled { opacity:.5; cursor:default }
+#yk-mod-concepts .yk button:enabled:hover { color:var(--accent-ink); background:var(--tint) }
+#yk-mod-concepts .yk .ic { width:16px; height:16px; flex:none; vertical-align:middle }
+#yk-mod-concepts .yk .art { display:block; width:100%; height:100%; position:absolute; inset:0; z-index:-1 }
+#yk-mod-concepts .yk .sprite { flex:none; width:35px; height:35px; display:block; border-radius:var(--corners); overflow:hidden }
+#yk-mod-concepts .yk .banner { position:relative; display:flex; align-items:center; gap:13px; height:84px; flex:none; isolation:isolate; background:#252147; padding:0 20px; color:#fff }
+#yk-mod-concepts .yk .banner:before { content:""; position:absolute; inset:0; background:linear-gradient(90deg,#0c0b1ae8,#100b2540 48%,transparent 73%,#130e2340); z-index:0; pointer-events:none }
+#yk-mod-concepts .yk .banner > :not(.art) { position:relative }
+#yk-mod-concepts .yk .banner .sprite { width:47px; height:47px }
+#yk-mod-concepts .yk .banner h2 { font-size:23px; line-height:1.2; font-weight:750; letter-spacing:-.7px; text-shadow:0 1px 5px #110a24 }
+#yk-mod-concepts .yk .game { color:#e5dffb; font-size:11.5px; margin-bottom:2px; font-weight:550 }
+#yk-mod-concepts .yk .server { display:flex; align-items:center; margin-left:auto; gap:7px; padding:6px 10px; border:1px solid #ffffff37; background:#131022e6; font-size:11.5px; font-weight:600; border-radius:var(--corners) }
+#yk-mod-concepts .yk .server i { display:block; width:7px; height:7px; background:#cac6d7; border-radius:50% }
+#yk-mod-concepts .yk .server.online i { background:#6bdd9e }
+#yk-mod-concepts .yk .sections { display:flex; align-items:stretch; background:var(--surface); height:42px; border-bottom:1px solid var(--line); flex:none }
+#yk-mod-concepts .yk .sections > span { display:flex; gap:7px; align-items:center; justify-content:center; font-size:12px; font-weight:550; color:var(--sub); padding:0 18px; border-right:1px solid var(--line) }
+#yk-mod-concepts .yk .sections .here { background:var(--tint); box-shadow:inset 0 2px var(--violet); color:var(--accent-ink); font-weight:700 }
+#yk-mod-concepts .yk .sections .node { margin-left:auto; font-weight:450; font-size:11.5px; border-right:0; gap:6px }
+#yk-mod-concepts .yk .count { font-size:11px; font-weight:600; padding:1px 5px; background:color-mix(in srgb,currentColor 9%,transparent); border-radius:var(--corners) }
+#yk-mod-concepts .yk .bar { display:flex; align-items:center; gap:8px; padding:13px var(--gutter); flex:none; border-bottom:1px solid var(--line); background:var(--surface) }
+#yk-mod-concepts .yk .find { display:flex; align-items:center; flex:1 1 220px; gap:9px; padding:0 10px; color:var(--sub); background:var(--paper); border:1px solid var(--line); border-radius:var(--corners); height:35px }
+#yk-mod-concepts .yk .find:focus-within { border-color:var(--violet) }
+#yk-mod-concepts .yk input[type=search] { width:100%; height:100%; padding:0; background:transparent; border:0; font-size:12.5px; color:var(--ink) }
+#yk-mod-concepts .yk input::placeholder { color:var(--sub); opacity:1 }
+#yk-mod-concepts .yk input[type=checkbox] { appearance:auto; width:15px; min-width:15px; height:15px; accent-color:var(--violet); margin:0; flex:none }
+#yk-mod-concepts .yk .mark { display:grid; place-items:center; flex:none; width:36px; height:100% }
+#yk-mod-concepts .yk .line .mark { height:auto; align-self:stretch }
+#yk-mod-concepts .yk .ctl,#yk-mod-concepts .yk select { height:35px; display:inline-flex; justify-content:center; align-items:center; gap:7px; background:var(--raised); border:1px solid var(--hot); border-radius:var(--corners); padding:0 11px; color:var(--ink); font-size:12px; white-space:nowrap; font-weight:560 }
+#yk-mod-concepts .yk select { appearance:auto; padding-right:5px; font-weight:500 }
+#yk-mod-concepts .yk .bar select { flex-shrink:0 }
+#yk-mod-concepts .yk .primary { background:var(--tint); border-color:var(--tint-edge); color:var(--accent-ink); font-weight:700 }
+#yk-mod-concepts .yk .primary:hover:enabled { border-color:var(--violet) }
+#yk-mod-concepts .yk .icon-only { width:34px; height:34px; border-radius:var(--corners); color:var(--sub) }
+#yk-mod-concepts .yk .spacer { flex:1 }
+#yk-mod-concepts .yk .gap { width:1px; height:22px; background:var(--line); margin:0 5px; flex:none }
+#yk-mod-concepts .yk .body { display:flex; min-height:0; flex:1; position:relative }
+#yk-mod-concepts .yk .body > div { flex:1; min-height:0 }
+#yk-mod-concepts .yk .peek { width:100%; display:flex; gap:12px; justify-content:flex-start; align-items:center; padding:10px; border-bottom:1px solid var(--tint-edge); background:var(--tint) }
+#yk-mod-concepts .yk .peek .summary { flex:1; display:grid; gap:3px }
+#yk-mod-concepts .yk .peek .desc { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.4; font-size:11.5px }
+#yk-mod-concepts .yk .peek .landscape { flex:none; width:24%; height:63px; position:relative; isolation:isolate; border-radius:var(--corners); overflow:hidden }
+#yk-mod-concepts .yk .peek .sprite { position:absolute; bottom:4px; left:4px; width:26px; height:26px }
+#yk-mod-concepts .yk .scroll { overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable }
+#yk-mod-concepts .yk .side { flex:0 0 51%; min-height:0; display:flex; flex-direction:column; border-left:1px solid var(--hot); background:var(--surface) }
+#yk-mod-concepts .yk .list { background:var(--surface) }
+#yk-mod-concepts .yk .line { display:flex; align-items:stretch; border-bottom:1px solid var(--line); min-height:calc(57px * var(--spacing)); position:relative }
+#yk-mod-concepts .yk .line:has(button:hover),#yk-mod-concepts .yk tr:has(button:hover) { background:var(--raised) }
+#yk-mod-concepts .yk .line.pick,#yk-mod-concepts .yk tr.pick { background:var(--tint); box-shadow:inset 3px 0 var(--violet) }
+#yk-mod-concepts .yk .line .open { flex:1; display:flex; justify-content:flex-start; text-align:left; gap:11px; padding:6px 12px 6px 0 }
+#yk-mod-concepts .yk .line .open:hover,#yk-mod-concepts .yk .modname:hover { background:transparent }
+#yk-mod-concepts .yk .identity { flex:1; display:grid; gap:3px; text-align:left }
+#yk-mod-concepts .yk .name { display:block; font-size:13px; letter-spacing:-.17px; font-weight:660; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#yk-mod-concepts .yk .meta { display:block; color:var(--sub); font-weight:450; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#yk-mod-concepts .yk .state { display:inline-flex; align-items:center; gap:6px; font-weight:550; font-size:11.5px; white-space:nowrap; flex:none; color:var(--sub) }
+#yk-mod-concepts .yk .state:before { content:""; box-sizing:border-box; width:7px; height:7px; border:1.5px solid currentColor; border-radius:50% }
+#yk-mod-concepts .yk .enabled { color:var(--good) }
+#yk-mod-concepts .yk .enabled:before { background:currentColor }
+#yk-mod-concepts .yk .client { color:var(--cool) }
+#yk-mod-concepts .yk .client:before { background:currentColor; border-radius:1px; transform:rotate(45deg) scale(.87) }
+#yk-mod-concepts .yk .pick .name { color:var(--accent-ink) }
+#yk-mod-concepts .yk .foot { flex:none; min-height:46px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:6px var(--gutter); border-top:1px solid var(--hot); background:var(--raised); font-size:11.5px; color:var(--sub) }
+#yk-mod-concepts .yk .foot.batch { background:var(--tint); border-color:var(--tint-edge); color:var(--accent-ink) }
+#yk-mod-concepts .yk .foot button { height:32px }
+#yk-mod-concepts .yk .foot .selectall { display:flex; align-items:center; gap:9px; font-weight:600; color:var(--ink) }
+#yk-mod-concepts .yk .foot .stats { display:flex; gap:15px; align-items:center }
+#yk-mod-concepts .yk .foot .packstat { display:flex; gap:6px; align-items:center; margin-left:auto; font-weight:500 }
+#yk-mod-concepts .yk .foot .packstat .ic { color:var(--good) }
+#yk-mod-concepts .yk .cover { position:relative; isolation:isolate; height:91px; flex:none; background:#1c1931 }
+#yk-mod-concepts .yk .cover .sprite { position:absolute; left:20px; bottom:-19px; width:58px; height:58px; box-shadow:0 0 0 4px var(--surface); border-radius:5px }
+#yk-mod-concepts .yk .detail { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--surface) }
+#yk-mod-concepts .yk .detail-main { padding:28px 20px 15px; display:grid; gap:12px; font-size:12px }
+#yk-mod-concepts .yk .title-row { display:flex; align-items:center; justify-content:space-between; gap:8px }
+#yk-mod-concepts .yk .title-row h3 { font-size:20px; font-weight:730; line-height:1.25; letter-spacing:-.5px; overflow-wrap:anywhere }
+#yk-mod-concepts .yk .filename { margin-top:3px; font-size:11.5px; color:var(--sub); font-family:ui-monospace,monospace; overflow-wrap:anywhere }
+#yk-mod-concepts .yk .desc { color:var(--sub); font-size:12.5px; line-height:1.52 }
+#yk-mod-concepts .yk .facts { display:grid; grid-template-columns:1fr .8fr .9fr 1fr; gap:10px; border-block:1px solid var(--line); padding:10px 0 }
+#yk-mod-concepts .yk .facts small,#yk-mod-concepts .yk .label { display:block; font-size:11px; color:var(--sub); font-weight:500; margin-bottom:4px }
+#yk-mod-concepts .yk .facts b { font-size:12px; font-weight:600; overflow-wrap:anywhere }
+#yk-mod-concepts .yk .note-heading { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; margin-bottom:5px }
+#yk-mod-concepts .yk .note-heading button { margin-left:auto; color:var(--accent-ink); font-size:11.5px }
+#yk-mod-concepts .yk .notes { overflow-wrap:anywhere; white-space:pre-wrap; font-size:12px; color:var(--sub) }
+#yk-mod-concepts .yk textarea,#yk-mod-concepts .yk input[type=text] { display:block; width:100%; background:var(--paper); color:var(--ink); padding:8px; font-size:12px; border:1px solid var(--hot); border-radius:var(--corners); resize:vertical }
+#yk-mod-concepts .yk .actions { margin-top:auto; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:11px 16px; border-top:1px solid var(--line); flex:none }
+#yk-mod-concepts .yk .actions .hint { flex:1 0 100%; font-size:11px; color:var(--gold) }
+#yk-mod-concepts .yk .open-overlay { display:flex; position:absolute; inset:0; align-items:stretch; justify-content:flex-end; background:#07071073; z-index:5 }
+#yk-mod-concepts .yk .overlay:empty { display:none }
+#yk-mod-concepts .yk .drawer { width:min(100%,415px); background:var(--surface); display:flex; flex-direction:column; border-left:1px solid var(--hot); box-shadow:-12px 0 28px #0c061524 }
+#yk-mod-concepts .yk .drawer .dhead { height:49px; flex:none; background:var(--raised); border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 12px 0 18px }
+#yk-mod-concepts .yk .drawer h3 { font-size:15px; font-weight:680 }
+#yk-mod-concepts .yk .drawer .form { display:grid; gap:15px; align-content:start; padding:18px; flex:1; font-size:12.5px }
+#yk-mod-concepts .yk .drawer .form label { display:grid; gap:6px; font-size:12px; font-weight:580 }
+#yk-mod-concepts .yk .drawer .form .item { display:flex; align-items:center; gap:10px; min-height:44px; border-bottom:1px solid var(--line) }
+#yk-mod-concepts .yk .drawer .form .section { font-size:13px; font-weight:650; display:flex; align-items:center; gap:8px }
+#yk-mod-concepts .yk .drawer .choices { display:grid; gap:3px }
+#yk-mod-concepts .yk .drawer .item .sprite { width:27px; height:27px }
+#yk-mod-concepts .yk .empty { padding:40px 12px; text-align:center; color:var(--sub); font-size:13px; grid-column:1/-1 }
+#yk-mod-concepts .yk .msg { position:absolute; z-index:8; max-width:calc(100% - 24px); bottom:58px; left:50%; transform:translateX(-50%); font-size:12px; font-weight:520; display:flex; align-items:center; gap:9px; color:var(--ink); background:var(--raised); border:1px solid var(--tint-edge); box-shadow:0 4px 18px #0002; padding:10px 15px; border-radius:var(--corners) }
+#yk-mod-concepts .yk .msg:empty { display:none }
+#yk-mod-concepts .yk .msg .ic { color:var(--good) }
+#yk-mod-concepts .yk table { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; text-align:left; background:var(--surface); color:var(--ink); table-layout:fixed; line-height:1.4 }
+#yk-mod-concepts .yk :is(th,td) { padding:0 8px; vertical-align:middle; border:0; border-bottom:1px solid var(--line); height:calc(45px * var(--spacing)); text-align:left; color:inherit; font-size:12px; white-space:nowrap }
+#yk-mod-concepts .yk th { position:sticky; top:0; z-index:1; height:34px; color:var(--sub); background:var(--raised) }
+#yk-mod-concepts .yk th button { font-size:11.5px; gap:4px; height:100% }
+#yk-mod-concepts .yk th button .ic { width:13px }
+#yk-mod-concepts .yk :is(th,td):first-child { width:40px; padding:0 }
+#yk-mod-concepts .yk :is(th,td):last-child { width:44px; padding:0 }
+#yk-mod-concepts .yk .modname { max-width:100%; height:100%; gap:10px; text-align:left }
+#yk-mod-concepts .yk .modname .sprite { width:28px; height:28px }
+#yk-mod-concepts .yk .version { width:14% }
+#yk-mod-concepts .yk .placement { width:17% }
+#yk-mod-concepts .yk .packcol { width:16% }
+#yk-mod-concepts .yk .sizecol { width:12%; text-align:right }
+#yk-mod-concepts .yk .board { display:grid; gap:12px; padding:14px; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:start }
+#yk-mod-concepts .yk .lane { border:1px solid var(--line); background:var(--surface); border-radius:var(--corners); overflow:hidden }
+#yk-mod-concepts .yk .lane h3 { display:flex; gap:8px; align-items:center; padding:0 12px; height:39px; border-bottom:1px solid var(--line); background:var(--raised) }
+#yk-mod-concepts .yk .lane h3 .state { font-size:12.5px; font-weight:650 }
+#yk-mod-concepts .yk .lane h3 button { margin-left:auto; font-size:11px; color:var(--sub) }
+#yk-mod-concepts .yk .lane .line:last-child { border:0 }
+#yk-mod-concepts .yk .lane .line { min-height:calc(59px * var(--spacing)) }
+#yk-mod-concepts .yk .lane .line .open { gap:8px; padding-right:3px }
+#yk-mod-concepts .yk .lane .icon-only { align-self:center; margin-right:3px }
+#yk-mod-concepts .yk .lane .mark { width:30px }
+#yk-mod-concepts .yk .lane .sprite { width:30px; height:30px }
+#yk-mod-concepts .yk .gallery { display:grid; gap:12px; padding:14px; grid-template-columns:repeat(4,minmax(0,1fr)); grid-auto-rows:max-content; align-content:start }
+#yk-mod-concepts .yk .tile { position:relative; display:flex; flex-direction:column; border:1px solid var(--line); background:var(--surface); border-radius:var(--corners); overflow:hidden }
+#yk-mod-concepts .yk .tile:has(button:hover) { border-color:var(--tint-edge) }
+#yk-mod-concepts .yk .tile.pick { border-color:var(--violet); background:var(--tint) }
+#yk-mod-concepts .yk .tile .open { flex:1; padding:0; display:flex; flex-direction:column; align-items:stretch; gap:0; justify-content:flex-start }
+#yk-mod-concepts .yk .tile .cover { height:calc(79px * var(--spacing)); display:block; width:100% }
+#yk-mod-concepts .yk .tile .cover .sprite { width:42px; height:42px; left:12px; bottom:-13px; box-shadow:0 0 0 3px var(--surface) }
+#yk-mod-concepts .yk .tile .mark { position:absolute; top:7px; right:7px; width:26px; height:26px; background:var(--surface); border-radius:var(--corners) }
+#yk-mod-concepts .yk .tile .identity { padding:20px 12px 10px; flex:0 0 auto }
+#yk-mod-concepts .yk .tile .name { font-size:14px }
+#yk-mod-concepts .yk .tile .tail { display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--line); padding:9px 12px; font-weight:400; gap:6px; margin-top:auto }
+#yk-mod-concepts .yk .hide-art .sprite { display:none }
+#yk-mod-concepts .yk .hide-art .detail-main { padding-top:14px }
+#yk-mod-concepts .yk .hide-art .tile .identity { padding-top:10px }
+@container yuki (max-width:850px) {
+  #yk-mod-concepts .yk .gallery { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  #yk-mod-concepts .yk .board { gap:8px; padding:9px }
+  #yk-mod-concepts .yk .lane .line { flex-wrap:wrap }
+  #yk-mod-concepts .yk .lane .sprite { width:23px; height:23px }
+  #yk-mod-concepts .yk .lane .name { font-size:12px }
+  #yk-mod-concepts .yk .lane .mark { width:26px }
+  #yk-mod-concepts .yk .lane .icon-only { width:25px }
+  #yk-mod-concepts .yk .lane .line .open { gap:6px }
+  #yk-mod-concepts .yk .bar .gap { display:none }
+  #yk-mod-concepts .yk .bar { padding-inline:11px; gap:7px }
+  #yk-mod-concepts .yk .side { flex-basis:53% }
+  #yk-mod-concepts .yk .detail-main { padding-inline:14px }
+  #yk-mod-concepts .yk .line .open { gap:7px; padding-right:9px }
+  #yk-mod-concepts .yk .line .sprite { width:30px; height:30px }
+  #yk-mod-concepts .yk .foot .packstat { font-size:11px }
+}
+@container yuki (max-width:700px) {
+  #yk-mod-concepts .yk[data-view=inspect] .body { flex-direction:column }
+  #yk-mod-concepts .yk .board { display:flex; flex-direction:column; align-items:stretch }
+  #yk-mod-concepts .yk .lane { flex:none }
+  #yk-mod-concepts .yk .lane .line .sprite { width:31px; height:31px }
+  #yk-mod-concepts .yk .lane .mark { width:35px }
+  #yk-mod-concepts .yk .lane .icon-only { width:38px }
+  #yk-mod-concepts .yk .lane .name { font-size:13px }
+  #yk-mod-concepts .yk .gallery { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; padding:10px }
+  #yk-mod-concepts .yk .sections .node,#yk-mod-concepts .yk .foot .packstat,#yk-mod-concepts .yk .sizecol { display:none }
+  #yk-mod-concepts .yk .sections > span { padding:0 8px; flex:1; gap:5px }
+  #yk-mod-concepts .yk .bar { flex-wrap:wrap; padding:9px 10px; gap:6px }
+  #yk-mod-concepts .yk .bar .find { flex:1 0 52% }
+  #yk-mod-concepts .yk .bar .gap { display:none }
+  #yk-mod-concepts .yk .bar select { flex:1 0 auto }
+  #yk-mod-concepts .yk .bar .ctl { flex:auto; padding-inline:6px }
+  #yk-mod-concepts .yk .banner { height:70px; padding-inline:12px; gap:10px }
+  #yk-mod-concepts .yk .banner h2 { font-size:20px }
+  #yk-mod-concepts .yk .banner .sprite { width:37px; height:37px }
+  #yk-mod-concepts .yk .foot { padding:7px 10px; gap:7px }
+  #yk-mod-concepts .yk .foot .stats { gap:8px; margin-left:auto }
+  #yk-mod-concepts .yk .foot .ctl { padding:0 7px }
+  #yk-mod-concepts .yk .placement { width:21% }
+  #yk-mod-concepts .yk .packcol { width:19% }
+  #yk-mod-concepts .yk .modname { gap:6px }
+}
+@container yuki (max-width:540px) {
+  #yk-mod-concepts .yk .sections > span { padding:0 3px; font-size:11.5px; gap:4px }
+  #yk-mod-concepts .yk .sections .count,#yk-mod-concepts .yk .packcol,#yk-mod-concepts .yk .version { display:none }
+  #yk-mod-concepts .yk .placement { width:87px }
+  #yk-mod-concepts .yk :is(th,td) { padding:0 3px; height:47px }
+  #yk-mod-concepts .yk th { height:35px }
+  #yk-mod-concepts .yk :is(th,td):first-child,#yk-mod-concepts .yk :is(th,td):last-child { width:31px }
+  #yk-mod-concepts .yk .mark,#yk-mod-concepts .yk .icon-only { width:30px }
+  #yk-mod-concepts .yk .foot .stats .state { font-size:11px; gap:4px }
+  #yk-mod-concepts .yk .foot .stats .state:before { display:none }
+  #yk-mod-concepts .yk .foot .stats { gap:7px }
+  #yk-mod-concepts .yk .tile .tail { flex-wrap:wrap; padding:7px }
+  #yk-mod-concepts .yk .tile .cover { height:62px }
+  #yk-mod-concepts .yk .tile .identity { padding-inline:8px }
+  #yk-mod-concepts .yk .tile .name { font-size:12.5px }
+  #yk-mod-concepts .yk .tile .tail .meta { font-size:10.5px }
+  #yk-mod-concepts .yk .facts { grid-template-columns:1fr 1fr }
+  #yk-mod-concepts .yk .actions { padding-inline:10px; gap:5px }
+  #yk-mod-concepts .yk .actions .ctl { padding:0 8px }
+  #yk-mod-concepts .yk .msg { width:max-content }
+}
+@container yuki (max-width:390px) {
+  #yk-mod-concepts .yk .sections .ic,#yk-mod-concepts .yk .foot .stats,#yk-mod-concepts .yk table .sprite { display:none }
+  #yk-mod-concepts .yk .banner .game { font-size:10.5px }
+  #yk-mod-concepts .yk .banner .server { padding:5px 7px; gap:5px; font-size:10.5px }
+  #yk-mod-concepts .yk .bar .find { flex-basis:45% }
+  #yk-mod-concepts .yk .ctl { font-size:11.5px }
+  #yk-mod-concepts .yk .bar .ctl { gap:4px }
+  #yk-mod-concepts .yk .bar select { padding-left:5px; font-size:11px }
+  #yk-mod-concepts .yk .bar .primary .ic { display:none }
+  #yk-mod-concepts .yk .tile .tail .meta { display:none }
+}
+@media (pointer:coarse) {
+  #yk-mod-concepts .yk .ctl,#yk-mod-concepts .yk .find,#yk-mod-concepts .yk select,#yk-mod-concepts .yk .icon-only { min-height:42px }
+  #yk-mod-concepts .yk .find input,#yk-mod-concepts .yk select,#yk-mod-concepts .yk textarea { font-size:16px }
+  #yk-mod-concepts .yk .tile .mark { width:38px; height:38px; top:0; right:0 }
+}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('yk-mod-concepts');
+  const glyphs = {
+    search:'M18 11a7 7 0 1 1-14 0 7 7 0 1 1 14 0M16 16l5 5',
+    settings:'M3 7h4m5 0h9M3 17h10m5 0h3M7 5h5v4H7zM13 15h5v4h-5z',
+    console:'M3 4h18v16H3zM6 9l3 3-3 3m6 0h5',
+    package:'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10M8 4.5l9 5',
+    chat:'M21 11a9 8 0 1 1-16 5L3 21l6-2M3 11a9 8 0 0 1 18 0M8 9h8M8 13h5',
+    server:'M3 4h18v6H3zM3 14h18v6H3zM6 7h1M6 17h1',
+    upload:'M12 16V3M7 8l5-5 5 5M4 15v6h16v-6',
+    download:'M12 3v13M7 11l5 5 5-5M4 16v5h16v-5',
+    edit:'M15 5l4 4M4 20l5-1L21 7l-4-4L5 15z',
+    close:'M6 6l12 12M6 18 18 6',check:'M4 12l5 5L20 6',
+    notes:'M5 3h14v13l-5 5H5zM14 21v-5h5M9 8h6M9 12h4',
+    down:'M12 3v18M6 15l6 6 6-6',up:'M12 21V3M6 9l6-6 6 6',
+    right:'M9 5l7 7-7 7',back:'M15 5l-7 7 7 7',
+    power:'M12 3v9M6 6a9 9 0 1 0 12 0',disable:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M6 6l12 12',
+    live:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+    layers:'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5',
+    info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v6M12 7v1',
+    refresh:'M20 8a9 9 0 0 0-15-2L3 9M3 4v5h5M4 16a9 9 0 0 0 15 2l2-3M21 20v-5h-5'
+  };
+  const icon = name => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${glyphs[name]}"/></svg>`;
+  const placements = {enabled:'Enabled',client:'Client only',disabled:'Disabled'};
+  const sample = [
+    {id:'create',name:'Create',v:'0.5.1-f',mb:15.4,place:'enabled',pack:'Required',type:'Regular',note:'Keep the train network enabled for the next world reset.',desc:'Build automated factories, moving contraptions and railways with rotational power.'},
+    {id:'farmer',name:"Farmer’s Delight",v:'1.4.3',mb:2.8,place:'enabled',pack:'Required',type:'Regular',note:'Shared kitchen recipes are in the starter guide.',desc:'A farming and cooking expansion with new crops, tools and recipes.'},
+    {id:'map',name:'JourneyMap',v:'5.9.18',mb:6.4,place:'client',pack:'Optional',type:'Client',note:'Show waypoints by default.',desc:'A real-time minimap, full-screen map and personal waypoints for players.'},
+    {id:'lithium',name:'Lithium',v:'0.11.2',mb:0.65,place:'enabled',pack:'Excluded',type:'Server',note:'Server performance testing.',desc:'Optimises mob behaviour, physics and world ticking on the server.'},
+    {id:'voice',name:'Simple Voice Chat',v:'2.5.26',mb:7.9,place:'enabled',pack:'Optional',type:'Regular',note:'Proximity chat is optional for players.',desc:'In-game proximity audio, private groups and configurable voice chat.'},
+    {id:'world',name:'WorldEdit',v:'7.2.15',mb:5.7,place:'disabled',pack:'Excluded',type:'Server',note:'Only needed for spawn repairs.',desc:'Edit terrain, copy structures and restore builds using selection tools.'},
+    {id:'sodium',name:'Sodium',v:'0.5.11',mb:0.94,place:'client',pack:'Optional',type:'Client',note:'',desc:'A faster rendering engine for the client with lower memory use.'},
+    {id:'stone',name:'Waystones',v:'14.1.6',mb:0.52,place:'enabled',pack:'Required',type:'Regular',note:'',desc:'Link discovered locations into a network of travel points.'},
+    {id:'iris',name:'Iris Shaders',v:'1.7.5',mb:2.6,place:'client',pack:'Optional',type:'Client',note:'Test with Sodium after updating.',desc:'Adds client-side shader support for custom lighting and atmospheric effects.'},
+    {id:'jade',name:'Jade',v:'11.12.0',mb:0.57,place:'disabled',pack:'Optional',type:'Regular',note:'',desc:'Shows block and entity information when a player looks at them.'},
+    {id:'core',name:'FerriteCore',v:'6.0.1',mb:0.12,place:'enabled',pack:'Excluded',type:'Server',note:'',desc:'Reduces memory use by sharing common block state data.'},
+    {id:'chip',name:'Chipped',v:'3.0.7',mb:14.1,place:'disabled',pack:'Required',type:'Regular',note:'Review before the next pack release.',desc:'Adds decorative block variants and specialised workbenches for builders.'}
+  ];
+  const palettes = {
+    sky:['#27234d','#7462b9','#f7a588','#705b9c','#413b77','#1c2049','#fff5cb'],
+    create:['#48304a','#be6043','#ffcb7a','#ac5340','#743932','#38202d','#ffe795'],
+    farmer:['#6cbaa2','#cae5aa','#ffe597','#87a356','#50703d','#234535','#fff9c8'],
+    map:['#204474','#5f9dc8','#ffcb88','#6689a2','#395b7d','#173555','#ffe8ac'],
+    lithium:['#46113d','#bf306b','#fb997f','#96275e','#621948','#240f2c','#ffdea9'],
+    voice:['#163842','#239a88','#bbf6bc','#288784','#14636a','#0a333e','#edffcc'],
+    world:['#54445b','#b67b67','#ffd88b','#9f6050','#674349','#3d2c39','#ffecc5'],
+    sodium:['#0e4a3a','#429c5d','#b0e995','#518d50','#2a694b','#0b3529','#d5fda3'],
+    stone:['#252046','#865cbd','#fba490','#865892','#4a3673','#221841','#fff1ca'],
+    iris:['#143379','#616adc','#ffa8ad','#8a66bd','#3f408b','#161c55','#fff2d3'],
+    jade:['#225264','#53b5a2','#f2dc99','#5c9680','#31695b','#103b36','#fffaba'],
+    core:['#192e51','#52678d','#aebcce','#5b6988','#344462','#192840','#e9f1fd'],
+    chip:['#512e32','#b65d4f','#ffbc8e','#a95546','#743b3c','#391c31','#ffe8b6']
+  };
+  // Pixel scenery is decorative and stays independent of any external mod assets.
+  const scenes = new Map();
+  function scenery(id,wide=false) {
+    const key = id + wide;
+    if(scenes.has(key)) return scenes.get(key);
+    const [sky,mid,low,far,near,base,sun] = palettes[id];
+    const banner = id==='sky', w=banner?540:wide?285:158, h=banner?56:58;
+    let seed = Array.from(id).reduce((s,c)=>s*7+c.charCodeAt(0),13);
+    const rnd = () => (seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
+    const rect = (x,y,width,height,fill,opacity=1) => `<rect x="${Math.round(x)}" y="${Math.round(y)}" width="${Math.round(width)}" height="${Math.round(height)}" fill="${fill}" opacity="${opacity}"/>`;
+    const path = (d,fill)=>`<path d="${d}" fill="${fill}"/>`;
+    let out = rect(0,0,w,h,sky);
+    for(let y=0;y<42;y+=2) {
+      out+=rect(0,y,w,2,mid,Math.min(1,(y+2)/22));
+      if(y>=16) out+=rect(0,y,w,2,low,(y-16)/25);
+    }
+    const xSun=Math.round(w*(banner ? .678 : .55+rnd()*.23)), ySun=banner?21:19;
+    for(let i=0;i<w/4;i++) out+=rect(rnd()*w,rnd()*19,1,1,sun,.28+rnd()*.72);
+    for(let i=0;i<3;i++) {
+      const r=14-i*3;
+      for(let j=-r;j<=r;j++) {
+        const edge=Math.round(Math.sqrt(r*r-j*j));
+        out+=rect(xSun-edge,ySun+j,2*edge+1,1,sun,[.06,.13,1][i]);
+      }
+    }
+    if(id==='iris'||id==='voice'||id==='sodium') {
+      for(let i=0;i<w;i+=2) out+=rect(i,5+6*Math.sin(i/21)+i/14,2,3+rnd()*9,sun,.2);
+    }
+    for(let i=0;i<w/11;i++) {
+      const x=rnd()*w,y=8+rnd()*21;
+      out+=rect(x,y,9+rnd()*29,1+rnd(),low,.42)+rect(x+5,y-2,6+rnd()*11,2,low,.35);
+    }
+    for(let layer=0;layer<2;layer++) {
+      let ridge='M0 55', offset=rnd()*100;
+      for(let x=0;x<=w+1;x+=2) {
+        const y=31+layer*6+Math.sin((x+offset)/12)*4+Math.cos((x+offset)/7)*3+Math.cos((x+offset)/19)*5+rnd()*2;
+        ridge+='H'+x+'V'+Math.round(y);
+      }
+      out+=path(ridge+'V56Z',layer?near:far);
+    }
+    out+=rect(0,43,w,16,near)+rect(0,43,w,4,mid,.55);
+    for(let i=0;i<w*.7;i++) out+=rect(rnd()*w,43+rnd()*14,rnd()*10+1,1,mid,.44);
+    for(let i=0;i<16;i++) out+=rect(xSun-8+rnd()*12,43+rnd()*13,2+rnd()*7,1,sun,.49);
+    const pine=(x,y,size,c)=>{
+      let p=rect(x,y-size,1,size,c);
+      for(let i=1;i<5;i++){
+        const a=Math.max(1,Math.floor(size*i/14));
+        p+=rect(x-a,y-size+size*i/6,a*2+1,Math.ceil(size/5),c);
+      }
+      return p;
+    };
+    for(let x=0;x<w;x+=2+Math.round(rnd()*3)){
+      const dist=Math.abs(x-xSun)/w;
+      if(dist<.14) continue;
+      const y=44+Math.round(5*Math.sin(x/19));
+      out+=pine(x,y,3+rnd()*Math.min(23,dist*45),near)+rect(x,y,5,6,near);
+    }
+    const building=(x,y,size,c)=>{
+      let p=rect(x,y-size,13,size,c);
+      for(let i=0;i<6;i++) p+=rect(x+i-2,y-size-i,17-2*i,1,c);
+      for(let j=1;j<size-3;j+=5)for(let i=1;i<11;i+=4)p+=rect(x+i,y-size+2+j,2,2,sun,.5+rnd()*.5);
+      return p+rect(x+10,y-size-6,2,5,c);
+    };
+    if(banner||['farmer','world','chip'].includes(id)) {
+      const x=Math.round(w*(banner ? .795 : .51));
+      out+=rect(x-10,43,54,5,base)+building(x,44,12,base)+building(x+15,44,7,base);
+      for(let j=0;j<4;j++)out+=rect(x+10+j*2,22-j*3,3+j,2,sun,.48-j*.09);
+    }
+    if(id==='create'||id==='core'){
+      const start=Math.round(w*.32);
+      out+=rect(0,39,w,3,base);
+      for(let x=6;x<w;x+=24) out+=rect(x,42,5,17,base)+rect(x-4,42,13,2,base)+rect(x-2,44,9,2,base);
+      for(let i=0;i<3;i++){
+        const x=start+i*11,y=10+((i*7)%13);
+        out+=rect(x,y,6,30-y,base)+rect(x-1,y,8,3,base)+rect(x+1,y+5,1,18,near);
+        for(let j=0;j<6;j++)out+=rect(x-2-j*4,y-3-j*2,7+j*2,2+rnd()*3,sun,.35-j*.04);
+      }
+      out+=rect(start-8,29,49,11,base)+rect(start+6,25,18,6,base);
+      for(let i=0;i<11;i++)out+=rect(start-5+i*4,32,2,4,sun,.45+rnd()*.5);
+      const cx=start+43,cy=28;
+      out+=`<g fill="none" stroke="${base}" stroke-width="2"><circle cx="${cx}" cy="${cy}" r="12"/><circle cx="${cx}" cy="${cy}" r="3"/>`;
+      for(let i=0;i<8;i++)out+=`<path d="M${cx} ${cy}v-14" transform="rotate(${i*45} ${cx} ${cy})"/>`;
+      out+='</g>';
+    }
+    for(let x=0;x<w;x+=3){
+      const d=Math.abs(x/w-.56);
+      if(d<.22) continue;
+      const y=53+Math.round(2*Math.sin(x/12));
+      out+=rect(x,y,4,12,base);
+      if(d>.26&&rnd()>.18)out+=pine(x,y,4+rnd()*(d-.19)*100,base);
+    }
+    const art=`<svg class="art" viewBox="0 0 ${w} ${h}" preserveAspectRatio="${banner?'xMax':'xMid'}YMid slice" shape-rendering="crispEdges" aria-hidden="true">${out}</svg>`;
+    scenes.set(key,art);
+    return art;
+  }
+  const sprites = {
+    sky:['none',['#5d361f','M1 6 12 1 23 6V18L12 23 1 18Z'],['#995f34','M1 6 12 11V23L1 18Z'],['#cb915c','M2 12h3v3H2zM7 16h2v2H7zM9 19h2v2H9z'],['#88512e','M14 14h3v3h-3zM19 12h3v3h-3zM17 17h3v2h-3z'],['#70ba42','M1 6l11 5v5l-3-1v-2l-3-1v2l-2-1v-2l-3-1Z'],['#428237','M12 11l11-5v4l-4 2v2l-2 1v-2l-5 3Z'],['#a3db60','M1 6 12 1 23 6 12 11Z'],['#77b448','M6 6l4-2 3 1-4 2ZM13 8l3-2 3 1-4 2Z']],
+    create:['#462c26',['#996635','M9 2h6v3h2l2-2 3 4-2 2v2h3v5h-3v2l2 2-4 3-2-2h-2v3H9v-3H7l-2 2-3-4 2-2v-2H1v-5h3V8L2 6l4-3 2 2h1Z'],['#e8a449','M10 1h4v3h3l2-2 3 3-2 2v3h3v4h-3v3l2 2-3 3-2-2h-3v3h-4v-3H7l-2 2-3-3 2-2v-3H1v-4h3V7L2 5l3-3 2 2h3Z'],['#ffda82','M10 1h4v2h-4zM4 10V7h2v3zM1 10h3v2H1zM7 5h10v2H7zM5 7h2v10H5z'],['#7f4527','M9 7h6v2h2v6h-2v2H9v-2H7V9h2Z'],['#ffd875','M10 9h4v1h1v4h-1v1h-4v-1H9v-4h1Z'],['#482c25','M10 10h4v4h-4z']],
+    farmer:['#364130',['#70ba4a','M15 8V2h3v4l3-3h2v4l-5 2h4v3h-6z'],['#cf5222','M2 22l4-11 7-5h3l3 4v3l-5 5Z'],['#ff9232','M2 21l4-10 7-5h2l2 3v3l-5 5Z'],['#ffdb71','M6 13h3v2H6zM10 9h4v2h-4z'],['#b0391c','M8 14h2v2H8zM13 10h3v2h-3z']],
+    map:['#313546',['#d49b57','M2 4l7-2 6 3 7-2v16l-7 3-6-3-7 2Z'],['#ffe6ab','M3 5l6-2v15l-6 2zM15 6l6-2v14l-6 2Z'],['#69934b','M3 8h4v4h3v2H6v2H3zM13 15h5v-3h3v5l-6 2z'],['#3faad6','M8 4h2v5h3v4h2v6h-2v-5h-2v-4H8z'],['#b23033','M15 6h2v2h2V6h2v2h-2v2h2v2h-2v-2h-2v2h-2v-2h2V8h-2z']],
+    lithium:['#471831',['#ff4c7c','M12 1 22 7v10l-10 6L2 17V7Z'],['#8b1e4f','M4 8l8 4v9l-8-5Z'],['#ff94ae','M4 7l8-4 8 4-8 4Z'],['#fff3e7','M6 9h3v6l3 2v2l-6-3ZM15 13l3-2v5l-3 2zM15 9l3-2v2l-3 2Z']],
+    voice:['#15423d',['#79e7bb','M9 3h6v2h2v8h-2v2H9v-2H7V5h2zM4 10h2v5h2v2h8v-2h2v-5h2v6h-2v2h-4v2h3v2H7v-2h3v-2H6v-2H4z'],['#e5ffde','M9 4h5v2H9zM8 6h2v6H8z'],['#228e73','M13 7h4v2h-4zM13 11h4v2h-4z']],
+    world:['#483427',['#774829','M3 20 18 4l3 3L6 23z'],['#e6a04d','M3 19 18 4l1 1L4 21z'],['#f3c06a','M7 7l6-6h2l8 8v2l-7 6Z'],['#ad6d39','M7 7l2-2 9 10-2 2ZM12 2l2-1 8 8-1 2Z'],['#ffdc99','M10 5l1-1 9 8-1 1Z']],
+    sodium:['#193c2e',['#8ee65c','M2 7l10-5 10 5v10l-10 5-10-5z'],['#46a854','M12 12l10-5v10l-10 5Z'],['#ccff87','M2 7l10-5 10 5-10 5Z'],['#173826','M5 9h2v2h2v-1h2v8H9v-3H7v2H5zM14 12l6-3v7l-2 1v-2l-2 1v2l-2 1Z']],
+    stone:['#312446',['#857497','M5 19h14v3H5zM7 7l5-5 5 5v12H7Z'],['#bfb2cf','M7 7l5-5v16H7Z'],['#654382','M9 8h6v8H9z'],['#edaaff','M10 8h4v2h-2v2h2v2h-2v2h-2Z']],
+    iris:['#201d4a',['#7f85fb','M2 10l5-5h10l5 5v4l-5 5H7l-5-5Z'],['#c47dfa','M3 11l5-4h8l5 4v2l-5 4H8l-5-4Z'],['#ffd78b','M6 11l4-4h4l4 4v2l-4 4h-4l-4-4Z'],['#2c2257','M9 9h6v6H9z'],['#fff','M9 8h3v3H9z']],
+    jade:['#123f3e',['#67e8bc','M3 5h4V2h10v3h4v13h-4v3H7v-3H3Z'],['#1f9179','M6 7h12v10H6Z'],['#bfffd9','M7 8h3v3H7zM13 12h4v4h-4Z']],
+    core:['#283141',['#8c9ab9','M2 7l10-5 10 5v10l-10 5-10-5Z'],['#cad3e6','M2 7l10-5 10 5-10 5Z'],['#515e78','M12 12l10-5v10l-10 5Z'],['#2a374c','M5 11h2v6H5zM9 13h2v6H9zM14 13l6-3v3l-6 3Z']],
+    chip:['#492729',['#cc6448','M2 3h20v18H2Z'],['#ffbf86','M2 3h20v2H2zM2 10h20v2H2zM2 16h20v2H2zM9 4h2v6H9zM15 11h2v6h-2zM6 17h2v4H6Z']]
+  };
+  function sprite(id) {
+    const [bg,...layers]=sprites[id];
+    return `<svg class="sprite" viewBox="0 0 24 24" shape-rendering="crispEdges" aria-hidden="true"><rect width="24" height="24" fill="${bg}"/>${layers.map(([fill,d])=>`<path d="${d}" fill="${fill}"/>`).join('')}</svg>`;
+  }
+  const safe=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+  const file=mod=>mod.filename;
+  const size=mb=>mb>=1 ? mb.toFixed(1)+' MB' : Math.round(mb*1000)+' KB';
+  const packRole=mod=>mod.place==='disabled'?'Excluded':mod.pack;
+  const status=(place,label=placements[place])=>`<span class="state ${place}">${label}</span>`;
+  const button=(action,label,ico,extra='',disabled=false)=>`<button type="button" class="cursor-interaction ctl ${extra}" data-act="${action}" ${disabled?'disabled':''}>${ico?icon(ico):''}${label}</button>`;
+  const glyphButton=(action,label,ico)=>`<button type="button" class="cursor-interaction icon-only" aria-label="${safe(label)}" data-tooltip="${safe(label)}" data-act="${action}">${icon(ico)}</button>`;
+  const options=(items,current)=>Object.entries(items).map(([value,title])=>`<option value="${value}" ${value===current?'selected':''}>${title}</option>`).join('');
+  const sortOptions={added:'Recently added',name:'Name A–Z',mb:'Largest first',place:'Placement',pack:'Client pack',v:'Version'};
+  const activeViews=new Map();
+  const save=()=>{
+    const privateContent=Object.fromEntries([...activeViews].map(([key,view])=>[key,view.snapshot()]));
+    const modelContent={layout:root.querySelector('[data-variant]:not([hidden])')?.dataset.variant};
+    window.openai?.setWidgetState?.({modelContent,privateContent}).catch(()=>{});
+  };
+  function makeView(app){
+    const view=app.dataset.view, isTable=view==='table', isBoard=view==='board', isInspector=view==='inspect';
+    const theme={accent:'#8b5cf6',dense:false,server:false,art:true,files:false};
+    const mods=sample.map(mod=>({...mod,filename:mod.name.replace(/[^a-zA-Z0-9]/g,'').toLowerCase()+'-fabric-1.20.1-'+mod.v+'.jar'}));
+    const find=id=>mods.find(m=>m.id===id);
+    let selected=new Set(isTable?['create','farmer']:[]), focus='create',sort='added',reverse=false;
+    let modal='',editingNote=false,noticeTimer,small=false;
+    const get=selector=>app.querySelector(selector);
+    app.innerHTML=`
+      <div class="banner">${scenery('sky')}${sprite('sky')}<div><div class="game">Minecraft · Fabric 1.20.1</div><h2>Survival</h2></div><div class="server"></div></div>
+      <div class="sections" aria-label="App sections">
+        <span>${icon('settings')}Settings</span><span>${icon('console')}Console</span>
+        <span class="here" aria-current="page">${icon('package')}Mods <b class="count">${mods.length}</b></span>
+        <span>${icon('chat')}Chat</span><span class="node">${icon('server')} erin</span>
+      </div>
+      <div class="bar">
+        <label class="find">${icon('search')}<input type="search" aria-label="Search mods" placeholder="Search mods…" autocomplete="off" spellcheck="false"></label>
+        ${isBoard?'':`<select class="filter cursor-interaction" aria-label="Filter by placement">${options({all:'All placements',...placements},'all')}</select>`}
+        ${isTable?'':`<select class="order cursor-interaction" aria-label="Sort mods">${options(sortOptions,sort)}</select>`}
+        <div class="gap"></div>${button('pack','Client pack','package')}${button('upload','Upload','upload','primary')}
+      </div>
+      <div class="body"></div><div class="foot" aria-live="polite"></div>
+      <div class="overlay open-overlay"></div><div class="msg" role="status"></div>`;
+    const body=get('.body'),foot=get('.foot'),overlay=get('.overlay'),search=get('input[type=search]'),filter=get('.filter'),order=get('.order');
+    const matched=()=>{
+      const q=search.value.toLowerCase().trim();
+      const rows=mods.filter(m=>(!filter||filter.value==='all'||m.place===filter.value)&&[m.name,file(m),m.type,m.v,m.note,packRole(m)].some(value=>value.toLowerCase().includes(q)));
+      const key=m=>sort==='pack'?packRole(m):m[sort];
+      if(sort!=='added') rows.sort((a,b)=>sort==='mb'?b.mb-a.mb:String(key(a)).localeCompare(String(key(b)),undefined,{numeric:true}));
+      return reverse?rows.reverse():rows;
+    };
+    function checked(m){
+      return `<label class="mark cursor-interaction"><input class="cursor-interaction" type="checkbox" aria-label="Select ${safe(m.name)}" data-check="${m.id}" ${selected.has(m.id)?'checked':''}></label>`;
+    }
+    function identity(m,detail=true){
+      const info=theme.files?file(m):[m.v,isBoard?m.type:size(m.mb)].join(' · ');
+      return `<span class="identity"><span class="name" data-tooltip="${safe(m.name)}">${safe(m.name)}</span>${detail||theme.files?`<span class="meta" data-tooltip="${safe(info)}">${safe(info)}</span>`:''}</span>`;
+    }
+    function line(m){
+      const enabled=m.place==='enabled',onBoard=isBoard&&m.place!=='client'&&!theme.server;
+      return `<div class="line ${(isInspector&&!small&&focus===m.id)||selected.has(m.id)?'pick':''}" data-row="${m.id}">
+        ${checked(m)}<button type="button" class="cursor-interaction open" data-act="open" aria-label="Inspect ${safe(m.name)}">${theme.art?sprite(m.id):''}${identity(m)}${isBoard?'':status(m.place)}</button>
+        ${onBoard?glyphButton('toggle',(enabled?'Disable ':'Enable ')+m.name,enabled?'disable':'power'):''}</div>`;
+    }
+    function tile(m){
+      return `<div class="tile ${selected.has(m.id)?'pick':''}" data-row="${m.id}">
+        <button type="button" class="cursor-interaction open" data-act="open" aria-label="Inspect ${safe(m.name)}">
+          <span class="cover">${scenery(m.id)}${theme.art?sprite(m.id):''}</span>
+          ${identity(m)}<span class="tail">${status(m.place)}<span class="meta">${packRole(m)}</span></span>
+        </button>${checked(m)}</div>`;
+    }
+    function toggleAll(rows){
+      return `<input type="checkbox" class="all cursor-interaction" aria-label="Select all matching mods" ${rows.length?'':'disabled'} ${rows.length&&rows.every(m=>selected.has(m.id))?'checked':''}>`;
+    }
+    function table(rows){
+      const columns=[['name','Mod',''],['v','Version','version'],['place','Placement','placement'],['pack','Client pack','packcol'],['mb','Size','sizecol']];
+      const heads=columns.map(([key,label,css])=>`<th class="${css}" scope="col"><button type="button" class="cursor-interaction" data-sort="${key}">${label}${sort===key?icon((key==='mb')!==reverse?'down':'up'):''}</button></th>`).join('');
+      return `<table aria-label="Mod inventory"><thead><tr><th><label class="mark cursor-interaction">${toggleAll(rows)}</label></th>${heads}<th></th></tr></thead>
+        <tbody>${rows.map(m=>`<tr class="${selected.has(m.id)?'pick':''}" data-row="${m.id}"><td>${checked(m)}</td>
+        <td><button type="button" class="cursor-interaction modname" data-act="open" aria-label="Inspect ${safe(m.name)}">${theme.art?sprite(m.id):''}${identity(m,small)}</button></td>
+        <td class="version">${safe(m.v)}</td><td class="placement">${status(m.place)}</td><td class="packcol">${packRole(m)}</td>
+        <td class="sizecol">${size(m.mb)}</td><td>${glyphButton('open','Details for '+m.name,'right')}</td></tr>`).join('')}</tbody></table>`;
+    }
+    function lane(rows,place){
+      const group=rows.filter(m=>m.place===place);
+      const all=group.every(m=>selected.has(m.id));
+      return `<section class="lane"><h3>${status(place,place==='client'?'Client only':'Server '+place)}<span class="count">${group.length}</span>
+        ${group.length?`<button class="cursor-interaction" data-lane="${place}" type="button">${all?'Clear':'Select all'}</button>`:''}</h3>
+        ${group.map(line).join('')||'<div class="empty">No mods</div>'}</section>`;
+    }
+    function peek(m){
+      return `<button class="peek cursor-interaction" type="button" data-row="${m.id}" data-act="open" aria-label="View details of ${safe(m.name)}">
+        <span class="landscape">${scenery(m.id)}${theme.art?sprite(m.id):''}</span>
+        <span class="summary"><span class="name">${safe(m.name)}</span><span class="desc">${safe(m.desc)}</span></span>${icon('right')}</button>`;
+    }
+    function detail(m){
+      const enabled=m.place==='enabled';
+      const fields={'Version':m.v,'Size':size(m.mb),'Type':m.type,'Client pack':packRole(m)};
+      return `<div class="detail" data-row="${m.id}">
+        <div class="scroll" style="flex:1">
+          <div class="cover">${scenery(m.id,true)}${theme.art?sprite(m.id):''}</div>
+          <div class="detail-main"><div><div class="title-row"><h3>${safe(m.name)}</h3>${status(m.place)}</div><div class="filename">${safe(file(m))}</div></div>
+            <p class="desc">${safe(m.desc)}</p>
+            <div class="facts">${Object.entries(fields).map(([key,value])=>`<div><small>${key}</small><b>${safe(value)}</b></div>`).join('')}</div>
+            <div><div class="note-heading">${icon('notes')} Notes <button class="cursor-interaction" type="button" data-act="${editingNote?'save-note':'edit-note'}">${editingNote?'Save':icon('edit')+' Edit'}</button></div>
+            ${editingNote?`<textarea aria-label="Instance notes" rows="2">${safe(m.note)}</textarea>`:`<div class="notes">${safe(m.note)||'No notes for this instance.'}</div>`}</div>
+          </div>
+        </div>
+        <div class="actions">
+          ${theme.server&&m.place!=='client'?'<p class="hint">Stop the server to change mod files.</p>':''}
+          ${button('properties','Properties','settings')}
+          <div class="spacer"></div>
+          ${m.type==='Server'?'':button('download','Download','download')}
+          ${m.place==='client'?'':button('toggle',enabled?'Disable':'Enable',enabled?'disable':'power','primary',theme.server)}
+        </div>
+      </div>`;
+    }
+    function renderFooter(rows){
+      const chosen=mods.filter(m=>selected.has(m.id));
+      const total=chosen.length;
+      const all=rows.length===mods.length;
+      const summary=all?rows.length+' mods':rows.length+' of '+mods.length;
+      foot.classList.toggle('batch',total>0);
+      if(total){
+        const canToggle=chosen.every(m=>m.place===chosen[0].place&&m.place!=='client');
+        const canDownload=chosen.every(m=>m.type!=='Server');
+        const enabled=chosen[0].place==='enabled';
+        foot.innerHTML=`<strong>${total} selected · ${size(chosen.reduce((sum,m)=>sum+m.mb,0))}</strong>
+          ${glyphButton('clear','Clear selection','close')}<div class="spacer"></div>
+          ${canDownload?button('zip','Download','download'):canToggle?'':'No shared actions'}
+          ${canToggle?button('batch',enabled?'Disable':'Enable',enabled?'disable':'power','primary',theme.server):''}`;
+      }else{
+        foot.innerHTML=`<label class="selectall cursor-interaction">${isTable?'':toggleAll(rows)}${summary}</label>
+          <span class="stats">${Object.keys(placements).map(p=>status(p,rows.filter(m=>m.place===p).length+' '+placements[p].toLowerCase())).join('')}</span>
+          <span class="packstat">${icon('live')}Client pack 1.8.2</span>`;
+      }
+      const toggle=get('input.all');
+      if(toggle) toggle.indeterminate=!toggle.checked&&rows.some(m=>selected.has(m.id));
+    }
+    function render(keepScroll=true){
+      const top=keepScroll?body.querySelector('.scroll')?.scrollTop||0:0;
+      const rows=matched();
+      if(rows.length&&!rows.some(m=>m.id===focus)) focus=rows[0].id;
+      get('.server').classList.toggle('online',theme.server);
+      get('.server').innerHTML='<i></i>'+(theme.server?'Running':'Stopped');
+      get('[data-act=upload]').disabled=theme.server;
+      body.classList.toggle('hide-art',!theme.art);
+      const empty='<div class="empty">No matching mods</div>';
+      if(!rows.length) body.innerHTML=empty;
+      else if(isInspector) body.innerHTML=`${small?peek(find(focus)):''}<div class="list scroll">${rows.map(line).join('')}</div>${small?'':`<aside class="side" aria-label="Selected mod">${detail(find(focus))}</aside>`}`;
+      else if(isTable) body.innerHTML=`<div class="scroll">${table(rows)}</div>`;
+      else if(isBoard) body.innerHTML=`<div class="board scroll">${Object.keys(placements).map(place=>lane(rows,place)).join('')}</div>`;
+      else body.innerHTML=`<div class="gallery scroll">${rows.map(tile).join('')}</div>`;
+      const list=body.querySelector('.scroll');
+      if(list) list.scrollTop=top;
+      renderFooter(rows);
+    }
+    function notify(text){
+      clearTimeout(noticeTimer);
+      const msg=get('.msg');
+      msg.innerHTML=icon('check')+safe(text);
+      noticeTimer=setTimeout(()=>msg.replaceChildren(),2400);
+    }
+    function drawer(title,contents){
+      overlay.innerHTML=`<section role="dialog" aria-label="${safe(title)}" class="drawer"><div class="dhead"><h3>${safe(title)}</h3>${glyphButton('close','Close','close')}</div>${contents}</section>`;
+      get('.drawer [data-act=close]').focus({preventScroll:true});
+    }
+    function show(kind){
+      modal=kind;
+      const m=find(focus);
+      if(!kind){overlay.replaceChildren();return}
+      if(kind==='detail') return drawer('Mod details',detail(m));
+      if(kind==='properties') return drawer('Properties',`<div class="form scroll"><div class="section">${sprite(m.id)}${safe(m.name)}</div>
+          <label>Display name<input type="text" name="display" maxlength="50" value="${safe(m.name)}"></label>
+          <label>Description<textarea rows="4" name="desc">${safe(m.desc)}</textarea></label>
+          <label>Version<input type="text" name="version" value="${safe(m.v)}"></label>
+          <label>Type<select disabled><option>${m.type}</option></select></label>
+          <p class="desc">Shared with other instances of this game on erin.</p></div>
+          <div class="actions">${button('cancel-edit','Cancel')}<div class="spacer"></div>${button('save-edit','Save properties','check','primary')}</div>`);
+      if(kind==='pack'){
+        const included=mods.filter(m=>packRole(m)!=='Excluded');
+        const group=role=>`<div class="choices"><div class="section">${role}</div>${included.filter(m=>m.pack===role).map(m=>`<label class="item">${sprite(m.id)}${safe(m.name)}<span class="spacer"></span><input type="checkbox" class="cursor-interaction" checked ${role==='Required'?'disabled':''}></label>`).join('')}</div>`;
+        return drawer('Client pack',`<div class="form scroll"><div><div class="section">Survival · 1.8.2</div><p class="desc">Published for Fabric 1.20.1</p></div>
+          <label>Format<select class="cursor-interaction"><option>Modrinth (.mrpack)</option><option>CurseForge ZIP</option><option>Generic ZIP</option></select></label>
+          ${group('Required')}${group('Optional')}</div><div class="actions">${button('close','Cancel')}<div class="spacer"></div>${button('get-pack','Download pack','download','primary')}</div>`);
+      }
+      if(kind==='upload'){
+        return drawer('Upload mods',`<div class="form scroll"><div class="section">${icon('upload')} Add files to Survival</div>
+          <label>Placement<select class="cursor-interaction"><option>Server enabled</option><option>Client only</option></select></label>
+          <label>Files<input type="file" multiple class="cursor-interaction"></label><p class="desc">Preview only. Files stay on this device.</p></div>
+          <div class="actions">${button('close','Cancel')}<span class="spacer"></span>${button('preview-files','Review files','right','primary',true)}</div>`);
+      }
+    }
+    function afterEdit(){
+      render();
+      show(isInspector&&!small?'':'detail');
+    }
+    function activate(action,row){
+      const current=find(row||focus);
+      switch(action){
+        case 'open':
+          focus=current.id;editingNote=false;
+          if(isInspector&&!small) render(); else show('detail');
+          break;
+        case 'clear': selected.clear();render();break;
+        case 'toggle':
+        case 'batch':{
+          const target=action==='batch'?mods.filter(m=>selected.has(m.id)):[current];
+          if(theme.server||target.some(m=>m.place==='client'))return;
+          const place=target[0].place==='enabled'?'disabled':'enabled';
+          for(const m of target) m.place=place;
+          if(action==='batch')selected.clear();
+          show('');render();
+          notify((target.length===1?target[0].name:target.length+' mods')+' '+place);
+          break;
+        }
+        case 'edit-note':
+          editingNote=true;afterEdit();get('.detail textarea')?.focus();break;
+        case 'save-note':
+          current.note=get('.detail textarea').value.slice(0,1000);
+          editingNote=false;afterEdit();notify('Notes saved in preview');break;
+        case 'save-edit':{
+          const name=get('[name=display]').value.trim();
+          if(!name){get('[name=display]').focus();return}
+          current.name=name;current.desc=get('[name=desc]').value.trim();
+          current.v=get('[name=version]').value.trim()||current.v;
+          afterEdit();notify('Properties saved in preview');break;
+        }
+        case 'cancel-edit':afterEdit();break;
+        case 'close':editingNote=false;show('');render();break;
+        case 'download':
+        case 'zip':notify('Preview only · '+(action==='zip'?selected.size+' selected mods':file(current)));break;
+        case 'get-pack':show('');notify('Preview only · Survival 1.8.2');break;
+        case 'preview-files':{
+          const files=Array.from(get('input[type=file]').files);
+          drawer('Review upload',`<div class="form scroll"><div class="section">${files.length} files · ${safe(get('.form select').value)}</div>${files.map(f=>`<div class="item">${icon('package')}${safe(f.name)}<span class="spacer"></span>${size(f.size/1000000)}</div>`).join('')}<p class="desc">Preview only. No files have been uploaded.</p></div><div class="actions">${button('close','Done','check','primary')}</div>`);
+          break;
+        }
+        case 'properties':
+        case 'pack':
+        case 'upload':show(action);break;
+      }
+      save();
+    }
+    app.addEventListener('click',e=>{
+      if(e.target===overlay){show('');return}
+      const trigger=e.target.closest('button');
+      if(!trigger||trigger.disabled)return;
+      const {act,lane,sort:column}=trigger.dataset;
+      if(column){
+        reverse=sort===column?!reverse:false;sort=column;
+        render(false);save();
+      }else if(lane){
+        const group=matched().filter(m=>m.place===lane),all=group.every(m=>selected.has(m.id));
+        group.forEach(m=>all?selected.delete(m.id):selected.add(m.id));
+        render();save();
+      }else if(act)activate(act,trigger.closest('[data-row]')?.dataset.row);
+    });
+    app.addEventListener('change',e=>{
+      const el=e.target,id=el.dataset.check;
+      if(el.type==='file'){
+        get('[data-act=preview-files]').disabled=!el.files.length;
+        return;
+      }
+      if(el===order){sort=order.value;reverse=false}
+      else if(el.classList.contains('all')||id){
+        for(const m of id?[find(id)]:matched())el.checked?selected.add(m.id):selected.delete(m.id);
+      }else if(el!==filter)return;
+      render(el!==filter&&el!==order);
+      if(id)get('[data-check="'+id+'"]')?.focus({preventScroll:true});
+      save();
+    });
+    search.addEventListener('input',()=>{render(false);save()});
+    app.addEventListener('keydown',e=>{
+      if(e.key==='Escape'&&modal){e.preventDefault();activate('close')}
+    });
+    const measure=()=>{
+      if(!app.clientWidth)return;
+      const mobile=app.clientWidth<=700;
+      if(mobile!==small){small=mobile;render()}
+    };
+    new ResizeObserver(measure).observe(app);
+    const applyTheme=()=>{
+      app.style.setProperty('--violet',theme.accent);
+      app.style.setProperty('--spacing',theme.dense?'.81':'1');
+      render();
+    };
+    function restore(saved){
+      if(!saved||typeof saved!=='object')return;
+      if(Array.isArray(saved.selected))selected=new Set(saved.selected.filter(id=>find(id)));
+      if(find(saved.focus))focus=saved.focus;
+      if(Object.hasOwn(sortOptions,saved.sort))sort=saved.sort;
+      if(order)order.value=sort;
+      reverse=saved.reverse===true;
+      if(filter)filter.value=Object.hasOwn(placements,saved.place)?saved.place:'all';
+      if(typeof saved.query==='string')search.value=saved.query.slice(0,100);
+      for(const m of mods){
+        const place=saved.moved?.[m.id];
+        if(place==='enabled'||place==='disabled')m.place=place;
+      }
+      render();
+    }
+    activeViews.set(view,{restore,snapshot:()=>({focus,sort,reverse,place:filter?.value||'all',selected:[...selected],query:search.value.slice(0,100),moved:Object.fromEntries(mods.filter((m,i)=>m.place!==sample[i].place).map(m=>[m.id,m.place]))})});
+    measure();
+    applyTheme();
+    restore(window.openai?.widgetState?.privateContent?.[view]);
+    if(globalThis.Tweak){
+      const tweak=new Tweak({container:app,onChange:applyTheme});
+      tweak.addToggle(theme,'dense',{label:'Compact spacing'});
+      tweak.addToggle(theme,'files',{label:'File names'});
+      tweak.addToggle(theme,'art',{label:'Mod icons'});
+      tweak.addToggle(theme,'server',{label:'Server running'});
+      tweak.addColorPicker(theme,'accent',{label:'Accent',reference:'--violet'});
+    }
+  }
+  root.querySelectorAll('.yk').forEach(makeView);
+  window.addEventListener('openai:set_globals',event=>{
+    const state=event.detail?.globals?.widgetState?.privateContent;
+    if(state)for(const [key,view] of activeViews)view.restore(state[key]);
+  });
+})();
+</script>

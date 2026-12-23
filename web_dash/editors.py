@@ -4544,6 +4544,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         mods: tuple[NodeModEntry, ...],
         order: ModWebModSortOrder,
     ) -> tuple[NodeModEntry, ...]:
+        if order is ModWebModSortOrder.SOURCE:
+            return mods
         alphabetic: list[NodeModEntry] = sorted(
             mods,
             key=lambda entry: (entry.friendly.casefold(), entry.name.casefold(), entry.id),

@@ -22,6 +22,7 @@ from web_api.aliases_models import AliasProfile  # noqa: E402
 from web_api.about_routes import create_about_router  # noqa: E402
 from web_api.app_installer_routes import create_app_installer_router  # noqa: E402
 from web_api.properties_routes import create_properties_router  # noqa: E402
+from web_api.mod_models import ModPanelFeed  # noqa: E402
 from web_api.mod_routes import create_mod_router  # noqa: E402
 from web_api.chat_routes import create_chat_router  # noqa: E402
 from web_api.chat_models import ChatSnapshot  # noqa: E402
@@ -132,6 +133,7 @@ def main() -> None:
         ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
         ("chat-snapshot.schema.json", ChatSnapshot.model_json_schema()),
         ("workspace-snapshot.schema.json", WorkspaceSnapshot.model_json_schema()),
+        ("mod-feed.schema.json", ModPanelFeed.model_json_schema()),
         ("console-output.schema.json", ConsoleOutput.model_json_schema()),
         ("openapi.json", application.openapi()),
         ("report.schema.json", NetworkReportInput.model_json_schema()),

@@ -7317,7 +7317,7 @@ class ModWebTests(unittest.TestCase):
         self.assertIn('const value = "size_descending"', javascript)
         self.assertIs(
             ModWebService._initial_page_mod_sort_order("/mod-web/mods/minecraft_alpha?tab=mods&mod_sort=invalid"),
-            ModWebModSortOrder.NEWEST,
+            ModWebModSortOrder.SOURCE,
         )
 
     def test_chat_event_time_markup_uses_client_local_time_element(self) -> None:
@@ -12160,9 +12160,7 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(result.failed_mod_ids, ())
         check_update.assert_awaited_once_with(model=model, entry=local, user=user)
 
-    def test_sort_mod_entries_defaults_can_use_newest_first_and_support_all_orders(
-        self,
-    ) -> None:
+    def test_sort_mod_entries_preserves_source_and_supports_explicit_orders(self) -> None:
         service = ModWebService()
         alpha = self._mod_entry(
             name="alpha.jar",
@@ -12187,6 +12185,7 @@ class ModWebTests(unittest.TestCase):
         )
         mods = (alpha, beta, gamma)
 
+        self.assertIs(service._sort_mod_entries(mods, ModWebModSortOrder.SOURCE), mods)
         self.assertEqual(
             service._sort_mod_entries(mods, ModWebModSortOrder.NEWEST),
             (beta, gamma, alpha),
@@ -17527,7 +17526,7 @@ class ModWebTests(unittest.TestCase):
             "Excluded — Built-in",
         )
 
-    def test_scs_modlist_exports_preserve_optional_client_requirements(self) -> None:
+    def test_scs_modlist_exports_preserve_order_and_client_requirements(self) -> None:
         required = self._mod_entry(
             name="required-package",
             friendly="Required",
@@ -17549,17 +17548,16 @@ class ModWebTests(unittest.TestCase):
                     include_filename=False,
                     include_pack_version=False,
                 )
-                expected_items = [{"name": "Optional", "optional": True}, {"name": "Required"}]
+                expected_items = [{"name": "Required"}, {"name": "Optional", "optional": True}]
                 if output_format is ModWebModlistFormat.JSON:
                     self.assertEqual(json.loads(rendered), expected_items)
                 elif output_format is ModWebModlistFormat.JSONL:
                     self.assertEqual([json.loads(line) for line in rendered.splitlines()], expected_items)
                 elif output_format is ModWebModlistFormat.CSV:
-                    self.assertEqual(rendered, "name,optional\nOptional,True\nRequired,")
+                    self.assertEqual(rendered, "name,optional\nRequired,\nOptional,True")
                 else:
                     self.assertEqual(rendered.count("[Optional]"), 1)
-                    self.assertIn("Optional", rendered)
-                    self.assertIn("Required", rendered)
+                    self.assertLess(rendered.index("Required"), rendered.index("Optional"))
 
     def test_render_modlist_supports_all_formats_and_field_options(self) -> None:
         alpha = self._mod_entry(
@@ -17584,8 +17582,8 @@ class ModWebTests(unittest.TestCase):
                 include_filename=True,
             ),
             "Minecraft Alpha [2026-07-04]\n\n"
-            "Alpha | Tools [1.2.0] (alpha.jar)\n"
-            "Beta [Unknown] (beta.jar)",
+            "Beta [Unknown] (beta.jar)\n"
+            "Alpha | Tools [1.2.0] (alpha.jar)",
         )
         self.assertEqual(
             ModWebService._render_modlist(
@@ -17596,7 +17594,7 @@ class ModWebTests(unittest.TestCase):
                 include_version=False,
                 include_filename=True,
             ),
-            "Minecraft Alpha [2026-07-04]\n\nAlpha | Tools (alpha.jar)\nBeta (beta.jar)",
+            "Minecraft Alpha [2026-07-04]\n\nBeta (beta.jar)\nAlpha | Tools (alpha.jar)",
         )
         self.assertEqual(
             ModWebService._render_modlist(
@@ -17607,7 +17605,7 @@ class ModWebTests(unittest.TestCase):
                 include_version=False,
                 include_filename=False,
             ),
-            "Minecraft Alpha [2026-07-04]\n\nAlpha | Tools\nBeta",
+            "Minecraft Alpha [2026-07-04]\n\nBeta\nAlpha | Tools",
         )
         self.assertEqual(
             ModWebService._render_modlist(
@@ -17619,7 +17617,7 @@ class ModWebTests(unittest.TestCase):
                 include_filename=False,
                 include_pack_version=False,
             ),
-            "Factorio Alpha\n\nAlpha | Tools\nBeta",
+            "Factorio Alpha\n\nBeta\nAlpha | Tools",
         )
         self.assertEqual(
             ModWebService._render_modlist(
@@ -17630,7 +17628,7 @@ class ModWebTests(unittest.TestCase):
                 include_version=False,
                 include_filename=False,
             ),
-            "Minecraft Alpha [Unpublished]\n\nAlpha | Tools\nBeta",
+            "Minecraft Alpha [Unpublished]\n\nBeta\nAlpha | Tools",
         )
         self.assertEqual(
             json.loads(
@@ -17644,8 +17642,8 @@ class ModWebTests(unittest.TestCase):
                 )
             ),
             [
-                {"name": "Alpha | Tools", "filename": "alpha.jar"},
                 {"name": "Beta", "filename": "beta.jar"},
+                {"name": "Alpha | Tools", "filename": "alpha.jar"},
             ],
         )
         jsonl = ModWebService._render_modlist(
@@ -17659,8 +17657,8 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(
             [json.loads(line) for line in jsonl.splitlines()],
             [
-                {"name": "Alpha | Tools", "version": "1.2.0"},
                 {"name": "Beta", "version": None},
+                {"name": "Alpha | Tools", "version": "1.2.0"},
             ],
         )
         self.assertEqual(
@@ -17692,8 +17690,8 @@ class ModWebTests(unittest.TestCase):
             "# Minecraft Alpha [2026-07-04]\n\n"
             "| Name | Version |\n"
             "| --- | --- |\n"
-            "| Alpha \\| Tools | 1.2.0 |\n"
-            "| Beta | Unknown |",
+            "| Beta | Unknown |\n"
+            "| Alpha \\| Tools | 1.2.0 |",
         )
         self.assertEqual(
             ModWebService._render_modlist(
@@ -17705,8 +17703,8 @@ class ModWebTests(unittest.TestCase):
                 include_filename=True,
             ),
             "# Minecraft Alpha [2026-07-04]\n\n"
-            "- Alpha | Tools [1.2.0] (alpha.jar)\n"
-            "- Beta [Unknown] (beta.jar)",
+            "- Beta [Unknown] (beta.jar)\n"
+            "- Alpha | Tools [1.2.0] (alpha.jar)",
         )
         self.assertEqual(
             ModWebService._render_modlist(
@@ -17718,8 +17716,8 @@ class ModWebTests(unittest.TestCase):
                 include_filename=True,
             ),
             "**Minecraft Alpha [2026-07-04]**\n\n"
-            "- **Alpha \\| Tools** [`1.2.0`] (`alpha.jar`)\n"
-            "- **Beta** [`Unknown`] (`beta.jar`)",
+            "- **Beta** [`Unknown`] (`beta.jar`)\n"
+            "- **Alpha \\| Tools** [`1.2.0`] (`alpha.jar`)",
         )
         self.assertEqual(
             [output_format.label for output_format in ModWebModlistFormat],
@@ -17780,7 +17778,7 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(
             render(ModWebModlistFormat.PLAINTEXT),
-            "Minecraft Alpha [2026-07-04]\n\nClient Optional [Optional]\nRegular",
+            "Minecraft Alpha [2026-07-04]\n\nRegular\nClient Optional [Optional]",
         )
         self.assertEqual(
             render(ModWebModlistFormat.PLAINTEXT, include_client=False),
@@ -17794,11 +17792,11 @@ class ModWebTests(unittest.TestCase):
                 include_client=True,
             ),
             "Minecraft Alpha [2026-07-04]\n\n"
-            "Built-in\nClient Optional [Optional]\nDisabled\nRegular",
+            "Regular\nDisabled\nBuilt-in\nClient Optional [Optional]",
         )
         self.assertEqual(
             json.loads(render(ModWebModlistFormat.JSON)),
-            [{"name": "Client Optional", "optional": True}, {"name": "Regular"}],
+            [{"name": "Regular"}, {"name": "Client Optional", "optional": True}],
         )
         self.assertIn("Client Optional [Optional]", render(ModWebModlistFormat.MARKDOWN_GFM))
         self.assertIn(
@@ -17808,7 +17806,7 @@ class ModWebTests(unittest.TestCase):
         self.assertIn("**Client Optional** [Optional]", render(ModWebModlistFormat.DISCORD))
         self.assertEqual(
             render(ModWebModlistFormat.CSV),
-            "name,optional\nClient Optional,True\nRegular,",
+            "name,optional\nRegular,\nClient Optional,True",
         )
 
     def test_mod_result_count_label_distinguishes_filtered_and_total_counts(

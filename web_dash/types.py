@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from mod_web_theme import BadgeTone
 from node_api.route_contracts import DiscordServiceState
+from web_api.mod_models import ModWebModlistFormat as ModWebModlistFormat
 from web_api.workspace_shell import ConsoleConnection
 from web_api.status_models import (
     StatusPageConfiguration as _ModWebStatusPageConfig,
@@ -516,6 +517,7 @@ class ModDownloadKind(Enum):
 
 
 class ModWebModSortOrder(Enum):
+    SOURCE = "source"
     NEWEST = "newest"
     OLDEST = "oldest"
     NAME_ASCENDING = "name_ascending"
@@ -527,6 +529,8 @@ class ModWebModSortOrder(Enum):
     @property
     def label(self) -> str:
         match self:
+            case ModWebModSortOrder.SOURCE:
+                return "Source order"
             case ModWebModSortOrder.NEWEST:
                 return "Newest first"
             case ModWebModSortOrder.OLDEST:
@@ -541,34 +545,6 @@ class ModWebModSortOrder(Enum):
                 return "Smallest first"
             case ModWebModSortOrder.TYPE:
                 return "Mod type"
-
-
-class ModWebModlistFormat(Enum):
-    PLAINTEXT = "plaintext"
-    DISCORD = "discord"
-    JSON = "json"
-    JSONL = "jsonl"
-    MARKDOWN_GFM = "markdown_gfm"
-    MARKDOWN_COMMONMARK = "markdown_commonmark"
-    CSV = "csv"
-
-    @property
-    def label(self) -> str:
-        match self:
-            case ModWebModlistFormat.PLAINTEXT:
-                return "Plaintext"
-            case ModWebModlistFormat.DISCORD:
-                return "Discord"
-            case ModWebModlistFormat.JSON:
-                return "JSON"
-            case ModWebModlistFormat.JSONL:
-                return "JSONL"
-            case ModWebModlistFormat.MARKDOWN_GFM:
-                return "Markdown [GitHub/GFM]"
-            case ModWebModlistFormat.MARKDOWN_COMMONMARK:
-                return "Markdown [CommonMark]"
-            case ModWebModlistFormat.CSV:
-                return "CSV"
 
 
 class ModWebFileSortOrder(Enum):
@@ -722,7 +698,7 @@ class ModWebBasePageModel:
     app_start_blocked: bool
     settings: NodeSettingList | None
     search_query: str = field(default="", kw_only=True)
-    mod_sort_order: ModWebModSortOrder = field(default=ModWebModSortOrder.NEWEST, kw_only=True)
+    mod_sort_order: ModWebModSortOrder = field(default=ModWebModSortOrder.SOURCE, kw_only=True)
     app_title_font_preset: str = field(default=AppTitleFont.AUTO.value, kw_only=True)
     console_actions: NodeConsoleActionList | None = field(default=None, kw_only=True)
     blueprints: NodeBlueprintList | None = field(default=None, kw_only=True)

@@ -126,7 +126,7 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     page.get_by_label("Notification history").click()
     expect(page.get_by_role("dialog", name="Notification history")).to_be_visible()
     page.keyboard.press("Escape")
-    expect(tabs.get_by_role("tab")).to_have_text(["Console", "Chat"])
+    expect(tabs.get_by_role("tab")).to_have_text(["Console", "Mods", "Chat"])
     expect(page.get_by_label("Command", exact=True)).to_be_visible()
     assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
     expect(page.locator(".node.down")).to_have_text("erin")
@@ -237,6 +237,245 @@ def test_chat_rechecks_the_viewer_before_sending_a_resumed_draft(
     expect(draft).to_have_count(0)
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+def test_workspace_mods(workspace_preview: str, page: Page, width: int) -> None:
+    from zipfile import ZipFile
+
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 900})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(f"{workspace_preview}/?tab=mods&rows=8")
+    expect(page.get_by_text("1–8 of 13")).to_be_visible()
+    mods = page.get_by_role("tabpanel", name="Mods")
+    expect(mods.get_by_label("Order", exact=True)).to_have_value("source")
+    _assert_connected(mods.locator(".bar"), mods.locator(".toolbar"), mods.locator(".listing"), stacked=True)
+    page.get_by_label("Next page").click()
+    expect(page.get_by_text("9–13 of 13")).to_be_visible()
+    page.get_by_label("Search mods").fill("alpha")
+    row = page.locator(".entry").filter(has_text="alpha")
+    row.get_by_role("button", expanded=False).click()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-mods-{width}.png")
+    with page.expect_download(timeout=5000) as download:
+        row.get_by_role("button", name=re.compile("Download alpha")).click()
+    with ZipFile(download.value.path()) as archive:
+        assert archive.namelist() == ["alpha.jar"]
+    properties = row.get_by_role("button", name="Properties")
+    properties.click()
+    dialog = page.get_by_role("dialog", name="alpha.jar Properties", exact=True)
+    expect(dialog.get_by_role("heading")).to_have_text("alpha.jar / Properties")
+    draft = dialog.get_by_label("Description", exact=True)
+    original = draft.input_value()
+    draft.fill("Discard this draft")
+    page.mouse.click(4, 100)
+    expect(dialog).not_to_be_visible()
+    expect(properties).to_be_focused()
+    properties.click()
+    expect(draft).to_have_value(original)
+    expect(dialog.get_by_role("combobox", name="Download").locator("option")).to_have_text(
+        ["Allowed", "Artifact", "Not downloadable"]
+    )
+    description = f"Description at {width}"
+    draft.fill(description)
+    if width == 390:
+        dialog.get_by_role("button", name="Add link").click()
+        dialog.get_by_label("Page name").fill("Project")
+        dialog.get_by_label("Page URL").fill("https://example.org/mod")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(row.get_by_text(description)).to_be_visible()
+    if width == 390:
+        expect(row.get_by_role("link", name="Project")).to_have_attribute("href", "https://example.org/mod")
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_role("button", name="Select page").click()
+    expect(page.get_by_text("1 selected")).to_be_visible()
+    page.get_by_label("Search mods").clear()
+    page.get_by_role("button", name="Select page").click()
+    expect(page.get_by_text("8 selected")).to_be_visible()
+    page.get_by_label("Next page").click()
+    page.get_by_role("button", name="Select page").click()
+    expect(page.get_by_text("13 selected")).to_be_visible()
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    page.get_by_role("tab", name="Console").click()
+    with page.expect_response("**/mods/catalogue?known=*") as refresh:
+        page.get_by_role("tab", name="Mods").click()
+    assert refresh.value.json()["catalogue"] is None
+    expect(page.get_by_text("9–13 of 13")).to_be_visible()
+    assert not errors
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_workspace_mods_export(workspace_preview: str, page: Page, width: int) -> None:
+    from playwright.sync_api import expect
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{workspace_preview}/?app_name=ets&tab=mods")
+    link = page.get_by_role("link", name=re.compile("Doubles Anywhere"))
+    expect(link).to_have_attribute("href", re.compile(r"id=1113405579$"))
+    expect(page.get_by_text("1113405579")).to_have_count(0)
+    page.get_by_label("Search mods").fill("1113405579")
+    row = page.locator(".entry")
+    expect(row).to_have_count(1)
+    expect(row.locator(".disclosure > span").first).to_have_text("3")
+    row.get_by_role("button", expanded=False).click()
+    expect(row.get_by_text("1113405579")).to_be_visible()
+    expect(row.locator(".details")).not_to_contain_text("Export order")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-ets-{width}.png")
+    row.get_by_role("button", name="Properties").click()
+    dialog = page.get_by_role("dialog", name="Doubles Anywhere Properties", exact=True)
+    expect(dialog.get_by_role("heading")).to_have_text("Doubles Anywhere / Properties")
+    expect(dialog.locator(".dialog-body")).not_to_contain_text("Doubles Anywhere")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-mod-properties-{width}.png")
+    expect(dialog.get_by_role("combobox")).to_have_count(0)
+    description = f"Workshop note at {width}"
+    dialog.get_by_label("Description", exact=True).fill(description)
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(row.get_by_text(description)).to_be_visible()
+
+
+def test_workspace_mods_staged_upload(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    def enable_inspection(route: Route) -> None:
+        response = route.fetch()
+        data = response.json()
+        data["catalogue"]["inspect_uploads"] = True
+        route.fulfill(response=response, json=data)
+
+    def inspect(route: Route) -> None:
+        request = route.request
+        assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+        assert b'name="upload"; filename="mods.zip"' in (request.post_data_buffer or b"")
+        route.fulfill(json={
+            "upload_id": "a" * 32,
+            "expires_at": "2030-01-01T00:00:00Z",
+            "components": [
+                {"name": name, "size_bytes": 16, "status": name}
+                for name in ("new", "update", "existing", "protected")
+            ],
+        })
+
+    page.route("**/mods/catalogue", enable_inspection)
+    page.route("**/mods/upload?*", inspect)
+    apply_url = "**/mods/upload/*/apply"
+    page.route(apply_url, lambda route: route.fulfill(json={"message": "Installed."}))
+    page.route(apply_url, lambda route: route.fulfill(status=410, json={"detail": "Preview expired."}), times=1)
+    page.goto(f"{workspace_preview}/?tab=mods")
+    page.get_by_role("button", name="Upload", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Upload mods")
+    files = dialog.get_by_label("Mod files")
+    upload = dialog.get_by_role("button", name="Upload", exact=True)
+    files.set_input_files({"name": "mods.zip", "mimeType": "application/zip", "buffer": b"placeholder"})
+    upload.click()
+    expect(dialog.get_by_role("checkbox", name=re.compile("protected"))).to_be_disabled()
+    dialog.get_by_text("existing", exact=True).click()
+    dialog.get_by_role("button", name="Install selected (3)").click()
+    expect(dialog.get_by_role("alert")).to_have_text("Preview expired.")
+    expect(files).to_be_visible()
+    upload.click()
+    expect(dialog.get_by_role("checkbox", name=re.compile("existing"))).not_to_be_checked()
+    with page.expect_request(apply_url) as apply:
+        dialog.get_by_role("button", name="Install selected (2)").click()
+    assert apply.value.post_data_json == {"names": ["new", "update"], "replace_names": ["update"]}
+    expect(dialog).not_to_be_visible()
+
+
+def test_workspace_mods_pack(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._mod_workspace import ModPackEdit
+
+    page.goto(f"{workspace_preview}/?tab=mods")
+    page.get_by_role("button", name="Client pack", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Mod packs")
+    expect(dialog.get_by_text("The current pack must be published before download.")).to_be_visible()
+    dialog.get_by_text("Configure client pack").click()
+    search = dialog.get_by_label("Mod policies")
+    search.fill("gamma")
+    policy_select = dialog.get_by_role("combobox", name="gamma.jar")
+    save_changes = dialog.get_by_role("button", name="Save configuration")
+    policy_select.select_option("optional")
+    default = dialog.get_by_role("checkbox", name="Selected by default")
+    expect(default).to_be_checked()
+    dialog.get_by_text("Selected by default", exact=True).click()
+    search.fill("beta")
+    expect(policy_select).to_have_count(0)
+    search.fill("gamma")
+    expect(default).not_to_be_checked()
+    policy_select.select_option("required")
+    expect(save_changes).to_be_disabled()
+    policy_select.select_option("optional")
+    dialog.get_by_text("Publish saved configuration").click()
+    dialog.get_by_label("Changelog", exact=True).fill("Test changes")
+    expect(dialog.get_by_role("button", name="Publish pack")).to_be_disabled()
+    with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/mods/pack")) as save:
+        save_changes.click()
+    edit = ModPackEdit.model_validate(save.value.post_data_json)
+    assert edit.model_fields_set == {"mods", "revision"}
+    (policy,) = edit.mods.values()
+    assert policy.policy == "optional" and policy.default_selected
+    expect(dialog).not_to_be_visible()
+    page.get_by_label("Search mods").fill("gamma")
+    expect(page.locator(".entry")).to_contain_text("Optional")
+
+
+def test_workspace_mods_long_dialog_title(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    title = "W" * 230 + ".jar"
+
+    def long_title(route: Route) -> None:
+        response = route.fetch()
+        data = response.json()
+        data["catalogue"]["mods"][0]["friendly"] = title
+        route.fulfill(response=response, json=data)
+
+    page.set_viewport_size({"width": 568, "height": 320})
+    page.route("**/mods/catalogue", long_title)
+    page.goto(f"{workspace_preview}/?tab=mods")
+    row = page.locator(".entry").filter(has_text=title)
+    row.get_by_role("button", expanded=False).click()
+    row.get_by_role("button", name="Properties").click()
+    dialog = page.get_by_role("dialog", name=f"{title} Properties", exact=True)
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path="/tmp/yukibot-long-mod-properties.png")
+    expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_in_viewport(ratio=1)
+    description = dialog.get_by_label("Description", exact=True)
+    description.fill("Draft")
+    expect(description).to_be_in_viewport()
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+
+
+def test_workspace_mods_stale_properties(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    with page.expect_response("**/mods/catalogue") as initial:
+        page.goto(f"{workspace_preview}/?tab=mods")
+    catalogue = initial.value.json()["catalogue"]
+    page.get_by_label("Search mods").fill("beta")
+    row = page.locator(".entry")
+    row.get_by_role("button", expanded=False).click()
+    row.get_by_role("button", name="Properties").click()
+    dialog = page.get_by_role("dialog", name="beta.jar Properties", exact=True)
+    draft = dialog.get_by_label("Description", exact=True)
+    draft.fill("Unsaved description")
+    target = next(item for item in catalogue["mods"] if item["name"] == "beta.jar")
+    response = page.request.put(
+        f"{workspace_preview}/api/workspace/erin/example/mods/edit",
+        data=dict(id=target["id"], revision=catalogue["revision"], change=dict(action="update_notes", notes="Changed")),
+    )
+    assert response.ok, response.text()
+    expect(dialog.get_by_role("alert")).to_contain_text("catalogue changed", timeout=12000)
+    expect(draft).to_have_value("Unsaved description")
+    expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+
+
 def test_workspace_preserves_app_tab_deep_links(
     workspace_preview: str, page: Page
 ) -> None:
@@ -247,6 +486,9 @@ def test_workspace_preserves_app_tab_deep_links(
     chat = tabs.get_by_role("tab", name="Chat")
     expect(chat).to_have_attribute("aria-selected", "true")
     chat.press("ArrowLeft")
+    mods = tabs.get_by_role("tab", name="Mods")
+    expect(mods).to_have_attribute("aria-selected", "true")
+    mods.press("ArrowLeft")
     expect(page.get_by_label("Command", exact=True)).to_be_visible()
     expect(page).to_have_url(re.compile(r"[?&]tab=console(?:&|$)"))
     assert "dev_api=1" in page.url
@@ -585,7 +827,7 @@ def test_output_only_console(workspace_preview: str, page: Page, width: int) -> 
 
     page.set_viewport_size({"width": width, "height": 844})
     page.goto(f"{workspace_preview}/?app_name=gmod&tab=console")
-    expect(page.get_by_role("tab")).to_have_text(["Console"])
+    expect(page.get_by_role("tab")).to_have_text(["Console", "Mods"])
     output = page.get_by_label("Console output", exact=True)
     expect(output).to_contain_text("First line")
     expect(page.get_by_role("region", name="Console actions")).to_have_count(0)
@@ -1399,6 +1641,7 @@ def test_settings_table_navigation_and_connected_details(workspace_preview: str,
     size = editor.get_by_label("Rows per page")
     expect(size).to_have_value("32")
     expect(rows).to_have_count(32)
+    _assert_connected(editor.locator(".toolbar"), editor.get_by_role("group", name="Game settings"), stacked=True)
     for label in ("Source", "Settings group", "Filter settings", "Order", "Rows per page"):
         select = editor.get_by_label(label, exact=True)
         select.focus()
@@ -2645,6 +2888,7 @@ def _serve_preview(port: int) -> None:
     from tempfile import TemporaryDirectory, mkdtemp
     from unittest.mock import AsyncMock, Mock
 
+    import config
     import uvicorn
     from fastapi import FastAPI
     from fastapi.responses import RedirectResponse, StreamingResponse
@@ -2685,6 +2929,8 @@ def _serve_preview(port: int) -> None:
     from web_api.browser import BrowserIdentity, BrowserUtilityLink
     from web_api.chat_models import ChatConfiguration, ChatSnapshot
     from web_api.home_models import HomeAvailability
+    from checks.mod_workspace_check import export_workspace, install_export, local_workspace
+    from web_api.mod_routes import create_mod_router
     from web_api.properties_routes import create_properties_router
     from web_api.workspace_routes import create_workspace_router
     from web_api.workspace_shell import ConsoleConnection
@@ -2740,6 +2986,7 @@ def _serve_preview(port: int) -> None:
     )
     app.include_router(create_workspace_router(service))
     app.include_router(create_properties_router(service))
+    app.include_router(create_mod_router(service))
     service._require_http_user = Mock(return_value=user)
     service._remote_node_link = Mock(return_value=node)
     output_only = replace(
@@ -2755,7 +3002,8 @@ def _serve_preview(port: int) -> None:
     )
     outdoor = replace(editable, name="outdoor")
     minecraft = replace(editable, name="minecraft", scope="minecraft")
-    entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft)}
+    ets = replace(entry, name="ets", scope="ets")
+    entries = {item.name: item for item in (entry, output_only, editable, outdoor, minecraft, ets)}
 
     async def read_entry(
         node: ModWebNodeLink,
@@ -2967,6 +3215,11 @@ def _serve_preview(port: int) -> None:
     ) -> StreamingResponse:
         from node_api.logs import LogArchive
 
+        if path.endswith("/mods/archive"):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=local_api), base_url="http://node") as client:
+                response = await client.post("/api/node" + path, json=json_payload)
+                response.raise_for_status()
+                return StreamingResponse(iter([response.content]), headers=response.headers)
         data = "full file"
         if path.endswith("/archive"):
             ids = LogArchive.model_validate(json_payload).ids
@@ -2981,6 +3234,12 @@ def _serve_preview(port: int) -> None:
     async def profiles(
         *, path: str, json_payload: object = None, **_kwargs: object
     ) -> dict[str, object]:
+        if "/mods/" in path:
+            api = export_api if path.startswith("/apps/ets/") else local_api
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://node") as client:
+                response = await client.request(str(_kwargs.get("method", "GET")), "/api/node" + path, json=json_payload)
+                response.raise_for_status()
+                return response.json()
         if path.endswith("/settings"):
             if json_payload is None:
                 return settings_node.build_setting_list(app=settings_app, actor_user_id=user.discord_id).to_mapping()
@@ -3160,6 +3419,13 @@ def _serve_preview(port: int) -> None:
         )
 
     with TemporaryDirectory() as directory:
+        root = Path(directory)
+        config.DIR_ZIPS = root / "archives"
+        local_api, manager, _ = local_workspace(root)
+        for index in range(10):
+            (manager.folder / f"example-{index}.jar").write_bytes(b"test")
+        install_export(root)
+        export_api = export_workspace(root)
         uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
 
 

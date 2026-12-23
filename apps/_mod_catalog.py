@@ -157,6 +157,7 @@ class ModInventoryEntry:
     client_pack_eligible: bool
     artifact: ModArtifact | None
     client_required: bool = False
+    title_truncated: bool = False
     description: str | None = None
     notes: str | None = None
     client_path: Path | None = None

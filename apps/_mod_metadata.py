@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,6 +107,12 @@ class _ModMetadataSnapshot:
 class ScopeModMetadataStore:
     _instances: dict[Path, ScopeModMetadataStore] = {}
     _instances_lock = threading.Lock()
+
+    @classmethod
+    def for_scope(cls, apps_dir: Path, scope: str) -> ScopeModMetadataStore:
+        scope = scope.strip().casefold()
+        slug = re.sub(r"[^a-z0-9_.-]+", "-", scope).strip("-.") or "unknown"
+        return cls(scope=scope, path=apps_dir / f"mod-metadata;{slug}.json")
 
     def __new__(cls, *, scope: str, path: Path) -> ScopeModMetadataStore:
         resolved_path = path.resolve(strict=False)
@@ -318,6 +325,28 @@ class ScopeModMetadataStore:
             result = None if updated.is_empty else updated
             self._store(current, result)
             return result
+
+    def save_description(self, identities: tuple[ModIdentity, ...], description: str | None) -> None:
+        """Change just the shared annotation, preserving detected and operator metadata."""
+        with self._lock:
+            current = self.resolve(identities)
+            description = normalise_optional_text(description)
+            if description == (current.description if current else None):
+                return
+            snapshot = self.snapshot()
+            if current is None:
+                updated = SharedModMetadata(identities=identities, description=description)
+            else:
+                updated = current.model_copy(update={
+                    "identities": self._merged_identities(current.identities, identities),
+                    "description": description,
+                })
+            self._store(current, None if updated.is_empty else updated)
+            try:
+                self.save_if_dirty()
+            except BaseException:
+                self.restore(snapshot, identities=identities)
+                raise
 
     def save_if_dirty(self) -> None:
         with self._lock:

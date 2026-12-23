@@ -20,9 +20,18 @@ from _security import Power_Level
 from apps._app import App
 from apps._config import App_Config
 from apps._mod import Mod, Mod_Manager
-from apps._mod_models import ModReference
+from apps._mod_catalog import ModCatalog
+from apps._mod_models import ModReference, ModType
+from apps._mod_workspace import ModFeed
+from apps._scs_truck_simulator import (
+    ETS2_PROFILE,
+    ScsServerPackageModSource,
+    scs_server_config_path,
+    scs_server_package_paths,
+)
 from checks.node_api_check import _build_app, _TestMod
 from checks.workspace_shell_check import BASE, NODE, USER
+from node_api.app_state import ClientPackFilePreview
 from node_api.client_pack import NodeClientPackService
 from node_api.mod_routes import register_mod_routes
 from node_api.mod_service import NodeModService
@@ -35,6 +44,10 @@ MODS = "/api/node/apps/minecraft_alpha/mods"
 
 @pytest.fixture
 def workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
+    return local_workspace(tmp_path)
+
+
+def local_workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
     folder = tmp_path / "mods"
     folder.mkdir()
     for name in ("alpha.jar", "beta.jar", "gamma.jar"):
@@ -54,6 +67,11 @@ def workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
     app.directory = tmp_path
     app.cfg = cfg
     manager.bind_app(app)
+    api, acl = _node_workspace(app)
+    return api, manager, acl
+
+
+def _node_workspace(app: App) -> tuple[FastAPI, Mock]:
     acl = Mock(perm_check=AsyncMock())
     acl.level_of.return_value = Power_Level.sudo
     service = NodeModService(
@@ -93,7 +111,117 @@ def workspace(tmp_path: Path) -> tuple[FastAPI, Mod_Manager, Mock]:
         api_prefix="/api/node",
         traffic_log=Mock(),
     )
-    return api, manager, acl
+    return api, acl
+
+
+def test_builtin_description_preserves_protection(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
+    api, manager, acl = workspace
+    with TestClient(api) as client, patch.object(_TestMod, "default_mod_type", return_value=ModType.BUILTIN):
+        acl.level_of.return_value = Power_Level.admin
+        catalogue = client.get(f"{MODS}/catalogue").json()["catalogue"]
+        row = catalogue["mods"][0]
+        assert row["mod_type"] == "builtin"
+        assert "update_description" not in row["actions"]
+        edit = dict(id=row["id"], revision=catalogue["revision"],
+                    change=dict(action="update_description", description="  Built-in description  "))
+        assert client.put(f"{MODS}/edit", json=edit).status_code == 403
+        acl.level_of.return_value = Power_Level.sudo
+        catalogue = client.get(f"{MODS}/catalogue").json()["catalogue"]
+        edit["revision"] = catalogue["revision"]
+        actions = catalogue["mods"][0]["actions"]
+        assert "update_description" in actions and "update_properties" not in actions
+        with (
+            patch.object(manager, "reload_mods", side_effect=AssertionError("Unchanged catalogue was rebuilt")),
+            patch.object(manager, "_write_mods", side_effect=AssertionError("Mod database was rewritten")),
+        ):
+            assert client.put(f"{MODS}/edit", json=edit).status_code == 200
+        updated = client.get(f"{MODS}/catalogue").json()["catalogue"]["mods"][0]
+        assert updated["description"] == "Built-in description"
+        assert updated["mod_type"] == "builtin"
+        assert (manager.folder / row["name"]).read_bytes() == b"original"
+
+
+def test_pack_inclusion_follows_managed_mod_permissions(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
+    api, _, acl = workspace
+    with TestClient(api) as client, patch.object(_TestMod, "default_mod_type", return_value=ModType.YUKIBOT):
+        acl.level_of.return_value = Power_Level.admin
+        row = client.get(f"{MODS}/catalogue").json()["catalogue"]["mods"][0]
+        assert row["mod_type"] == "yukibot" and not row["can_change_pack_inclusion"]
+        acl.level_of.return_value = Power_Level.sudo
+        assert client.get(f"{MODS}/catalogue").json()["catalogue"]["mods"][0]["can_change_pack_inclusion"]
+
+
+def test_older_node_catalogue_defaults_to_restricted_inclusion(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
+    api, _, _ = workspace
+    with TestClient(api) as client:
+        data = client.get(f"{MODS}/catalogue").json()
+    for row in data["catalogue"]["mods"]:
+        assert row.pop("can_change_pack_inclusion")
+        row.pop("title_truncated")
+    catalogue = ModFeed.model_validate(data).catalogue
+    assert catalogue is not None
+    assert all(not row.can_change_pack_inclusion and not row.title_truncated for row in catalogue.mods)
+
+
+def test_failed_description_write_is_rolled_back(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
+    api, manager, _ = workspace
+    with TestClient(api) as client, patch.object(_TestMod, "default_mod_type", return_value=ModType.BUILTIN):
+        catalogue = client.get(f"{MODS}/catalogue").json()["catalogue"]
+        row = catalogue["mods"][0]
+        edit = dict(id=row["id"], revision=catalogue["revision"],
+                    change=dict(action="update_description", description="Unsaved"))
+        with patch("apps._mod_metadata.atomic_write_bytes", side_effect=OSError("private path")):
+            failure = client.put(f"{MODS}/edit", json=edit)
+        assert failure.status_code == 500 and "private path" not in failure.text
+        mod = manager.get(row["name"])
+        assert mod.cfg.metadata_overrides.description is None
+        assert client.get(f"{MODS}/catalogue").json()["catalogue"] == catalogue
+        assert client.put(f"{MODS}/edit", json=edit).status_code == 200
+
+
+def export_workspace(directory: Path) -> FastAPI:
+    app = _build_app(None)
+    app.cfg.apps_dir = directory
+    app.scope = ETS2_PROFILE.scope
+    app.mod_catalog = ModCatalog((ScsServerPackageModSource(directory, profile=ETS2_PROFILE),))
+    return _node_workspace(app)[0]
+
+
+def install_export(tmp_path: Path) -> Path:
+    config_path = scs_server_config_path(tmp_path, profile=ETS2_PROFILE)
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("server_config : Server {\n mods_optioning: true\n}\n", encoding="utf-8")
+    packages, _ = scs_server_package_paths(tmp_path, profile=ETS2_PROFILE)
+    original = (Path(__file__).parent / "fixtures/scs/server_packages.sii").read_bytes()
+    packages.write_bytes(original)
+    return packages
+
+
+def test_export_description_is_shared_and_reversible(tmp_path: Path) -> None:
+    packages = install_export(tmp_path)
+    original = packages.read_bytes()
+    with TestClient(export_workspace(tmp_path)) as client:
+        catalogue = client.get(f"{MODS}/catalogue").json()["catalogue"]
+        row = catalogue["mods"][0]
+        assert row["title_truncated"] and row["description"] is None
+        assert row["actions"] == ["update_description"]
+        edit = dict(id=row["id"], revision=catalogue["revision"],
+                    change=dict(action="update_description", description="Workshop description"))
+        invalid = {**edit, "change": {**edit["change"], "mod_type": "regular"}}
+        assert client.put(f"{MODS}/edit", json=invalid).status_code == 422
+        assert client.put(f"{MODS}/edit", json=edit).status_code == 200
+        assert client.put(f"{MODS}/edit", json=edit).status_code == 412
+
+    with TestClient(export_workspace(tmp_path)) as other:
+        catalogue = other.get(f"{MODS}/catalogue").json()["catalogue"]
+        updated = catalogue["mods"][0]
+        assert updated["description"] == "Workshop description"
+        assert updated["mod_pages"] == row["mod_pages"]
+        edit["change"]["description"] = None
+        edit["revision"] = catalogue["revision"]
+        assert other.put(f"{MODS}/edit", json=edit).status_code == 200
+        assert other.get(f"{MODS}/catalogue").json()["catalogue"]["mods"][0] == row
+    assert packages.read_bytes() == original
 
 
 def test_review_and_preflight(workspace: tuple[FastAPI, Mod_Manager, Mock]) -> None:
@@ -272,6 +400,8 @@ def test_archive_resume_is_scoped_to_reviewed_ids(workspace: tuple[FastAPI, Mod_
                 "download_block_reason": "other", "metadata_overrides": {},
             },
         }
+        legacy = {**edit, "change": {**edit["change"], "download_block_reason": "server_only"}}
+        assert client.put(f"{MODS}/edit", json=legacy).status_code == 409
         assert client.put(f"{MODS}/edit", json=edit).status_code == 200
         assert client.post(url, json=payload).status_code == 412
         with patch("node_api.downloads.NodeDownloadStore._owner", return_value="another user"):
@@ -427,6 +557,50 @@ def test_publication_rechecks_changes_during_preflight(
         assert updated["published_version"] is None and updated["revision"] != revision
 
 
+def test_visitor_mod_list_and_published_details() -> None:
+    from checks.home_frontend_check import ENTRY
+    from checks.mod_page_helpers import mod_entry, mod_list
+
+    service = ModWebService()
+    api = FastAPI()
+    api.include_router(create_mod_router(service))
+    inventory = mod_list(mods=(mod_entry(name="alpha.jar"), mod_entry(name="beta.jar", enabled=False)))
+
+    entry = replace(
+        ENTRY, client_pack_automated_changelog="Draft changes", client_pack_published_version="2026-07-03",
+        client_pack_content_dirty=False,
+        client_pack_file_previews=(
+            ClientPackFilePreview(path="overrides/options.txt", display_name="options.txt", content_text="settings"),
+        ),
+    )
+    with (
+        TestClient(api) as client,
+        patch.object(service, "workspace_access", return_value=(USER, NODE)),
+        patch.object(service, "_remote_app_entry_async", return_value=entry) as load_entry,
+        patch.object(service, "_remote_mod_list_async", return_value=inventory),
+        patch.object(service, "_user_level", return_value=Power_Level.visitor),
+    ):
+        response = client.get(
+            f"{BASE}/mods/list",
+            params=dict(
+                output_format="plaintext", include_version=False, include_filename=True,
+                include_disabled=False, include_builtin=False, include_client=True,
+            ),
+        )
+        assert response.status_code == 200
+        assert "alpha.jar" in response.json() and "beta.jar" not in response.json()
+        assert "[2026-07-03]" in response.json()
+        details = client.get(f"{BASE}/mods/pack")
+        assert details.status_code == 200 and details.json()["suggested_changelog"] == ""
+        assert details.json()["file_previews"] == {"options.txt": "settings"}
+        for unavailable in (
+            replace(entry, client_pack_content_dirty=True),
+            replace(entry, client_pack_published_version=None),
+        ):
+            load_entry.return_value = unavailable
+            assert client.get(f"{BASE}/mods/pack").json()["file_previews"] == {}
+
+
 def test_events_end_on_revoked_access() -> None:
     async def exercise() -> None:
         service = ModWebService()
@@ -438,7 +612,7 @@ def test_events_end_on_revoked_access() -> None:
             patch("web_dash.app_mods.asyncio.sleep", new=AsyncMock()),
         ):
             events = [event async for event in service.mod_events(request, NODE, "example", USER, "a" * 64)]
-            assert [event.splitlines()[0] for event in events] == ["event: heartbeat", "event: forbidden"]
+            assert [event.splitlines()[0] for event in events] == ["event: snapshot", "event: forbidden"]
             fetch.assert_awaited_once()
 
     asyncio.run(exercise())

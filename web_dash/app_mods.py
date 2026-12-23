@@ -11,8 +11,9 @@ import aiohttp
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel
 
+from _async_utils import run_blocking
 from _security import Power_Level
-from apps._mod_models import ModPlacement
+from apps._mod_models import ModPlacement, mod_capabilities_for_scope
 from apps._mod_workspace import (
     ModFeed,
     ModSelection,
@@ -21,6 +22,7 @@ from apps._mod_workspace import (
 )
 from mod_web_auth import ModWebUser
 from node_auth import NodeApiScope
+from web_api.mod_models import ModListOptions, ModPackDetails, ModPanelFeed
 
 from .app_properties import node_request
 from .constants import (
@@ -46,7 +48,7 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         app_name: str,
         user: ModWebUser,
         known: str | None,
-    ) -> ModFeed:
+    ) -> ModPanelFeed:
         suffix = "catalogue" if not known else f"catalogue?known={quote(known, safe='')}"
         with node_request():
             data = await self._remote_json_async(
@@ -57,7 +59,13 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
                 scopes=(NodeApiScope.MODS_READ,),
                 passthrough_errors=True,
             )
-            return ModFeed.model_validate(data)
+            feed = ModFeed.model_validate(data)
+            return ModPanelFeed(
+                user_id=str(user.discord_id),
+                heartbeat_seconds=_CATALOGUE_POLL_SECONDS,
+                catalogue=feed.catalogue,
+                progress=feed.progress,
+            )
 
     async def catalogue(
         self,
@@ -65,9 +73,49 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         node_name: str,
         app_name: str,
         known: str | None,
-    ) -> ModFeed:
+    ) -> ModPanelFeed:
         user, node = await self.workspace_access(request, node_name)
         return await self._mod_feed(node, app_name, user, known)
+
+    async def mod_pack_details(self, request: Request, node_name: str, app_name: str) -> ModPackDetails:
+        user, node = await self.workspace_access(request, node_name)
+        with node_request():
+            entry = await self._remote_app_entry_async(node, app_name, user)
+        if not mod_capabilities_for_scope(entry.scope).supports_client_pack:
+            raise HTTPException(404, "This instance does not support client packs.")
+        return ModPackDetails(
+            releases={release.version: release.changelog for release in entry.client_pack_releases},
+            file_previews={preview.display_name: preview.content_text for preview in entry.client_pack_file_previews}
+            if entry.client_pack_published_version and not entry.client_pack_content_dirty
+            else {},
+            suggested_changelog=entry.client_pack_automated_changelog if self._user_level(user) >= Power_Level.admin else "",
+            has_scripts=any(script.included for script in entry.client_pack_kubejs_scripts),
+        )
+
+    async def mod_list_text(
+        self, request: Request, node_name: str, app_name: str, options: ModListOptions
+    ) -> str:
+        from .app_page import ModWebAppPageMixin
+
+        user, node = await self.workspace_access(request, node_name)
+        with node_request():
+            entry, inventory = await asyncio.gather(
+                self._remote_app_entry_async(node, app_name, user, properties_only=True),
+                self._remote_mod_list_async(node, app_name, user),
+            )
+        return await run_blocking(
+            ModWebAppPageMixin._render_modlist,
+            inventory.mods,
+            instance_name=entry.friendly,
+            pack_version=entry.client_pack_published_version,
+            include_pack_version=mod_capabilities_for_scope(entry.scope).supports_client_pack,
+            output_format=options.output_format,
+            include_version=options.include_version,
+            include_filename=options.include_filename,
+            include_disabled=options.include_disabled,
+            include_builtin=options.include_builtin,
+            include_client=options.include_client,
+        )
 
     async def mod_events(
         self,
@@ -78,6 +126,7 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
         known: str | None,
     ) -> AsyncGenerator[str]:
         level = self._user_level(user)
+        first = True
         previous = None
         while not await request.is_disconnected():
             try:
@@ -92,7 +141,9 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
                 return
             if feed.catalogue is not None:
                 known = feed.catalogue.revision
-            if feed.catalogue is not None or feed.progress != previous:
+            # A batch may have finished between the initial GET and this subscription.
+            if first or feed.catalogue is not None or feed.progress != previous:
+                first = False
                 yield f"event: snapshot\ndata: {feed.model_dump_json()}\n\n"
             else:
                 yield "event: heartbeat\ndata: {}\n\n"

@@ -60,6 +60,7 @@ _HEARTBEAT_SECONDS = 15.0
 _CONTROL_LEVEL = Power_Level.user
 _SETTINGS = WorkspaceTab(id=WorkspaceSection.SETTINGS, label="Settings")
 _CONSOLE = WorkspaceTab(id=WorkspaceSection.CONSOLE, label="Console")
+_MODS = WorkspaceTab(id=WorkspaceSection.MODS, label="Mods")
 _CHAT = WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat")
 
 
@@ -74,6 +75,8 @@ def workspace_tabs(entry: NodeAppEntry, level: Power_Level) -> tuple[WorkspaceTa
         if entry.supports_settings:
             tabs.append(_SETTINGS)
         tabs.append(_CONSOLE)
+    if entry.supports_mods:
+        tabs.append(_MODS)
     if entry.supports_chat:
         tabs.append(_CHAT)
     return tuple(tabs)

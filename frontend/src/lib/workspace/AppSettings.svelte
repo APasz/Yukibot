@@ -622,19 +622,21 @@
   .editor,
   fieldset {
     display: grid;
-    gap: var(--layout-gap);
     min-width: 0;
   }
   fieldset {
     container: settings / inline-size;
-    gap: 0;
     grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--mod-border);
+    border-top: 0;
     padding: 0;
     margin: 0;
   }
   .editor {
     padding-bottom: 10px;
+  }
+  .save-bar {
+    margin-top: var(--layout-gap);
   }
   .toolbar,
   .pages {

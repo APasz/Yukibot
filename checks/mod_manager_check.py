@@ -346,6 +346,16 @@ class ModManagerTests(unittest.IsolatedAsyncioTestCase):
                     choice_group=group_id,
                 )
 
+    def test_local_mod_lists_keep_source_order(self) -> None:
+        manager = self._build_manager()
+        self._insert_existing_mod(manager, "zulu.zip")
+        self._insert_existing_mod(manager, "disabled.zip", placement=ModPlacement.SERVER_DISABLED)
+        self._insert_existing_mod(manager, "alpha.zip")
+
+        self.assertEqual(manager.list_names(), ["zulu.zip", "disabled.zip", "alpha.zip"])
+        self.assertEqual(manager.list_names(True), ["zulu.zip", "alpha.zip"])
+        self.assertEqual(list(manager.list_mods_json()), manager.list_names())
+
     async def test_toggle_and_reload_preserve_disabled_mod_identity(self) -> None:
         manager = self._build_manager()
         await manager.add(self._write_source_file())

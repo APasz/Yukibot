@@ -325,6 +325,7 @@ class NodeModEntry:
     artifact_available: bool = True
     artifact_revision: str = field(default="", compare=False, repr=False)
     client_required: bool = False
+    title_truncated: bool = False
 
     def __post_init__(self) -> None:
         # Preserve the compact legacy representation for ordinary local mods.
@@ -532,6 +533,7 @@ class NodeModEntry:
             available_actions=available_actions,
             artifact_available=raw_artifact_available,
             client_required=raw_client_required,
+            title_truncated=required_bool(payload, "title_truncated") if "title_truncated" in payload else False,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -560,6 +562,7 @@ class NodeModEntry:
             "available_actions": [action.value for action in self.available_actions],
             "artifact_available": self.artifact_available,
             "client_required": self.client_required,
+            "title_truncated": self.title_truncated,
             "description": self.description,
             "notes": self.notes,
             "mod_pages": [page.model_dump(mode="json") for page in self.mod_pages],
