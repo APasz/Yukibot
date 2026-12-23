@@ -103,6 +103,8 @@ class EnvSettings(BaseSettings):
     node_name: str | None = None
     node_api_token_secret: str | None = None
     node_api_upload_max_bytes: str | None = None
+    node_api_save_upload_max_bytes: str | None = None
+    node_api_save_extracted_max_bytes: str | None = None
     node_api_mod_upload_max_bytes: str | None = None
     node_api_mod_extracted_max_bytes: str | None = None
     node_api_bind_host: str | None = None
@@ -2277,6 +2279,8 @@ NODE_NAME: str = _env_settings.node_name or ACTIVE_BOT_PROFILE.name.value
 NODE_API_TOKEN_SECRET: str | None
 NODE_API_UPLOAD_MAX_BYTES: int
 NODE_API_ARCHIVE_LIMITS: ZipArchiveLimits
+NODE_API_SAVE_UPLOAD_MAX_BYTES: int
+NODE_API_SAVE_ARCHIVE_LIMITS: ZipArchiveLimits
 NODE_API_MOD_UPLOAD_MAX_BYTES: int
 NODE_API_MOD_ARCHIVE_LIMITS: ZipArchiveLimits
 NODE_API_BIND_HOST: str | None
@@ -2297,7 +2301,7 @@ DATA_AUTHORITY_ENDPOINT: AuthorityEndpoint | None
 DATA_AUTHORITY_SERVER_BINDING: AuthorityServerBinding | None
 DATA_AUTHORITY_SERVER_ENABLED: bool
 
-_RUNTIME_CONFIG_NAMES = frozenset(('RAW_PUBLIC_BASE_URL', 'PUBLIC_IP', 'PUBLIC_ADDR', 'PUBLIC_BASE_URL', 'PUBLIC_UPLOADS_BASE_URL', 'NODE_API_TOKEN_SECRET', 'NODE_API_UPLOAD_MAX_BYTES', 'NODE_API_ARCHIVE_LIMITS', 'NODE_API_MOD_UPLOAD_MAX_BYTES', 'NODE_API_MOD_ARCHIVE_LIMITS', 'NODE_API_BIND_HOST', 'NODE_API_PORT', 'MOD_WEB_BIND_HOST', 'MOD_WEB_PORT', 'MIRROR_STORAGE_ROOT', 'MOD_WEB_PUBLIC_BASE_URL', 'NODE_API_PUBLIC_BASE_URL', 'PUBLISHED_NODE_API_BASE_URL', 'LOCAL_NODE_API_BASE_URL', 'MOD_WEB_SERVER', 'NODE_API_SERVER', 'MOD_WEB_AUTH', 'MOD_WEB_DEPLOYMENT_METADATA', 'MOD_WEB_BUILD_SHA', 'DATA_AUTHORITY_ENDPOINT', 'DATA_AUTHORITY_SERVER_BINDING', 'DATA_AUTHORITY_SERVER_ENABLED'))
+_RUNTIME_CONFIG_NAMES = frozenset(('RAW_PUBLIC_BASE_URL', 'PUBLIC_IP', 'PUBLIC_ADDR', 'PUBLIC_BASE_URL', 'PUBLIC_UPLOADS_BASE_URL', 'NODE_API_TOKEN_SECRET', 'NODE_API_UPLOAD_MAX_BYTES', 'NODE_API_ARCHIVE_LIMITS', 'NODE_API_SAVE_UPLOAD_MAX_BYTES', 'NODE_API_SAVE_ARCHIVE_LIMITS', 'NODE_API_MOD_UPLOAD_MAX_BYTES', 'NODE_API_MOD_ARCHIVE_LIMITS', 'NODE_API_BIND_HOST', 'NODE_API_PORT', 'MOD_WEB_BIND_HOST', 'MOD_WEB_PORT', 'MIRROR_STORAGE_ROOT', 'MOD_WEB_PUBLIC_BASE_URL', 'NODE_API_PUBLIC_BASE_URL', 'PUBLISHED_NODE_API_BASE_URL', 'LOCAL_NODE_API_BASE_URL', 'MOD_WEB_SERVER', 'NODE_API_SERVER', 'MOD_WEB_AUTH', 'MOD_WEB_DEPLOYMENT_METADATA', 'MOD_WEB_BUILD_SHA', 'DATA_AUTHORITY_ENDPOINT', 'DATA_AUTHORITY_SERVER_BINDING', 'DATA_AUTHORITY_SERVER_ENABLED'))
 
 
 _runtime_config_lock = Lock()
@@ -2320,6 +2324,16 @@ def _resolve_runtime_config() -> dict[str, object]:
         default=1 * 1024 * 1024 * 1024,
     )
     NODE_API_ARCHIVE_LIMITS = ZipArchiveLimits()
+    NODE_API_SAVE_UPLOAD_MAX_BYTES = _parse_positive_int(
+        _env_settings.node_api_save_upload_max_bytes, var_name="NODE_API_SAVE_UPLOAD_MAX_BYTES", default=8 * 1024**3,
+    )
+    save_extracted_bytes = _parse_positive_int(
+        _env_settings.node_api_save_extracted_max_bytes, var_name="NODE_API_SAVE_EXTRACTED_MAX_BYTES", default=32 * 1024**3,
+    )
+    NODE_API_SAVE_ARCHIVE_LIMITS = ZipArchiveLimits(
+        member_count=200_000, file_count=150_000, file_bytes=save_extracted_bytes,
+        extracted_bytes=save_extracted_bytes, compression_ratio=1000,
+    )
     NODE_API_MOD_UPLOAD_MAX_BYTES = _parse_positive_int(
         _env_settings.node_api_mod_upload_max_bytes,
         var_name="NODE_API_MOD_UPLOAD_MAX_BYTES",

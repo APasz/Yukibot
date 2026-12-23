@@ -8,12 +8,12 @@ import os
 import signal
 import subprocess
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Collection, Coroutine, Mapping, Sequence
+from collections.abc import AsyncGenerator, Collection, Coroutine, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import IO, Any, Callable, ClassVar, Generic, Protocol, TypeVar, cast
+from typing import IO, Any, BinaryIO, Callable, ClassVar, Generic, Protocol, TypeVar, cast
 
 import hikari
 import psutil
@@ -21,7 +21,7 @@ from hikari.snowflakes import Snowflake
 
 import _errors
 import config
-from _async_utils import run_blocking
+from _async_utils import run_blocking, run_blocking_owned
 from _file import LogTail as AppStdoutTail, read_log_tail
 from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
@@ -62,7 +62,12 @@ from apps._mod import Mod, Mod_Manager
 from apps._mod_catalog import LocalModSource, ModCatalog, ModInventorySource
 from apps._names import NameGroup
 from apps._platform import AppPlatform, LINUX_X86_64
-from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files, resolve_app_save_path
+from apps._save_models import SaveFormat, SavePolicy
+from apps._save_storage import PreparedSave
+from apps._save_transactions import (
+    RECOVERY_REQUIRED, SaveRecoveryError, delete_save, pending_import, recover_save_import,
+)
+from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files
 from apps._settings import App_Settings, Settings_Manager, reference_ids
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._updater import AppUpdateInfo, AppUpdateStatus, SteamCmd_Update_Manager, Update_Manager
@@ -514,6 +519,12 @@ class App(Generic[ConfigT], ABC):
         }
 
     async def post_init(self) -> None:
+        if self.save_import_pending:
+            try:
+                await self.recover_saves()
+            except (OSError, ValueError, RuntimeError):
+                # Keep other instances available. Launch and writes also check the journal.
+                log.exception("Save recovery blocked for %s", self.name)
         if self.mod_catalog is not None:
             await self.mod_catalog.refresh()
         log.debug(f"{self.name}.__post_init__")
@@ -1273,22 +1284,84 @@ class App(Generic[ConfigT], ABC):
         root = self.resolve_config_root(root_id)
         return effective_config_root_write_level(root=root, default=self.config_file_write_level)
 
+    save_policy: ClassVar[SavePolicy | None] = None
+
+    @property
+    def save_storage_root(self) -> Path:
+        return self.directory
+
+    @property
+    def save_import_pending(self) -> bool:
+        return (
+            self.save_policy is not None and self.save_policy.format is not SaveFormat.LIVE
+            and pending_import(self.directory)
+        )
+
+    async def recover_saves(self) -> None:
+        async with self.save_mutation_guard():
+            await run_blocking_owned(lambda: recover_save_import(self.directory, self.save_storage_root))
+        if self.settings is not None:
+            with self.settings.reserve_storage():
+                await run_blocking_owned(self.settings.app.load)
+
+    @contextlib.contextmanager
+    def reserve_save_settings(self) -> Generator[None]:
+        """A raw config edit may change the active save or write inside the world."""
+        if self.save_import_pending:
+            raise SaveRecoveryError(RECOVERY_REQUIRED)
+        settings = getattr(self, "settings", None)
+        with settings.reserve_storage() if settings and self.save_policy else contextlib.nullcontext():
+            yield
+
+    def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
+        policy = self.save_policy
+        manager = getattr(self, "settings", None)
+        if not manager or not policy or not policy.setting_key:
+            return frozenset()
+        setting = manager.app.get_setting(policy.setting_key)
+        if setting is None or not isinstance(setting.value, str):
+            return frozenset()
+        return frozenset(entry.id for entry in entries if entry.selection == setting.value)
+
+    def prepare_save_archive(self, archive: Path | BinaryIO, *, directory: Path, name: str) -> PreparedSave:
+        """Extract the request spool directly into an owned staging directory."""
+        raise ValueError(f"{self.friendly} does not support extracted save archives.")
+
+    def prepare_save_import(self, files: tuple[Path, ...]) -> PreparedSave:
+        raise ValueError(f"{self.friendly} does not support filesystem save imports.")
+
+    @contextlib.asynccontextmanager
+    async def save_mutation_guard(self) -> AsyncGenerator[None]:
+        """Keep filesystem installs and deletions exclusive with game maintenance."""
+        with self.updater.reserve_save_storage() if self.updater else contextlib.nullcontext():
+            if self.check_running():
+                raise RuntimeError("Stop the server before changing saves.")
+            yield
+
     @property
     def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
         return ()
 
     @property
     def supports_save_files(self) -> bool:
-        return bool(self.save_file_roots)
+        return self.save_policy is not None
 
     def list_save_files(self) -> tuple[AppSaveEntry, ...]:
         return list_app_save_files(self.save_file_roots)
 
     async def list_save_files_async(self) -> tuple[AppSaveEntry, ...]:
-        return self.list_save_files()
+        return await run_blocking_owned(self.list_save_files)
+
+    def save_entry(self, file_id: str) -> AppSaveEntry:
+        for entry in self.list_save_files():
+            if entry.id == file_id:
+                return entry
+        raise FileNotFoundError(f"Unknown save: {file_id}")
 
     def resolve_save_file(self, file_id: str) -> Path:
-        _root, path, _relative_path = resolve_app_save_path(self.save_file_roots, file_id)
+        path = self.save_entry(file_id).path
+        if path is None:
+            raise FileNotFoundError(f"Missing save file: {file_id}")
         return path
 
     async def download_save_content(self, file_id: str) -> tuple[str, bytes] | None:
@@ -1301,73 +1374,34 @@ class App(Generic[ConfigT], ABC):
         return None
 
     @property
-    def supports_save_uploads(self) -> bool:
-        return False
-
-    @property
-    def supports_save_rename(self) -> bool:
-        return False
-
-    @property
-    def supports_save_delete(self) -> bool:
-        return False
-
-    @property
     def save_file_write_level(self) -> Power_Level:
         if self.save_file_write_level_override is not None:
             return self.save_file_write_level_override
         return Power_Level.sudo
 
-    def upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
-        raise ValueError(f"{self.friendly} does not support save uploads.")
+    async def upload_live_save(self, source: Path) -> None:
+        raise ValueError(f"{self.friendly} does not support live save uploads.")
 
-    async def upload_save_file_async(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
-        return self.upload_save_file(root_id=root_id, upload_name=upload_name, source_path=source_path)
-
-    def validate_save_upload_file(
-        self,
-        *,
-        root_id: str,
-        upload_name: str,
-        source_path: Path,
-    ) -> None:
-        """Validate a staged save upload before it changes save storage."""
-
-        del root_id, upload_name, source_path
-
-    def resolve_save_upload_root_id(self, upload_name: str) -> str:
-        """Resolve an upload destination when an app can derive it from a filename."""
-
-        del upload_name
-        raise ValueError(f"{self.friendly} requires a save upload destination.")
-
-    def relocate_save_file(
-        self,
-        *,
-        save_id: str,
-        destination_root_id: str,
-        destination_relative_path: str,
-    ) -> AppSaveEntry:
-        raise ValueError(f"{self.friendly} does not support save relocation.")
-
-    async def relocate_save_file_async(
-        self,
-        *,
-        save_id: str,
-        destination_root_id: str,
-        destination_relative_path: str,
-    ) -> AppSaveEntry:
-        return self.relocate_save_file(
-            save_id=save_id,
-            destination_root_id=destination_root_id,
-            destination_relative_path=destination_relative_path,
-        )
+    def delete_reviewed_save(self, save: AppSaveEntry) -> None:
+        if self.save_policy is None or not self.save_policy.can_delete or save.path is None:
+            raise ValueError(f"{self.friendly} does not support filesystem save deletion.")
+        if self.save_import_pending:
+            raise SaveRecoveryError(RECOVERY_REQUIRED)
+        if self.check_running():
+            raise RuntimeError("Stop the server before deleting saves.")
+        if save.id in self.configured_save_ids((save,)):
+            raise ValueError("Select another save before deleting the configured save.")
+        delete_save(self.save_storage_root, save.path, save.storage_revision)
 
     def delete_save_file(self, *, file_id: str) -> AppSaveEntry:
-        raise ValueError(f"{self.friendly} does not support save deletion.")
+        if self.check_running():
+            raise ValueError("Stop the server before deleting saves.")
+        save = self.save_entry(file_id)
+        self.delete_reviewed_save(save)
+        return save
 
-    async def delete_save_file_async(self, *, file_id: str) -> AppSaveEntry:
-        return self.delete_save_file(file_id=file_id)
+    async def delete_reviewed_save_async(self, save: AppSaveEntry) -> None:
+        await run_blocking_owned(self.delete_reviewed_save, save)
 
     @property
     def supports_blueprints(self) -> bool:
@@ -1429,31 +1463,34 @@ class App(Generic[ConfigT], ABC):
         )
 
     def write_config_file(self, file_id: str, content: str) -> AppConfigFileContent:
-        return write_app_config_file(
-            self.config_file_roots,
-            file_id,
-            content,
-            default_read_level=self.config_file_read_level,
-            default_write_level=self.config_file_write_level,
-        )
+        with self.reserve_save_settings():
+            return write_app_config_file(
+                self.config_file_roots,
+                file_id,
+                content,
+                default_read_level=self.config_file_read_level,
+                default_write_level=self.config_file_write_level,
+            )
 
     def create_config_file(self, *, root_id: str, relative_path: str, content: str) -> AppConfigFileContent:
-        return create_app_config_file(
-            self.config_file_roots,
-            root_id,
-            relative_path,
-            content,
-            default_read_level=self.config_file_read_level,
-            default_write_level=self.config_file_write_level,
-        )
+        with self.reserve_save_settings():
+            return create_app_config_file(
+                self.config_file_roots,
+                root_id,
+                relative_path,
+                content,
+                default_read_level=self.config_file_read_level,
+                default_write_level=self.config_file_write_level,
+            )
 
     def delete_config_file(self, file_id: str) -> AppConfigFile:
-        return delete_app_config_file(
-            self.config_file_roots,
-            file_id,
-            default_read_level=self.config_file_read_level,
-            default_write_level=self.config_file_write_level,
-        )
+        with self.reserve_save_settings():
+            return delete_app_config_file(
+                self.config_file_roots,
+                file_id,
+                default_read_level=self.config_file_read_level,
+                default_write_level=self.config_file_write_level,
+            )
 
     def read_stdout_tail(self, *, max_lines: int = 200, max_bytes: int | None = None) -> AppStdoutTail:
         return self._read_log_tail(self.file_stdout, max_lines=max_lines, max_bytes=max_bytes)

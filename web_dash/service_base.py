@@ -74,11 +74,9 @@ from .runtime_imports import (
     NodeModUpdateCheckResult,
     NodeModUploadBatchResult,
     NodeOperationView,
-    NodeSaveBatchMutationResult,
     NodeRestartScheduleState,
     NodeRestartState,
     NodeSaveList,
-    NodeSaveMutationResult,
     NodeSettingList,
     NodeSettingMutationResult,
     NodeSettingsActionResult,
@@ -907,12 +905,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_direct_mod_upload_target"]) -> Callable[..., ModWebDirectUploadTarget]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_direct_save_upload_target"]) -> Callable[..., ModWebDirectUploadTarget]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_direct_inferred_save_upload_target"]) -> Callable[..., ModWebDirectUploadTarget]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_start_direct_upload_transfer"]) -> Callable[..., int]: ...
 
     @overload
@@ -1103,22 +1095,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_remote_save_list_async"]
     ) -> Callable[..., Awaitable[NodeSaveList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_save_delete_async"]
-    ) -> Callable[..., Awaitable[NodeSaveMutationResult]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_save_rename_async"]
-    ) -> Callable[..., Awaitable[NodeSaveMutationResult]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_save_upload"]) -> Callable[..., NodeSaveMutationResult]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_remote_inferred_save_uploads"]) -> Callable[..., NodeSaveBatchMutationResult]: ...
 
     @overload
     def __getattr__(

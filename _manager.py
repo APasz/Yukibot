@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from itertools import chain
 from pathlib import Path
+from threading import Lock
 
 import hikari
 import lightbulb
@@ -123,6 +124,7 @@ class App_Manager(metaclass=config.Singleton):
     _write_json_object = staticmethod(write_json_object)
     _app_admission: AppAdmission | None = None
     _app_instance_installer: AppInstanceInstaller | None = None
+    _instance_change_lock = Lock()
     _changing_instance_names: set[str] | None = None
     activity_manager: "Activity_Manager | None" = None
     bot: hikari.GatewayBot | None = None
@@ -187,15 +189,29 @@ class App_Manager(metaclass=config.Singleton):
 
     @contextmanager
     def _instance_change(self, app_name: str) -> Generator[None]:
-        self._require_instance_idle(app_name)
-        if self._changing_instance_names is None:
-            self._changing_instance_names = set()
+        # The web server and game runtime can reserve an instance from different threads.
         key = app_name.casefold()
-        self._changing_instance_names.add(key)
+        with self._instance_change_lock:
+            self._require_instance_idle(app_name)
+            if self._changing_instance_names is None:
+                self._changing_instance_names = set()
+            changing = self._changing_instance_names
+            changing.add(key)
         try:
             yield
         finally:
-            self._changing_instance_names.remove(key)
+            with self._instance_change_lock:
+                changing.remove(key)
+
+    @contextmanager
+    def save_change(self, app: ManagedApp) -> Generator[None]:
+        """Reserve this installation against launch and removal while a worker owns its saves."""
+        with self._instance_change(app.name):
+            if self._apps_mapping().get(app.name) is not app:
+                raise RuntimeError("Instance was replaced. Refresh the workspace.")
+            if app.name.casefold() in self._pending_start_name_keys():
+                raise RuntimeError("The server is starting.")
+            yield
 
     @staticmethod
     def _release_instance_bindings(app: ManagedApp) -> None:
@@ -532,13 +548,15 @@ class App_Manager(metaclass=config.Singleton):
             raise LookupError("App Not Enabled")
         if blocker := self.start_blocker(app):
             raise RuntimeError(blocker.message)
-        self._require_instance_idle(app.name)
-        if app.settings:
-            app.settings.app.save()
-            if blocker := self.start_blocker(app):
-                raise RuntimeError(blocker.message)
-        pending_names = self._pending_start_name_keys()
-        pending_names.add(app.name.casefold())
+        with self._instance_change(app.name):
+            if isinstance(app, App) and app.save_import_pending:
+                await app.recover_saves()
+            if app.settings:
+                app.settings.app.save()
+                if blocker := self.start_blocker(app):
+                    raise RuntimeError(blocker.message)
+            pending_names = self._pending_start_name_keys()
+            pending_names.add(app.name.casefold())
         start_attempted = False
         try:
             self._claim_listening_ports(app)

@@ -4180,6 +4180,449 @@
           }
         }
       }
+    },
+    "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
+      "get": {
+        "tags": [
+          "saves"
+        ],
+        "summary": "Catalogue",
+        "operationId": "workspace_saves",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveCatalogue"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/saves/download": {
+      "get": {
+        "tags": [
+          "saves"
+        ],
+        "summary": "Download",
+        "operationId": "workspace_download_save",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "save_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "title": "Save Id"
+            }
+          },
+          {
+            "name": "portable",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Portable"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/saves/upload": {
+      "post": {
+        "tags": [
+          "saves"
+        ],
+        "summary": "Upload",
+        "operationId": "workspace_inspect_save",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavePreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "upload"
+                ],
+                "properties": {
+                  "upload": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/saves/upload/{upload_id}/apply": {
+      "post": {
+        "tags": [
+          "saves"
+        ],
+        "summary": "Apply",
+        "operationId": "workspace_apply_save",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveApply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/saves/upload/{upload_id}/discard": {
+      "post": {
+        "tags": [
+          "saves"
+        ],
+        "summary": "Discard",
+        "operationId": "workspace_discard_save",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/saves/select": {
+      "post": {
+        "tags": [
+          "saves"
+        ],
+        "summary": "Select",
+        "operationId": "workspace_select_save",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/saves/delete": {
+      "post": {
+        "tags": [
+          "saves"
+        ],
+        "summary": "Delete",
+        "operationId": "workspace_delete_save",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6635,6 +7078,19 @@
           "status"
         ],
         "title": "FailedProbe"
+      },
+      "FileImport": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "files",
+            "title": "Kind",
+            "default": "files"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FileImport"
       },
       "FontEdit": {
         "properties": {
@@ -14533,6 +14989,402 @@
         ],
         "title": "RestartTarget"
       },
+      "SaveAction": {
+        "type": "string",
+        "enum": [
+          "download",
+          "delete",
+          "select"
+        ],
+        "title": "SaveAction"
+      },
+      "SaveApply": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision"
+          },
+          "destination": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorldImport"
+              },
+              {
+                "$ref": "#/components/schemas/TerrainImport"
+              },
+              {
+                "$ref": "#/components/schemas/FileImport"
+              }
+            ],
+            "title": "Destination",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "files": "#/components/schemas/FileImport",
+                "terrain": "#/components/schemas/TerrainImport",
+                "world": "#/components/schemas/WorldImport"
+              }
+            }
+          },
+          "replace_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 4096,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Replace Ids",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "destination"
+        ],
+        "title": "SaveApply"
+      },
+      "SaveCatalogue": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/SavePolicy"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "stopped",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/SaveRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "upload_allowed": {
+            "type": "boolean",
+            "title": "Upload Allowed"
+          },
+          "upload_disabled": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Disabled"
+          },
+          "max_upload_bytes": {
+            "type": "integer",
+            "title": "Max Upload Bytes"
+          },
+          "max_extracted_bytes": {
+            "type": "integer",
+            "title": "Max Extracted Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "policy",
+          "running",
+          "status",
+          "rows",
+          "upload_allowed",
+          "upload_disabled",
+          "max_upload_bytes",
+          "max_extracted_bytes"
+        ],
+        "title": "SaveCatalogue"
+      },
+      "SaveFormat": {
+        "type": "string",
+        "enum": [
+          "world",
+          "archive",
+          "terrain",
+          "packages",
+          "live"
+        ],
+        "title": "SaveFormat"
+      },
+      "SaveKind": {
+        "type": "string",
+        "enum": [
+          "save",
+          "terrain",
+          "package"
+        ],
+        "title": "SaveKind"
+      },
+      "SavePolicy": {
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/SaveFormat"
+          },
+          "extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Extensions"
+          },
+          "filenames": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Filenames",
+            "default": []
+          },
+          "setting_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setting Key"
+          },
+          "download_while_running": {
+            "type": "boolean",
+            "title": "Download While Running",
+            "default": true
+          },
+          "can_delete": {
+            "type": "boolean",
+            "title": "Can Delete",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "format",
+          "extensions"
+        ],
+        "title": "SavePolicy"
+      },
+      "SavePreview": {
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Upload Id"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "filenames": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Filenames"
+          },
+          "suggested": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorldImport"
+              },
+              {
+                "$ref": "#/components/schemas/TerrainImport"
+              },
+              {
+                "$ref": "#/components/schemas/FileImport"
+              }
+            ],
+            "title": "Suggested",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "files": "#/components/schemas/FileImport",
+                "terrain": "#/components/schemas/TerrainImport",
+                "world": "#/components/schemas/WorldImport"
+              }
+            }
+          },
+          "includes_save": {
+            "type": "boolean",
+            "title": "Includes Save"
+          },
+          "includes_terrain": {
+            "type": "boolean",
+            "title": "Includes Terrain"
+          },
+          "matching_terrain": {
+            "type": "boolean",
+            "title": "Matching Terrain"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "upload_id",
+          "revision",
+          "expires_at",
+          "filenames",
+          "suggested",
+          "includes_save",
+          "includes_terrain",
+          "matching_terrain"
+        ],
+        "title": "SavePreview"
+      },
+      "SaveResult": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "SaveResult"
+      },
+      "SaveRow": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SaveKind"
+          },
+          "world": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "World"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "modified_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Modified At"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/SaveAction"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "disabled": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/SaveAction"
+            },
+            "type": "object",
+            "title": "Disabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "world",
+          "size_bytes",
+          "modified_at",
+          "configured",
+          "actions",
+          "disabled"
+        ],
+        "title": "SaveRow"
+      },
+      "SaveSelection": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision"
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "id"
+        ],
+        "title": "SaveSelection"
+      },
       "ScheduleChange": {
         "properties": {
           "target": {
@@ -16145,6 +16997,54 @@
         ],
         "title": "SuccessfulProbe"
       },
+      "TerrainImport": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "terrain",
+            "title": "Kind",
+            "default": "terrain"
+          },
+          "world": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "World"
+          },
+          "save": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Save"
+          },
+          "reuse_terrain": {
+            "type": "boolean",
+            "title": "Reuse Terrain",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "world",
+          "save"
+        ],
+        "title": "TerrainImport"
+      },
       "ThresholdEdit": {
         "properties": {
           "section": {
@@ -17035,6 +17935,28 @@
           "label"
         ],
         "title": "WorkspaceTab"
+      },
+      "WorldImport": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "world",
+            "title": "Kind",
+            "default": "world"
+          },
+          "folder": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Folder"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "folder"
+        ],
+        "title": "WorldImport"
       }
     }
   }

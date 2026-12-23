@@ -19,14 +19,6 @@ _MULTIPART_OVERHEAD_BYTES = 1024**2
 log = logging.getLogger(__name__)
 
 
-def is_mod_upload_path(path: str, api_prefix: str) -> bool:
-    prefix = f"{api_prefix.rstrip('/')}/apps/"
-    if not path.startswith(prefix):
-        return False
-    parts = path.removeprefix(prefix).split("/")
-    return len(parts) in {3, 4} and bool(parts[0]) and parts[1:] in (["mods", "upload"], ["mods", "upload", "inspect"])
-
-
 class UploadStream(Protocol):
     """The streamed portion of an uploaded file required by Node API persistence."""
 
@@ -55,16 +47,24 @@ class NodeApiRequestBodyLimitMiddleware:
         max_bytes: int,
         api_prefix: str,
         mod_max_bytes: int | None = None,
+        save_max_bytes: int | None = None,
     ) -> None:
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
             raise ValueError("Node API request size limit must be a positive integer.")
         self._app = app
         self._max_bytes = max_bytes
         self._api_prefix = api_prefix
+        self._apps_prefix = f"{api_prefix.rstrip('/')}/apps/"
         if mod_max_bytes is not None and (isinstance(mod_max_bytes, bool) or not isinstance(mod_max_bytes, int) or mod_max_bytes <= 0):
             raise ValueError("Mod upload size limit must be a positive integer.")
-        self._mod_max_bytes = mod_max_bytes
-        self._mod_upload_lock = asyncio.Lock()
+        if save_max_bytes is not None and (isinstance(save_max_bytes, bool) or not isinstance(save_max_bytes, int) or save_max_bytes <= 0):
+            raise ValueError("Save upload size limit must be a positive integer.")
+        self._upload_limits = {
+            "mods/upload": mod_max_bytes,
+            "mods/upload/inspect": mod_max_bytes,
+            "saves/upload": save_max_bytes,
+        }
+        self._upload_lock = asyncio.Lock()
 
     async def __call__(
         self,
@@ -76,26 +76,31 @@ class NodeApiRequestBodyLimitMiddleware:
             await self._app(scope, receive, send)
             return
 
-        mod_upload = self._mod_max_bytes is not None and is_mod_upload_path(scope["path"], self._api_prefix)
-        limit = self._mod_max_bytes + _MULTIPART_OVERHEAD_BYTES if mod_upload and self._mod_max_bytes is not None else self._max_bytes
-        if mod_upload and self._mod_upload_lock.locked():
-            await self._send_error(send, 429, "Another mod upload is being received. Please retry shortly.")
+        path = scope["path"]
+        upload_limit = None
+        if path.startswith(self._apps_prefix):
+            app_name, _, route = path[len(self._apps_prefix):].partition("/")
+            if app_name:
+                upload_limit = self._upload_limits.get(route)
+        limit = self._max_bytes if upload_limit is None else upload_limit + _MULTIPART_OVERHEAD_BYTES
+        if upload_limit is not None and self._upload_lock.locked():
+            await self._send_error(send, 429, "Another upload is being received. Please retry shortly.")
             return
 
         content_length = self._content_length(scope)
         if content_length is not None and content_length > limit:
             await self._send_too_large_response(send, limit)
             return
-        if mod_upload:
-            await self._mod_upload_lock.acquire()
+        if upload_limit is not None:
+            await self._upload_lock.acquire()
             try:
                 await run_blocking(require_free_disk_space, Path(tempfile.gettempdir()), max(content_length or 0, 0))
             except InsufficientDiskSpaceError as xcp:
-                self._mod_upload_lock.release()
+                self._upload_lock.release()
                 await self._send_error(send, 507, str(xcp))
                 return
             except BaseException:
-                self._mod_upload_lock.release()
+                self._upload_lock.release()
                 raise
 
         received_bytes = 0
@@ -120,7 +125,7 @@ class NodeApiRequestBodyLimitMiddleware:
                     received_bytes += len(body)
                     if received_bytes > limit:
                         raise _RequestBodyTooLargeError
-                    if mod_upload and received_bytes >= next_space_check:
+                    if upload_limit is not None and received_bytes >= next_space_check:
                         try:
                             await run_blocking(require_free_disk_space, Path(tempfile.gettempdir()), 0)
                         except InsufficientDiskSpaceError as xcp:
@@ -144,8 +149,8 @@ class NodeApiRequestBodyLimitMiddleware:
             if not response_started:
                 await self._send_error(tracked_send, 507, str(xcp))
         finally:
-            if mod_upload:
-                self._mod_upload_lock.release()
+            if upload_limit is not None:
+                self._upload_lock.release()
             if any(name.lower() == b"content-type" and value.lower().startswith(b"multipart/form-data")
                    for name, value in scope.get("headers", [])):
                 receive_duration = last_chunk_at - started_at
@@ -206,6 +211,7 @@ def validated_upload_filename(filename: str, *, kind: str) -> str:
         raise ValueError(f"{kind} upload filename is required.")
     if (
         resolved in {".", ".."}
+        or any(ord(char) < 32 for char in resolved)
         or PurePosixPath(resolved).name != resolved
         or "\\" in resolved
     ):

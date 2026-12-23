@@ -25,7 +25,9 @@ from _file import File_Utils
 from apps._app import App
 from node_api.downloads import NodeDownloadStore
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
-from node_api.storage_routes import register_storage_routes
+from node_api.save_routes import register_save_routes
+from apps._save_models import SavePreview, FileImport
+from datetime import datetime, timezone
 from node_auth import NodeAccessGrant, NodeApiScope, issue_node_token
 from web_dash.live_updates import CoalescedUiUpdate
 from web_dash.download_progress import DownloadStreamingResponse
@@ -38,50 +40,54 @@ from checks.networking_check import _serve
 from aiohttp import web
 
 
-@pytest.mark.parametrize("inferred", [False, True])
+@pytest.mark.parametrize("count", [1, 2])
 @pytest.mark.parametrize("expired_at_start", [False, True])
-def test_save_upload_authorizes_before_receiving_body(inferred: bool, expired_at_start: bool) -> None:
+def test_save_upload_authorizes_before_receiving_body(count: int, expired_at_start: bool) -> None:
     now = 1400 if expired_at_start else 1000
     body_received = False
     secret = "slow-link-test"
     grant = NodeAccessGrant(subject="web:42", node="test", app="game",
                             scopes=frozenset({NodeApiScope.SAVES_WRITE}), expires_at=1300)
     auth = NodeRequestAuth(node_name=lambda: "test", http_exception=HTTPException, logger=logging.getLogger(__name__))
-    result = Mock(save=SimpleNamespace(id="save"), saves=(SimpleNamespace(id="save", root_id="root"),))
-    result.to_mapping.return_value = {"ok": True}
-    storage = Mock(upload_save_file=AsyncMock(return_value=result), upload_save_files_to_inferred_roots=AsyncMock(return_value=result))
+    preview = SavePreview(
+        upload_id="a" * 32, revision="a" * 64, expires_at=datetime.now(timezone.utc), filenames=("save.zip",),
+        suggested=FileImport(), includes_save=True, includes_terrain=False, matching_terrain=False,
+    )
+    handler = AsyncMock(return_value=preview)
     app_double = Mock(spec=App, save_file_write_level=Power_Level.user)
     app_double.name = "game"
     app_model = cast(App, app_double)
     app = FastAPI()
-    register_storage_routes(app, auth=auth, resolve_app=lambda _: app_model, storage=storage, factorio=Mock(),
-                            blueprints=Mock(), api_prefix="/api/node", http_exception=HTTPException, traffic_log=Mock())
+    register_save_routes(app, auth=auth, resolve_app=lambda _: app_model, saves=Mock(inspect=handler),
+                         storage=Mock(), downloads=Mock(), api_prefix="/api/node")
 
     async def content() -> AsyncIterator[bytes]:
         nonlocal now, body_received
         body_received = True
-        yield b'--test\r\nContent-Disposition: form-data; name="root_id"\r\n\r\nroot\r\n'
+        yield b'--test\r\n'
         now = 1401
-        yield (b'--test\r\nContent-Disposition: form-data; name="upload"; filename="save.zip"\r\n'
-               b'Content-Type: application/zip\r\n\r\nsave bytes\r\n--test--\r\n')
+        for index in range(count):
+            yield (f'Content-Disposition: form-data; name="upload"; filename="save{index}.zip"\r\n'
+                   'Content-Type: application/zip\r\n\r\nsave bytes\r\n--test').encode()
+            yield b'--\r\n' if index + 1 == count else b'\r\n'
 
     async def exercise() -> None:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post(f"/api/node/apps/game/saves/upload{'-inferred' if inferred else ''}",
+            response = await client.post("/api/node/apps/game/saves/upload",
                 content=content(), headers={"Content-Type": "multipart/form-data; boundary=test",
                                            "Authorization": f"Bearer {issue_node_token(secret=secret, grant=grant)}"})
         assert response.status_code == (403 if expired_at_start else 200)
 
     with (patch.object(config, "MOD_WEB_SERVER", replace(config.MOD_WEB_SERVER, token_secret=secret)),
-          patch("node_auth.time", SimpleNamespace(time=lambda: now)), patch("node_api.storage_routes.audit_log")):
+          patch("node_auth.time", SimpleNamespace(time=lambda: now)), patch("node_api.save_routes.audit_log")):
         asyncio.run(exercise())
     assert body_received is not expired_at_start
-    handler = storage.upload_save_files_to_inferred_roots if inferred else storage.upload_save_file
     if expired_at_start:
         handler.assert_not_awaited()
     else:
         handler.assert_awaited_once()
-        uploads = handler.call_args.kwargs["uploads"] if inferred else [handler.call_args.kwargs["upload"]]
+        uploads = handler.call_args.args[2]
+        assert len(uploads) == count
         assert all(upload.file.closed for upload in uploads)
 
 

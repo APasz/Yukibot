@@ -400,8 +400,6 @@ class NodeAppEntry:
         tuple[str, ...], PlainValidator(_entry_player_names)
     ] = ()
     supports_saves: StrictBool = False
-    supports_save_uploads: StrictBool = False
-    supports_save_rename: StrictBool = False
     supports_blueprints: StrictBool = False
     supports_settings: StrictBool = False
     supports_console_actions: StrictBool = False

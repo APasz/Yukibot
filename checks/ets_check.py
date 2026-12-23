@@ -17,7 +17,6 @@ from apps.ets import (
     detect_ets_version,
     ets_launch_environment,
     ets_server_config_path,
-    ets_server_package_paths,
     missing_ets_server_package_names,
     prepare_ets_server_installation,
     resolve_ets_connection_port,
@@ -720,66 +719,20 @@ class ETSVersionDetectionTests(unittest.TestCase):
         self.assertEqual(own_process.terminate_calls, 1)
         self.assertEqual(other_process.terminate_calls, 0)
 
-    def test_package_upload_replaces_only_the_matching_server_package(self) -> None:
+    def test_server_package_import_requires_both_nonempty_export_files(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            source_path = root / "exported.sii"
-            source_path.write_bytes(b"package configuration")
             app = object.__new__(ETS)
             app.directory = root
             app.process = None
-
-            uploaded = app.upload_save_file(
-                root_id="server-packages-config",
-                upload_name="server_packages.sii",
-                source_path=source_path,
-            )
-            package_config_path, package_data_path = ets_server_package_paths(root)
-
-            self.assertEqual(uploaded.id, "server-packages-config/server_packages.sii")
-            self.assertEqual(package_config_path.read_bytes(), b"package configuration")
-            self.assertFalse(package_data_path.exists())
-            self.assertEqual(missing_ets_server_package_names(root), ("server_packages.dat",))
-            with self.assertRaisesRegex(ValueError, "server_packages.sii"):
-                app.upload_save_file(
-                    root_id="server-packages-config",
-                    upload_name="wrong-name.sii",
-                    source_path=source_path,
-                )
-
-    def test_server_package_upload_destination_is_inferred_from_its_filename(self) -> None:
-        with TemporaryDirectory() as tmp:
-            app = object.__new__(ETS)
-            app.directory = Path(tmp)
-
-            self.assertEqual(
-                app.resolve_save_upload_root_id("server_packages.sii"),
-                "server-packages-config",
-            )
-            self.assertEqual(
-                app.resolve_save_upload_root_id("server_packages.dat"),
-                "server-packages-data",
-            )
-            with self.assertRaisesRegex(ValueError, "must be named"):
-                app.resolve_save_upload_root_id("other.sii")
-            with self.assertRaisesRegex(ValueError, "directories"):
-                app.resolve_save_upload_root_id("exports/server_packages.sii")
-
-    def test_server_package_upload_validation_rejects_empty_file(self) -> None:
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source_path = root / "empty.sii"
-            source_path.touch()
-            app = object.__new__(ETS)
-            app.directory = root
-            app.process = None
-
-            with self.assertRaisesRegex(ValueError, "must not be empty"):
-                app.validate_save_upload_file(
-                    root_id="server-packages-config",
-                    upload_name="server_packages.sii",
-                    source_path=source_path,
-                )
+            config = root / "server_packages.sii"
+            data = root / "server_packages.dat"
+            config.write_bytes(b"config")
+            data.touch()
+            for files in ((config,), (config, config), (config, root / "other.dat"), (data, config)):
+                with self.subTest(files=files), self.assertRaises(ValueError):
+                    app.prepare_save_import(files)
+            self.assertEqual(missing_ets_server_package_names(root), (config.name, data.name))
 
     def test_start_blocks_until_both_exported_server_packages_are_present(self) -> None:
         with TemporaryDirectory() as tmp:

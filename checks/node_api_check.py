@@ -8,7 +8,6 @@ import zipfile
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -19,7 +18,7 @@ from urllib.parse import urlsplit
 
 import hikari
 import requests
-from fastapi import FastAPI, HTTPException, Request, UploadFile, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from httpx import ASGITransport, AsyncClient, Response
@@ -239,9 +238,7 @@ from node_api.console import (
 from node_api.files import (
     NodeConfigContent,
     NodeConfigList,
-    NodeSaveBatchMutationResult,
     NodeSaveList,
-    NodeSaveMutationResult,
 )
 from node_api.mod import (
     NodeBulkLauncherMetadataApplyRequest,
@@ -2394,8 +2391,6 @@ class NodeApiTests(unittest.TestCase):
             player_capacity=8,
             connected_player_names=("Yoko", "Bea"),
             supports_saves=True,
-            supports_save_uploads=True,
-            supports_save_rename=True,
             supports_settings=True,
             supports_chat=True,
             runtime_fault=AppRuntimeFault(
@@ -2845,10 +2840,6 @@ class NodeApiTests(unittest.TestCase):
             def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
                 return self._save_file_roots
 
-            @property
-            def supports_save_delete(self) -> bool:
-                return True
-
         app = cast(_SaveListApp, object.__new__(_SaveListApp))
         app.name = "minecraft_alpha"
         app.friendly = "Minecraft Alpha"
@@ -2882,7 +2873,6 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(result.roots[0].id, "world")
         self.assertEqual(result.saves[0].kind, "directory")
         self.assertEqual(result.saves[0].size_text, "Directory")
-        self.assertTrue(result.saves[0].can_delete)
 
     def test_build_save_download_response_returns_existing_save_file(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -2907,6 +2897,7 @@ class NodeApiTests(unittest.TestCase):
         app = SimpleNamespace(
             name="satisfactory_alpha",
             friendly="Satisfactory",
+            save_policy=Satisfactory.save_policy,
             download_save_archive=AsyncMock(return_value=None),
             download_save_content=AsyncMock(side_effect=RuntimeError("Satisfactory is not running.")),
         )
@@ -2921,220 +2912,6 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 409)
         self.assertEqual(str(raised.exception.detail), "Satisfactory is not running.")
-
-    def test_upload_save_path_returns_save_mutation_result(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            source = root / "incoming.zip"
-            source.write_bytes(b"zip-data")
-            uploaded = AppSaveEntry(
-                id="saves/incoming.zip",
-                label="incoming.zip",
-                relative_path="incoming.zip",
-                root_id="saves",
-                root_label="Saves",
-                kind=AppSaveEntryKind.FILE,
-                size_bytes=8,
-                modified_at=datetime(2026, 5, 30, 12, 0, 0),
-            )
-            app = SimpleNamespace(
-                name="factorio_lab",
-                friendly="Factorio Lab",
-                supports_save_uploads=True,
-                upload_save_file_async=AsyncMock(return_value=uploaded),
-            )
-
-            result = asyncio.run(
-                NodeApiService().storage.upload_save_path(
-                    app=cast(Any, app),
-                    root_id="saves",
-                    source_path=source,
-                    upload_name="incoming.zip",
-                    actor_user_id=42,
-                )
-            )
-
-        self.assertIsInstance(result, NodeSaveMutationResult)
-        self.assertEqual(result.save.id, "saves/incoming.zip")
-        self.assertIn("Uploaded save", result.message)
-
-    def test_upload_save_files_to_inferred_roots_uploads_each_distinct_destination(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            config_source = root / "server_packages.sii"
-            data_source = root / "server_packages.dat"
-            config_source.write_bytes(b"package configuration")
-            data_source.write_bytes(b"package data")
-            config_entry = AppSaveEntry(
-                id="server-packages-config/server_packages.sii",
-                label="server_packages.sii",
-                relative_path="server_packages.sii",
-                root_id="server-packages-config",
-                root_label="Server packages config (.sii)",
-                kind=AppSaveEntryKind.FILE,
-                size_bytes=21,
-                modified_at=datetime(2026, 5, 30, 12, 0, 0),
-            )
-            data_entry = AppSaveEntry(
-                id="server-packages-data/server_packages.dat",
-                label="server_packages.dat",
-                relative_path="server_packages.dat",
-                root_id="server-packages-data",
-                root_label="Server packages data (.dat)",
-                kind=AppSaveEntryKind.FILE,
-                size_bytes=12,
-                modified_at=datetime(2026, 5, 30, 12, 0, 0),
-            )
-            config_upload = UploadFile(file=BytesIO(), filename="server_packages.sii")
-            data_upload = UploadFile(file=BytesIO(), filename="server_packages.dat")
-            app = SimpleNamespace(
-                name="ets_alpha",
-                friendly="ETS2 Alpha",
-                supports_save_uploads=True,
-                resolve_save_upload_root_id=Mock(
-                    side_effect=("server-packages-config", "server-packages-data")
-                ),
-                validate_save_upload_file=Mock(),
-                upload_save_file_async=AsyncMock(side_effect=(config_entry, data_entry)),
-            )
-
-            with patch(
-                "node_api.storage_service.persist_upload_to_temp",
-                new=AsyncMock(side_effect=(config_source, data_source)),
-            ):
-                result = asyncio.run(
-                    NodeApiService().storage.upload_save_files_to_inferred_roots(
-                        app=cast(App[App_Config], cast(object, app)),
-                        uploads=(config_upload, data_upload),
-                        actor_user_id=42,
-                    )
-                )
-
-        self.assertIsInstance(result, NodeSaveBatchMutationResult)
-        self.assertEqual(
-            tuple(save.id for save in result.saves),
-            ("server-packages-config/server_packages.sii", "server-packages-data/server_packages.dat"),
-        )
-        app.resolve_save_upload_root_id.assert_has_calls(
-            [call("server_packages.sii"), call("server_packages.dat")]
-        )
-        app.upload_save_file_async.assert_has_awaits(
-            [
-                call(
-                    root_id="server-packages-config",
-                    upload_name="server_packages.sii",
-                    source_path=config_source,
-                ),
-                call(
-                    root_id="server-packages-data",
-                    upload_name="server_packages.dat",
-                    source_path=data_source,
-                ),
-            ]
-        )
-        app.validate_save_upload_file.assert_has_calls(
-            [
-                call(
-                    root_id="server-packages-config",
-                    upload_name="server_packages.sii",
-                    source_path=config_source,
-                ),
-                call(
-                    root_id="server-packages-data",
-                    upload_name="server_packages.dat",
-                    source_path=data_source,
-                ),
-            ]
-        )
-
-    def test_upload_save_files_to_inferred_roots_validates_every_file_before_writing(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            config_source = root / "server_packages.sii"
-            data_source = root / "server_packages.dat"
-            config_source.write_bytes(b"package configuration")
-            data_source.write_bytes(b"package data")
-            app = SimpleNamespace(
-                name="ets_alpha",
-                friendly="ETS2 Alpha",
-                supports_save_uploads=True,
-                resolve_save_upload_root_id=Mock(
-                    side_effect=("server-packages-config", "server-packages-data")
-                ),
-                validate_save_upload_file=Mock(side_effect=(None, ValueError("Package data is empty."))),
-                upload_save_file_async=AsyncMock(),
-            )
-            config_upload = UploadFile(file=BytesIO(), filename="server_packages.sii")
-            data_upload = UploadFile(file=BytesIO(), filename="server_packages.dat")
-
-            with (
-                patch(
-                    "node_api.storage_service.persist_upload_to_temp",
-                    new=AsyncMock(side_effect=(config_source, data_source)),
-                ),
-                self.assertRaises(HTTPException) as raised,
-            ):
-                asyncio.run(
-                    NodeApiService().storage.upload_save_files_to_inferred_roots(
-                        app=cast(App[App_Config], cast(object, app)),
-                        uploads=(config_upload, data_upload),
-                        actor_user_id=42,
-                    )
-                )
-
-        self.assertEqual(raised.exception.status_code, 400)
-        app.upload_save_file_async.assert_not_awaited()
-
-    def test_upload_save_files_to_inferred_roots_rejects_duplicate_destinations_before_writing(self) -> None:
-        app = SimpleNamespace(
-            name="ets_alpha",
-            friendly="ETS2 Alpha",
-            supports_save_uploads=True,
-            resolve_save_upload_root_id=Mock(return_value="server-packages-config"),
-        )
-        config_upload = UploadFile(file=BytesIO(), filename="server_packages.sii")
-        duplicate_upload = UploadFile(file=BytesIO(), filename="server_packages.sii")
-
-        with self.assertRaises(HTTPException) as raised:
-            asyncio.run(
-                NodeApiService().storage.upload_save_files_to_inferred_roots(
-                    app=cast(App[App_Config], cast(object, app)),
-                    uploads=(config_upload, duplicate_upload),
-                    actor_user_id=42,
-                )
-            )
-
-        self.assertEqual(raised.exception.status_code, 400)
-        self.assertIn("Multiple uploads resolve", str(raised.exception.detail))
-
-    def test_upload_save_path_maps_runtime_api_unavailable_to_503(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            source = root / "incoming.sav"
-            source.write_bytes(b"save-data")
-            app = SimpleNamespace(
-                name="satisfactory_alpha",
-                friendly="Satisfactory",
-                supports_save_uploads=True,
-                upload_save_file_async=AsyncMock(side_effect=RuntimeError("Satisfactory save API is unavailable.")),
-            )
-
-            with self.assertRaises(HTTPException) as raised:
-                asyncio.run(
-                    NodeApiService().storage.upload_save_path(
-                        app=cast(Any, app),
-                        root_id="saves",
-                        source_path=source,
-                        upload_name="incoming.sav",
-                        actor_user_id=42,
-                    )
-                )
-
-        self.assertEqual(raised.exception.status_code, 503)
-        self.assertEqual(
-            str(raised.exception.detail),
-            "Save upload failed: Satisfactory save API is unavailable.",
-        )
 
     def test_build_blueprint_list_marks_delete_permission_from_owner_and_sudo(
         self,
@@ -4338,83 +4115,6 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(getattr(raised.exception, "status_code"), 400)
         manager.add_batch.assert_not_awaited()
-
-    def test_rename_save_file_returns_save_mutation_result(self) -> None:
-        current = AppSaveEntry(
-            id="saves/old.zip",
-            label="old.zip",
-            relative_path="old.zip",
-            root_id="saves",
-            root_label="Saves",
-            kind=AppSaveEntryKind.FILE,
-            size_bytes=8,
-            modified_at=datetime(2026, 5, 30, 12, 0, 0),
-        )
-        renamed = AppSaveEntry(
-            id="saves/new.zip",
-            label="new.zip",
-            relative_path="new.zip",
-            root_id="saves",
-            root_label="Saves",
-            kind=AppSaveEntryKind.FILE,
-            size_bytes=8,
-            modified_at=datetime(2026, 5, 30, 12, 1, 0),
-        )
-        app = SimpleNamespace(
-            name="factorio_lab",
-            friendly="Factorio Lab",
-            supports_save_rename=True,
-            list_save_files_async=AsyncMock(return_value=(current,)),
-            relocate_save_file_async=AsyncMock(return_value=renamed),
-        )
-
-        result = asyncio.run(
-            NodeApiService().storage.rename_save_file(
-                app=cast(Any, app),
-                save_id="saves/old.zip",
-                new_name="new.zip",
-                actor_user_id=42,
-            )
-        )
-
-        self.assertIsInstance(result, NodeSaveMutationResult)
-        self.assertEqual(result.save.id, "saves/new.zip")
-        app.relocate_save_file_async.assert_awaited_once_with(
-            save_id="saves/old.zip",
-            destination_root_id="saves",
-            destination_relative_path="new.zip",
-        )
-
-    def test_delete_save_file_returns_save_mutation_result(self) -> None:
-        deleted = AppSaveEntry(
-            id="world/world",
-            label="world",
-            relative_path="world",
-            root_id="world",
-            root_label="Current World",
-            kind=AppSaveEntryKind.DIRECTORY,
-            size_bytes=0,
-            modified_at=datetime(2026, 6, 16, 12, 0, 0),
-        )
-        app = SimpleNamespace(
-            name="sevendays_alpha",
-            friendly="7D2D Alpha",
-            supports_save_delete=True,
-            delete_save_file_async=AsyncMock(return_value=deleted),
-        )
-
-        result = asyncio.run(
-            NodeApiService().storage.delete_save_file(
-                app=cast(Any, app),
-                save_id="world/world",
-                actor_user_id=42,
-            )
-        )
-
-        self.assertIsInstance(result, NodeSaveMutationResult)
-        self.assertEqual(result.save.id, "world/world")
-        self.assertTrue(result.save.can_delete)
-        app.delete_save_file_async.assert_awaited_once_with(file_id="world/world")
 
     def test_update_setting_and_save_settings_use_attached_settings_manager(
         self,
@@ -10130,8 +9830,6 @@ class NodeApiTests(unittest.TestCase):
                 player_count=1,
                 player_capacity=12,
                 supports_saves=True,
-                supports_save_uploads=True,
-                supports_save_rename=True,
                 supports_settings=True,
                 supports_chat=True,
                 color_hex="#336699",

@@ -26,8 +26,18 @@ from .status_pages import status_page_response
 
 BROWSER_NO_STORE_HEADERS = NO_STORE_HEADERS
 MODS_PREFIX = "/api/workspace/{node_name}/{app_name}/mods"
-MOD_UPLOAD_SUFFIX = "/upload"
-_MOD_UPLOAD_PATH = compile_path(MODS_PREFIX + MOD_UPLOAD_SUFFIX)[0]
+SAVES_PREFIX = "/api/workspace/{node_name}/{app_name}/saves"
+WORKSPACE_UPLOAD_SUFFIX = "/upload"
+MULTIPART_UPLOAD = {
+    "requestBody": {
+        "required": True,
+        "content": {"multipart/form-data": {"schema": {
+            "type": "object", "required": ["upload"],
+            "properties": {"upload": {"type": "array", "items": {"type": "string", "format": "binary"}}},
+        }}},
+    },
+}
+_UPLOAD_PATHS = tuple(compile_path(prefix + WORKSPACE_UPLOAD_SUFFIX)[0] for prefix in (MODS_PREFIX, SAVES_PREFIX))
 MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
 SIGN_IN_PATH = "/auth/signin"
 USER_SETTINGS_PATH = "/mod-web/settings"
@@ -98,7 +108,7 @@ class BrowserBodyLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["method"] == "POST" and _MOD_UPLOAD_PATH.fullmatch(scope["path"]):
+        if scope["type"] == "http" and scope["method"] == "POST" and any(path.fullmatch(scope["path"]) for path in _UPLOAD_PATHS):
             await self.app(scope, receive, send)
             return
         if scope["type"] != "http" or not (

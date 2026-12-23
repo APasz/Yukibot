@@ -75,16 +75,12 @@ class AmericanTruckSimulatorTests(unittest.TestCase):
 
             settings.load()
             self.assertEqual(max_players.desc, "Maximum players in the session. ATS supports up to 8.")
-            uploaded = app.upload_save_file(
-                root_id="server-packages-config",
-                upload_name="server_packages.sii",
-                source_path=source_path,
-            )
-
-            self.assertEqual(uploaded.id, "server-packages-config/server_packages.sii")
-            self.assertEqual(missing_ats_server_package_names(root), ("server_packages.dat",))
-            with self.assertRaisesRegex(ValueError, "ATS server package uploads must be named"):
-                app.resolve_save_upload_root_id("invalid.sii")
+            data = root / "server_packages.dat"
+            data.write_bytes(b"data")
+            prepared = app.prepare_save_import((data, source_path))
+            prepared.install(prepared.suggested, {})
+            self.assertFalse(missing_ats_server_package_names(root))
+            self.assertEqual(tuple(path.read_bytes() for path in ats_server_package_paths(root)), (b"package config", b"data"))
 
     def test_configuration_and_version_detection_use_the_ats_server_home(self) -> None:
         with TemporaryDirectory() as tmp:

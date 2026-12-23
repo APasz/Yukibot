@@ -1475,6 +1475,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalogue */
+        get: operations["workspace_saves"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/saves/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download */
+        get: operations["workspace_download_save"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/saves/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload */
+        post: operations["workspace_inspect_save"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/saves/upload/{upload_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply */
+        post: operations["workspace_apply_save"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/saves/upload/{upload_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard */
+        post: operations["workspace_discard_save"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/saves/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Select */
+        post: operations["workspace_select_save"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/saves/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete */
+        post: operations["workspace_delete_save"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2337,6 +2456,14 @@ export interface components {
             status: "http_error" | "network_error" | "timeout";
             /** Http Status */
             http_status?: number | null;
+        };
+        /** FileImport */
+        FileImport: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "files";
         };
         /** FontEdit */
         FontEdit: {
@@ -4984,6 +5111,140 @@ export interface components {
          * @enum {string}
          */
         RestartTarget: "bot" | "voice" | "system";
+        /**
+         * SaveAction
+         * @enum {string}
+         */
+        SaveAction: "download" | "delete" | "select";
+        /** SaveApply */
+        SaveApply: {
+            /** Revision */
+            revision: string;
+            /** Destination */
+            destination: components["schemas"]["WorldImport"] | components["schemas"]["TerrainImport"] | components["schemas"]["FileImport"];
+            /**
+             * Replace Ids
+             * @default []
+             */
+            replace_ids: string[];
+        };
+        /** SaveCatalogue */
+        SaveCatalogue: {
+            /** Revision */
+            revision: string;
+            policy: components["schemas"]["SavePolicy"];
+            /** Running */
+            running: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "stopped" | "unavailable";
+            /** Rows */
+            rows: components["schemas"]["SaveRow"][];
+            /** Upload Allowed */
+            upload_allowed: boolean;
+            /** Upload Disabled */
+            upload_disabled: string | null;
+            /** Max Upload Bytes */
+            max_upload_bytes: number;
+            /** Max Extracted Bytes */
+            max_extracted_bytes: number;
+        };
+        /**
+         * SaveFormat
+         * @enum {string}
+         */
+        SaveFormat: "world" | "archive" | "terrain" | "packages" | "live";
+        /**
+         * SaveKind
+         * @enum {string}
+         */
+        SaveKind: "save" | "terrain" | "package";
+        /** SavePolicy */
+        SavePolicy: {
+            format: components["schemas"]["SaveFormat"];
+            /** Extensions */
+            extensions: string[];
+            /**
+             * Filenames
+             * @default []
+             */
+            filenames: string[];
+            /** Setting Key */
+            setting_key?: string | null;
+            /**
+             * Download While Running
+             * @default true
+             */
+            download_while_running: boolean;
+            /**
+             * Can Delete
+             * @default true
+             */
+            can_delete: boolean;
+        };
+        /** SavePreview */
+        SavePreview: {
+            /** Upload Id */
+            upload_id: string;
+            /** Revision */
+            revision: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Filenames */
+            filenames: string[];
+            /** Suggested */
+            suggested: components["schemas"]["WorldImport"] | components["schemas"]["TerrainImport"] | components["schemas"]["FileImport"];
+            /** Includes Save */
+            includes_save: boolean;
+            /** Includes Terrain */
+            includes_terrain: boolean;
+            /** Matching Terrain */
+            matching_terrain: boolean;
+        };
+        /** SaveResult */
+        SaveResult: {
+            /** Message */
+            message: string;
+        };
+        /** SaveRow */
+        SaveRow: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            kind: components["schemas"]["SaveKind"];
+            /** World */
+            world: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /**
+             * Modified At
+             * Format: date-time
+             */
+            modified_at: string;
+            /** Configured */
+            configured: boolean;
+            /** Warning */
+            warning?: string | null;
+            /** Actions */
+            actions: components["schemas"]["SaveAction"][];
+            /** Disabled */
+            disabled: {
+                [key: string]: string;
+            };
+        };
+        /** SaveSelection */
+        SaveSelection: {
+            /** Revision */
+            revision: string;
+            /** Id */
+            id: string;
+        };
         /** ScheduleChange */
         ScheduleChange: {
             target: components["schemas"]["RestartTarget"];
@@ -5535,6 +5796,23 @@ export interface components {
             /** Rtt Ms */
             rtt_ms: number;
         };
+        /** TerrainImport */
+        TerrainImport: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "terrain";
+            /** World */
+            world: string | null;
+            /** Save */
+            save: string | null;
+            /**
+             * Reuse Terrain
+             * @default false
+             */
+            reuse_terrain: boolean;
+        };
         /** ThresholdEdit */
         ThresholdEdit: {
             /**
@@ -5800,6 +6078,16 @@ export interface components {
             id: components["schemas"]["WorkspaceSection"];
             /** Label */
             label: string;
+        };
+        /** WorldImport */
+        WorldImport: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "world";
+            /** Folder */
+            folder: string;
         };
     };
     responses: never;
@@ -8547,6 +8835,251 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModUploadDiscarded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_saves: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_download_save: {
+        parameters: {
+            query: {
+                save_id: string;
+                portable?: boolean;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_inspect_save: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    upload: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavePreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_apply_save: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                upload_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveApply"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_discard_save: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                upload_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_select_save: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_delete_save: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveResult"];
                 };
             };
             /** @description Validation Error */

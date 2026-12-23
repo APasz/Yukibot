@@ -30,6 +30,30 @@ Live connections retry automatically. One dismissible [notification](src/lib/not
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
+## Saves API
+
+The [Portal routes](../web_api/save_routes.py) under `/api/workspace/{node_name}/{app_name}/saves` and the [generated types](src/generated/api.d.ts) are ready for a future panel. The workspace does not expose the tab yet.
+
+1. Load `GET /catalogue`. Use each row's opaque `id`, `actions` and `disabled` reasons. Display `warning` when present, including on downloadable files. The catalogue reports the game policy, upload limits and revision. Satisfactory distinguishes a stopped server, an unavailable API and a ready session with no saves.
+2. Send one multipart `upload` field per file to `POST /upload`. A successful inspection supersedes the same actor's previous preview for that instance. A preview expires after 30 minutes or when the node restarts.
+3. Review `suggested` and the destination against a catalogue with the same revision. Send `revision`, `destination` and the exact existing IDs confirmed by the user in `replace_ids` to `POST /upload/{upload_id}/apply`. Include the destination's `kind`. Correct an invalid destination or missing confirmation on the same preview. A stale preview requires a new upload. To cancel, use `POST /upload/{upload_id}/discard`.
+4. Send the current `id` and `revision` to `POST /select` for **Use on next start** or `POST /delete` for permanent deletion. Selection uses the corresponding Settings field permission. Resolve pending Settings edits first. A configured save cannot be deleted until another target is selected. The same protection covers terrain selected for fresh characters. Refresh both views after selection. On HTTP 412 reload the catalogue and review the change again.
+5. Use `GET /download?save_id=…` with a URL-encoded ID. Running games permit downloads unless their policy opts out. Live downloads can reflect writes during the transfer. Filesystem mutations require a stopped server.
+
+| Game | Import and download rules |
+| --- | --- |
+| Minecraft | Supply a ZIP with a non-empty `level.dat` at the archive root or inside one enclosing folder. The archive stem suggests an editable folder, including nested paths. Only an explicitly selected existing world can be replaced. |
+| Factorio | Upload a permanent save ZIP with `level.dat` or `level-init.dat` at the root or inside one enclosing folder. The archive stays intact. Latest Save uses the newest permanent file by modification time. The catalogue flags `tmp.zip` and `*.tmp.zip` as potentially incomplete. They remain downloadable and startup leaves them in place. New imports and selections require permanent names. |
+| 7 Days to Die | Import save data, generated terrain or both into new destinations. Set `reuse_terrain` only for a combined import with matching terrain. Portable downloads include generated terrain when available. Add `portable=false` for the save alone. Profile identity history travels with the save. |
+| ETS2 and ATS | Submit both exported server package files together. Confirm every existing file that the pair will replace. |
+| Satisfactory | Upload a `.sav` to a running server. The game API identifies files by name, so ambiguous cross-session names disable download and deletion. |
+
+Filesystem imports stage the complete change before moving originals. The node records the target identities in `.yukibot-save-import.json` in the instance directory. Each original stays beside its destination under a hidden `.yukibot-rollback-*` name until the whole group commits. Startup rolls back interrupted imports after checking every group member. If a file is unexpected or missing, launch and writes stay blocked. Preserve the journal and temporary files, check the node log and resolve the discrepancy before retrying recovery. Downloads remain available for inspection.
+
+The recovery journal is temporary and covers process interruptions. Successful replacements and explicit deletions are permanent. Keep independent backups for disk failures and accidental changes.
+
+Satisfactory uses the game's live API and has no filesystem rollback. If the server loses the response to an upload, refresh the catalogue before uploading again. The node retires the preview because the game may have accepted the file.
+
 ## Mods
 
 The [Mods panel](src/lib/workspace/mods/Mods.svelte) loads on first use and opens at `?tab=mods` for instances with a mod catalogue. It uses the App Settings row count as its initial page size. Tables and copied lists default to source order. Search, filtering and sorting run locally. Selection spans pages and **Select page** only changes the visible page. Expand a row to see descriptions, notes, filenames, project links and permitted actions. Downloads and Workshop links stay on the right, including on phones.

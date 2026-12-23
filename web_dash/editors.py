@@ -11,7 +11,6 @@ from apps._console import ConsoleResponseSource
 from apps._mod_catalog import ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps._settings import SettingStateValue, is_signed_int_text
-from apps.sevendays import SevenDaysSaveArchiveInspection, inspect_sevendays_save_archive
 from node_api.console import NodeConsoleActionExecuteRequest
 from node_api.console import console_tail_delta
 
@@ -20,7 +19,6 @@ from .constants import (
     _CONFIG_EDITOR_DOCKERFILE_LANGUAGE,
     _CONFIG_EDITOR_LANGUAGE_BY_SUFFIX,
     _CONFIG_EDITOR_THEME,
-    _DIRECT_UPLOAD_TOKEN_REFRESH_SECONDS,
     _HIDDEN_SETTING_CYCLE_VARIANT_COUNT,
     _HIDDEN_SETTING_GLYPHS,
     _SAME_ORIGIN_NODE_PROXY_BASE,
@@ -71,10 +69,8 @@ from .runtime_imports import (
     NodeModEntry,
     NodeModPortalVersionList,
     NodeModUploadBatchResult,
-    NodeSaveBatchMutationResult,
     NodeSaveEntry,
     NodeSaveList,
-    NodeSaveMutationResult,
     NodeSettingChoice,
     NodeSettingEntry,
     NodeSettingList,
@@ -89,7 +85,6 @@ from .runtime_imports import (
     Textarea,
     Timer,
     TypeVar,
-    Upload,
     asyncio,
     cached_member_role_color,
     cast,
@@ -109,7 +104,6 @@ from .types import (
     ModWebConsoleStdoutUpdate,
     ModWebConfigEditorLayout,
     ModWebConfigEditorShape,
-    ModWebDirectUploadTarget,
     ModWebFileSortOrder,
     ModWebModSortOrder,
     ModWebNodeLink,
@@ -119,7 +113,6 @@ from .types import (
     _ModWebBadgeSpec,
     _SettingSecretConfig,
 )
-from .upload_progress import bind_direct_upload_progress
 
 _SERVER_RENDERED_LIST_PAGE_SIZE = 40
 _MOD_TYPE_SORT_ORDER: Mapping[ModType, int] = {
@@ -912,533 +905,22 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             return
 
         save_options: tuple[ModWebSearchOption, ...] = self._save_options(saves.saves)
-        save_root_options: dict[str, str] = {root.id: root.label for root in saves.roots}
-        selected_root_id: str | None = saves.roots[0].id if saves.roots else None
-        can_write: bool = self._user_has_level(user, model.save_write_level)
         app_scope: object = getattr(model, "app_scope", None)
         is_sevendays_app: bool = app_scope == config.AppScopes.sevendays.value
         scs_profile = SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE.get(app_scope) if isinstance(app_scope, str) else None
         is_scs_truck_simulator_app: bool = scs_profile is not None
         scs_app_abbreviation = "" if scs_profile is None else scs_profile.abbreviation
-        upload_item_label = f"{scs_app_abbreviation} server package file" if is_scs_truck_simulator_app else "save"
-        upload_item_title = f"{scs_app_abbreviation} Server Package" if is_scs_truck_simulator_app else "Save"
-        upload_selection_label = (
-            f"{scs_app_abbreviation} server package file" if is_scs_truck_simulator_app else "save archive"
-        )
         show_search: bool = not is_sevendays_app and not is_scs_truck_simulator_app and len(save_options) > 1
-        show_sort: bool = not is_sevendays_app and not is_scs_truck_simulator_app and len(save_options) > 1
-        show_root_selector: bool = (
-            not is_sevendays_app and not is_scs_truck_simulator_app and model.supports_save_uploads and len(saves.roots) > 1
-        )
-        show_upload_action: bool = (
-            model.supports_save_uploads
-            and can_write
-            and (selected_root_id is not None or is_scs_truck_simulator_app or is_sevendays_app)
-        )
-        show_write_lock_note: bool = (model.supports_save_uploads or model.supports_save_rename) and not can_write
         current_search_query: str = model.search_query
         current_sort_order: ModWebFileSortOrder = ModWebFileSortOrder.LATEST_MODIFIED
         save_page_number = 1
-
-        root_select: Select | None = None
-        save_upload_control: Upload | None = None
-        sevendays_world_input: Input | None = None
-        sevendays_name_input: Input | None = None
-        sevendays_new_staged_path: Path | None = None
-        sevendays_new_staged_upload_name: str | None = None
-        sevendays_new_inspection: SevenDaysSaveArchiveInspection | None = None
-        sevendays_save_upload_world: str | None = None
-        direct_save_transfer_id: int | None = None
-        use_indirect_save_upload = False
-
-        def ensure_direct_save_transfer() -> int | None:
-            nonlocal direct_save_transfer_id
-            if direct_save_transfer_id is not None:
-                return direct_save_transfer_id
-            try:
-                direct_save_transfer_id = self._start_direct_upload_transfer(
-                    model=model,
-                    user=user,
-                    label=f"{upload_item_title} upload",
-                    detail_text=f"Sending a {upload_item_label} directly to {model.app_friendly}.",
-                )
-            except RuntimeError as xcp:
-                ui.notify(f"Upload started, but tray tracking is unavailable: {xcp}", type="warning")
-            return direct_save_transfer_id
-
-        def finish_direct_save_transfer(*, error: str | None) -> None:
-            nonlocal direct_save_transfer_id
-            transfer_id: int | None = direct_save_transfer_id
-            direct_save_transfer_id = None
-            if transfer_id is None:
-                return
-            if error is None:
-                self._backend.complete_transfer(
-                    transfer_id=transfer_id,
-                    detail_text=f"Uploaded a {upload_item_label} for {model.app_friendly}.",
-                )
-            else:
-                self._backend.fail_transfer(transfer_id=transfer_id, detail_text=error)
-
-        def interrupt_direct_save_transfer() -> None:
-            if direct_save_transfer_id is None:
-                return
-            finish_direct_save_transfer(error="Save upload was interrupted because the app page was closed.")
-
-        def selected_save_root_id() -> str:
-            selected_root_value: str | None = (
-                selected_root_id if root_select is None else _value_as_text(root_select).strip() or None
-            )
-            root_id: str | None = selected_root_value or selected_root_id
-            if not root_id:
-                raise ValueError("Select a save root before uploading.")
-            if root_id not in save_root_options:
-                raise ValueError(f"Unknown save root: {root_id}")
-            return root_id
-
-        def sevendays_new_save_root_id() -> str:
-            game_world, game_name = sevendays_new_save_target_segments()
-            if sevendays_save_upload_world is None:
-                suffix = f"/{quote(game_name, safe='')}" if game_name is not None else ""
-                return f"{_SEVENDAYS_NEW_WORLD_ROOT_PREFIX}{quote(game_world, safe='')}{suffix}"
-            if game_name is None:
-                raise RuntimeError("Save upload is missing its save name.")
-            return (
-                f"{_SEVENDAYS_NEW_SAVE_ROOT_PREFIX}"
-                f"{quote(game_world, safe='')}/{quote(game_name, safe='')}"
-            )
-
-        def sevendays_existing_save_targets() -> frozenset[tuple[str, str]]:
-            return frozenset((save.root_label, save.label) for save in saves.saves)
-
-        def sevendays_nonconflicting_game_name(*, game_world: str, preferred_game_name: str) -> str:
-            existing_targets = sevendays_existing_save_targets()
-            candidate = preferred_game_name
-            if (game_world, candidate) not in existing_targets:
-                return candidate
-            suffix = 2
-            while True:
-                candidate = f"{preferred_game_name}-{suffix}"
-                if (game_world, candidate) not in existing_targets:
-                    return candidate
-                suffix += 1
-
-        def sevendays_default_world_name(inspection: SevenDaysSaveArchiveInspection) -> str:
-            if inspection.game_world is not None:
-                return inspection.game_world
-            if saves.saves:
-                return saves.saves[0].root_label
-            return "Navezgane"
-
-        def sevendays_default_game_name(
-            *,
-            inspection: SevenDaysSaveArchiveInspection,
-            game_world: str,
-            upload_name: str,
-        ) -> str:
-            preferred = inspection.game_name or Path(upload_name).stem or "ImportedSave"
-            return sevendays_nonconflicting_game_name(game_world=game_world, preferred_game_name=preferred)
-
-        def sevendays_new_save_target_segments() -> tuple[str, str | None]:
-            if sevendays_new_inspection is None or sevendays_new_staged_upload_name is None:
-                raise ValueError("Upload and inspect a save archive before importing it.")
-            default_world = sevendays_save_upload_world or sevendays_default_world_name(sevendays_new_inspection)
-            game_world = (
-                _value_as_text(sevendays_world_input)
-                if sevendays_world_input is not None
-                else default_world
-            )
-            game_world = self._normalise_sevendays_save_segment(game_world, label="Game world")
-            if sevendays_save_upload_world is None and not sevendays_new_inspection.includes_save:
-                return (game_world, None)
-            default_game = sevendays_default_game_name(
-                inspection=sevendays_new_inspection,
-                game_world=game_world,
-                upload_name=sevendays_new_staged_upload_name,
-            )
-            game_name = (
-                _value_as_text(sevendays_name_input)
-                if sevendays_name_input is not None
-                else default_game
-            )
-            game_name = self._normalise_sevendays_save_segment(game_name, label="Save name")
-            if (game_world, game_name) in sevendays_existing_save_targets():
-                raise FileExistsError(f"Save already exists: {game_world} / {game_name}")
-            return game_world, game_name
-
-        def open_sevendays_upload(*, world_name: str | None) -> None:
-            nonlocal sevendays_save_upload_world
-            cleanup_sevendays_new_staging()
-            sevendays_save_upload_world = world_name
-            sevendays_new_import_controls.refresh()
-            upload_dialog.open()
-
-        def cleanup_sevendays_new_staging() -> None:
-            nonlocal sevendays_new_staged_path, sevendays_new_staged_upload_name, sevendays_new_inspection
-            if sevendays_new_staged_path is not None:
-                sevendays_new_staged_path.unlink(missing_ok=True)
-            sevendays_new_staged_path = None
-            sevendays_new_staged_upload_name = None
-            sevendays_new_inspection = None
-
-        async def upload_scs_server_packages(event: "MultiUploadEventArguments") -> None:
-            upload_files = tuple(event.files)
-            if not 1 <= len(upload_files) <= 2:
-                ui.notify(f"Choose one or both {scs_app_abbreviation} server package files.", type="warning")
-                return
-            log.info(
-                "Relaying %s server package upload through mod web: app=%s node=%s files=%s",
-                scs_app_abbreviation,
-                model.app_name,
-                model.node_name,
-                len(upload_files),
-            )
-            try:
-                result = await self._upload_save_files_to_inferred_roots(
-                    model=model,
-                    upload_files=upload_files,
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"{scs_app_abbreviation} server package upload failed: {xcp}", type="negative", multi_line=True)
-                return
-            upload_dialog.close()
-            ui.notify(result.message, type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def upload_generic_save(event: "MultiUploadEventArguments") -> None:
-            if is_scs_truck_simulator_app:
-                await upload_scs_server_packages(event)
-                return
-            upload_files = tuple(event.files)
-            if len(upload_files) != 1:
-                ui.notify(f"Choose exactly one {upload_selection_label}.", type="warning")
-                return
-            log.info(
-                "Relaying fallback save upload through mod web: app=%s node=%s filename=%s",
-                model.app_name,
-                model.node_name,
-                upload_files[0].name,
-            )
-            try:
-                result = await self._upload_save(
-                    model=model,
-                    root_id=selected_save_root_id(),
-                    upload_file=upload_files[0],
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"{upload_item_title} upload failed: {xcp}", type="negative", multi_line=True)
-                return
-            upload_dialog.close()
-            ui.notify(result.message, type="positive")
-            self._guarded_reload(ui=ui)
-
-        def refresh_direct_save_upload_target() -> None:
-            if save_upload_control is None:
-                raise RuntimeError("Save upload control is not available.")
-            if use_indirect_save_upload:
-                return
-            target: ModWebDirectUploadTarget = (
-                self._direct_inferred_save_upload_target(model=model, user=user)
-                if is_scs_truck_simulator_app
-                else self._direct_save_upload_target(model=model, user=user)
-            )
-            save_upload_control.props["url"] = target.url
-            save_upload_control.props["headers"] = [
-                {"name": "Authorization", "value": target.authorization_header},
-            ]
-            form_fields: list[dict[str, str]] = [{"name": "upload_transport", "value": "direct"}]
-            if not is_scs_truck_simulator_app:
-                form_fields.insert(0, {"name": "root_id", "value": selected_save_root_id()})
-            save_upload_control.props["form-fields"] = form_fields
-            save_upload_control.props["field-name"] = "upload"
-
-        def configure_indirect_save_upload() -> None:
-            if save_upload_control is None:
-                raise RuntimeError("Save upload control is not available.")
-            save_upload_control.props["url"] = indirect_save_upload_url
-            save_upload_control.props["headers"] = []
-            save_upload_control.props["form-fields"] = []
-            save_upload_control.props["field-name"] = "upload"
-            save_upload_control.reset()
-
-        def direct_save_upload_started() -> None:
-            if use_indirect_save_upload:
-                return
-            log.info("Direct save upload started: app=%s node=%s", model.app_name, model.node_name)
-            ui.notify(
-                f"Upload acknowledged. Sending the {upload_item_label} directly to {model.app_friendly}.",
-                type="info",
-            )
-            ensure_direct_save_transfer()
-
-        def direct_save_upload_succeeded() -> None:
-            if use_indirect_save_upload:
-                return
-            log.info("Direct save upload completed: app=%s node=%s", model.app_name, model.node_name)
-            finish_direct_save_transfer(error=None)
-            upload_dialog.close()
-            ui.notify(f"Uploaded the {upload_item_label} for {model.app_friendly}.", type="positive")
-            self._guarded_reload(ui=ui)
-
-        def direct_save_upload_failed() -> None:
-            nonlocal use_indirect_save_upload
-            if use_indirect_save_upload:
-                return
-            error = f"Direct {upload_item_label} upload failed before {model.app_friendly} accepted it."
-            log.warning("%s app=%s node=%s; enabling portal fallback", error, model.app_name, model.node_name)
-            finish_direct_save_transfer(error=error)
-            use_indirect_save_upload = True
-            configure_indirect_save_upload()
-            ui.notify(
-                f"{error} The portal fallback is ready; choose the same file again to relay it through mod web.",
-                type="warning",
-                multi_line=True,
-            )
-
-        def direct_save_upload_rejected() -> None:
-            if use_indirect_save_upload:
-                return
-            error = f"The selected {upload_item_label} was rejected before upload."
-            finish_direct_save_transfer(error=error)
-            ui.notify(f"{error} Check the file type and upload limits.", type="warning")
-
-        async def stage_sevendays_new_save(event: "MultiUploadEventArguments") -> None:
-            nonlocal sevendays_new_staged_path, sevendays_new_staged_upload_name, sevendays_new_inspection
-            upload_files = tuple(event.files)
-            if len(upload_files) != 1:
-                ui.notify("Choose one 7D2D world or save archive.", type="warning")
-                return
-            upload_file = upload_files[0]
-            cleanup_sevendays_new_staging()
-            staged_path: Path | None = None
-            try:
-                staged_path = await self._persist_uploaded_file(upload_file)
-                inspection = await run_blocking(inspect_sevendays_save_archive, staged_path)
-            except Exception as xcp:
-                if staged_path is not None:
-                    staged_path.unlink(missing_ok=True)
-                ui.notify(f"Could not inspect save archive: {xcp}", type="negative", multi_line=True)
-                return
-            sevendays_new_staged_path = staged_path
-            sevendays_new_staged_upload_name = upload_file.name
-            sevendays_new_inspection = inspection
-            if sevendays_save_upload_world is None and not inspection.includes_generated_world:
-                cleanup_sevendays_new_staging()
-                ui.notify("Upload World only accepts a generated-world archive, not a save archive.", type="warning")
-                return
-            if sevendays_save_upload_world is not None and (
-                not inspection.includes_save or inspection.includes_generated_world
-            ):
-                cleanup_sevendays_new_staging()
-                ui.notify("Upload Save only accepts a save archive, not a world archive.", type="warning")
-                return
-            if (
-                sevendays_save_upload_world is not None
-                and inspection.game_world is not None
-                and inspection.game_world != sevendays_save_upload_world
-            ):
-                cleanup_sevendays_new_staging()
-                ui.notify("The save archive belongs to a different world.", type="warning")
-                return
-            sevendays_new_import_controls.refresh()
-
-        async def apply_staged_sevendays_new_save() -> None:
-            if sevendays_new_staged_path is None or sevendays_new_staged_upload_name is None:
-                ui.notify("Upload a 7D2D world or save archive before importing.", type="warning")
-                return
-            inspection = sevendays_new_inspection
-            if inspection is None:
-                ui.notify("Upload and inspect a 7D2D archive before importing.", type="warning")
-                return
-            try:
-                root_id = sevendays_new_save_root_id()
-                result = await self._upload_save_path(
-                    model=model,
-                    root_id=root_id,
-                    upload_name=sevendays_new_staged_upload_name,
-                    source_path=sevendays_new_staged_path,
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"Save import failed: {xcp}", type="negative", multi_line=True)
-                return
-            cleanup_sevendays_new_staging()
-            upload_dialog.close()
-            if inspection.includes_save:
-                ui.notify(result.message, type="positive")
-            else:
-                ui.notify(
-                    "Uploaded the generated world without a save. In Settings, choose "
-                    f"`{inspection.game_world} / Fresh Characters`, set a fresh save name, then save before starting.",
-                    type="positive",
-                    multi_line=True,
-                )
-            self._guarded_reload(ui=ui)
-
-        @ui.refreshable
-        def sevendays_new_import_controls() -> None:
-            nonlocal sevendays_world_input, sevendays_name_input
-            sevendays_world_input = None
-            sevendays_name_input = None
-            if sevendays_new_inspection is None or sevendays_new_staged_upload_name is None:
-                ui.upload(
-                    label="Choose Save Archive" if sevendays_save_upload_world is not None else "Choose World Archive",
-                    auto_upload=True,
-                    multiple=True,
-                    max_files=1,
-                    on_multi_upload=stage_sevendays_new_save,
-                ).props("accept=.zip").classes("mod-save-upload-zone")
-                ui.label(
-                    "Only save data is accepted for this world."
-                    if sevendays_save_upload_world is not None
-                    else "Generated-world data is required; a matching save may be included."
-                ).classes(
-                    "mod-subtitle text-sm mod-save-upload-panel-detail"
-                )
-                return
-
-            inspection = sevendays_new_inspection
-            default_world = sevendays_save_upload_world or sevendays_default_world_name(inspection)
-            default_game = sevendays_default_game_name(
-                inspection=inspection,
-                game_world=default_world,
-                upload_name=sevendays_new_staged_upload_name,
-            )
-            detected_target = " / ".join(
-                part for part in (inspection.game_world, inspection.game_name) if part is not None
-            )
-            ui.label(f"Archive: {sevendays_new_staged_upload_name}").classes("mod-subtitle text-sm break-all")
-            if detected_target:
-                ui.label(f"Detected target: {detected_target}").classes("mod-subtitle text-sm break-all")
-            if sevendays_save_upload_world is not None:
-                ui.label(f"Game World: {sevendays_save_upload_world}").classes("mod-save-upload-target-static")
-            elif inspection.game_world is None:
-                sevendays_world_input = (
-                    ui.input("Game World", value=default_world)
-                    .props("filled square dense hide-bottom-space color=accent")
-                    .classes("mod-config-input mod-save-upload-field w-full")
-                )
-            else:
-                ui.label(f"Game World: {inspection.game_world}").classes("mod-save-upload-target-static")
-
-            show_game_input = inspection.includes_save and (
-                inspection.game_name is None
-                or inspection.game_world is None
-                or (default_world, inspection.game_name) in sevendays_existing_save_targets()
-            )
-            if show_game_input:
-                sevendays_name_input = (
-                    ui.input("Save Name", value=default_game)
-                    .props("filled square dense hide-bottom-space color=accent")
-                    .classes("mod-config-input mod-save-upload-field w-full")
-                )
-            else:
-                ui.label(f"Save Name: {inspection.game_name}").classes("mod-save-upload-target-static")
-            ui.button(
-                "Upload Save" if sevendays_save_upload_world is not None else "Upload World",
-                on_click=apply_staged_sevendays_new_save,
-            ).classes("mod-list-button")
-
-        def close_upload_dialog() -> None:
-            cleanup_sevendays_new_staging()
-            upload_dialog.close()
-
-        def open_save_upload_dialog() -> None:
-            upload_dialog.open()
-
-        with ui.dialog() as upload_dialog:
-            with ui.card().classes("mod-card mod-dialog-card"):
-                with ui.column().classes("w-full gap-4 p-5"):
-                    with ui.column().classes("gap-0"):
-                        title = (
-                            "Upload 7D2D World"
-                            if is_sevendays_app
-                            else f"Upload {scs_app_abbreviation} Server Package"
-                            if is_scs_truck_simulator_app
-                            else "Upload Save"
-                        )
-                        description = (
-                            "Import a generated world, optionally with its matching save. Delete old saves or worlds first."
-                            if is_sevendays_app
-                            else (
-                                "Choose either or both exported package files. Both are required before the server can start."
-                                if is_scs_truck_simulator_app
-                                else "Upload a replacement save archive for this app."
-                            )
-                        )
-                        ui.label(title).classes("text-xl font-black mod-title-small")
-                        ui.label(description).classes("mod-subtitle text-sm")
-                    if is_sevendays_app:
-                        with ui.column().classes("mod-save-upload-panel w-full gap-2"):
-                            ui.label("Import New World").classes(
-                                "text-sm font-bold mod-title-small mod-save-upload-panel-title"
-                            )
-                            ui.label(
-                                "Upload a ZIP first. The archive structure is inspected before the target is chosen."
-                            ).classes("mod-subtitle text-sm mod-save-upload-panel-detail")
-                            sevendays_new_import_controls()
-
-                        self._register_client_cleanup(ui=ui, cleanup=cleanup_sevendays_new_staging)
-                    else:
-                        if show_root_selector:
-                            root_select = (
-                                ui.select(save_root_options, value=selected_root_id)
-                                .props(
-                                    "filled square dense hide-bottom-space color=accent "
-                                    "options-dense popup-content-class=mod-setting-menu"
-                                )
-                                .classes("mod-config-select")
-                            )
-                        save_upload_control = ui.upload(
-                            label=(
-                                f"Choose {scs_app_abbreviation} Server Package Files"
-                                if is_scs_truck_simulator_app
-                                else "Choose Save Archive"
-                            ),
-                            auto_upload=True,
-                            multiple=True,
-                            max_files=2 if is_scs_truck_simulator_app else 1,
-                            on_multi_upload=upload_generic_save,
-                        ).classes("mod-file-upload-zone")
-                        indirect_save_upload_url = str(save_upload_control.props["url"])
-                        save_upload_control.props["accept"] = ".sii,.dat" if is_scs_truck_simulator_app else ".zip"
-                        if show_upload_action:
-                            save_upload_control.on("start", direct_save_upload_started, args=[])
-                            bind_direct_upload_progress(
-                                ui=ui,
-                                upload=save_upload_control,
-                                backend=self._backend,
-                                transfer_id=lambda: direct_save_transfer_id,
-                                processing_text=f"Processing the {upload_item_label} for {model.app_friendly}…",
-                            )
-                            save_upload_control.on("uploaded", direct_save_upload_succeeded, args=[])
-                            save_upload_control.on("failed", direct_save_upload_failed, args=[])
-                            save_upload_control.on("rejected", direct_save_upload_rejected, args=[])
-                            refresh_direct_save_upload_target()
-                            direct_save_upload_token_timer = ui.timer(
-                                _DIRECT_UPLOAD_TOKEN_REFRESH_SECONDS,
-                                refresh_direct_save_upload_target,
-                            )
-                            self._register_timer_cleanup(ui=ui, timer=direct_save_upload_token_timer)
-                            self._register_client_cleanup(ui=ui, cleanup=interrupt_direct_save_transfer)
-                            if root_select is not None:
-                                root_select.on("update:model-value", lambda: refresh_direct_save_upload_target())
-                    with ui.row().classes("w-full justify-end"):
-                        ui.button("Close", on_click=close_upload_dialog).classes("mod-list-button secondary")
 
         with ui.card().classes(self._flat_tab_card_classes()):
             with ui.column().classes(self._tab_section_body_classes()):
                 self._render_flat_tab_header(
                     ui=ui,
                     title="Server Packages" if is_scs_truck_simulator_app else "Saves",
-                    description=(
-                        f"Export packages from a matching {scs_app_abbreviation} client with export_server_packages "
-                        "while a map is loaded, then upload both files below."
-                        if is_scs_truck_simulator_app
-                        else self._save_card_description(model=model, save_count=len(saves.saves))
-                    ),
+                    description="Download the current server packages." if is_scs_truck_simulator_app else "Browse and download saves.",
                 )
 
                 @ui.refreshable
@@ -1456,51 +938,12 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                                 saves_by_world.setdefault(world_name, []).append(save)
                         world_names = tuple(sorted(set(saves_by_world) | set(world_entries), key=str.casefold))
                         if not world_names:
-                            ui.label("No worlds are currently available. Upload a generated world to begin.").classes(
+                            ui.label("No worlds are currently available.").classes(
                                 "mod-subtitle text-sm"
                             )
                             return
 
                         def render_world_actions(world_entry: NodeSaveEntry) -> None:
-                            delete_dialog: Dialog | None = None
-
-                            async def delete_world() -> None:
-                                try:
-                                    result = await self._delete_save(
-                                        model=model,
-                                        save_id=world_entry.id,
-                                        user=user,
-                                    )
-                                except Exception as xcp:
-                                    ui.notify(f"World delete failed: {xcp}", type="negative")
-                                    return
-                                if delete_dialog is not None:
-                                    delete_dialog.close()
-                                ui.notify(result.message, type="positive")
-                                self._guarded_reload(ui=ui)
-
-                            def open_delete_dialog() -> None:
-                                nonlocal delete_dialog
-                                if delete_dialog is None:
-                                    with ui.dialog() as created_dialog:
-                                        delete_dialog = created_dialog
-                                        with ui.card().classes("mod-card mod-dialog-card"):
-                                            with ui.column().classes("w-full gap-4 p-5"):
-                                                ui.label("Delete World Terrain").classes(
-                                                    "text-xl font-black mod-title-small"
-                                                )
-                                                ui.label(
-                                                    f"Delete terrain for {world_entry.label}? Delete its saves first."
-                                                ).classes("mod-subtitle text-sm")
-                                                with ui.row().classes("w-full justify-end gap-2"):
-                                                    ui.button("Cancel", on_click=created_dialog.close).classes(
-                                                        "mod-list-button secondary"
-                                                    )
-                                                    ui.button("Delete", on_click=delete_world).classes(
-                                                        "mod-list-button danger"
-                                                    )
-                                delete_dialog.open()
-
                             async def download_world(_: object | None = None) -> None:
                                 await self._download_save(
                                     ui=ui,
@@ -1511,16 +954,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
                             self._badge(ui=ui, text=f"Modified {world_entry.modified_at}", tone="purple")
                             ui.button("Download", on_click=download_world).classes("mod-list-button secondary")
-                            if world_entry.can_delete:
-                                delete_button = ui.button("Delete", on_click=open_delete_dialog).classes(
-                                    "mod-list-button danger"
-                                )
-                                if not can_write:
-                                    delete_button.disable()
-
-                        def open_world_save_upload(world_name: str) -> Callable[[], None]:
-                            return lambda: open_sevendays_upload(world_name=world_name)
-
                         for world_name in world_names:
                             with ui.card().classes("mod-setting-card w-full gap-3"):
                                 with ui.row().classes("w-full items-center justify-between gap-3"):
@@ -1533,11 +966,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                                         world_entry = world_entries.get(world_name)
                                         if world_entry is not None:
                                             render_world_actions(world_entry)
-                                        if can_write:
-                                            ui.button(
-                                                "Upload Save",
-                                                on_click=open_world_save_upload(world_name),
-                                            ).classes("mod-list-button")
                                 with ui.element("div").classes("mod-save-grid w-full"):
                                     for save in sorted(saves_by_world.get(world_name, ()), key=lambda item: item.label.casefold()):
                                         self._render_save_tile(
@@ -1546,7 +974,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                                             user=user,
                                             save=save,
                                             root_count=1,
-                                            can_write=can_write,
                                         )
                         return
                     filtered_saves: tuple[NodeSaveEntry, ...] = self._filter_save_entries(
@@ -1577,7 +1004,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                                 user=user,
                                 save=save,
                                 root_count=len(saves.roots),
-                                can_write=can_write,
                             )
                     if page_count > 1:
                         def select_save_page(event: ModWebValueContainer) -> None:
@@ -1593,65 +1019,41 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                             on_change=select_save_page,
                         ).classes("mod-list-pagination")
 
-                if show_search or show_sort or show_upload_action:
+                if show_search:
                     with ui.row().classes("mod-tab-toolbar mod-tab-toolbar-surface w-full"):
-                        if show_search:
-                            search_input: Input = (
-                                ui.input(placeholder="Search saves", value=current_search_query)
-                                .props("filled square dense clearable hide-bottom-space color=accent")
-                                .classes("mod-config-search mod-settings-search")
-                            )
+                        search_input: Input = (
+                            ui.input(placeholder="Search saves", value=current_search_query)
+                            .props("filled square dense clearable hide-bottom-space color=accent")
+                            .classes("mod-config-search mod-settings-search")
+                        )
 
-                            def _submit_save_search() -> None:
-                                nonlocal current_search_query, save_page_number
-                                current_search_query = _value_as_text(search_input)
-                                save_page_number = 1
-                                self._replace_browser_search_query(ui=ui, search_query=current_search_query)
-                                _save_tile_grid.refresh(current_search_query)
+                        def _submit_save_search() -> None:
+                            nonlocal current_search_query, save_page_number
+                            current_search_query = _value_as_text(search_input)
+                            save_page_number = 1
+                            self._replace_browser_search_query(ui=ui, search_query=current_search_query)
+                            _save_tile_grid.refresh(current_search_query)
 
-                            search_input.on("keydown.enter", _submit_save_search)
-                        if show_sort:
+                        search_input.on("keydown.enter", _submit_save_search)
 
-                            def _sort_save_tiles(event: ModWebValueContainer) -> None:
-                                nonlocal current_sort_order, save_page_number
-                                current_sort_order = ModWebFileSortOrder(_value_as_text(event))
-                                save_page_number = 1
-                                _save_tile_grid.refresh(current_search_query)
+                        def _sort_save_tiles(event: ModWebValueContainer) -> None:
+                            nonlocal current_sort_order, save_page_number
+                            current_sort_order = ModWebFileSortOrder(_value_as_text(event))
+                            save_page_number = 1
+                            _save_tile_grid.refresh(current_search_query)
 
-                            self._render_file_sort_select(
-                                ui=ui,
-                                default_order=ModWebFileSortOrder.LATEST_MODIFIED,
-                                on_sort=_sort_save_tiles,
-                            )
-                        with ui.row().classes("mod-tab-toolbar-actions"):
-                            if show_upload_action:
-                                ui.button(
-                                    (
-                                        "Upload World"
-                                        if is_sevendays_app
-                                        else f"Upload {scs_app_abbreviation} Server Package"
-                                        if is_scs_truck_simulator_app
-                                        else "Upload Save"
-                                    ),
-                                    on_click=(
-                                        lambda: (
-                                            open_sevendays_upload(world_name=None)
-                                            if is_sevendays_app
-                                            else open_save_upload_dialog()
-                                        )
-                                    ),
-                                ).classes("mod-list-button")
+                        self._render_file_sort_select(
+                            ui=ui,
+                            default_order=ModWebFileSortOrder.LATEST_MODIFIED,
+                            on_sort=_sort_save_tiles,
+                        )
 
                 if not saves.saves and not is_sevendays_app:
                     ui.label(
-                        f"Upload both {scs_app_abbreviation} server package files before starting this app."
+                        f"No {scs_app_abbreviation} server packages are installed."
                         if is_scs_truck_simulator_app
                         else "No saves are currently available for this app."
                     ).classes("mod-subtitle text-sm mod-tab-empty-detail")
-                    if show_write_lock_note:
-                        ui.label(
-                            f"{model.save_write_level.name.title()} access is required to manage saves for this app."
-                        ).classes("mod-subtitle text-sm mod-tab-empty-detail")
                     return
                 _save_tile_grid(current_search_query)
 
@@ -1987,111 +1389,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         user: ModWebUser,
         save: NodeSaveEntry,
         root_count: int,
-        can_write: bool,
     ) -> None:
         detail_path_text: str | None = self._save_detail_path_text(save=save, root_count=root_count)
-        rename_dialog: Dialog | None = None
-        rename_input: Input | None = None
-        rename_submit_button: Button | None = None
-        delete_dialog: Dialog | None = None
-        delete_submit_button: Button | None = None
-
-        async def _rename_selected() -> None:
-            if rename_input is None:
-                raise ValueError("Save rename input is not available.")
-            try:
-                result: NodeSaveMutationResult = await self._rename_save(
-                    model=model,
-                    save_id=save.id,
-                    new_name=_value_as_text(rename_input),
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"Save rename failed: {xcp}", type="negative")
-                return
-            if rename_dialog is not None:
-                rename_dialog.close()
-            ui.notify(result.message, type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def rename_selected() -> None:
-            if rename_submit_button is None:
-                raise RuntimeError("Save Rename button was not rendered.")
-            await self._run_with_loading_button(
-                button=rename_submit_button,
-                action=_rename_selected,
-            )
-
-        async def _delete_selected() -> None:
-            try:
-                result: NodeSaveMutationResult = await self._delete_save(
-                    model=model,
-                    save_id=save.id,
-                    user=user,
-                )
-            except Exception as xcp:
-                ui.notify(f"Save delete failed: {xcp}", type="negative")
-                return
-            if delete_dialog is not None:
-                delete_dialog.close()
-            ui.notify(result.message, type="positive")
-            self._guarded_reload(ui=ui)
-
-        async def delete_selected() -> None:
-            if delete_submit_button is None:
-                raise RuntimeError("Save Delete button was not rendered.")
-            await self._run_with_loading_button(
-                button=delete_submit_button,
-                action=_delete_selected,
-            )
-
-        def open_rename_dialog() -> None:
-            nonlocal rename_dialog, rename_input, rename_submit_button
-            if rename_dialog is None:
-                with ui.dialog() as created_dialog:
-                    rename_dialog = created_dialog
-                    with ui.card().classes("mod-card mod-dialog-card"):
-                        with ui.column().classes("w-full gap-4 p-5"):
-                            with ui.column().classes("gap-1"):
-                                ui.label("Rename Save").classes("text-xl font-black mod-title-small")
-                                ui.label(f"Choose a new name for {save.label}.").classes("mod-subtitle text-sm")
-                            rename_input = (
-                                ui.input(value=save.label, placeholder="New save name")
-                                .props("filled square dense clearable hide-bottom-space color=accent")
-                                .classes("w-full")
-                            )
-                            with ui.row().classes("w-full justify-end gap-2"):
-                                ui.button("Cancel", on_click=created_dialog.close).classes(
-                                    "mod-list-button secondary"
-                                )
-                                rename_submit_button = ui.button(
-                                    "Rename",
-                                    on_click=rename_selected,
-                                ).classes("mod-list-button")
-            rename_dialog.open()
-
-        def open_delete_dialog() -> None:
-            nonlocal delete_dialog, delete_submit_button
-            if delete_dialog is None:
-                with ui.dialog() as created_dialog:
-                    delete_dialog = created_dialog
-                    with ui.card().classes("mod-card mod-dialog-card"):
-                        with ui.column().classes("w-full gap-4 p-5"):
-                            with ui.column().classes("gap-1"):
-                                ui.label("Delete Save").classes("text-xl font-black mod-title-small")
-                                ui.label(f"Delete {save.label} from {model.app_friendly}?").classes(
-                                    "mod-subtitle text-sm"
-                                )
-                            with ui.row().classes("w-full justify-end gap-2"):
-                                ui.button("Cancel", on_click=created_dialog.close).classes(
-                                    "mod-list-button secondary"
-                                )
-                                delete_submit_button = ui.button(
-                                    "Delete",
-                                    on_click=delete_selected,
-                                ).classes("mod-list-button danger")
-            delete_dialog.open()
-
         with ui.card().classes("mod-save-card"):
             with ui.column().classes("w-full gap-3 p-4"):
                 with ui.column().classes("gap-1 w-full"):
@@ -2102,12 +1401,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                     if self._save_shows_size_badge(save):
                         self._badge(ui=ui, text=save.size_text, tone="black")
                     self._badge(ui=ui, text=f"Modified {save.modified_at}", tone="purple")
-                action_count = 1 + int(model.supports_save_rename) + int(save.can_delete)
-                action_classes = (
-                    "mod-save-card-actions mod-save-card-actions-split"
-                    if action_count > 1
-                    else "mod-save-card-actions mod-save-card-actions-single"
-                )
 
                 async def _download_current_save(_: object | None = None) -> None:
                     await self._download_save(
@@ -2117,23 +1410,11 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                         user=user,
                     )
 
-                with ui.row().classes(action_classes):
+                with ui.row().classes("mod-save-card-actions mod-save-card-actions-single"):
                     ui.button(
                         "Download",
                         on_click=_download_current_save,
                     ).classes("mod-list-button mod-save-card-button")
-                    if model.supports_save_rename:
-                        rename_button = ui.button("Rename", on_click=open_rename_dialog).classes(
-                            "mod-list-button secondary mod-save-card-button"
-                        )
-                        if not can_write:
-                            rename_button.disable()
-                    if save.can_delete:
-                        delete_button = ui.button("Delete", on_click=open_delete_dialog).classes(
-                            "mod-list-button danger mod-save-card-button"
-                        )
-                        if not can_write:
-                            delete_button.disable()
 
     def _render_settings_editor(self, *, ui: ModWebUi, model: ModWebBasePageModel, user: ModWebUser) -> None:
         settings: NodeSettingList | None = model.settings
@@ -3468,167 +2749,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             for _, temp_path in resolved_uploads:
                 temp_path.unlink(missing_ok=True)
 
-    async def _upload_save_files_to_inferred_roots(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        upload_files: tuple["FileUpload", ...],
-        user: ModWebUser,
-    ) -> NodeSaveBatchMutationResult:
-        if not self._user_has_level(user, model.save_write_level):
-            raise PermissionError(
-                f"{model.save_write_level.name.title()} access is required to upload saves for {model.app_friendly}."
-            )
-        if not upload_files:
-            raise ValueError("Choose at least one save file.")
-        transfer_ids = self._backend.start_upload_transfers(
-            user_id=user.discord_id,
-            filenames=tuple(upload_file.name for upload_file in upload_files),
-            detail_text=f"Staging save files for {model.app_friendly}.",
-            node_color_hex=self._node_role_color_hex(node_name=model.node_name),
-            app_color_hex=model.app_color_hex,
-        )
-        resolved_uploads: list[tuple[str, Path]] = []
-        try:
-            for upload_file, transfer_id in zip(upload_files, transfer_ids, strict=True):
-                resolved_uploads.append(
-                    (
-                        upload_file.name,
-                        await self._persist_uploaded_file_for_transfer(
-                            upload_file=upload_file,
-                            transfer_id=transfer_id,
-                            active_detail_text=f"Receiving save files for {model.app_friendly}.",
-                        ),
-                    )
-                )
-            self._mark_transfers_applying(
-                transfer_ids=transfer_ids,
-                detail_text=f"Applying save files to {model.app_friendly}.",
-            )
-            node = self._remote_node_link(model.node_name)
-            result = await run_blocking(
-                self._remote_inferred_save_uploads,
-                node,
-                model.app_name,
-                tuple(resolved_uploads),
-                user,
-            )
-        except Exception as xcp:
-            for transfer_id in transfer_ids:
-                self._backend.fail_transfer(transfer_id=transfer_id, detail_text=f"Save upload failed: {xcp}")
-            raise
-        else:
-            for transfer_id in transfer_ids:
-                self._backend.complete_transfer(transfer_id=transfer_id, detail_text=f"Saved to {model.app_friendly}.")
-            return result
-        finally:
-            for _, temp_path in resolved_uploads:
-                temp_path.unlink(missing_ok=True)
-
-    async def _upload_save(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        root_id: str,
-        upload_file: "FileUpload",
-        user: ModWebUser,
-    ) -> NodeSaveMutationResult:
-        if not self._user_has_level(user, model.save_write_level):
-            raise PermissionError(
-                f"{model.save_write_level.name.title()} access is required to upload saves for {model.app_friendly}."
-            )
-        transfer_ids = self._backend.start_upload_transfers(
-            user_id=user.discord_id,
-            filenames=(upload_file.name,),
-            detail_text=f"Staging save for {model.app_friendly}.",
-            node_color_hex=self._node_role_color_hex(node_name=model.node_name),
-            app_color_hex=model.app_color_hex,
-        )
-        temp_path: Path = await self._persist_uploaded_file_for_transfer(
-            upload_file=upload_file,
-            transfer_id=transfer_ids[0],
-            active_detail_text=f"Receiving save for {model.app_friendly}.",
-        )
-        try:
-            result = await self._apply_save_upload_path(
-                model=model,
-                root_id=root_id,
-                upload_name=upload_file.name,
-                source_path=temp_path,
-                user=user,
-                transfer_ids=transfer_ids,
-            )
-        except Exception as xcp:
-            for transfer_id in transfer_ids:
-                self._backend.fail_transfer(transfer_id=transfer_id, detail_text=f"Save upload failed: {xcp}")
-            raise
-        else:
-            return result
-        finally:
-            temp_path.unlink(missing_ok=True)
-
-    async def _upload_save_path(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        root_id: str,
-        upload_name: str,
-        source_path: Path,
-        user: ModWebUser,
-    ) -> NodeSaveMutationResult:
-        if not self._user_has_level(user, model.save_write_level):
-            raise PermissionError(
-                f"{model.save_write_level.name.title()} access is required to upload saves for {model.app_friendly}."
-            )
-        transfer_ids = self._backend.start_upload_transfers(
-            user_id=user.discord_id,
-            filenames=(upload_name,),
-            detail_text=f"Staging save for {model.app_friendly}.",
-            node_color_hex=self._node_role_color_hex(node_name=model.node_name),
-            app_color_hex=model.app_color_hex,
-        )
-        try:
-            return await self._apply_save_upload_path(
-                model=model,
-                root_id=root_id,
-                upload_name=upload_name,
-                source_path=source_path,
-                user=user,
-                transfer_ids=transfer_ids,
-            )
-        except Exception as xcp:
-            for transfer_id in transfer_ids:
-                self._backend.fail_transfer(transfer_id=transfer_id, detail_text=f"Save upload failed: {xcp}")
-            raise
-
-    async def _apply_save_upload_path(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        root_id: str,
-        upload_name: str,
-        source_path: Path,
-        user: ModWebUser,
-        transfer_ids: tuple[int, ...],
-    ) -> NodeSaveMutationResult:
-        self._mark_transfers_applying(
-            transfer_ids=transfer_ids,
-            detail_text=f"Applying save to {model.app_friendly}.",
-        )
-        node = self._remote_node_link(model.node_name)
-        result = await run_blocking(
-            self._remote_save_upload,
-            node,
-            model.app_name,
-            root_id,
-            source_path,
-            upload_name,
-            user,
-        )
-        for transfer_id in transfer_ids:
-            self._backend.complete_transfer(transfer_id=transfer_id, detail_text=f"Saved to {model.app_friendly}.")
-        return result
-
     async def _upload_factorio_mod_settings(
         self,
         *,
@@ -3891,35 +3011,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             url,
             user,
         )
-
-    async def _rename_save(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        save_id: str,
-        new_name: str,
-        user: ModWebUser,
-    ) -> NodeSaveMutationResult:
-        if not self._user_has_level(user, model.save_write_level):
-            raise PermissionError(
-                f"{model.save_write_level.name.title()} access is required to rename saves for {model.app_friendly}."
-            )
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        return await self._remote_save_rename_async(node, model.app_name, save_id, new_name, user)
-
-    async def _delete_save(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        save_id: str,
-        user: ModWebUser,
-    ) -> NodeSaveMutationResult:
-        if not self._user_has_level(user, model.save_write_level):
-            raise PermissionError(
-                f"{model.save_write_level.name.title()} access is required to delete saves for {model.app_friendly}."
-            )
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        return await self._remote_save_delete_async(node, model.app_name, save_id, user)
 
     async def _write_setting_value(
         self,
@@ -4194,18 +3285,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         return f"{entry.root_label} / {entry.relative_path}"
 
     @staticmethod
-    def _normalise_sevendays_save_segment(raw_value: str, *, label: str) -> str:
-        value = raw_value.strip()
-        if not value:
-            raise ValueError(f"{label} is required.")
-        path = PurePosixPath(value)
-        if path.is_absolute() or path.parts != (value,) or value in {".", ".."} or "\x00" in value:
-            raise ValueError(f"{label} must be a single directory name.")
-        if value.startswith("."):
-            raise ValueError(f"{label} must not start with a dot.")
-        return value
-
-    @staticmethod
     def _blueprint_option_label(entry: NodeBlueprintEntry) -> str:
         return entry.relative_path
 
@@ -4219,20 +3298,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             if label.casefold().endswith(suffix):
                 return label[: -len(suffix)]
         return label
-
-    @staticmethod
-    def _save_card_description(*, model: ModWebBasePageModel, save_count: int) -> str:
-        if save_count == 0 and model.supports_save_uploads:
-            return "No saves are currently available. Upload one to seed this app."
-        if save_count == 0:
-            return "No save files are currently available for this app."
-        if model.supports_save_uploads and model.supports_save_rename:
-            return "Download the current save, upload replacements, or rename supported entries."
-        if model.supports_save_uploads:
-            return "Download the current save or upload a replacement."
-        if model.supports_save_rename:
-            return "Browse, download, and rename the current save artifacts."
-        return "Browse and download the current save artifacts."
 
     @staticmethod
     def _blueprint_card_description(*, blueprint_count: int) -> str:

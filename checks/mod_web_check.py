@@ -1324,9 +1324,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -1516,9 +1513,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -2214,9 +2208,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -2941,59 +2932,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(
             message,
             "This node is taking too long to respond. It may be offline or still waking up.",
-        )
-
-    def test_remote_save_delete_uses_delete_request(self) -> None:
-        node = ModWebNodeLink(
-            node_name="erin",
-            label="Erin",
-            url="/mod-web/nodes/erin",
-            api_base_url="https://erin.example/api/node",
-            api_url="/api/node-proxy/erin/apps",
-            is_current=False,
-        )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        payload = {
-            "app_name": "sevendays_alpha",
-            "app_friendly": "7D2D Alpha",
-            "node": "erin",
-            "message": "Deleted save `AlphaWorld` for 7D2D Alpha.",
-            "save": {
-                "id": "save-abcd1234/AlphaWorld",
-                "label": "AlphaWorld",
-                "relative_path": "AlphaWorld",
-                "root_id": "save-abcd1234",
-                "root_label": "Navezgane",
-                "kind": "directory",
-                "size_bytes": 0,
-                "size_text": "0 B",
-                "modified_at": "2026-06-17 12:00:00",
-                "can_delete": True,
-            },
-        }
-
-        with patch.object(
-            ModWebService,
-            "_remote_json_async",
-            new=AsyncMock(return_value=payload),
-        ) as remote_json:
-            result = asyncio.run(
-                ModWebService()._remote_save_delete_async(
-                    node,
-                    "sevendays_alpha",
-                    "save-abcd1234/AlphaWorld",
-                    user,
-                )
-            )
-
-        self.assertEqual(result.save.label, "AlphaWorld")
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="sevendays_alpha",
-            path="/apps/sevendays_alpha/saves/save-abcd1234/AlphaWorld",
-            scopes=(NodeApiScope.SAVES_WRITE,),
-            user=user,
-            method="DELETE",
         )
 
     def test_remote_node_system_action_sends_auto_restart_option(self) -> None:
@@ -4526,9 +4464,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=cast(Any, SimpleNamespace(configs=())),
             saves=None,
             app_stats=base_stats,
@@ -5644,8 +5579,6 @@ class ModWebTests(unittest.TestCase):
                     supports_configs=True,
                     config_read_level=Power_Level.user,
                     config_write_level=Power_Level.sudo,
-                    supports_save_uploads=True,
-                    supports_save_rename=False,
                     save_write_level=Power_Level.user,
                     map_url="https://example.invalid/map",
                     supports_chat=True,
@@ -6353,9 +6286,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -9289,9 +9219,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -9362,9 +9289,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
@@ -9411,15 +9335,8 @@ class ModWebTests(unittest.TestCase):
         model = replace(
             self._overview_model_with_config_and_chat(),
             saves=self._save_list(),
-            supports_save_uploads=True,
-            supports_save_rename=True,
         )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-
-        with patch.object(service, "_user_has_level", return_value=True):
-            badges = service._save_section_badges(model=model, user=user)
-
-        self.assertEqual(badges, (_ModWebBadgeSpec(text="0 saves", tone="grey"),))
+        self.assertEqual(service._save_section_badges(model=model), (_ModWebBadgeSpec(text="0 saves", tone="grey"),))
 
     def test_blueprint_section_badges_exclude_the_upload_action(self) -> None:
         service = ModWebService()
@@ -9443,9 +9360,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -10151,8 +10065,6 @@ class ModWebTests(unittest.TestCase):
                 player_count=1,
                 player_capacity=8,
                 supports_saves=True,
-                supports_save_uploads=True,
-                supports_save_rename=True,
                 supports_settings=True,
                 supports_chat=True,
                 color_hex="#336699",
@@ -10387,8 +10299,6 @@ class ModWebTests(unittest.TestCase):
                 player_count=1,
                 player_capacity=8,
                 supports_saves=True,
-                supports_save_uploads=True,
-                supports_save_rename=True,
                 supports_settings=True,
                 supports_chat=True,
                 color_hex="#336699",
@@ -10719,9 +10629,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft alpha",
                 app_friendly="Minecraft Alpha",
@@ -10741,8 +10648,6 @@ class ModWebTests(unittest.TestCase):
         ):
             service = ModWebService()
             mod_target = service._direct_mod_upload_target(model=model, user=user)
-            save_target = service._direct_save_upload_target(model=model, user=user)
-            inferred_save_target = service._direct_inferred_save_upload_target(model=model, user=user)
 
         mod_grant = verify_node_token(
             secret="shared-secret",
@@ -10751,28 +10656,12 @@ class ModWebTests(unittest.TestCase):
             app="minecraft alpha",
             required_scopes=(NodeApiScope.MODS_WRITE,),
         )
-        save_grant = verify_node_token(
-            secret="shared-secret",
-            token=save_target.authorization_header.removeprefix("Bearer "),
-            node="erin",
-            app="minecraft alpha",
-            required_scopes=(NodeApiScope.SAVES_WRITE,),
-        )
 
         self.assertEqual(
             mod_target.url,
             "https://erin.example/api/node/apps/minecraft%20alpha/mods/upload?placement=server_enabled",
         )
-        self.assertEqual(
-            save_target.url,
-            "https://erin.example/api/node/apps/minecraft%20alpha/saves/upload",
-        )
-        self.assertEqual(
-            inferred_save_target.url,
-            "https://erin.example/api/node/apps/minecraft%20alpha/saves/upload-inferred",
-        )
         self.assertEqual(mod_grant.subject, "web:42")
-        self.assertEqual(save_grant.subject, "web:42")
 
     def test_download_query_preserves_pack_parameters(self) -> None:
         query = ModWebService._download_query(
@@ -10866,9 +10755,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.visitor,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft alpha",
                 app_friendly="Minecraft Alpha",
@@ -11462,9 +11348,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=True,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="ets_test", app_friendly="ETS2", node="yuki", configs=()
             ),
@@ -11545,9 +11428,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
@@ -11685,9 +11565,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
@@ -12842,9 +12719,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -13717,9 +13591,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -14046,9 +13917,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -14127,9 +13995,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -14737,7 +14602,7 @@ class ModWebTests(unittest.TestCase):
             user=user,
         )
 
-    def test_render_saves_editor_uses_direct_upload_with_relay_fallback_and_settings_search_styling(
+    def test_legacy_saves_remain_searchable_and_read_only(
         self,
     ) -> None:
         class FakeContainer:
@@ -14783,52 +14648,6 @@ class ModWebTests(unittest.TestCase):
                 self.handlers[event_name] = handler
                 return self
 
-        class FakeUpload:
-            def __init__(self) -> None:
-                self.props: dict[str, object] = {"url": "/_nicegui/save-upload"}
-                self.handlers: dict[str, Callable[[], None]] = {}
-                self.reset_called = False
-
-            def classes(self, value: str) -> "FakeUpload":
-                del value
-                return self
-
-            def on(
-                self,
-                event_name: str,
-                handler: Callable[[], None],
-                *,
-                args: list[object] | None = None,
-                js_handler: str | None = None,
-            ) -> "FakeUpload":
-                self.handlers[event_name] = handler
-                self.props[f"{event_name}-args"] = args
-                self.props[f"{event_name}-js"] = js_handler
-                return self
-
-            def reset(self) -> None:
-                self.reset_called = True
-
-        class FakeButton:
-            def __init__(self, *, on_click: Callable[[], None] | None = None, text: str = "") -> None:
-                self.on_click = on_click
-                self.text = text
-
-            def classes(self, value: str) -> "FakeButton":
-                del value
-                return self
-
-        class FakeDialog(FakeContainer):
-            def __init__(self) -> None:
-                self.closed = False
-                self.opened = False
-
-            def open(self) -> None:
-                self.opened = True
-
-            def close(self) -> None:
-                self.closed = True
-
         class FakeRefreshable:
             def __init__(self, func: Callable[[str], None]) -> None:
                 self._func = func
@@ -14844,16 +14663,6 @@ class ModWebTests(unittest.TestCase):
                 self.inputs: list[FakeInput] = []
                 self.labels: list[FakeLabel] = []
                 self.selects: list[FakeInput] = []
-                self.notifications: list[tuple[str, str | None]] = []
-                self.buttons: list[FakeButton] = []
-                self.dialogs: list[FakeDialog] = []
-                self.reload_called = False
-                self.navigate = SimpleNamespace(reload=self._reload)
-                self.upload_control = FakeUpload()
-                self.upload_kwargs: dict[str, object] = {}
-
-            def _reload(self) -> None:
-                self.reload_called = True
 
             def refreshable(self, func: Callable[[str], None]) -> FakeRefreshable:
                 return FakeRefreshable(func)
@@ -14867,36 +14676,17 @@ class ModWebTests(unittest.TestCase):
             def row(self) -> FakeContainer:
                 return FakeContainer()
 
-            def dialog(self) -> FakeDialog:
-                dialog = FakeDialog()
-                self.dialogs.append(dialog)
-                return dialog
-
             def element(self, *args: object, **kwargs: object) -> FakeContainer:
                 del args, kwargs
                 return FakeContainer()
-
-            def upload(self, *args: object, **kwargs: object) -> FakeUpload:
-                del args
-                self.upload_kwargs = kwargs
-                return self.upload_control
-
-            def timer(self, *args: object, **kwargs: object) -> object:
-                del args, kwargs
-                return object()
-
-            def button(self, *args: object, **kwargs: object) -> FakeButton:
-                button = FakeButton(
-                    text=str(args[0]) if args else "",
-                    on_click=cast(Callable[[], None] | None, kwargs.get("on_click")),
-                )
-                self.buttons.append(button)
-                return button
 
             def label(self, text: str) -> FakeLabel:
                 label = FakeLabel(text)
                 self.labels.append(label)
                 return label
+
+            def run_javascript(self, script: str) -> None:
+                del script
 
             def input(self, *args: object, **kwargs: object) -> FakeInput:
                 del args
@@ -14917,20 +14707,6 @@ class ModWebTests(unittest.TestCase):
                 self.selects.append(control)
                 return control
 
-            def notify(
-                self,
-                message: str,
-                *,
-                type: str | None = None,
-                multi_line: bool = False,
-            ) -> None:
-                del multi_line
-                self.notifications.append((message, type))
-
-            def run_javascript(self, script: str) -> None:
-                del script
-                return None
-
         service = ModWebService()
         model = cast(
             ModWebPageModel,
@@ -14942,9 +14718,6 @@ class ModWebTests(unittest.TestCase):
                     search_query="",
                     node_name="yuki",
                     app_name="factorio",
-                    supports_save_uploads=True,
-                    supports_save_rename=False,
-                    save_write_level=Power_Level.user,
                     saves=NodeSaveList(
                         app_name="factorio",
                         app_friendly="Factorio",
@@ -14986,23 +14759,6 @@ class ModWebTests(unittest.TestCase):
         rendered_save_names: list[str] = []
 
         with (
-            patch.object(service, "_user_has_level", return_value=True),
-            patch.object(
-                service,
-                "_direct_save_upload_target",
-                return_value=ModWebDirectUploadTarget(
-                    url="https://node.example/api/node/apps/factorio/saves/upload",
-                    authorization_header="Bearer save-token",
-                ),
-            ),
-            patch.object(
-                service,
-                "_direct_inferred_save_upload_target",
-                return_value=ModWebDirectUploadTarget(
-                    url="https://node.example/api/node/apps/ets_alpha/saves/upload-inferred",
-                    authorization_header="Bearer ets-save-token",
-                ),
-            ),
             patch.object(
                 ModWebService,
                 "_render_flat_tab_header",
@@ -15019,9 +14775,9 @@ class ModWebTests(unittest.TestCase):
             self.assertEqual([control.placeholder for control in ui.inputs], ["Search saves"])
             self.assertEqual(ui.inputs[0].class_value, "mod-config-search mod-settings-search")
             self.assertEqual(rendered_save_names, ["beta.zip", "alpha.zip"])
-            self.assertEqual(ui.selects[1].value, ModWebFileSortOrder.LATEST_MODIFIED.value)
+            self.assertEqual(ui.selects[0].value, ModWebFileSortOrder.LATEST_MODIFIED.value)
 
-            ui.selects[1].handlers["change"](SimpleNamespace(value=ModWebFileSortOrder.NAME_ASCENDING.value))
+            ui.selects[0].handlers["change"](SimpleNamespace(value=ModWebFileSortOrder.NAME_ASCENDING.value))
             self.assertEqual(rendered_save_names[-2:], ["alpha.zip", "beta.zip"])
 
             self.assertNotIn("update:model-value", ui.inputs[0].handlers)
@@ -15033,126 +14789,7 @@ class ModWebTests(unittest.TestCase):
             ui.inputs[0].value = "missing"
             search_handler()
 
-            self.assertEqual(
-                ui.upload_control.props["url"],
-                "https://node.example/api/node/apps/factorio/saves/upload",
-            )
-            self.assertEqual(
-                ui.upload_control.props["headers"],
-                [{"name": "Authorization", "value": "Bearer save-token"}],
-            )
-            self.assertEqual(
-                ui.upload_control.props["form-fields"],
-                [
-                    {"name": "root_id", "value": "worlds"},
-                    {"name": "upload_transport", "value": "direct"},
-                ],
-            )
-            self.assertTrue(ui.upload_kwargs["multiple"])
-            self.assertEqual(ui.upload_kwargs["max_files"], 1)
-            self.assertTrue(callable(ui.upload_kwargs["on_multi_upload"]))
-            self.assertEqual(ui.upload_control.props["accept"], ".zip")
-            self.assertEqual(
-                set(ui.upload_control.handlers),
-                {"start", "uploading", "uploaded", "failed", "rejected"},
-            )
-
-            upload_button = next(button for button in ui.buttons if button.text == "Upload Save")
-            if upload_button.on_click is None:
-                raise AssertionError("Upload Save button is missing its click handler")
-            upload_button.on_click()
-            self.assertTrue(ui.dialogs[0].opened)
-
-            ui.upload_control.handlers["start"]()
-            upload_progress = cast(Callable[[object], None], ui.upload_control.handlers["uploading"])
-            upload_progress(SimpleNamespace(args=64))
-            self.assertEqual(service._backend.user_transfer_items(user_id=user.discord_id)[0].progress_percent, 64)
-            upload_progress(SimpleNamespace(args=None))
-            processing_transfer = service._backend.user_transfer_items(user_id=user.discord_id)[0]
-            self.assertIsNone(processing_transfer.progress_percent)
-            self.assertIn("Processing the save", processing_transfer.detail_text or "")
-            ui.upload_control.handlers["failed"]()
-            upload_progress(SimpleNamespace(args=None))
-            self.assertEqual(ui.upload_control.props["url"], "/_nicegui/save-upload")
-            self.assertEqual(ui.upload_control.props["headers"], [])
-            self.assertEqual(ui.upload_control.props["form-fields"], [])
-            self.assertTrue(ui.upload_control.reset_called)
-            self.assertIn("portal fallback", ui.notifications[-1][0])
-
-            ets_model = cast(
-                ModWebPageModel,
-                cast(
-                    object,
-                    SimpleNamespace(
-                        app_friendly="ETS2 Alpha",
-                        app_color_hex="#2563EB",
-                        app_scope=config.AppScopes.ets.value,
-                        search_query="",
-                        node_name="yuki",
-                        app_name="ets_alpha",
-                        supports_save_uploads=True,
-                        supports_save_rename=False,
-                        save_write_level=Power_Level.user,
-                        saves=NodeSaveList(
-                            app_name="ets_alpha",
-                            app_friendly="ETS2 Alpha",
-                            node="yuki",
-                            roots=(
-                                NodeSaveRootEntry(
-                                    id="server-packages-config",
-                                    label="Server packages config (.sii)",
-                                ),
-                                NodeSaveRootEntry(
-                                    id="server-packages-data",
-                                    label="Server packages data (.dat)",
-                                ),
-                            ),
-                            saves=(),
-                        ),
-                    ),
-                ),
-            )
-            ets_ui = FakeUi()
-            service._render_saves_editor(ui=cast(ModWebUi, cast(object, ets_ui)), model=ets_model, user=user)
-
-            self.assertEqual(ets_ui.selects, [])
-            self.assertEqual(
-                ets_ui.upload_control.props["url"],
-                "https://node.example/api/node/apps/ets_alpha/saves/upload-inferred",
-            )
-            self.assertEqual(
-                ets_ui.upload_control.props["headers"],
-                [{"name": "Authorization", "value": "Bearer ets-save-token"}],
-            )
-            self.assertEqual(
-                ets_ui.upload_control.props["form-fields"],
-                [{"name": "upload_transport", "value": "direct"}],
-            )
-            self.assertTrue(ets_ui.upload_kwargs["multiple"])
-            self.assertEqual(ets_ui.upload_kwargs["max_files"], 2)
-            self.assertEqual(ets_ui.upload_kwargs["label"], "Choose ETS2 Server Package Files")
-            self.assertTrue(callable(ets_ui.upload_kwargs["on_multi_upload"]))
-            self.assertEqual(ets_ui.upload_control.props["accept"], ".sii,.dat")
-
-            ats_model_object = cast(SimpleNamespace, cast(object, ets_model))
-            ats_model_object.app_friendly = "ATS Alpha"
-            ats_model_object.app_scope = config.AppScopes.ats.value
-            ats_model_object.app_name = "ats_alpha"
-            ats_model_object.saves = NodeSaveList(
-                app_name="ats_alpha",
-                app_friendly="ATS Alpha",
-                node="yuki",
-                roots=ats_model_object.saves.roots,
-                saves=(),
-            )
-            ats_ui = FakeUi()
-            service._render_saves_editor(ui=cast(ModWebUi, cast(object, ats_ui)), model=ets_model, user=user)
-
-            self.assertEqual(ats_ui.upload_kwargs["label"], "Choose ATS Server Package Files")
-            self.assertEqual(ats_ui.upload_kwargs["max_files"], 2)
-            self.assertEqual(ats_ui.upload_control.props["accept"], ".sii,.dat")
-
-        self.assertIn("No saves match that search.", [label.text for label in ui.labels])
+            self.assertEqual(len(ui.selects), 1)
 
     def test_remote_node_ui_redirects_to_portal_home_page(self) -> None:
         yuki_snapshot = config.BotMetadataSnapshot(
@@ -15572,9 +15209,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=True,
-            supports_save_rename=True,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -15670,9 +15304,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -17401,7 +17032,6 @@ class ModWebTests(unittest.TestCase):
                 object,
                 SimpleNamespace(
                     app_friendly="7 Days to Die",
-                    supports_save_rename=False,
                 ),
             ),
         )
@@ -17413,7 +17043,6 @@ class ModWebTests(unittest.TestCase):
             user=user,
             save=save,
             root_count=2,
-            can_write=True,
         )
 
         labels = [label.text for label in ui.labels]
@@ -17994,9 +17623,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=True,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -18036,9 +17662,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.sudo,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
@@ -18075,9 +17698,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=True,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -18127,9 +17747,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -18163,9 +17780,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
@@ -18233,9 +17847,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
@@ -18283,9 +17894,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
@@ -18322,9 +17930,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(app_name="sevendays1", app_friendly="7D2D-1", node="yuki", configs=()),
             saves=None,
             app_stats=NodeAppRuntimeSummary(
@@ -18367,9 +17972,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
@@ -18915,9 +18517,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.visitor,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=empty_configs,
             saves=None,
             app_stats=None,
@@ -19289,9 +18888,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_all_fabric",
                 app_friendly="Minecraft All Fabric",
@@ -19336,9 +18932,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -19418,9 +19011,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -19533,9 +19123,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="satisfactory_alpha",
                 app_friendly="Satisfactory Alpha",
@@ -19564,9 +19151,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.admin,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="factorio",
                 app_friendly="Factorio",
@@ -19597,9 +19181,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
@@ -19745,9 +19326,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=overview_model.supports_configs,
             config_read_level=overview_model.config_read_level,
             config_write_level=overview_model.config_write_level,
-            supports_save_uploads=overview_model.supports_save_uploads,
-            supports_save_rename=overview_model.supports_save_rename,
-            save_write_level=overview_model.save_write_level,
             configs=overview_model.configs,
             saves=overview_model.saves,
             app_stats=overview_model.app_stats,
@@ -19949,34 +19527,6 @@ class ModWebTests(unittest.TestCase):
 
         load_tab.assert_awaited_once_with("configs")
         render_empty_state.assert_not_called()
-
-    def test_save_card_description_prefers_supported_actions(self) -> None:
-        model = ModWebBasePageModel(
-            node_name="erin",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=True,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            supports_save_uploads=True,
-            supports_save_rename=False,
-            save_write_level=Power_Level.sudo,
-            configs=cast(Any, SimpleNamespace(configs=())),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-        )
-
-        self.assertEqual(
-            ModWebService._save_card_description(model=model, save_count=2),
-            "Download the current save or upload a replacement.",
-        )
-        self.assertEqual(
-            ModWebService._save_card_description(model=model, save_count=0),
-            "No saves are currently available. Upload one to seed this app.",
-        )
 
     def test_console_card_description_uses_action_count(self) -> None:
         self.assertEqual(
@@ -20253,9 +19803,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=cast(Any, SimpleNamespace(configs=())),
             saves=None,
             app_stats=NodeAppRuntimeSummary(
@@ -20285,9 +19832,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=cast(Any, SimpleNamespace(configs=())),
             saves=None,
             app_stats=NodeAppRuntimeSummary(
@@ -20319,9 +19863,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=cast(Any, SimpleNamespace(configs=())),
             saves=None,
             app_stats=NodeAppRuntimeSummary(
@@ -20353,9 +19894,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=cast(Any, SimpleNamespace(configs=())),
             saves=None,
             app_stats=NodeAppRuntimeSummary(
@@ -20418,9 +19956,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=cast(Any, SimpleNamespace(configs=())),
             saves=None,
             app_stats=None,
@@ -20479,9 +20014,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=cast(Any, SimpleNamespace(configs=())),
             saves=None,
             app_stats=None,
@@ -21583,9 +21115,6 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.visitor,
             config_write_level=Power_Level.sudo,
-            supports_save_uploads=False,
-            supports_save_rename=False,
-            save_write_level=Power_Level.user,
             configs=NodeConfigList(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",

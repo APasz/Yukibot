@@ -429,7 +429,7 @@ def test_first_start_resolves_saves_explicitly(tmp_path: Path, state: str) -> No
             saved.assert_not_called()
         else:
             result = asyncio.run(app._prepare_start_save())
-            assert result == ("Factory.zip" if state == "fresh" else None)
+            assert result == ("Factory.zip" if state == "fresh" else "world.zip")
             if state == "fresh":
                 saved.assert_called_once_with()
                 assert app.cfg.factorio_create_fresh_world is False
@@ -688,7 +688,7 @@ def test_server_settings_write_is_private_and_atomic_on_failure(tmp_path: Path) 
     assert sorted(path.name for path in data.iterdir()) == ["server-settings.example.json", "server-settings.json"]
 
 
-def test_startup_cleanup_preserves_selected_saves_and_symlink_targets(tmp_path: Path) -> None:
+def test_startup_leaves_temporary_saves_and_symlink_targets_untouched(tmp_path: Path) -> None:
     app = cast(Factorio, object.__new__(Factorio))
     app.directory = tmp_path
     app._lock = tmp_path / ".lock"
@@ -704,7 +704,11 @@ def test_startup_cleanup_preserves_selected_saves_and_symlink_targets(tmp_path: 
     other.write_bytes(b"another world")
     (saves / "linked.tmp.zip").symlink_to(other)
     (saves / "broken.tmp.zip").symlink_to(saves / "missing.zip")
-    (saves / "discard.tmp.zip").touch()
+    temporary = saves / "interrupted.tmp.zip"
+    temporary.write_bytes(b"recoverable")
+    unrelated = saves / "attemptmp.zip"
+    unrelated.write_bytes(b"permanent")
+    before = set(saves.iterdir())
     with (
         patch("apps.factorio._ensure_factorio_binary_executable"),
         patch.object(app, "_factorio_start_command", return_value=[]),
@@ -715,4 +719,6 @@ def test_startup_cleanup_preserves_selected_saves_and_symlink_targets(tmp_path: 
         asyncio.run(app.start())
     assert selected.read_bytes() == b"selected world"
     assert other.read_bytes() == b"another world"
-    assert sorted(path.name for path in saves.iterdir()) == ["chosen.tmp.zip", "world.zip"]
+    assert set(saves.iterdir()) == before
+    assert temporary.read_bytes() == b"recoverable"
+    assert unrelated.read_bytes() == b"permanent"

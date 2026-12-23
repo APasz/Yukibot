@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import enum
 import logging
 import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, assert_never
@@ -436,6 +437,28 @@ class Update_Manager:
         self.app = app
         self.can_base = base
         self.can_mods = mods if app.mods else False
+        self._state_lock = threading.Lock()
+        self._operation_running = False
+        self._changing_saves = False
+
+    @contextmanager
+    def reserve_save_storage(self) -> Generator[None]:
+        """Exclude update and verification without holding a thread lock across awaits."""
+        with self._state_lock:
+            if self._operation_running or self._changing_saves:
+                raise RuntimeError("An update or save change is already in progress.")
+            self._changing_saves = True
+        try:
+            yield
+        finally:
+            with self._state_lock:
+                self._changing_saves = False
+
+    def _require_update_idle(self) -> None:
+        if self._changing_saves:
+            raise RuntimeError("A save change is in progress.")
+        if self._operation_running:
+            raise RuntimeError(f"{self.app.friendly} already has an update operation in progress.")
 
     @property
     def supports_verify(self) -> bool:
@@ -509,7 +532,6 @@ class SteamCmd_Update_Manager(Update_Manager):
         steam_update = self._steam_update_config()
         self._steamcmd_command_prefix: tuple[str, ...] = resolve_steamcmd_command_prefix(steam_update)
         self._app_id: int = steam_update.app_id
-        self._state_lock = threading.Lock()
         self._status: AppUpdateStatus = AppUpdateStatus(
             state=AppUpdateState.IDLE,
             summary="Ready",
@@ -517,7 +539,6 @@ class SteamCmd_Update_Manager(Update_Manager):
         self._log_tail: deque[str] = deque(maxlen=80)
         self._log_cursor: int = 0
         self._last_logged_manifest_signature: tuple[int, str | None, int | None] | None = None
-        self._operation_running: bool = False
         self._active_task: asyncio.Task[AppUpdateOperationResult] | None = None
         self._branch_refresh_task: asyncio.Task[None] | None = None
         self._next_branch_refresh_at_seconds: float = 0.0
@@ -621,8 +642,7 @@ class SteamCmd_Update_Manager(Update_Manager):
         branch = self._available_branch(self._available_branches(steam_update), steam_update.selected_branch)
         started_at_unix_ms = _unix_ms_now()
         with self._state_lock:
-            if self._operation_running:
-                raise RuntimeError(f"{self.app.friendly} already has a Steam update in progress.")
+            self._require_update_idle()
             self._operation_running = True
             self._active_task = None
             self._log_tail.clear()

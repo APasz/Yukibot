@@ -33,7 +33,7 @@ from apps._structured_settings import SetValue
 from apps.ets import ETS_Settings
 from apps.factorio import Factorio_Settings
 from apps.minecraft import Minecraft_Settings
-from apps.sevendays import SevenDays_Settings
+from apps.sevendays import SevenDays_Settings, _world_directories
 from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UNDEAD_LEGACY_RELEASE, UndeadLegacyInstallation
 from apps.sevendays.overhaul_settings import SevenDaysSettingGroup
 from node_api.app_operations import NodeAppOperationsService
@@ -1670,7 +1670,7 @@ class SettingTests(unittest.TestCase):
             manager.update_setting(42, name, "Pending")
             userdata = root / "userdata"
             with (
-                patch.object(settings, "_world_directories", wraps=settings._world_directories) as scan,
+                patch("apps.sevendays._world_directories", wraps=_world_directories) as scan,
                 patch.object(settings, "_build_world_catalogue", wraps=settings._build_world_catalogue) as rebuild,
                 patch("apps.sevendays.ET.parse", side_effect=AssertionError("Unexpected serverconfig read")),
             ):

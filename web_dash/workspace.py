@@ -7,6 +7,8 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack
 from urllib.parse import quote
 
+import aiohttp
+from pydantic import BaseModel
 from fastapi import HTTPException, Request, Response
 
 from _async_utils import run_blocking
@@ -49,6 +51,7 @@ from .app_control_contracts import RuntimeState
 from .app_properties import node_request, title_font_style
 from .constants import CONSOLE_MAX_LINES, _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
 from .links import mod_web_node_app_path, mod_web_node_chat_path
+from .node_transport import NodeHttpError
 from .operation_stream import ModWebNodeOperationSnapshot
 from .operations_ui import operation_detail_path
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
@@ -127,6 +130,35 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             return user, self._remote_node_link(node_name)
 
         return await run_blocking(resolve)
+
+    async def stream_workspace_upload[T: BaseModel](
+        self, request: Request, node: ModWebNodeLink, app_name: str, user: ModWebUser, *,
+        scope: NodeApiScope, path: str, params: dict[str, str], result: type[T],
+    ) -> T:
+        content_type = request.headers.get("content-type", "")
+        if content_type.partition(";")[0].strip().lower() != "multipart/form-data":
+            raise HTTPException(415, "Use a multipart file upload.")
+        token = self._remote_token(node=node, app_name=app_name, scopes=(scope,), user=user)
+        base = self._absolute_node_api_base_url(node.api_base_url).rstrip("/")
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type}
+        if length := request.headers.get("content-length"):
+            headers["Content-Length"] = length
+        session = await self._remote_http_client()
+        with node_request():
+            try:
+                async with session.post(
+                    base + path,
+                    headers=headers,
+                    params=params,
+                    data=request.stream(),
+                    timeout=self._aiohttp_client_timeout(_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT, streaming=True),
+                    allow_redirects=False,
+                ) as response:
+                    if response.status >= 400:
+                        raise await NodeHttpError.from_response(base + path, response)
+                    return result.model_validate_json(await response.read())
+            except (aiohttp.ClientError, TimeoutError) as error:
+                raise HTTPException(502, "File transfer interrupted.") from error
 
     async def _workspace_entry(
         self, request: Request, node_name: str, app_name: str, *, level: Power_Level

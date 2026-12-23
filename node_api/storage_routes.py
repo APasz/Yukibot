@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Annotated, cast
+from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, Response
-from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 
 from _audit import audit_log
 from _security import Power_Level
@@ -22,11 +21,8 @@ from apps.satisfactory.node_api import NodeBlueprintMutationResult, Satisfactory
 from .files import (
     NodeConfigCreateRequest,
     NodeConfigWriteRequest,
-    NodeSaveBatchMutationResult,
-    NodeSaveMutationResult,
-    NodeSaveRenameRequest,
-    NodeSaveUploadTransport,
 )
+from .saves import require_download
 from .storage_service import NodeStorageService
 from .downloads import NodeDownloadStore
 from .route_contracts import HttpExceptionFactory, NodeAuthenticatedRouteService
@@ -35,32 +31,6 @@ from node_auth import NodeApiScope
 
 FACTORIO_MOD_SETTINGS_ACCESS_LEVEL = Power_Level.sudo
 FACTORIO_GENERATION_ACCESS_LEVEL = Power_Level.sudo
-
-
-def _upload_form_text(form: FormData, name: str, *, required: bool = False) -> str | None:
-    value = form.get(name)
-    if value is None and not required:
-        return None
-    if not isinstance(value, str) or (required and not value):
-        raise HTTPException(422, f"Upload field {name!r} must be text{' and must not be empty' if required else ''}.")
-    return value
-
-
-def _save_upload_files(form: FormData, *, multiple: bool) -> list[UploadFile]:
-    values = form.getlist("upload")
-    if not values or (not multiple and len(values) != 1) or any(
-        not isinstance(value, StarletteUploadFile) for value in values
-    ):
-        raise HTTPException(422, "Select one or more save files." if multiple else "Select exactly one save file.")
-    return cast(list[UploadFile], values)
-
-
-def _save_upload_transport(form: FormData) -> NodeSaveUploadTransport:
-    value = _upload_form_text(form, "upload_transport")
-    try:
-        return NodeSaveUploadTransport.DIRECT if value is None else NodeSaveUploadTransport(value)
-    except ValueError as xcp:
-        raise HTTPException(422, "Invalid save upload transport.") from xcp
 
 
 def register_storage_routes(
@@ -516,169 +486,10 @@ def register_storage_routes(
         )
         context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.SAVES_DOWNLOAD,))
         app = resolve_app(app_name)
+        require_download(app)
         return await download_store.response(
             request=request, context=context, build=lambda: storage.build_save_download_response(app=app, save_id=save_id),
         )
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/saves/upload")
-    async def _upload_save(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        # Authorise before multipart parsing so a token can expire during a slow transfer.
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.SAVES_WRITE,),
-        )
-        app = resolve_app(app_name)
-        context = await auth.require_actor_level(
-            context,
-            app.save_file_write_level,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        async with request.form() as form:
-            root_id = _upload_form_text(form, "root_id", required=True)
-            assert root_id is not None
-            upload = _save_upload_files(form, multiple=False)[0]
-            filename = _upload_form_text(form, "filename")
-            upload_transport = _save_upload_transport(form)
-            traffic_log.info(
-                "Node API save upload received: node=%s app=%s root=%s transport=%s bytes=%s",
-                auth.node_name, app_name, root_id, upload_transport.value, upload.size,
-            )
-            result: NodeSaveMutationResult = await storage.upload_save_file(
-                app=app, root_id=root_id, upload=upload, upload_name=filename,
-                actor_user_id=actor_user_id, upload_transport=upload_transport,
-            )
-        audit_log(
-            "save.file_uploaded",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            save_id=result.save.id,
-            root_id=root_id,
-            required_level=app.save_file_write_level.name,
-            upload_transport=upload_transport.value,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/saves/upload-inferred")
-    async def _upload_saves_to_inferred_roots(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.SAVES_WRITE,),
-        )
-        app = resolve_app(app_name)
-        context = await auth.require_actor_level(
-            context,
-            app.save_file_write_level,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        async with request.form() as form:
-            uploads = _save_upload_files(form, multiple=True)
-            upload_transport = _save_upload_transport(form)
-            traffic_log.info(
-                "Node API inferred save upload received: node=%s app=%s uploads=%s transport=%s bytes=%s",
-                auth.node_name, app_name, len(uploads), upload_transport.value,
-                sum(upload.size or 0 for upload in uploads),
-            )
-            result: NodeSaveBatchMutationResult = await storage.upload_save_files_to_inferred_roots(
-                app=app, uploads=uploads, actor_user_id=actor_user_id, upload_transport=upload_transport,
-            )
-        audit_log(
-            "save.files_uploaded",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            save_ids=tuple(save.id for save in result.saves),
-            root_ids=tuple(save.root_id for save in result.saves),
-            required_level=app.save_file_write_level.name,
-            upload_transport=upload_transport.value,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/saves/{{save_id:path}}/rename")
-    async def _rename_save(
-        app_name: str,
-        save_id: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API save rename request: node=%s app=%s save=%s", auth.node_name, app_name, save_id)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.SAVES_WRITE,),
-        )
-        rename_request: NodeSaveRenameRequest = NodeSaveRenameRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        context = await auth.require_actor_level(
-            context,
-            app.save_file_write_level,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result: NodeSaveMutationResult = await storage.rename_save_file(
-            app=app,
-            save_id=save_id,
-            new_name=rename_request.new_name,
-            actor_user_id=actor_user_id,
-        )
-        audit_log(
-            "save.file_renamed",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            save_id=save_id,
-            destination_save_id=result.save.id,
-            required_level=app.save_file_write_level.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.delete(f"{api_prefix}/apps/{{app_name}}/saves/{{save_id:path}}")
-    async def _delete_save(
-        app_name: str,
-        save_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API save delete request: node=%s app=%s save=%s", auth.node_name, app_name, save_id)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.SAVES_WRITE,),
-        )
-        app = resolve_app(app_name)
-        context = await auth.require_actor_level(
-            context,
-            app.save_file_write_level,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result: NodeSaveMutationResult = await storage.delete_save_file(
-            app=app,
-            save_id=save_id,
-            actor_user_id=actor_user_id,
-        )
-        audit_log(
-            "save.file_deleted",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            save_id=save_id,
-            required_level=app.save_file_write_level.name,
-        )
-        return result.to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/blueprints")
     async def _list_blueprints(

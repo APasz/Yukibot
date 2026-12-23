@@ -179,9 +179,6 @@ def page_context(
         supports_configs=False,
         config_read_level=Power_Level.user,
         config_write_level=Power_Level.sudo,
-        supports_save_uploads=False,
-        supports_save_rename=False,
-        save_write_level=Power_Level.sudo,
         configs=NodeConfigList(
             app_name="minecraft_alpha",
             app_friendly="Minecraft Alpha",

@@ -13,7 +13,7 @@ import threading
 import time
 import zipfile
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path, PurePosixPath
@@ -71,14 +71,10 @@ from apps._mod import Mod, humanise_mod_identifier
 from apps._platform import AppPlatform
 from apps._rcon import RconClient
 from apps._registry import AppRegistration
-from apps._save_files import (
-    AppSaveEntry,
-    AppSaveRoot,
-    AppSaveRootMode,
-    describe_app_save_path,
-    get_app_save_root,
-    normalise_app_save_relative_path,
-)
+from apps._save_files import AppSaveEntry, AppSaveRoot, AppSaveRootMode, describe_app_save_path
+from apps._save_models import SaveFormat, SavePolicy
+from apps._save_storage import PreparedSave, file_import, open_save_archive, save_archive_root
+from apps._save_transactions import require_save_path
 from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints
 from apps._setting_models import SettingCondition
 from apps._settings import (
@@ -140,7 +136,10 @@ log = logging.getLogger(__name__)
 
 _FACTORIO_DEFAULT_GAME_PORT = 34197
 _FACTORIO_RCON_PORT = 27015
-_FACTORIO_TEMPORARY_SAVE_SUFFIX = "tmp.zip"
+_FACTORIO_TEMPORARY_SAVE_WARNING = (
+    "Temporary save. It may be incomplete and Factorio may reuse this filename. "
+    "Download it before starting the server. Latest Save skips temporary files."
+)
 _FACTORIO_INFO_JSON_NAME = "info.json"
 _FACTORIO_MOD_LIST = "mod-list.json"
 _FACTORIO_IGNORED_MOD_FILES = frozenset({_FACTORIO_MOD_LIST, "mod-settings.dat"})
@@ -400,11 +399,34 @@ def _normalise_factorio_save_filename(value: object) -> str:
     return filename
 
 
+def _temporary_save(name: str) -> bool:
+    filename = name.casefold()
+    return filename == "tmp.zip" or filename.endswith(".tmp.zip")
+
+
+def _factorio_saves(directory: Path, *, include_temporary: bool = False) -> tuple[Path, ...]:
+    if not directory.is_dir() or directory.is_symlink() or directory.is_junction():
+        return ()
+    return tuple(sorted((
+        path for path in directory.iterdir()
+        if path.suffix.casefold() == ".zip" and not path.name.startswith(".")
+        and (include_temporary or not _temporary_save(path.name))
+        and path.name == path.name.strip() and path.info.is_file(follow_symlinks=False)
+    ), key=lambda p: (p.name.casefold(), p.name)))
+
+
 def _normalise_factorio_fresh_save_filename(value: object) -> str:
     filename = str(value).strip()
     if filename and Path(filename).suffix.casefold() != ".zip":
         filename = f"{filename}.zip"
-    return _normalise_factorio_save_filename(filename)
+    return _permanent_save_filename(filename)
+
+
+def _permanent_save_filename(name: str) -> str:
+    filename = _normalise_factorio_save_filename(name)
+    if filename.startswith(".") or _temporary_save(filename):
+        raise ValueError("Choose a permanent Factorio save filename.")
+    return filename
 
 
 def _factorio_save_selection(filename: str | None) -> str:
@@ -1465,11 +1487,7 @@ class Factorio_Settings(App_Settings):
 
     def _save_choices(self) -> ChoiceSpec:
         configured_filename = self._cfg.factorio_save_file if self._cfg is not None else None
-        filenames = {
-            path.name
-            for path in self._saves_directory.iterdir()
-            if path.suffix.casefold() == ".zip" and path.name == path.name.strip() and path.info.is_file()
-        } if self._saves_directory.is_dir() else set[str]()
+        filenames = {path.name for path in _factorio_saves(self._saves_directory)}
         missing: str | None = None
         if configured_filename is not None and self._cfg is not None and not self._cfg.factorio_create_fresh_world:
             filename = _normalise_factorio_save_filename(configured_filename)
@@ -1992,9 +2010,10 @@ class Factorio(App[App_Config]):
 
     async def _create_fresh_world(self, save_file: str) -> None:
         binary_path = _factorio_platform_build().binary_path.as_posix()
-        filename = _normalise_factorio_save_filename(save_file)
+        filename = _permanent_save_filename(save_file)
         directory = self.directory.absolute()
         save_path = directory / "saves" / filename
+        require_save_path(directory, save_path)
         if save_path.exists() or save_path.is_symlink():
             raise FileExistsError(f"Cannot create a fresh Factorio world because the save already exists: {filename}")
         save_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2212,48 +2231,41 @@ class Factorio(App[App_Config]):
             ),
         )
 
-    @property
-    def supports_save_uploads(self) -> bool:
-        return True
+    save_policy = SavePolicy(format=SaveFormat.ARCHIVE, extensions=(".zip",), setting_key="factorio_save_selection")
 
-    @property
-    def supports_save_rename(self) -> bool:
-        return False
+    def list_save_files(self) -> tuple[AppSaveEntry, ...]:
+        root, = self.save_file_roots
+        entries: list[AppSaveEntry] = []
+        for path in _factorio_saves(root.path, include_temporary=True):
+            temporary = _temporary_save(path.name)
+            entries.append(describe_app_save_path(
+                root=root, path=path, relative_path=path.name,
+                selection=None if temporary else _factorio_save_selection(path.name),
+                warning=_FACTORIO_TEMPORARY_SAVE_WARNING if temporary else None,
+            ))
+        return tuple(entries)
 
-    @property
-    def supports_save_delete(self) -> bool:
-        return True
+    def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
+        # Older installations can explicitly target a temporary filename.
+        cfg = getattr(self, "cfg", None)
+        if cfg is None or cfg.factorio_create_fresh_world or cfg.factorio_save_file is None:
+            return super().configured_save_ids(entries)
+        selected = _normalise_factorio_save_filename(cfg.factorio_save_file)
+        return frozenset(entry.id for entry in entries if entry.label == selected)
 
-    def upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
-        root = get_app_save_root(self.save_file_roots, root_id)
-        relative_path = normalise_app_save_relative_path(upload_name)
-        if Path(relative_path).name != relative_path:
-            raise ValueError("Factorio save upload name must not include directories.")
-        if Path(relative_path).suffix.casefold() != ".zip":
-            raise ValueError("Factorio save uploads must be .zip files.")
-        target_dir = root.resolved_path
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / relative_path
-        File_Utils.copy(source_path, target, overwrite=True)
-        return describe_app_save_path(root=root, path=target, relative_path=relative_path)
+    def prepare_save_import(self, files: tuple[Path, ...]) -> PreparedSave:
+        source, = files
+        name = _permanent_save_filename(source.name)
+        with open_save_archive(source) as (archive, entries):
+            save_archive_root(entries, frozenset({"level.dat", "level-init.dat"}))
+            if archive.testzip() is not None:
+                raise ValueError("Factorio save archive is corrupt.")
+        root, = self.save_file_roots
+        target = root.path / name
+        require_save_path(self.directory, target)
+        return file_import(self.directory, {target: (source, root.entry_id(name))})
 
-    def delete_save_file(self, *, file_id: str) -> AppSaveEntry:
-        if self.check_running():
-            raise ValueError("Stop the server before deleting saves.")
-        source_root = get_app_save_root(self.save_file_roots, "saves")
-        try:
-            current_save = next(save for save in self.list_save_files() if save.id == file_id)
-        except StopIteration as xcp:
-            raise FileNotFoundError(f"Unknown save file: {file_id}") from xcp
-        save_path = self.resolve_save_file(file_id)
-        if not save_path.exists():
-            raise FileNotFoundError(f"Save file does not exist: {Path(file_id).name}")
-        if save_path.parent.resolve() != source_root.resolved_path:
-            raise ValueError("Factorio save deletion only supports files directly inside the saves root.")
-        File_Utils.remove(save_path, silent=False, resolve=False)
-        return current_save
-
-    async def _prepare_start_save(self) -> str | None:
+    async def _prepare_start_save(self) -> str:
         """Resolve the configured save or generate it using the current mods and settings."""
         selected_save_file = self.cfg.factorio_save_file
         if selected_save_file is not None:
@@ -2271,11 +2283,18 @@ class Factorio(App[App_Config]):
 
         if selected_save_file is not None:
             selected_save_path = self.directory / "saves" / selected_save_file
-            if not selected_save_path.is_file():
+            require_save_path(self.directory, selected_save_path)
+            if not selected_save_path.is_file(follow_symlinks=False):
                 raise FileNotFoundError(f"Selected Factorio save does not exist: {selected_save_file}")
-        elif not any(path.is_file() and not path.name.endswith(_FACTORIO_TEMPORARY_SAVE_SUFFIX) for path in (self.directory / "saves").glob("*.zip")):
+            return selected_save_file
+        # Resolve Latest explicitly so an interrupted write can never win by timestamp.
+        return await run_blocking_owned(self._latest_save)
+
+    def _latest_save(self) -> str:
+        saves = _factorio_saves(self.directory / "saves")
+        if not saves:
             raise FileNotFoundError("No Factorio saves are available. Upload a save or select Create Fresh World in Settings.")
-        return selected_save_file
+        return max(saves, key=lambda path: path.stat(follow_symlinks=False).st_mtime_ns).name
 
     async def start(self) -> bool:
         log.info(f"{__name__}.start")
@@ -2288,10 +2307,6 @@ class Factorio(App[App_Config]):
             save_file=selected_save_file,
             game_port=_factorio_game_port(self.cfg.join_port),
         )
-
-        for item in (self.directory / "saves").glob(f"*{_FACTORIO_TEMPORARY_SAVE_SUFFIX}"):
-            if item.name != selected_save_file and (item.is_file() or item.is_symlink()):
-                item.unlink(missing_ok=True)
 
         if self.yuki_bridge_enabled:
             self._reset_bridge_events_file()
@@ -2556,14 +2571,12 @@ class Factorio_Updater(Update_Manager):
             log.info(f"Factorio local version: {self.stringise(self.version)}")
         else:
             log.warning(f"Could not determine Factorio version: {app.directory / _FACTORIO_LOG}")
-        self._state_lock = threading.Lock()
         self._status: AppUpdateStatus = AppUpdateStatus(
             state=AppUpdateState.IDLE,
             summary="Ready",
         )
         self._log_tail: deque[str] = deque(maxlen=80)
         self._log_cursor: int = 0
-        self._operation_running: bool = False
         self._active_task: asyncio.Task[AppUpdateOperationResult] | None = None
         self._held_scope_update_lock: threading.Lock | None = None
 
@@ -2649,14 +2662,8 @@ class Factorio_Updater(Update_Manager):
         branch = self._factorio_update_config().selected_branch
         started_at_unix_ms = self._unix_ms_now()
         with self._state_lock:
-            if self._operation_running:
-                raise RuntimeError(f"{self.app.friendly} already has an update operation in progress.")
-        scope_update_lock = self._acquire_scope_update_lock(kind)
-        with self._state_lock:
-            if self._operation_running:
-                scope_update_lock.release()
-                raise RuntimeError(f"{self.app.friendly} already has an update operation in progress.")
-            self._held_scope_update_lock = scope_update_lock
+            self._require_update_idle()
+            self._held_scope_update_lock = self._acquire_scope_update_lock(kind)
             self._operation_running = True
             self._active_task = None
             self._log_tail.clear()

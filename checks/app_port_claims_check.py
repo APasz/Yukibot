@@ -267,7 +267,7 @@ class AppPortClaimTests(unittest.TestCase):
 
             self.assertEqual(app.listening_port_claims, known_claims)
             self.assertEqual(app.save_file_roots, known_save_roots)
-            self.assertTrue(app.supports_save_uploads)
+            self.assertTrue(app.supports_save_files)
 
             app.updater = None
             with self.assertRaises(FileNotFoundError):

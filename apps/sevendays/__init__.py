@@ -6,20 +6,16 @@ import json
 import logging
 import math
 import re
-import shutil
-import tempfile
 import time
 import xml.etree.ElementTree as ET
-import zipfile
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from re import Pattern
 from threading import Event, Lock
 from types import MappingProxyType
-from typing import Final, cast
+from typing import BinaryIO, Final, cast
 from urllib.parse import quote, unquote, urlsplit
 
 import hikari
@@ -34,7 +30,7 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
-from _file import File_Utils, atomic_write_files
+from _file import File_Utils, atomic_write_files, require_free_disk_space
 from _json_data import decode_json
 from _security import Power_Level
 from apps._logs import LogPattern, LogSource
@@ -72,7 +68,6 @@ from apps._save_files import (
     AppSaveRoot,
     AppSaveRootMode,
     describe_app_save_path,
-    get_app_save_root,
 )
 from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints, SettingValidationError
 from apps._setting_models import SettingCondition
@@ -144,6 +139,8 @@ from apps.sevendays.platform_config import (
 )
 from apps.sevendays.profiles import (
     PROFILE_MIGRATION_MOD,
+    PROFILE_SAVE_MAPPING_NAME,
+    read_profile_history,
     ProfileInventory,
     ProfileMigrationExecution,
     ProfileMigrationPreview,
@@ -171,7 +168,11 @@ from apps.sevendays.spawn_abundance import (
     spawn_pools_field,
     sync_spawn_abundance_mod,
 )
-from archive_safety import validated_zip_entries
+from apps._save_models import SaveDestination, SaveFormat, SaveKind, SavePolicy, TerrainImport
+from apps._save_transactions import RECOVERY_REQUIRED, SaveRecoveryError, commit_saves, pending_import, require_save_path
+from apps._save_storage import (
+    PreparedSave, SaveZipEntries, extract_save_member, open_save_archive, same_terrain,
+)
 from config import Activity_Manager
 from map_annotations import MapCoordinate, MapReadiness
 from relay_notices import (
@@ -222,18 +223,6 @@ class SevenDaysWorldSelection:
     game_name: str | None
 
 
-class SevenDaysUploadKind(StrEnum):
-    WORLD = "world"
-    SAVE = "save"
-
-
-@dataclass(frozen=True, slots=True)
-class SevenDaysUploadTarget:
-    kind: SevenDaysUploadKind
-    root: AppSaveRoot
-    save_root: AppSaveRoot | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class _SevenDaysServerConfigSnapshot:
     """The parsed values from one valid 7 Days to Die server configuration."""
@@ -278,8 +267,6 @@ _SEVENDAYS_GAME_VERSION_RE = re.compile(
     r"GamePref\.GameVersion\s*=\s*V\s*(?P<version>\d+(?:\.\d+)*)",
     re.IGNORECASE,
 )
-_SEVENDAYS_NEW_SAVE_ROOT_PREFIX = "new-save:"
-_SEVENDAYS_NEW_WORLD_ROOT_PREFIX = "new-world:"
 _SEVENDAYS_GAME_WORLD_SETTING_KEY = "GameWorld"
 _SEVENDAYS_GAME_NAME_SETTING_KEY = "GameName"
 _SEVENDAYS_GAME_NAME_CHARACTERS: Final[str] = "A-Z, a-z, 0-9, spaces, dot (.), underscore (_), and dash (-)"
@@ -925,12 +912,28 @@ def _is_blood_moon_day(raw_value: str) -> bool:
     )
 
 
+def _world_directories(parent: Path) -> list[Path]:
+    if not parent.is_dir() or parent.is_symlink() or parent.is_junction():
+        return []
+    return sorted(
+        (
+            path for path in parent.iterdir()
+            if not path.name.startswith(".") and path.info.is_dir(follow_symlinks=False) and not path.is_junction()
+        ),
+        key=lambda path: (path.name.casefold(), path.name),
+    )
+
+
+def _save_directories(root: Path) -> tuple[Path, ...]:
+    return tuple(save for world in _world_directories(root) for save in _world_directories(world))
+
+
 def _normalise_sevendays_save_segment(raw_value: str, *, label: str) -> str:
     value = raw_value.strip()
     if not value:
         raise ValueError(f"{label} is required.")
     path = PurePosixPath(value)
-    if path.is_absolute() or path.parts != (value,) or value in {".", ".."} or "\x00" in value:
+    if "\\" in value or ":" in value or path.is_absolute() or path.parts != (value,) or value in {".", ".."} or "\x00" in value:
         raise ValueError(f"{label} must be a single directory name.")
     if value.startswith("."):
         raise ValueError(f"{label} must not start with a dot.")
@@ -959,6 +962,8 @@ def _validate_sevendays_serverconfig_content(content: str) -> None:
 def _sevendays_existing_save_selection(*, game_world: str, game_name: str) -> str:
     normalised_world = _normalise_sevendays_save_segment(game_world, label="Game world")
     normalised_name = _normalise_sevendays_game_name(game_name)
+    if (normalised_world, normalised_name) != (game_world, game_name):
+        raise ValueError("A save selection must match its exact directory names.")
     return (
         f"{_SEVENDAYS_EXISTING_SAVE_SELECTION_PREFIX}"
         f"{quote(normalised_world, safe='')}/{quote(normalised_name, safe='')}"
@@ -992,7 +997,11 @@ def _sevendays_save_target_from_selection(selection: str) -> SevenDaysWorldSelec
 
 
 def inspect_sevendays_save_archive(archive_path: Path) -> SevenDaysSaveArchiveInspection:
-    entries = _sevendays_save_archive_entries(archive_path)
+    with open_save_archive(archive_path) as (_, entries):
+        return _inspect_save_entries(entries)
+
+
+def _inspect_save_entries(entries: SaveZipEntries) -> SevenDaysSaveArchiveInspection:
     file_paths = [path for member, path in entries if not member.is_dir()]
     if not file_paths:
         raise ValueError("7 Days to Die save archive does not contain any files.")
@@ -1000,6 +1009,8 @@ def inspect_sevendays_save_archive(archive_path: Path) -> SevenDaysSaveArchiveIn
     marker_prefixes: set[tuple[str, ...]] = set()
     generated_world_prefixes: set[tuple[str, ...]] = set()
     for path in file_paths:
+        if _sevendays_archive_path_is_ignorable(path):
+            continue
         marker_prefix = _sevendays_save_marker_prefix(path)
         if marker_prefix is not None:
             marker_prefixes.add(marker_prefix)
@@ -1050,24 +1061,33 @@ def inspect_sevendays_save_archive(archive_path: Path) -> SevenDaysSaveArchiveIn
 
 def extract_sevendays_save_archive(
     *,
-    archive_path: Path,
+    archive_path: Path | BinaryIO,
     destination: Path | None = None,
     generated_world_destination: Path | None = None,
     inspection: SevenDaysSaveArchiveInspection | None = None,
 ) -> SevenDaysSaveArchiveInspection:
-    inspection = inspection or inspect_sevendays_save_archive(archive_path)
-    if inspection.content_prefix is not None and destination is None:
-        raise ValueError("7 Days to Die save archive requires a save destination.")
-    if inspection.generated_world_prefix is not None and generated_world_destination is None:
-        raise ValueError("7 Days to Die world archive requires a generated-world destination.")
-    entries = _sevendays_save_archive_entries(archive_path)
-    if destination is not None:
-        destination.mkdir(parents=True, exist_ok=True)
-    if generated_world_destination is not None:
-        generated_world_destination.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive_path, "r") as archive:
+    with open_save_archive(archive_path) as (archive, entries):
+        actual = _inspect_save_entries(entries)
+        if inspection is not None and inspection != actual:
+            raise ValueError("Save archive layout changed after inspection.")
+        inspection = actual
+        if inspection.includes_save and destination is None:
+            raise ValueError("7 Days to Die save archive requires a save destination.")
+        if inspection.includes_generated_world and generated_world_destination is None:
+            raise ValueError("7 Days to Die world archive requires a generated-world destination.")
+        staging = destination or generated_world_destination
+        if staging is None:
+            raise ValueError("Choose a save or generated world destination.")
+        require_free_disk_space(staging.parent, sum(member.file_size for member, _ in entries))
+        if destination is not None:
+            destination.mkdir(parents=True, exist_ok=True)
+        if generated_world_destination is not None:
+            generated_world_destination.mkdir(parents=True, exist_ok=True)
         for member, path in entries:
-            if _sevendays_archive_path_is_ignorable(path):
+            history = inspection.content_prefix is not None and path.parts == (*inspection.content_prefix, PROFILE_SAVE_MAPPING_NAME)
+            if not history and _sevendays_archive_path_is_ignorable(path):
+                continue
+            if member.is_dir():
                 continue
             extraction_destination = destination
             content_prefix = inspection.content_prefix
@@ -1084,22 +1104,10 @@ def extract_sevendays_save_archive(
             relative_path = _strip_sevendays_archive_content_prefix(path, content_prefix)
             if relative_path is None:
                 continue
-            target = extraction_destination.joinpath(*relative_path.parts)
-            if member.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(member, "r") as source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
+            extract_save_member(archive, member, extraction_destination / relative_path)
+    if destination is not None and (history_path := destination / PROFILE_SAVE_MAPPING_NAME).exists():
+        read_profile_history(history_path)
     return inspection
-
-
-def _sevendays_save_archive_entries(archive_path: Path) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
-    return validated_zip_entries(
-        archive_path,
-        archive_label="7 Days to Die save upload",
-        limits=config.NODE_API_ARCHIVE_LIMITS,
-    )
 
 
 def _sevendays_save_marker_prefix(path: PurePosixPath) -> tuple[str, ...] | None:
@@ -1109,7 +1117,16 @@ def _sevendays_save_marker_prefix(path: PurePosixPath) -> tuple[str, ...] | None
     if parts[-1].casefold() in _SEVENDAYS_SAVE_ROOT_FILE_MARKERS:
         return parts[:-1]
     for index, part in enumerate(parts[:-1]):
-        if part.casefold() in _SEVENDAYS_SAVE_ROOT_DIRECTORY_MARKERS:
+        key = part.casefold()
+        if key == "generatedworlds":
+            return None
+        if key == "saves" and index + 3 < len(parts):
+            # The world and save names can themselves be "Player" or "Region".
+            marker = index + 3
+            if marker < len(parts) - 1 and parts[marker].casefold() in _SEVENDAYS_SAVE_ROOT_DIRECTORY_MARKERS:
+                return parts[:marker]
+            return None
+        if key in _SEVENDAYS_SAVE_ROOT_DIRECTORY_MARKERS:
             return parts[:index]
     return None
 
@@ -1986,7 +2003,8 @@ class SevenDays_Settings(App_Settings):
         version_getter: Callable[[], AppVersion | None] | None = None,
         maintenance_lock: asyncio.Lock | None = None,
     ) -> None:
-        _ensure_serverconfig_userdata_redirect(pointer)
+        if not pending_import(pointer.parent):
+            _ensure_serverconfig_userdata_redirect(pointer)
         self._undead_legacy = load_undead_legacy_installation(pointer.parent) is not None
         self._maintenance_lock = maintenance_lock
         self._loaded_timers: dict[BagTimerKey, int] = {}
@@ -2626,18 +2644,6 @@ class SevenDays_Settings(App_Settings):
             lambda: config_dir / "items.xml", lambda path: _game_definitions(path, "items/item"),
         ))
 
-    @staticmethod
-    def _world_directories(parent: Path) -> list[Path]:
-        if not parent.is_dir():
-            return []
-        return sorted(
-            (
-                path for path in parent.iterdir()
-                if not path.name.startswith(".") and path.name == path.name.strip() and path.info.is_dir()
-            ),
-            key=lambda path: (path.name.casefold(), path.name),
-        )
-
     def refresh_choices(self, *, load_target: tuple[str, str] | None = None) -> None:
         """Derive the choices, conditions and loaded selection from the same directory scan."""
         world_setting = self._setting_for_key(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
@@ -2657,12 +2663,8 @@ class SevenDays_Settings(App_Settings):
     def _world_choices(self, *, load_target: tuple[str, str] | None = None) -> _WorldCatalogue:
         current = load_target or self._current_save_target()
         root = self._settings_userdata_root_path()
-        saves = tuple(
-            (world.name, save.name)
-            for world in self._world_directories(root / "Saves")
-            for save in self._world_directories(world)
-        )
-        generated = tuple(path.name for path in self._world_directories(root / "GeneratedWorlds"))
+        saves = tuple((path.parent.name, path.name) for path in _save_directories(root / "Saves"))
+        generated = tuple(path.name for path in _world_directories(root / "GeneratedWorlds"))
         if current is not None and current not in saves:
             fresh = load_target is not None and (current[0] == "RWG" or current[0] in generated)
             if not fresh:
@@ -3312,13 +3314,14 @@ class SevenDays(App[App_Config]):
             self._profile_storage_lock.release()
 
     def _profile_inventory(self) -> ProfileInventory:
-        saves_root = self._save_container_path()
+        snapshot = self._load_serverconfig_snapshot()
+        saves_root = self._save_container_path(serverconfig=snapshot)
         if saves_root is None:
             raise ValueError("Profile migration requires a configured save directory.")
         recover_profile_migrations(self.directory, saves_root)
         steam_update = self.cfg.steam_update
         return profile_inventory(
-            self.directory, saves_root, self._discovered_save_directory_paths(), active_save=self._save_directory_path(),
+            self.directory, saves_root, _save_directories(saves_root), active_save=self._configured_save_path(saves_root, snapshot),
             version=self.cfg.version, branch_id=steam_update.selected_branch if steam_update is not None else None,
             logs=_candidate_sevendays_logs(directory=self.directory, server_log=self.server_log),
         )
@@ -3330,6 +3333,8 @@ class SevenDays(App[App_Config]):
     @contextlib.asynccontextmanager
     async def _profile_maintenance(self) -> AsyncGenerator[None]:
         self._require_maintenance_idle()
+        if self.save_import_pending:
+            raise SaveRecoveryError(RECOVERY_REQUIRED)
         if self.check_running():
             raise RuntimeError("Stop the server before reviewing or migrating player profiles.")
         async with self._maintenance_lock:
@@ -3366,241 +3371,208 @@ class SevenDays(App[App_Config]):
 
     @property
     def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
-        saves_root = self._save_container_path()
-        if saves_root is None:
+        snapshot = self._load_serverconfig_snapshot()
+        userdata = self._userdata_root_path(serverconfig=snapshot)
+        if userdata is None:
             return ()
+        saves = userdata / "Saves"
+        paths = _save_directories(saves)
+        configured = self._configured_save_path(saves, snapshot)
+        if configured is not None and configured not in paths and not configured.exists():
+            require_save_path(userdata, configured)
+            paths = (*paths, configured)
+        roots = [
+            AppSaveRoot(
+                id=self._save_root_id(PurePosixPath(path.parent.name, path.name)),
+                label=path.parent.name, path=path, mode=AppSaveRootMode.SELF, include_files=False,
+            )
+            for path in paths
+        ]
+        roots.extend(
+            AppSaveRoot(
+                id=self._save_root_id(PurePosixPath(path.name), terrain=True),
+                label=f"World: {path.name}", path=path, mode=AppSaveRootMode.SELF, include_files=False, role=SaveKind.TERRAIN,
+            )
+            for path in _world_directories(userdata / "GeneratedWorlds")
+        )
+        return tuple(sorted(roots, key=self._save_root_sort_key))
 
-        roots_by_path: dict[Path, AppSaveRoot] = {}
-        for save_path in self._discovered_save_directory_paths():
-            root = self._save_root_for_path(saves_root=saves_root, save_path=save_path)
-            roots_by_path[root.path] = root
+    save_policy = SavePolicy(format=SaveFormat.TERRAIN, extensions=(".zip",), setting_key=_SEVENDAYS_GAME_WORLD_SETTING_KEY)
 
-        configured_save_path = self._save_directory_path()
-        if configured_save_path is not None and configured_save_path not in roots_by_path:
-            root = self._save_root_for_path(saves_root=saves_root, save_path=configured_save_path)
-            roots_by_path[root.path] = root
-
-        generated_worlds_root = self._generated_worlds_container_path()
-        if generated_worlds_root is not None:
-            for generated_world_path in self._discovered_generated_world_directory_paths():
-                root = self._generated_world_root_for_path(
-                    generated_worlds_root=generated_worlds_root,
-                    generated_world_path=generated_world_path,
-                )
-                roots_by_path[root.path] = root
-
-        return tuple(sorted(roots_by_path.values(), key=self._save_root_sort_key))
+    def list_save_files(self) -> tuple[AppSaveEntry, ...]:
+        entries: list[AppSaveEntry] = []
+        for root in self.save_file_roots:
+            if not root.path.info.is_dir(follow_symlinks=False):
+                continue
+            selection = None
+            world = root.path.name if root.role is SaveKind.TERRAIN else root.label
+            if root.role is SaveKind.SAVE:
+                try:
+                    selection = _sevendays_existing_save_selection(game_world=world, game_name=root.path.name)
+                except ValueError:
+                    # Allow downloading older saves whose names the current game refuses.
+                    pass
+            entries.append(describe_app_save_path(
+                root=root, path=root.path, relative_path=root.path.name, world=world, selection=selection,
+            ))
+        return tuple(entries)
 
     @property
-    def supports_save_uploads(self) -> bool:
-        return self._save_container_path() is not None
+    def save_storage_root(self) -> Path:
+        root = self._userdata_root_path()
+        if root is None:
+            raise ValueError("Save storage is not configured.")
+        return root
 
-    @property
-    def supports_save_delete(self) -> bool:
-        return bool(self.save_file_roots)
+    def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
+        # A fresh-character selection still depends on the generated terrain.
+        settings = getattr(self, "settings", None)
+        if settings is not None:
+            choice = settings.app.get_setting(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
+            name = settings.app.get_setting(_SEVENDAYS_GAME_NAME_SETTING_KEY)
+            if choice is None or not isinstance(choice.value, str):
+                raise ValueError("Missing 7 Days to Die world selection.")
+            selected = _sevendays_save_target_from_selection(choice.value)
+            world = selected.game_world or "RWG"
+            save = selected.game_name or (name.value if name else None)
+        else:
+            snapshot = self._load_serverconfig_snapshot()
+            world, save = snapshot.value("GameWorld"), snapshot.value("GameName")
+        return frozenset(
+            entry.id for entry in entries
+            if entry.world == world and (entry.role is SaveKind.TERRAIN or entry.label == save)
+        )
 
-    def upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
+    @contextlib.asynccontextmanager
+    async def save_mutation_guard(self) -> AsyncGenerator[None]:
         self._require_profile_migration_idle()
-        return self._with_profile_storage(self._upload_save_file, root_id=root_id, upload_name=upload_name, source_path=source_path)
+        self._require_maintenance_idle()
+        async with super().save_mutation_guard(), self._maintenance_lock:
+            if not self._profile_storage_lock.acquire(blocking=False):
+                raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
+            try:
+                yield
+            finally:
+                self._profile_storage_lock.release()
 
-    def _upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
-        if self.check_running():
-            raise ValueError("Stop the server before uploading 7 Days to Die saves.")
-        serverconfig_path = self.directory / "serverconfig.xml"
-        if _read_serverconfig_value(serverconfig_path, "UserDataFolder") is None:
-            _ensure_serverconfig_userdata_redirect(serverconfig_path)
-        target = self._save_upload_target(root_id)
-        root = target.root
-        if Path(upload_name).suffix.casefold() != ".zip":
-            raise ValueError("7 Days to Die save uploads must be .zip archives.")
-        inspection = inspect_sevendays_save_archive(source_path)
-        if target.kind is SevenDaysUploadKind.WORLD:
-            if not inspection.includes_generated_world:
-                raise ValueError("World uploads must contain generated-world files.")
-            if inspection.includes_save and target.save_root is None:
-                raise ValueError("World-and-save uploads require a save name.")
-        elif inspection.includes_generated_world or not inspection.includes_save:
-            raise ValueError("Save uploads must contain save files only, without a generated world.")
-        if target.kind is SevenDaysUploadKind.SAVE and inspection.game_world not in {None, root.label}:
-            raise ValueError(
-                "Save world name does not match the selected world: "
-                f"{inspection.game_world!r} and {root.label!r}."
-            )
-        save_root = target.save_root or (root if target.kind is SevenDaysUploadKind.SAVE else None)
-        destination = save_root.resolved_path if save_root is not None else None
-        if destination is not None and destination.exists():
-            if save_root is None:
-                raise RuntimeError("Save upload target unexpectedly missing.")
-            raise FileExistsError(f"7 Days to Die save already exists: {save_root.label} / {save_root.path.name}")
-        generated_world_destination: Path | None = None
-        if inspection.generated_world is not None:
-            target_world_name = root.path.name if target.kind is SevenDaysUploadKind.WORLD else root.label
-            if inspection.generated_world != target_world_name:
-                raise ValueError(
-                    "Generated world name does not match the selected save world: "
-                    f"{inspection.generated_world!r} and {target_world_name!r}."
-                )
-            generated_world_destination = self._generated_world_directory_path(target_world_name)
-            if generated_world_destination.exists():
-                raise FileExistsError(f"7 Days to Die generated world already exists: {root.label}")
-        temp_parent = (destination or root.resolved_path).parent
-        temp_parent.mkdir(parents=True, exist_ok=True)
-        if generated_world_destination is not None:
-            generated_world_destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_parent) as temp_dir:
-            extracted_path = Path(temp_dir) / destination.name if inspection.includes_save and destination is not None else None
-            extracted_generated_world_path = Path(temp_dir) / "GeneratedWorld"
-            extract_sevendays_save_archive(
-                archive_path=source_path,
-                destination=extracted_path,
-                generated_world_destination=(
-                    extracted_generated_world_path if generated_world_destination is not None else None
-                ),
-                inspection=inspection,
-            )
-            if extracted_path is not None and destination is not None:
-                File_Utils.remove(destination, silent=True, resolve=False)
-                File_Utils.move(extracted_path, destination, overwrite=False)
-            if generated_world_destination is not None:
-                File_Utils.remove(generated_world_destination, silent=True, resolve=False)
-                File_Utils.move(extracted_generated_world_path, generated_world_destination, overwrite=False)
-        if not inspection.includes_save:
-            if generated_world_destination is None:
-                raise RuntimeError("Generated-world upload did not provide a generated world.")
-            return describe_app_save_path(
-                root=root,
-                path=generated_world_destination,
-                relative_path=generated_world_destination.name,
-            )
-        if save_root is None or destination is None:
-            raise RuntimeError("World-and-save upload did not provide a save target.")
-        return describe_app_save_path(root=save_root, path=destination, relative_path=destination.name)
-
-    async def download_save_archive(self, file_id: str) -> tuple[str, Path] | None:
-        save_path = self.resolve_save_file(file_id)
-        root_id, _separator, _relative_path = file_id.partition("/")
-        save_root = get_app_save_root(self.save_file_roots, root_id)
-        if save_root.id.startswith("world-"):
-            return None
-        generated_world_path = self._generated_world_directory_path(save_root.label)
-        if not generated_world_path.is_dir():
-            return None
-        userdata_root = self._userdata_root_path()
-        if userdata_root is None:
-            raise ValueError("7 Days to Die save download requires a configured UserDataFolder.")
-        archive_name = f"{self.name}_{save_root.label}_{save_path.name}.zip"
-        archive_path = await File_Utils.compress(
-            (save_path, generated_world_path),
-            archive_name,
-            arc_base=userdata_root,
-            unique_output=True,
+    def prepare_save_archive(self, archive: Path | BinaryIO, *, directory: Path, name: str) -> PreparedSave:
+        save = directory / "save"
+        terrain = directory / "terrain"
+        inspection = extract_sevendays_save_archive(
+            archive_path=archive, destination=save, generated_world_destination=terrain,
         )
-        return (archive_name, archive_path)
+        userdata = self.save_storage_root
+        matching = False
+        if inspection.generated_world and inspection.includes_save:
+            world_name = _normalise_sevendays_save_segment(inspection.generated_world, label="Game world")
+            existing = userdata / "GeneratedWorlds" / world_name
+            require_save_path(userdata, existing)
+            matching = same_terrain(existing, terrain)
 
-    @staticmethod
-    def new_save_upload_root_id(*, game_world: str, game_name: str) -> str:
-        normalised_world = _normalise_sevendays_save_segment(game_world, label="Game world")
-        normalised_name = _normalise_sevendays_save_segment(game_name, label="Save name")
-        return (
-            f"{_SEVENDAYS_NEW_SAVE_ROOT_PREFIX}"
-            f"{quote(normalised_world, safe='')}/{quote(normalised_name, safe='')}"
+        def install(destination: SaveDestination, replacements: Mapping[str, str]) -> None:
+            if not isinstance(destination, TerrainImport) or not destination.world:
+                raise ValueError("Choose the destination world.")
+            if self.check_running():
+                raise ValueError("Stop the server before uploading 7 Days to Die saves.")
+            if self._userdata_root_path() != userdata:
+                raise RuntimeError("The save location changed. Inspect the archive again.")
+            if replacements:
+                raise ValueError("7 Days to Die requires new save and terrain destinations.")
+            world = _normalise_sevendays_save_segment(destination.world, label="Game world")
+            if inspection.game_world and inspection.game_world != world:
+                raise ValueError("The archive belongs to a different world.")
+            if inspection.includes_save != (destination.save is not None):
+                raise ValueError("Provide a save name exactly when importing save data.")
+            targets: dict[Path, tuple[Path, str]] = {}
+            if destination.save is not None:
+                save_name = _normalise_sevendays_game_name(destination.save)
+                target = userdata / "Saves" / world / save_name
+                require_save_path(userdata, target)
+                if target.exists():
+                    raise FileExistsError(f"Save already exists: {world} / {save_name}")
+                targets[target] = save, "save"
+            if destination.reuse_terrain and not (matching and inspection.includes_save):
+                raise ValueError("Only matching terrain can be reused with a save.")
+            if inspection.includes_generated_world:
+                target = userdata / "GeneratedWorlds" / world
+                require_save_path(userdata, target)
+                if destination.reuse_terrain:
+                    if not same_terrain(target, terrain):
+                        raise FileExistsError("The generated terrain changed after inspection.")
+                elif target.exists():
+                    raise FileExistsError(f"Generated world already exists: {world}")
+                else:
+                    targets[target] = terrain, "terrain"
+
+            def redirect() -> None:
+                pointer = self.directory / "serverconfig.xml"
+                if _read_serverconfig_value(pointer, "UserDataFolder") is None:
+                    tree = ET.parse(pointer)
+                    _set_serverconfig_property(tree.getroot(), property_name="UserDataFolder",
+                                               value=str(_managed_userdata_path(pointer)), insert_after="AdminFileName")
+                    atomic_write_files({pointer: ET.tostring(tree.getroot(), encoding=config.STR_ENCODE)})
+
+            commit_saves(targets, root=userdata, directory=self.directory, replacements=replacements, finish=redirect)
+
+        return PreparedSave(
+            TerrainImport(world=inspection.game_world, save=inspection.game_name or (Path(name).stem if inspection.includes_save else None)),
+            install, inspection.includes_save, inspection.includes_generated_world, matching,
         )
 
-    @staticmethod
-    def new_world_upload_root_id(*, game_world: str, game_name: str | None = None) -> str:
-        normalised_world = _normalise_sevendays_save_segment(game_world, label="Game world")
-        if game_name is None:
-            return f"{_SEVENDAYS_NEW_WORLD_ROOT_PREFIX}{quote(normalised_world, safe='')}"
-        normalised_name = _normalise_sevendays_save_segment(game_name, label="Save name")
-        return (
-            f"{_SEVENDAYS_NEW_WORLD_ROOT_PREFIX}"
-            f"{quote(normalised_world, safe='')}/{quote(normalised_name, safe='')}"
-        )
+    def _portable_save(self, file_id: str) -> tuple[Path, tuple[Path, ...], str]:
+        entry = self.save_entry(file_id)
+        path = entry.path
+        if path is None or entry.world is None:
+            raise ValueError("Missing save storage or world.")
+        if entry.role is SaveKind.TERRAIN:
+            return path.parent.parent, (path,), f"{self.name}_{entry.world}.zip"
+        userdata = path.parents[2]
+        terrain = userdata / "GeneratedWorlds" / entry.world
+        require_save_path(userdata, terrain)
+        paths = (path, terrain) if terrain.is_dir() else (path,)
+        return userdata, paths, f"{self.name}_{entry.world}_{path.name}.zip"
 
-    def _save_upload_target(self, root_id: str) -> SevenDaysUploadTarget:
-        if root_id.startswith(_SEVENDAYS_NEW_SAVE_ROOT_PREFIX):
-            return SevenDaysUploadTarget(SevenDaysUploadKind.SAVE, self._new_save_upload_target(root_id))
-        if root_id.startswith(_SEVENDAYS_NEW_WORLD_ROOT_PREFIX):
-            return self._new_world_upload_target(root_id)
-        raise ValueError("7 Days to Die uploads must import a new world or save; delete an old one first.")
-
-    def _new_world_upload_target(self, root_id: str) -> SevenDaysUploadTarget:
-        generated_worlds_root = self._generated_worlds_container_path()
-        if generated_worlds_root is None:
-            raise ValueError("7 Days to Die world uploads require a configured UserDataFolder.")
-        encoded_target = root_id.removeprefix(_SEVENDAYS_NEW_WORLD_ROOT_PREFIX)
-        encoded_world, separator, encoded_name = encoded_target.partition("/")
-        game_world = _normalise_sevendays_save_segment(
-            unquote(encoded_world),
-            label="Game world",
-        )
-        world_root = self._generated_world_root_for_path(
-            generated_worlds_root=generated_worlds_root,
-            generated_world_path=generated_worlds_root / game_world,
-        )
-        if not separator:
-            return SevenDaysUploadTarget(SevenDaysUploadKind.WORLD, world_root)
-        game_name = _normalise_sevendays_save_segment(unquote(encoded_name), label="Save name")
-        saves_root = self._save_container_path()
-        if saves_root is None:
-            raise ValueError("7 Days to Die save uploads require a configured UserDataFolder.")
-        return SevenDaysUploadTarget(
-            SevenDaysUploadKind.WORLD,
-            world_root,
-            self._save_root_for_path(saves_root=saves_root, save_path=saves_root / game_world / game_name),
-        )
-
-    def _new_save_upload_target(self, root_id: str) -> AppSaveRoot:
-        saves_root = self._save_container_path()
-        if saves_root is None:
-            raise ValueError("7 Days to Die save uploads require a configured UserDataFolder.")
-        encoded_target = root_id.removeprefix(_SEVENDAYS_NEW_SAVE_ROOT_PREFIX)
-        encoded_world, separator, encoded_name = encoded_target.partition("/")
-        if not separator:
-            raise ValueError("New 7 Days to Die save target is invalid.")
-        game_world = _normalise_sevendays_save_segment(unquote(encoded_world), label="Game world")
-        game_name = _normalise_sevendays_save_segment(unquote(encoded_name), label="Save name")
-        return self._save_root_for_path(saves_root=saves_root, save_path=saves_root / game_world / game_name)
+    async def download_save_archive(self, file_id: str) -> tuple[str, Path]:
+        userdata, paths, name = await run_blocking_owned(self._portable_save, file_id)
+        archive = await File_Utils.compress(paths, name, arc_base=userdata, unique_output=True, follow_links=False)
+        return name, archive
 
     def delete_save_file(self, *, file_id: str) -> AppSaveEntry:
         self._require_profile_migration_idle()
-        return self._with_profile_storage(self._delete_save_file, file_id=file_id)
+        return self._with_profile_storage(super().delete_save_file, file_id=file_id)
 
-    def _delete_save_file(self, *, file_id: str) -> AppSaveEntry:
-        if self.check_running():
-            raise ValueError("Stop the server before deleting 7 Days to Die saves.")
-        try:
-            current_save = next(save for save in self.list_save_files() if save.id == file_id)
-        except StopIteration as xcp:
-            raise FileNotFoundError(f"Unknown save file: {file_id}") from xcp
-        save_path = self.resolve_save_file(file_id)
-        root_id, _separator, _relative_path = file_id.partition("/")
-        root = get_app_save_root(self.save_file_roots, root_id)
-        if root.id.startswith("world-"):
+    def delete_reviewed_save(self, save: AppSaveEntry) -> None:
+        save_path = save.path
+        if save_path is None:
+            raise ValueError("Missing save location.")
+        if save.role is SaveKind.TERRAIN:
             saves_root = self._save_container_path()
             associated_saves = saves_root / save_path.name if saves_root is not None else None
             if associated_saves is not None and associated_saves.is_dir() and any(associated_saves.iterdir()):
                 raise ValueError(
                     f"Delete the saves for generated world {save_path.name!r} before deleting its terrain."
                 )
-        File_Utils.remove(save_path, silent=False, resolve=False)
-        if root.id.startswith("save-"):
+        super().delete_reviewed_save(save)
+        if save.role is SaveKind.SAVE:
             try:
                 save_path.parent.rmdir()
             except OSError:
                 pass
-        return current_save
 
     def _save_directory_path(self, *, serverconfig: _SevenDaysServerConfigSnapshot | None = None) -> Path | None:
         serverconfig = serverconfig or self._load_serverconfig_snapshot()
         saves_root = self._save_container_path(serverconfig=serverconfig)
-        if saves_root is None:
+        return self._configured_save_path(saves_root, serverconfig) if saves_root is not None else None
+
+    @staticmethod
+    def _configured_save_path(root: Path, serverconfig: _SevenDaysServerConfigSnapshot) -> Path | None:
+        world = serverconfig.value("GameWorld")
+        name = serverconfig.value("GameName")
+        if not world or not name:
             return None
-        game_world = serverconfig.value("GameWorld")
-        game_name = serverconfig.value("GameName")
-        if game_world is None or game_name is None:
-            return None
-        return saves_root / game_world / game_name
+        world = _normalise_sevendays_save_segment(world, label="Game world")
+        name = _normalise_sevendays_save_segment(name, label="Save name")
+        return root / world / name
 
     def _save_container_path(self, *, serverconfig: _SevenDaysServerConfigSnapshot | None = None) -> Path | None:
         userdata_root = self._userdata_root_path(serverconfig=serverconfig)
@@ -3608,89 +3580,11 @@ class SevenDays(App[App_Config]):
             return None
         return userdata_root / "Saves"
 
-    def _generated_worlds_container_path(self) -> Path | None:
-        userdata_root = self._userdata_root_path()
-        if userdata_root is None:
-            return None
-        return userdata_root / "GeneratedWorlds"
-
-    def _generated_world_directory_path(self, game_world: str) -> Path:
-        world_name = _normalise_sevendays_save_segment(game_world, label="Game world")
-        generated_worlds_root = self._generated_worlds_container_path()
-        if generated_worlds_root is None:
-            raise ValueError("7 Days to Die generated worlds require a configured UserDataFolder.")
-        return generated_worlds_root / world_name
-
-    def _discovered_save_directory_paths(self) -> tuple[Path, ...]:
-        saves_root = self._save_container_path()
-        if saves_root is None or not saves_root.is_dir():
-            return ()
-        discovered: list[Path] = []
-        world_directories = sorted(
-            (path for path in saves_root.iterdir() if path.is_dir() and not path.name.startswith(".")),
-            key=lambda path: path.name.casefold(),
-        )
-        for world_directory in world_directories:
-            save_directories = sorted(
-                (path for path in world_directory.iterdir() if path.is_dir() and not path.name.startswith(".")),
-                key=lambda path: path.name.casefold(),
-            )
-            discovered.extend(save_directories)
-        return tuple(discovered)
-
-    def _discovered_generated_world_directory_paths(self) -> tuple[Path, ...]:
-        generated_worlds_root = self._generated_worlds_container_path()
-        if generated_worlds_root is None or not generated_worlds_root.is_dir():
-            return ()
-        return tuple(
-            sorted(
-                (path for path in generated_worlds_root.iterdir() if path.is_dir() and not path.name.startswith(".")),
-                key=lambda path: path.name.casefold(),
-            )
-        )
-
-    def _save_root_for_path(self, *, saves_root: Path, save_path: Path) -> AppSaveRoot:
-        relative_path = PurePosixPath(save_path.resolve().relative_to(saves_root.resolve()).as_posix())
-        if len(relative_path.parts) < 2:
-            raise ValueError(f"7 Days to Die save path must be under a world directory: {save_path}")
-        return AppSaveRoot(
-            id=self._save_root_id(relative_path),
-            label=relative_path.parts[0],
-            path=save_path,
-            mode=AppSaveRootMode.SELF,
-            include_files=False,
-            include_directories=True,
-        )
-
-    def _generated_world_root_for_path(
-        self,
-        *,
-        generated_worlds_root: Path,
-        generated_world_path: Path,
-    ) -> AppSaveRoot:
-        relative_path = PurePosixPath(
-            generated_world_path.resolve().relative_to(generated_worlds_root.resolve()).as_posix()
-        )
-        if len(relative_path.parts) != 1:
-            raise ValueError(f"7 Days to Die generated world path is invalid: {generated_world_path}")
-        return AppSaveRoot(
-            id=self._generated_world_root_id(relative_path),
-            label=f"World: {relative_path.name}",
-            path=generated_world_path,
-            mode=AppSaveRootMode.SELF,
-            include_files=False,
-            include_directories=True,
-        )
-
     @staticmethod
-    def _save_root_id(relative_path: PurePosixPath) -> str:
+    def _save_root_id(relative_path: PurePosixPath, *, terrain: bool = False) -> str:
         digest = hashlib.sha1(relative_path.as_posix().encode(config.STR_ENCODE), usedforsecurity=False).hexdigest()
-        return f"save-{digest[:12]}"
-
-    @staticmethod
-    def _generated_world_root_id(relative_path: PurePosixPath) -> str:
-        digest = hashlib.sha1(relative_path.as_posix().encode(config.STR_ENCODE), usedforsecurity=False).hexdigest()
-        return f"world-{digest[:12]}"
+        prefix = "world" if terrain else "save"
+        return f"{prefix}-{digest[:12]}"
 
     @staticmethod
     def _save_root_sort_key(root: AppSaveRoot) -> tuple[str, str, str]:

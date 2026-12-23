@@ -5,8 +5,6 @@ import logging
 import os
 import re
 import signal
-import shutil
-import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -32,13 +30,12 @@ from apps._mod_catalog import (
     ModSourceRefreshPolicy,
     ModSourceStatus,
 )
+from apps._save_models import SaveFormat, SavePolicy, SaveKind
+from apps._save_transactions import require_save_path
+from apps._save_storage import PreparedSave, file_import
 from apps._save_files import (
-    AppSaveEntry,
     AppSaveRoot,
     AppSaveRootMode,
-    describe_app_save_path,
-    get_app_save_root,
-    normalise_app_save_relative_path,
 )
 from apps._settings import (
     App_Settings,
@@ -943,35 +940,6 @@ def _scs_server_config_has_dedicated_port_fields(config_path: Path) -> bool:
     return all(field in fields for field in _SCS_SERVER_PORT_FIELDS)
 
 
-def _replace_scs_server_package(
-    *,
-    source_path: Path,
-    target: Path,
-    profile: ScsTruckSimulatorProfile,
-) -> None:
-    _validate_scs_server_package_source(source_path=source_path, profile=profile)
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            prefix=f".{target.name}.",
-            suffix=".upload",
-            dir=target.parent,
-            delete=False,
-        ) as temporary_file:
-            temporary_path = Path(temporary_file.name)
-            with source_path.open("rb") as source_file:
-                shutil.copyfileobj(source_file, temporary_file)
-            temporary_file.flush()
-            os.fsync(temporary_file.fileno())
-        temporary_path.replace(target)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
-
-
 def _candidate_scs_logs(
     *,
     directory: Path,
@@ -1629,12 +1597,14 @@ class ScsTruckSimulator(App[App_Config]):
     @property
     def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
         package_config_path, package_data_path = scs_server_package_paths(self.directory, profile=self.profile)
+        require_save_path(self.directory.absolute(), package_config_path.parent)
         return (
             AppSaveRoot(
                 id=_SCS_SERVER_PACKAGE_CONFIG_ROOT_ID,
                 label=_SCS_SERVER_PACKAGE_CONFIG_ROOT_LABEL,
                 path=package_config_path,
                 mode=AppSaveRootMode.SELF,
+                role=SaveKind.PACKAGE,
                 suffixes=frozenset({".sii"}),
                 include_files=True,
                 include_directories=False,
@@ -1644,57 +1614,31 @@ class ScsTruckSimulator(App[App_Config]):
                 label=_SCS_SERVER_PACKAGE_DATA_ROOT_LABEL,
                 path=package_data_path,
                 mode=AppSaveRootMode.SELF,
+                role=SaveKind.PACKAGE,
                 suffixes=frozenset({".dat"}),
                 include_files=True,
                 include_directories=False,
             ),
         )
 
-    @property
-    def supports_save_uploads(self) -> bool:
-        return True
+    save_policy = SavePolicy(
+        format=SaveFormat.PACKAGES, extensions=(".sii", ".dat"), can_delete=False,
+        filenames=(_SCS_SERVER_PACKAGE_CONFIG_FILENAME, _SCS_SERVER_PACKAGE_DATA_FILENAME),
+    )
 
-    def resolve_save_upload_root_id(self, upload_name: str) -> str:
-        relative_path = normalise_app_save_relative_path(upload_name)
-        if Path(relative_path).name != relative_path:
-            raise ValueError(f"{self.profile.abbreviation} server package uploads must not include directories.")
-        for root in self.save_file_roots:
-            if root.resolved_path.name == relative_path:
-                return root.id
-        raise ValueError(
-            f"{self.profile.abbreviation} server package uploads must be named server_packages.sii or server_packages.dat."
-        )
-
-    def _require_server_package_upload_allowed(self) -> None:
+    def prepare_save_import(self, files: tuple[Path, ...]) -> PreparedSave:
         if self.check_running():
             raise ValueError(f"Stop the {self.profile.abbreviation} server before replacing server packages.")
-
-    def _server_package_upload_target(self, *, root_id: str, upload_name: str) -> tuple[AppSaveRoot, Path]:
-        root = get_app_save_root(self.save_file_roots, root_id)
-        relative_path = normalise_app_save_relative_path(upload_name)
-        target = root.resolved_path
-        if Path(relative_path).name != relative_path or relative_path != target.name:
-            raise ValueError(
-                f"Upload {target.name} to the selected {self.profile.abbreviation} server package destination."
-            )
-        return root, target
-
-    def validate_save_upload_file(
-        self,
-        *,
-        root_id: str,
-        upload_name: str,
-        source_path: Path,
-    ) -> None:
-        self._require_server_package_upload_allowed()
-        self._server_package_upload_target(root_id=root_id, upload_name=upload_name)
-        _validate_scs_server_package_source(source_path=source_path, profile=self.profile)
-
-    def upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
-        self._require_server_package_upload_allowed()
-        root, target = self._server_package_upload_target(root_id=root_id, upload_name=upload_name)
-        _replace_scs_server_package(source_path=source_path, target=target, profile=self.profile)
-        return describe_app_save_path(root=root, path=target, relative_path=target.name)
+        roots = {root.path.name: root for root in self.save_file_roots}
+        if len(files) != len(roots) or {p.name for p in files} != roots.keys():
+            raise ValueError(f"Upload {' and '.join(roots)} together.")
+        targets: dict[Path, tuple[Path, str]] = {}
+        for source in files:
+            root = roots[source.name]
+            require_save_path(self.directory.absolute(), root.path)
+            _validate_scs_server_package_source(source_path=source, profile=self.profile)
+            targets[root.path] = source, root.entry_id(source.name)
+        return file_import(self.directory.absolute(), targets, includes_save=False)
 
     async def _stop_tailer(self) -> None:
         tailer = self._tail

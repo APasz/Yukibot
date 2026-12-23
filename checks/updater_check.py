@@ -81,6 +81,21 @@ class _FakeApp:
 
 
 class UpdaterTests(unittest.TestCase):
+    def test_save_reservation_excludes_steam_updates_and_verification(self) -> None:
+        with TemporaryDirectory() as temporary:
+            app = _FakeApp(Path(temporary))
+            with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                updater = SteamCmd_Update_Manager(app)
+            with updater.reserve_save_storage():
+                for kind in AppUpdateOperationKind:
+                    with self.assertRaisesRegex(RuntimeError, "save change"):
+                        updater._begin_selected_operation(kind)
+            updater._begin_selected_operation(AppUpdateOperationKind.VERIFY)
+            with self.assertRaisesRegex(RuntimeError, "update"):
+                with updater.reserve_save_storage():
+                    self.fail("An active verification must exclude save mutations.")
+
+
     def test_steam_manifest_prefers_mounted_branch_and_accepts_real_key_casing(self) -> None:
         with TemporaryDirectory() as temporary:
             pointer = Path(temporary) / "manifest.acf"

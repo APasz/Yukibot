@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 
 from pydantic import BaseModel
 from pydantic.config import ConfigDict
@@ -17,13 +16,6 @@ from apps._node_api import (
 
 _DEFAULT_REMOTE_CONFIG_READ_LEVEL = Power_Level.sudo
 _DEFAULT_REMOTE_CONFIG_WRITE_LEVEL = Power_Level.root
-
-
-class NodeSaveUploadTransport(StrEnum):
-    """The transport used to submit an app save upload."""
-
-    DIRECT = "direct"
-    RELAY = "relay"
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,13 +272,9 @@ class NodeSaveEntry:
     size_bytes: int
     size_text: str
     modified_at: str
-    can_delete: bool = False
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSaveEntry:
-        raw_can_delete = payload.get("can_delete", False)
-        if not isinstance(raw_can_delete, bool):
-            raise ValueError("Node save entry can_delete is invalid.")
         return cls(
             id=_required_string(payload, "id"),
             label=_required_string(payload, "label"),
@@ -297,7 +285,6 @@ class NodeSaveEntry:
             size_bytes=_required_int(payload, "size_bytes"),
             size_text=_required_string(payload, "size_text"),
             modified_at=_required_string(payload, "modified_at"),
-            can_delete=raw_can_delete,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -311,7 +298,6 @@ class NodeSaveEntry:
             "size_bytes": self.size_bytes,
             "size_text": self.size_text,
             "modified_at": self.modified_at,
-            "can_delete": self.can_delete,
         }
 
 
@@ -354,78 +340,3 @@ class NodeSaveList:
             "roots": [root.to_mapping() for root in self.roots],
             "saves": [entry.to_mapping() for entry in self.saves],
         }
-
-
-@dataclass(frozen=True, slots=True)
-class NodeSaveMutationResult:
-    app_name: str
-    app_friendly: str
-    node: str
-    message: str
-    save: NodeSaveEntry
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> "NodeSaveMutationResult":
-        raw_save = payload.get("save")
-        if not isinstance(raw_save, Mapping):
-            raise ValueError("Node save mutation result save is invalid.")
-        return cls(
-            app_name=_required_string(payload, "app_name"),
-            app_friendly=_required_string(payload, "app_friendly"),
-            node=_required_string(payload, "node"),
-            message=_required_string(payload, "message"),
-            save=NodeSaveEntry.from_mapping(raw_save),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "app_friendly": self.app_friendly,
-            "node": self.node,
-            "message": self.message,
-            "save": self.save.to_mapping(),
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class NodeSaveBatchMutationResult:
-    app_name: str
-    app_friendly: str
-    node: str
-    message: str
-    saves: tuple[NodeSaveEntry, ...]
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> "NodeSaveBatchMutationResult":
-        raw_saves = payload.get("saves")
-        if isinstance(raw_saves, (str, bytes)) or not isinstance(raw_saves, Sequence):
-            raise ValueError("Node save upload saves are invalid.")
-        saves: list[NodeSaveEntry] = []
-        for raw_save in raw_saves:
-            if not isinstance(raw_save, Mapping):
-                raise ValueError("Node save upload saves are invalid.")
-            saves.append(NodeSaveEntry.from_mapping(raw_save))
-        if not saves:
-            raise ValueError("Node save upload saves are invalid.")
-        return cls(
-            app_name=_required_string(payload, "app_name"),
-            app_friendly=_required_string(payload, "app_friendly"),
-            node=_required_string(payload, "node"),
-            message=_required_string(payload, "message"),
-            saves=tuple(saves),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "app_friendly": self.app_friendly,
-            "node": self.node,
-            "message": self.message,
-            "saves": [save.to_mapping() for save in self.saves],
-        }
-
-
-class NodeSaveRenameRequest(BaseModel):
-    new_name: str
-
-    model_config = ConfigDict(str_strip_whitespace=True)

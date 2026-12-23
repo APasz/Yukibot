@@ -25,7 +25,8 @@ from apps._mod_workspace import (
 )
 
 from .browser import (
-    MOD_UPLOAD_SUFFIX,
+    MULTIPART_UPLOAD,
+    WORKSPACE_UPLOAD_SUFFIX,
     MODS_PREFIX,
     BrowserFormRoute,
     event_stream,
@@ -123,25 +124,10 @@ def create_mod_router(backend: "ModWebModsMixin | None" = None) -> APIRouter:
         return await service().mod_archive(request, node_name, app_name, payload)
 
     @router.post(
-        MOD_UPLOAD_SUFFIX,
+        WORKSPACE_UPLOAD_SUFFIX,
         operation_id="workspace_mod_upload",
         dependencies=write,
-        openapi_extra={
-            "requestBody": {
-                "required": True,
-                "content": {
-                    "multipart/form-data": {
-                        "schema": {
-                            "type": "object",
-                            "required": ["upload"],
-                            "properties": {
-                                "upload": {"type": "array", "items": {"type": "string", "format": "binary"}},
-                            },
-                        }
-                    }
-                },
-            },
-        },
+        openapi_extra=MULTIPART_UPLOAD,
     )
     async def upload(
         request: Request,

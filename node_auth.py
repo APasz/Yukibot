@@ -41,6 +41,9 @@ class NodeApiScope(StrEnum):
     RELAY_TTS = "relay:tts"
 
 
+SAVE_SELECTION_SCOPES = (NodeApiScope.SAVES_READ, NodeApiScope.SETTINGS_READ, NodeApiScope.SETTINGS_WRITE)
+
+
 class NodeTokenError(ValueError):
     pass
 

@@ -256,11 +256,6 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         self.assertIn("--port", command)
         self.assertIn("34197", command)
 
-    def test_factorio_does_not_support_save_renames(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-
-        self.assertFalse(app.supports_save_rename)
-
     def test_arm_server_and_fresh_world_commands_use_the_arm_binary(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

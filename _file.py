@@ -1,4 +1,5 @@
 import enum
+import hashlib
 import importlib
 import importlib.util
 import logging
@@ -204,6 +205,45 @@ else:
             temporary.unlink(missing_ok=True)
             raise
         return temporary
+
+
+def artifact_state(
+    path: Path, *, follow_file_links: bool = True, rename_stable: bool = False,
+) -> tuple[int, str]:
+    """Collect size and a change token in one traversal, never following directory links."""
+    digest = hashlib.sha256()
+
+    def scan(pointer: Path | os.DirEntry[str]) -> int:
+        try:
+            info = pointer.stat(follow_symlinks=follow_file_links)
+        except FileNotFoundError:
+            return 0
+        # On XFS even the byte size of an intact directory can change with its parent inode.
+        movable = rename_stable and pointer is path
+        changed_at = info.st_ctime_ns if stat.S_ISREG(info.st_mode) and not movable else None
+        size = None if movable and stat.S_ISDIR(info.st_mode) else info.st_size
+        identity = (None if movable else pointer.name, info.st_dev, info.st_ino, info.st_mode, size, info.st_mtime_ns, changed_at)
+        digest.update(repr(identity).encode("utf-8", "surrogateescape"))
+        if stat.S_ISREG(info.st_mode):
+            return info.st_size
+        if not stat.S_ISDIR(info.st_mode) or (follow_file_links and pointer.is_symlink()) or pointer.is_junction():
+            return 0
+        with os.scandir(pointer) as directory:
+            children = sorted(directory, key=lambda item: item.name)
+        return sum(scan(child) for child in children)
+
+    return scan(path), digest.hexdigest()
+
+
+def sync_directory(pointer: Path) -> None:
+    """Flush a rename or unlink on platforms with directory descriptors."""
+    if os.name == "nt":
+        return
+    descriptor = os.open(pointer, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def atomic_write_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> None:
@@ -524,64 +564,20 @@ class File_Utils:
             zipf.write(file, arcname=file.name)
 
     @classmethod
-    def compress_files(cls, files: Collection[Path], zip_path: Path, arc_base: Path | None = None):
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for file in files:
-                arcname = file.relative_to(arc_base) if arc_base else file.name
-                zipf.write(file, arcname)
+    def compress_paths(
+        cls, paths: Collection[Path], zip_path: Path, arc_base: Path | None = None, *, follow_links: bool = True,
+    ) -> None:
+        def check_path(path: Path) -> None:
+            if not follow_links and (path.is_symlink() or path.is_junction()):
+                raise ValueError("Cannot archive linked files or directories.")
 
-    @classmethod
-    def compress_dir(cls, directory: Path, zip_path: Path, arc_base: Path | None = None):
-        base = arc_base or directory
-        seen: set[tuple[int, int]] = set()
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in directory.walk(follow_symlinks=True):
-                root = Path(root)
-                stat = root.stat()
-                key = (stat.st_dev, stat.st_ino)
-                if key in seen:
-                    continue
-                seen.add(key)
-                for dir_ in dirs:
-                    dir_path = root / dir_
-                    arcname = dir_path.relative_to(base)
-                    zipf.writestr(str(arcname) + "/", "")
+        def walk_error(error: OSError) -> None:
+            raise error
 
-                for file in files:
-                    full_path = root / file
-                    arcname = full_path.relative_to(base)
-                    zipf.write(full_path, arcname)
-
-    @classmethod
-    def compress_dirs(cls, dirs: Collection[Path], zip_path: Path, arc_base: Path | None = None):
-        seen: set[tuple[int, int]] = set()
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for directory in dirs:
-                if not directory.is_dir():
-                    continue
-                base = arc_base or directory
-                for root, subdirs, files in directory.walk(follow_symlinks=True):
-                    root = Path(root)
-                    stat = root.stat()
-                    key = (stat.st_dev, stat.st_ino)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    for subdir in subdirs:
-                        dir_path = root / subdir
-                        arcname = dir_path.relative_to(base)
-                        zipf.writestr(str(arcname) + "/", "")
-
-                    for file in files:
-                        full_path = root / file
-                        arcname = full_path.relative_to(base)
-                        zipf.write(full_path, arcname)
-
-    @classmethod
-    def compress_paths(cls, paths: Collection[Path], zip_path: Path, arc_base: Path | None = None):
         seen_dirs: set[tuple[int, int]] = set()
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             for path in paths:
+                check_path(path)
                 if path.is_file():
                     arcname = path.relative_to(arc_base) if arc_base else path.name
                     zipf.write(path, arcname)
@@ -591,20 +587,24 @@ class File_Utils:
                     raise ValueError(f"Unsupported path type: {path}")
 
                 base = arc_base or path
-                for root, subdirs, files in path.walk(follow_symlinks=True):
-                    root = Path(root)
-                    stat = root.stat()
-                    key = (stat.st_dev, stat.st_ino)
+                for root, subdirs, files in path.walk(follow_symlinks=follow_links, on_error=None if follow_links else walk_error):
+                    info = root.stat()
+                    key = (info.st_dev, info.st_ino)
                     if key in seen_dirs:
+                        subdirs.clear()
                         continue
                     seen_dirs.add(key)
                     for subdir in subdirs:
                         dir_path = root / subdir
+                        check_path(dir_path)
                         arcname = dir_path.relative_to(base)
                         zipf.writestr(str(arcname) + "/", "")
 
                     for file in files:
                         full_path = root / file
+                        check_path(full_path)
+                        if not follow_links and not full_path.is_file(follow_symlinks=False):
+                            raise ValueError("Cannot archive a non-regular file.")
                         arcname = full_path.relative_to(base)
                         zipf.write(full_path, arcname)
 
@@ -617,6 +617,7 @@ class File_Utils:
         arc_base: Path | None = None,
         *,
         unique_output: bool = False,
+        follow_links: bool = True,
     ) -> Path:
         zip_path = config.DIR_ZIPS / zip_name
         if unique_output:
@@ -634,9 +635,9 @@ class File_Utils:
 
         try:
             if unique_output:
-                await run_blocking_cancellable(Event(), cls._compress_to_path, target, zip_path, arc_base)
+                await run_blocking_cancellable(Event(), cls._compress_to_path, target, zip_path, arc_base, follow_links)
             else:
-                await run_blocking(cls._compress_to_path, target, zip_path, arc_base)
+                await run_blocking(cls._compress_to_path, target, zip_path, arc_base, follow_links)
         except BaseException:
             if unique_output:
                 zip_path.unlink(missing_ok=True)
@@ -644,26 +645,16 @@ class File_Utils:
         return zip_path
 
     @classmethod
-    def _compress_to_path(cls, target: Path | Collection[Path], zip_path: Path, arc_base: Path | None) -> None:
-        if isinstance(target, Path):
-            cls.ensure_valid_path(target)
-            if target.is_file():
-                cls.compress_file(target, zip_path)
-            elif target.is_dir():
-                cls.compress_dir(target, zip_path, arc_base)
-            else:
-                raise ValueError(f"Unsupported path type: {target}")
-        else:
-            paths = list(target)
-            for p in paths:
-                cls.ensure_valid_path(p)
-            if all(p.is_file() for p in paths):
-                cls.compress_files(paths, zip_path, arc_base)
-
-            elif all(p.is_dir() for p in paths):
-                cls.compress_dirs(paths, zip_path, arc_base)
-            else:
-                cls.compress_paths(paths, zip_path, arc_base)
+    def _compress_to_path(
+        cls, target: Path | Collection[Path], zip_path: Path, arc_base: Path | None, follow_links: bool,
+    ) -> None:
+        if isinstance(target, Path) and follow_links and target.is_file():
+            cls.compress_file(target, zip_path)
+            return
+        paths = (target,) if isinstance(target, Path) else target
+        for path in paths:
+            cls.ensure_valid_path(path)
+        cls.compress_paths(paths, zip_path, arc_base, follow_links=follow_links)
 
     @staticmethod
     def ensure_valid_path(path: Path):

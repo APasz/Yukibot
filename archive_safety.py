@@ -139,20 +139,20 @@ def check_archive_cancelled(cancelled: Event | None) -> None:
 
 
 def validated_zip_entries(
-    archive_path: Path | str | BinaryIO,
+    archive_path: Path | str | BinaryIO | zipfile.ZipFile,
     *,
     archive_label: str,
     limits: ZipArchiveLimits,
     allow_windows_separators: bool = False,
 ) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
     """Return safe ZIP members after enforcing traversal and resource limits."""
-    if not zipfile.is_zipfile(archive_path):
+    if not isinstance(archive_path, zipfile.ZipFile) and not zipfile.is_zipfile(archive_path):
         raise ValueError(f"{archive_label} is not a zip archive.")
 
     entries: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
     file_count = 0
     extracted_bytes = 0
-    with zipfile.ZipFile(archive_path, "r") as archive:
+    with (nullcontext(archive_path) if isinstance(archive_path, zipfile.ZipFile) else zipfile.ZipFile(archive_path)) as archive:
         for member_index, member in enumerate(archive.infolist(), start=1):
             if member_index > limits.member_count:
                 raise ValueError(f"{archive_label} exceeds the maximum member count.")

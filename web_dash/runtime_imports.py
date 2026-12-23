@@ -217,10 +217,8 @@ from node_api.files import (
     NodeConfigList,
     NodeConfigMutationResult,
     NodeConfigRootEntry,
-    NodeSaveBatchMutationResult,
     NodeSaveEntry,
     NodeSaveList,
-    NodeSaveMutationResult,
 )
 from node_api.mod import (
     NodeBulkLauncherMetadataApplyResult,
@@ -417,10 +415,8 @@ __all__: tuple[str, ...] = (
     "NodeOperationStreamEventKind",
     "NodeOperationView",
     "NodeModUploadSource",
-    "NodeSaveBatchMutationResult",
     "NodeSaveEntry",
     "NodeSaveList",
-    "NodeSaveMutationResult",
     "NodeSettingChoice",
     "NodeSettingEntry",
     "NodeSettingList",

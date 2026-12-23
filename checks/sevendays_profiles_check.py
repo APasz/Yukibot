@@ -954,10 +954,12 @@ def test_cancelled_migration_holds_maintenance_and_storage_guards_until_worker_s
             for action in (
                 lambda: app.write_config_file("platform/platform.cfg", "platform=Steam\ncrossplatform=NONE\n"),
                 lambda: app.delete_save_file(file_id="unused"),
-                lambda: app.upload_save_file(root_id="unused", upload_name="save.zip", source_path=directory / "unused"),
             ):
                 with pytest.raises(RuntimeError, match="migration is in progress"):
                     action()
+            with pytest.raises(RuntimeError, match="migration is in progress"):
+                async with app.save_mutation_guard():
+                    pytest.fail("Save change entered during migration")
             with pytest.raises(RuntimeError, match="maintenance"):
                 await app.start()
             with pytest.raises(RuntimeError, match="maintenance"):
@@ -981,6 +983,7 @@ def test_cancelled_migration_holds_maintenance_and_storage_guards_until_worker_s
 
 def test_profile_review_excludes_a_config_write_already_running_on_another_thread(environment) -> None:
     app = object.__new__(SevenDays)
+    app.directory = environment[0]
     app._profile_storage_lock = Lock()
     app._maintenance_lock = asyncio.Lock()
     app.check_running = lambda: False

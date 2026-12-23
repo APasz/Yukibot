@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 
 from pydantic import field_validator, model_validator
 
-from _file import InsufficientDiskSpaceError, atomic_write_files, require_free_disk_space
+from _file import InsufficientDiskSpaceError, atomic_write_files, require_free_disk_space, sync_directory
 from apps._config import AppVersion
 from apps._profile_models import (
     EOS_ID_PATTERN, PROFILE_IDENTIFIER, STEAM_ID_PATTERN, ProfileModel, migration_relative_path,
@@ -199,6 +199,10 @@ def _read_player_records(pointer: Path) -> ET.Element:
     return root
 
 
+def read_profile_history(pointer: Path) -> ProfileIdentityHistory:
+    return ProfileIdentityHistory.model_validate_json(_read_profile_data(pointer))
+
+
 def load_profile_catalog(saves_root: Path) -> ProfileCatalog:
     """Per-save histories remain authoritative when saves are exported or moved."""
     saves_root = saves_root.resolve()
@@ -207,7 +211,7 @@ def load_profile_catalog(saves_root: Path) -> ProfileCatalog:
     saves: list[ProfileSaveMappings] = []
     for pointer in sorted(saves_root.glob(f"*/*/{PROFILE_SAVE_MAPPING_NAME}")):
         _safe_path(saves_root, pointer.relative_to(saves_root).as_posix())
-        history = ProfileIdentityHistory.model_validate_json(_read_profile_data(pointer))
+        history = read_profile_history(pointer)
         saves.append(ProfileSaveMappings(
             save_id=pointer.parent.relative_to(saves_root).as_posix(), identities=history.identities,
         ))
@@ -689,14 +693,6 @@ def _sync_file(pointer: Path) -> None:
         os.fsync(source.fileno())
 
 
-def _sync_directory(pointer: Path) -> None:
-    descriptor = os.open(pointer, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _sync_parents(paths: tuple[Path, ...], directory: Path, saves_root: Path) -> None:
     parents: set[Path] = set()
     for path in paths:
@@ -709,7 +705,7 @@ def _sync_parents(paths: tuple[Path, ...], directory: Path, saves_root: Path) ->
                 break
             pointer = pointer.parent
     for pointer in sorted(parents, key=lambda value: len(value.parts), reverse=True):
-        _sync_directory(pointer)
+        sync_directory(pointer)
 
 
 def _write_backup_manifest(backup: Path, record: _BackupManifest, *, pending: bool = False) -> None:
@@ -722,7 +718,7 @@ def _write_backup_manifest(backup: Path, record: _BackupManifest, *, pending: bo
     atomic_write_files(outputs)
     for pointer in outputs:
         _sync_file(pointer)
-    _sync_directory(backup)
+    sync_directory(backup)
 
 
 def _cleanup_staged_files(backup: Path) -> bool:
@@ -741,7 +737,7 @@ def _finish_backup_cleanup(backup: Path) -> None:
         return
     try:
         (backup / "pending").unlink(missing_ok=True)
-        _sync_directory(backup)
+        sync_directory(backup)
     except OSError:
         log.warning("Could not clear completed profile migration marker: %s", backup, exc_info=True)
 

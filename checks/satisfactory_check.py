@@ -1164,22 +1164,15 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(filename, "SERVER-SESSION_autosave_0.sav")
         self.assertEqual(content, b"save:SERVER-SESSION_autosave_0.sav")
 
-        upload_source = self.temp_path / "uploaded-save.sav"
+        upload_source = self.temp_path / "NewUpload.sav"
         upload_source.write_bytes(b"satisfactory-save")
 
-        uploaded = await app.upload_save_file_async(
-            root_id="saves",
-            upload_name="NewUpload.sav",
-            source_path=upload_source,
-        )
-
+        await app.upload_live_save(upload_source)
         self.assertEqual(self.bridge.uploaded_save_names, ["NewUpload.sav"])
+        uploaded = next(save for save in await app.list_save_files_async() if save.label == upload_source.name)
         self.assertEqual(uploaded.relative_path, "UPLOADED-SESSION/NewUpload.sav")
-
-        deleted = await app.delete_save_file_async(file_id=uploaded.id)
-
+        await app.delete_reviewed_save_async(uploaded)
         self.assertEqual(self.bridge.deleted_save_names, ["NewUpload.sav"])
-        self.assertEqual(deleted.id, uploaded.id)
 
     async def test_activity_providers_report_day_counter_and_stage(self) -> None:
         app = self._activity_app()

@@ -35,8 +35,10 @@ from node_api.app_state import ClientPackFilePreview
 from node_api.client_pack import NodeClientPackService
 from node_api.mod_routes import register_mod_routes
 from node_api.mod_service import NodeModService
+from node_auth import NodeApiScope
 from web_api.browser import BrowserBodyLimitMiddleware
 from web_api.mod_routes import create_mod_router
+from web_api.save_routes import create_save_router
 from web_dash.service import ModWebService
 
 MODS = "/api/node/apps/minecraft_alpha/mods"
@@ -295,12 +297,19 @@ def test_stale_edit_cannot_overwrite_notes(workspace: tuple[FastAPI, Mod_Manager
         assert manager.get(row["name"]).cfg.notes == "reviewed"
 
 
-def test_portal_streams_only_authenticated_multipart_uploads() -> None:
+@pytest.mark.parametrize(("section", "scope"), [("mods", NodeApiScope.MODS_WRITE), ("saves", NodeApiScope.SAVES_WRITE)])
+def test_portal_streams_only_authenticated_multipart_uploads(section: str, scope: NodeApiScope) -> None:
     service = ModWebService()
     api = FastAPI()
     api.add_middleware(BrowserBodyLimitMiddleware)
     api.include_router(create_mod_router(service))
-    path = f"{BASE}/mods/upload"
+    api.include_router(create_save_router(service))
+    path = f"{BASE}/{section}/upload"
+    response = {"message": "installed"} if section == "mods" else {
+        "upload_id": "d" * 32, "revision": "a" * 64, "expires_at": "2026-10-01T10:00:00Z",
+        "filenames": ["large.zip"], "suggested": {"kind": "files"}, "includes_save": True,
+        "includes_terrain": False, "matching_terrain": False,
+    }
     payload = b"x" * (3 * 1024 * 1024)
 
     async def receive(request: web.Request) -> web.Response:
@@ -314,11 +323,11 @@ def test_portal_streams_only_authenticated_multipart_uploads() -> None:
             assert chunk == payload[received : received + len(chunk)]
             received += len(chunk)
         assert received == len(payload)
-        return web.json_response({"message": "installed"})
+        return web.json_response(response)
 
     async def exercise() -> None:
         node = web.Application()
-        node.router.add_post("/apps/example/mods/upload", receive)
+        node.router.add_post(f"/apps/example/{section}/upload", receive)
         async with (
             UploadServer(node) as upstream,
             AsyncClient(
@@ -330,7 +339,7 @@ def test_portal_streams_only_authenticated_multipart_uploads() -> None:
             access = AsyncMock(return_value=(USER, upstream_node))
             with (
                 patch.object(service, "workspace_access", access),
-                patch.object(service, "_remote_token", return_value="signed"),
+                patch.object(service, "_remote_token", return_value="signed") as token,
             ):
                 assert (await client.post(f"{BASE}/mods/batch", content=payload)).status_code == 413
                 assert (await client.post(path, headers={"Origin": "https://evil.invalid"})).status_code == 403
@@ -339,7 +348,8 @@ def test_portal_streams_only_authenticated_multipart_uploads() -> None:
                     result = await client.post(
                         path, files={"upload": ("large.zip", payload)}, headers={"cookie": "secret=value"}
                     )
-                    assert result.json() == {"message": "installed"}
+                    assert result.json() == response
+                    token.assert_called_once_with(node=upstream_node, app_name="example", scopes=(scope,), user=USER)
                     assert access.await_args is not None
                     assert access.await_args.kwargs["level"] == Power_Level.user
                 finally:

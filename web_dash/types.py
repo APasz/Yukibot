@@ -689,9 +689,6 @@ class ModWebBasePageModel:
     supports_configs: bool
     config_read_level: Power_Level
     config_write_level: Power_Level
-    supports_save_uploads: bool
-    supports_save_rename: bool
-    save_write_level: Power_Level
     configs: NodeConfigList
     saves: NodeSaveList | None
     app_stats: NodeAppRuntimeSummary | None

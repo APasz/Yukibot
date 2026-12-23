@@ -328,7 +328,10 @@ def test_nested_world_and_save_roots_use_the_exact_level(tmp_path: Path) -> None
     game.directory = tmp_path
     game._file_settings = manager.app.pointer
     game.settings = manager
-    assert game.save_file_roots[0].path == target.parent.parent
+    (target.parent.parent / "level.dat").touch()
+    level_id = "worlds/second  "
+    assert game.resolve_save_file(f"world/{level_id}") == target.parent.parent
+    assert game.settings.app.reference_options("worlds")[level_id] == level_id
     roots = {root.id: root for root in game.config_file_roots}
     assert roots["server-config"].path == target.parent
     validate = roots["server"].content_validator

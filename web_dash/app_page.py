@@ -1161,7 +1161,7 @@ class ModWebAppPageMixin(
             case ModWebAppSectionKind.SETTINGS:
                 return self._settings_section_badges(model=model)
             case ModWebAppSectionKind.SAVES:
-                return self._save_section_badges(model=model, user=user)
+                return self._save_section_badges(model=model)
             case ModWebAppSectionKind.CONSOLE:
                 return self._console_section_badges(model=model)
             case ModWebAppSectionKind.CHAT:
@@ -1279,11 +1279,10 @@ class ModWebAppPageMixin(
             badges.append(_ModWebBadgeSpec(text=f"{settings.restricted_count} restricted", tone="warn"))
         return tuple[_ModWebBadgeSpec, ...](badges)
 
+    @staticmethod
     def _save_section_badges(
-        self,
         *,
         model: ModWebBasePageModel,
-        user: ModWebUser,
     ) -> tuple[_ModWebBadgeSpec, ...]:
         saves: NodeSaveList | None = model.saves
         if saves is None:
@@ -1297,10 +1296,6 @@ class ModWebAppPageMixin(
         directory_count: int = sum(1 for save in saves.saves if save.kind == "directory")
         if directory_count > 0:
             badges.append(_ModWebBadgeSpec(text=f"{directory_count} folders", tone="grey"))
-        if (model.supports_save_uploads or model.supports_save_rename) and not self._user_has_level(
-            user, model.save_write_level
-        ):
-            badges.append(_ModWebBadgeSpec(text=f"{model.save_write_level.name.title()} write", tone="warn"))
         return tuple[_ModWebBadgeSpec, ...](badges)
 
     @staticmethod

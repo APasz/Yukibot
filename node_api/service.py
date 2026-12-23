@@ -125,6 +125,8 @@ from .settings import (
 )
 from .settings_routes import register_settings_routes
 from .profile_routes import register_profile_routes
+from .save_routes import register_save_routes
+from .saves import NodeSaveService
 from .storage_routes import register_storage_routes
 from .system_routes import register_system_routes
 from .upload import NodeApiRequestBodyLimitMiddleware
@@ -392,7 +394,12 @@ class NodeApiService:
                 traffic_log=traffic_log,
             )
         )
+        self.saves = NodeSaveService(
+            manager=self._require_manager, acl=self._require_acl, operations=self._app_operations,
+            invalidate=self._saves_changed,
+        )
         self.storage = storage_service.NodeStorageService(
+            runtime_loop=lambda: self._manager.runtime_loop if self._manager is not None else None,
             node_name=lambda: self.node_name,
             current_acl=lambda: self._acl,
             invalidate_client_pack_content=self._invalidate_client_pack_content,
@@ -556,6 +563,10 @@ class NodeApiService:
         self._app_state_cache.invalidate(app_name)
         self.system_monitoring.invalidate_summary_cache()
 
+    def _saves_changed(self, app: App) -> None:
+        self._invalidate_state_caches(app_name=app.name)
+        self._invalidate_mod_inventory(app.name)
+
     def _invalidate_mod_inventory(self, app_name: str) -> None:
         self._mod_service.invalidate_inventory(app_name)
 
@@ -598,6 +609,7 @@ class NodeApiService:
                         raise
         self.maps.close()
         self._downloads.close()
+        self.saves.close()
         history_task = self._system_history_task
         self._system_history_task = None
         self._app_mutations.cancel_pending()
@@ -634,6 +646,7 @@ class NodeApiService:
                 try:
                     await self.app_installer.cleanup_download_cache()
                     await self._downloads.cleanup()
+                    await self.saves.cleanup()
                     await self._mod_service.cleanup_mod_uploads(self._manager.apps.values() if self._manager is not None else ())
                 except Exception:
                     log.exception(
@@ -651,6 +664,7 @@ class NodeApiService:
             NodeApiRequestBodyLimitMiddleware,
             max_bytes=config.NODE_API_UPLOAD_MAX_BYTES,
             mod_max_bytes=config.NODE_API_MOD_UPLOAD_MAX_BYTES,
+            save_max_bytes=config.NODE_API_SAVE_UPLOAD_MAX_BYTES,
             api_prefix=_NODE_API_PREFIX,
         )
         nicegui_app.add_middleware(
@@ -774,6 +788,10 @@ class NodeApiService:
             downloads=downloads,
         )
 
+        register_save_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, saves=self.saves,
+            storage=self.storage, downloads=downloads, api_prefix=_NODE_API_PREFIX,
+        )
         register_storage_routes(
             nicegui_app,
             auth=self.request_auth,
@@ -902,6 +920,7 @@ class NodeApiService:
             enabled=app.cfg.enabled,
             supports_mods=getattr(app, "mod_catalog", None) is not None,
             client_pack_published_version=app.cfg.client_pack_published_version,
+            supports_saves=app.supports_save_files,
             supports_configs=app.supports_config_files,
             supports_settings=app.supports_settings,
             supports_console_actions=bool(
@@ -971,9 +990,6 @@ class NodeApiService:
             player_count=player_count,
             player_capacity=player_capacity,
             connected_player_names=connected_player_names,
-            supports_saves=app.supports_save_files,
-            supports_save_uploads=app.supports_save_uploads,
-            supports_save_rename=app.supports_save_rename,
             supports_blueprints=bool(getattr(app, "supports_blueprints", False)),
             supports_updates=update_info is not None,
             steam_update_supported=app.steam_update_supported,

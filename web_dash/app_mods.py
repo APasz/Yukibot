@@ -7,7 +7,6 @@ from collections.abc import AsyncGenerator
 from typing import Literal
 from urllib.parse import quote
 
-import aiohttp
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel
 
@@ -29,7 +28,6 @@ from .constants import (
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
 )
-from .node_transport import NodeHttpError
 from .types import ModWebNodeLink
 from .workspace import ModWebWorkspaceMixin
 
@@ -209,29 +207,9 @@ class ModWebModsMixin(ModWebWorkspaceMixin):
     ) -> NodeModUploadPreview | ModUploadResult:
         """Forward multipart bytes directly. Only the receiving node spools files."""
         user, node = await self.workspace_access(request, node_name, level=Power_Level.user)
-        content_type = request.headers.get("content-type", "")
-        if content_type.partition(";")[0].strip().lower() != "multipart/form-data":
-            raise HTTPException(415, "Use a multipart mod upload.")
-        token = self._remote_token(node=node, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,), user=user)
-        base = self._absolute_node_api_base_url(node.api_base_url).rstrip("/")
-        path = _path(app_name, "upload/inspect" if inspect else "upload")
-        headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type}
-        if length := request.headers.get("content-length"):
-            headers["Content-Length"] = length
-        session = await self._remote_http_client()
-        with node_request():
-            try:
-                async with session.post(
-                    base + path,
-                    headers=headers,
-                    params={"placement": placement.value},
-                    data=request.stream(),
-                    timeout=self._aiohttp_client_timeout(_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT, streaming=True),
-                    allow_redirects=False,
-                ) as response:
-                    if response.status >= 400:
-                        raise await NodeHttpError.from_response(base + path, response)
-                    result = NodeModUploadPreview if inspect else ModUploadResult
-                    return result.model_validate_json(await response.read())
-            except (aiohttp.ClientError, TimeoutError) as error:
-                raise HTTPException(502, "Mod transfer interrupted.") from error
+        result = NodeModUploadPreview if inspect else ModUploadResult
+        return await self.stream_workspace_upload(
+            request, node, app_name, user, scope=NodeApiScope.MODS_WRITE,
+            path=_path(app_name, "upload/inspect" if inspect else "upload"),
+            params={"placement": placement.value}, result=result,
+        )

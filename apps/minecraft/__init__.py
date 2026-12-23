@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TypeAlias, TypeGuard, cast
+from typing import BinaryIO, TypeAlias, TypeGuard, cast
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
 import hikari
@@ -37,7 +37,7 @@ from _discord import (
     URLVariant,
     render_plain_reference_prefix,
 )
-from _file import File_Utils
+from _file import require_free_disk_space
 from _json_data import decode_json
 from _minecraft_heads import minecraft_avatar_uri
 from _security import Power_Level
@@ -69,13 +69,11 @@ from apps._instances import as_json_mapping
 from apps._mod import Mod, humanise_mod_identifier
 from apps._rcon import RconClient
 from apps._registry import AppRegistration
-from apps._save_files import (
-    AppSaveEntry,
-    AppSaveRoot,
-    AppSaveRootMode,
-    describe_app_save_path,
-    get_app_save_root,
-    replace_directory_from_zip,
+from apps._save_files import AppSaveEntry, AppSaveRoot, AppSaveRootMode, describe_app_save_path
+from apps._save_models import SaveDestination, SaveFormat, SavePolicy, WorldImport
+from apps._save_transactions import commit_saves, require_save_path
+from apps._save_storage import (
+    PreparedSave, extract_save_member, open_save_archive, raise_walk_error, save_archive_root,
 )
 from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints
 from apps._setting_models import SettingCondition
@@ -2865,6 +2863,22 @@ def _valid_world_name(level: str) -> bool:
     return bool(level.strip() and relative.parts) and not relative.anchor and ".." not in relative.parts and "\0" not in level
 
 
+def _world_folders(directory: Path) -> tuple[str, ...]:
+    """Share recursive discovery with Level Name, pruning installed worlds and managed files."""
+    worlds: list[str] = []
+    for parent, children, files in directory.walk(on_error=raise_walk_error):
+        if parent != directory and "level.dat" in files and (parent / "level.dat").is_file(follow_symlinks=False):
+            relative = parent.relative_to(directory).as_posix()
+            if _valid_world_name(relative):
+                worlds.append(relative)
+            children.clear()
+        else:
+            children[:] = [
+                name for name in children if not name.startswith(".") and not (parent / name).is_junction()
+            ]
+    return tuple(sorted(worlds, key=lambda value: (value.casefold(), value)))
+
+
 def _world_path(directory: Path, level: object, *children: str) -> Path:
     """Resolve the exact Java level name and keep every managed path under its root."""
     if not isinstance(level, str) or not _valid_world_name(level):
@@ -2884,11 +2898,15 @@ def _world_path(directory: Path, level: object, *children: str) -> Path:
     return path
 
 
-def _validate_world_properties(directory: Path, source: str) -> None:
+def _stored_world_name(source: str) -> str:
     levels = [entry.value for entry in parse_properties(source) if entry.key == "level-name"]
     if len(levels) > 1:
         raise ValueError("Duplicate Minecraft server property: level-name")
-    _world_path(directory, levels[0] if levels else _DEFAULT_WORLD, "serverconfig", _COMPUTERCRAFT_CONFIG_FILE_NAME)
+    return levels[0] if levels else _DEFAULT_WORLD
+
+
+def _validate_world_properties(directory: Path, source: str) -> None:
+    _world_path(directory, _stored_world_name(source), "serverconfig", _COMPUTERCRAFT_CONFIG_FILE_NAME)
 
 
 def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[str], ...]:
@@ -3111,11 +3129,7 @@ class Minecraft_Settings(App_Settings):
         self.register_reference_source("worlds", self._world_references)
 
     def _world_references(self) -> Mapping[str, str]:
-        return reference_ids(
-            path.name for path in self.pointer.parent.iterdir()
-            if path.info.is_dir(follow_symlinks=False) and path.name == path.name.strip() and _valid_world_name(path.name)
-            and (path / "level.dat").is_file(follow_symlinks=False)
-        )
+        return reference_ids(_world_folders(self.pointer.parent))
 
     @property
     def available_options(self) -> list[Setting]:
@@ -3471,56 +3485,62 @@ class Minecraft(App[Minecraft_Config]):
             )
         return tuple(roots)
 
+    save_policy = SavePolicy(format=SaveFormat.WORLD, extensions=(".zip",), setting_key="level-name")
+
     @property
     def save_file_roots(self) -> tuple[AppSaveRoot, ...]:
-        return (
-            AppSaveRoot(
-                id="world",
-                label="Current World",
-                path=self._world_directory_path(),
-                mode=AppSaveRootMode.SELF,
-                include_files=False,
-                include_directories=True,
-            ),
+        return (AppSaveRoot("world", "Worlds", self.directory, AppSaveRootMode.CHILDREN, include_files=False),)
+
+    def list_save_files(self) -> tuple[AppSaveEntry, ...]:
+        root, = self.save_file_roots
+        return tuple(
+            describe_app_save_path(root=root, path=self.directory / folder, relative_path=folder, selection=folder)
+            for folder in _world_folders(self.directory)
         )
 
-    @property
-    def supports_save_uploads(self) -> bool:
-        return True
+    def prepare_save_archive(self, archive: Path | BinaryIO, *, directory: Path, name: str) -> PreparedSave:
+        staged = directory / "world"
+        with open_save_archive(archive) as (zipped, entries):
+            prefix = save_archive_root(entries, frozenset({"level.dat"}))
+            require_free_disk_space(directory, sum(member.file_size for member, _ in entries))
+            for member, path in entries:
+                extract_save_member(zipped, member, staged / path.relative_to(prefix))
 
-    @property
-    def supports_save_delete(self) -> bool:
-        return True
+        def install(destination: SaveDestination, replacements: Mapping[str, str]) -> None:
+            if not isinstance(destination, WorldImport):
+                raise ValueError("Choose a Minecraft world folder.")
+            folder = destination.folder
+            if (
+                not _valid_world_name(folder) or Path(folder).as_posix() != folder or "\\" in folder
+                or any(part.startswith(".") or not part.strip() for part in Path(folder).parts)
+            ):
+                raise ValueError("Invalid world folder.")
+            path = self.directory / folder
+            require_save_path(self.directory, path)
+            if path.exists() and not (path / "level.dat").is_file(follow_symlinks=False):
+                raise FileExistsError("Only existing Minecraft worlds can be replaced.")
+            for parent in path.parents:
+                if parent == self.directory:
+                    break
+                if (parent / "level.dat").is_file(follow_symlinks=False):
+                    raise ValueError("A world cannot be installed inside another world.")
+            root, = self.save_file_roots
+            commit_saves({path: (staged, root.entry_id(folder))}, root=self.directory, replacements=replacements)
 
-    def upload_save_file(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
-        root = get_app_save_root(self.save_file_roots, root_id)
-        if Path(upload_name).suffix.casefold() != ".zip":
-            raise ValueError("Minecraft save uploads must be .zip archives.")
-        destination = root.resolved_path
-        temp_parent = destination.parent
-        temp_parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_parent) as temp_dir:
-            extracted_path = Path(temp_dir) / destination.name
-            replace_directory_from_zip(archive_path=source_path, destination=extracted_path)
-            File_Utils.remove(destination, silent=True, resolve=False)
-            File_Utils.move(extracted_path, destination, overwrite=False)
-        return describe_app_save_path(root=root, path=destination, relative_path=destination.name)
+        return PreparedSave(WorldImport(folder=Path(name).stem), install)
 
-    def delete_save_file(self, *, file_id: str) -> AppSaveEntry:
-        if self.check_running():
-            raise ValueError("Stop the server before deleting its current world.")
-        try:
-            current_save = next(save for save in self.list_save_files() if save.id == file_id)
-        except StopIteration as xcp:
-            raise FileNotFoundError(f"Unknown save file: {file_id}") from xcp
-        save_path = self.resolve_save_file(file_id)
-        File_Utils.remove(save_path, silent=False, resolve=False)
-        return current_save
+    def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
+        configured = self._world_directory_path()
+        return frozenset(entry.id for entry in entries if entry.path == configured)
 
     def _world_directory_path(self, *children: str) -> Path:
         manager: Settings_Manager | None = getattr(self, "settings", None)
         setting = manager.app.get_setting("level-name") if manager is not None else None
-        level = setting.require_value() if setting is not None else _DEFAULT_WORLD
+        if setting is None:
+            pointer = self.directory / "server.properties"
+            level = _stored_world_name(pointer.read_text(config.STR_ENCODE)) if pointer.exists() else _DEFAULT_WORLD
+        else:
+            level = setting.require_value()
         return _world_path(self.directory, level, *children)
 
     @property

@@ -81,9 +81,7 @@ from .runtime_imports import (
     NodeModMutationResult,
     NodeModPortalVersionList,
     NodeModUploadBatchResult,
-    NodeSaveBatchMutationResult,
     NodeSaveList,
-    NodeSaveMutationResult,
     NodeSettingList,
     NodeSettingMutationResult,
     NodeSettingsActionResult,
@@ -780,9 +778,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     supports_configs=entry.supports_configs,
                     config_read_level=entry.config_read_level,
                     config_write_level=entry.config_write_level,
-                    supports_save_uploads=entry.supports_save_uploads,
-                    supports_save_rename=entry.supports_save_rename,
-                    save_write_level=entry.save_write_level,
                     mods=page_data.mods,
                     configs=page_data.configs,
                     saves=page_data.saves,
@@ -847,9 +842,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     supports_configs=entry.supports_configs,
                     config_read_level=entry.config_read_level,
                     config_write_level=entry.config_write_level,
-                    supports_save_uploads=entry.supports_save_uploads,
-                    supports_save_rename=entry.supports_save_rename,
-                    save_write_level=entry.save_write_level,
                     configs=page_data.configs,
                     saves=page_data.saves,
                     app_stats=page_data.app_stats,
@@ -1469,32 +1461,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             ),
         )
 
-    def _direct_save_upload_target(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-    ) -> ModWebDirectUploadTarget:
-        return self._direct_upload_target(
-            model=model,
-            user=user,
-            scope=NodeApiScope.SAVES_WRITE,
-            path=f"/apps/{quote(model.app_name, safe='')}/saves/upload",
-        )
-
-    def _direct_inferred_save_upload_target(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        user: ModWebUser,
-    ) -> ModWebDirectUploadTarget:
-        return self._direct_upload_target(
-            model=model,
-            user=user,
-            scope=NodeApiScope.SAVES_WRITE,
-            path=f"/apps/{quote(model.app_name, safe='')}/saves/upload-inferred",
-        )
-
     def _direct_upload_target(
         self,
         *,
@@ -1701,90 +1667,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
     ) -> NodeBlueprintList:
         return await self._http_app_access(node, app_name, user).blueprints()
 
-    def _remote_save_upload(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        root_id: str,
-        upload_path: Path,
-        upload_name: str,
-        user: ModWebUser,
-    ) -> NodeSaveMutationResult:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.SAVES_WRITE,),
-            user=user,
-        )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/saves/upload"
-        try:
-            with upload_path.open("rb") as handle:
-                response: Response = self._remote_sync_http_client().post(
-                    url,
-                    data={"root_id": root_id, "filename": upload_name, "upload_transport": "relay"},
-                    files={"upload": (upload_name, handle, "application/octet-stream")},
-                    headers={"Authorization": f"Bearer {token}"},
-                    timeout=_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-                )
-        except requests.RequestException as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Remote node rejected the request: url={url} status={response.status_code} "
-                f"detail={self._response_detail(response)}"
-            )
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError as xcp:
-            raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeSaveMutationResult.from_mapping(_json_object(payload, context="Remote node response"))
-
-    def _remote_inferred_save_uploads(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        upload_files: tuple[tuple[str, Path], ...],
-        user: ModWebUser,
-    ) -> NodeSaveBatchMutationResult:
-        token: str = self._remote_token(
-            node=node,
-            app_name=app_name,
-            scopes=(NodeApiScope.SAVES_WRITE,),
-            user=user,
-        )
-        node_api_base_url = self._absolute_node_api_base_url(node.api_base_url)
-        url: str = f"{node_api_base_url.rstrip('/')}/apps/{quote(app_name, safe='')}/saves/upload-inferred"
-        opened_handles: list[BinaryIO] = []
-        try:
-            request_files: list[tuple[str, tuple[str, BinaryIO, str]]] = []
-            for upload_name, upload_path in upload_files:
-                handle = upload_path.open("rb")
-                opened_handles.append(handle)
-                request_files.append(("upload", (upload_name, handle, "application/octet-stream")))
-            response: Response = self._remote_sync_http_client().post(
-                url,
-                data={"upload_transport": "relay"},
-                files=request_files,
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=_REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as xcp:
-            raise RuntimeError(f"Remote node request failed: url={url} error={type(xcp).__name__}: {xcp}") from xcp
-        finally:
-            for handle in opened_handles:
-                handle.close()
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Remote node rejected the request: url={url} status={response.status_code} "
-                f"detail={self._response_detail(response)}"
-            )
-        try:
-            payload: object = cast(object, response.json())
-        except ValueError as xcp:
-            raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeSaveBatchMutationResult.from_mapping(_json_object(payload, context="Remote node response"))
-
     def _remote_blueprint_upload(
         self,
         node: ModWebNodeLink,
@@ -1830,42 +1712,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         except ValueError as xcp:
             raise RuntimeError("Remote node returned invalid JSON.") from xcp
         return NodeBlueprintMutationResult.from_mapping(_json_object(payload, context="Remote node response"))
-
-    async def _remote_save_rename_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        save_id: str,
-        new_name: str,
-        user: ModWebUser,
-    ) -> NodeSaveMutationResult:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/saves/{quote(save_id, safe='/')}/rename",
-            scopes=(NodeApiScope.SAVES_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={"new_name": new_name},
-        )
-        return NodeSaveMutationResult.from_mapping(payload)
-
-    async def _remote_save_delete_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        save_id: str,
-        user: ModWebUser,
-    ) -> NodeSaveMutationResult:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/saves/{quote(save_id, safe='/')}",
-            scopes=(NodeApiScope.SAVES_WRITE,),
-            user=user,
-            method="DELETE",
-        )
-        return NodeSaveMutationResult.from_mapping(payload)
 
     async def _remote_blueprint_delete_async(
         self,

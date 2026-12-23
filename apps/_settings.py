@@ -2,7 +2,8 @@ import json
 import logging
 import math
 import secrets
-from collections.abc import Callable, Iterable, KeysView, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, KeysView, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cache, lru_cache
@@ -20,6 +21,7 @@ from _audit import audit_log
 from _file import atomic_write_files
 from _security import Power_Level
 from apps._config import App_Config, AppVersion, normalise_app_version
+from apps._save_transactions import RECOVERY_REQUIRED, pending_import
 from apps._setting_metadata import (
     DEFAULT_HINTS, RESTART_HINTS, SETTING_SOURCE_LABEL, ReferenceOptions, ReferenceResolver, ReferenceSourceName, SettingHints,
     SettingsConflictError as SettingsConflictError, SettingValidationError, validate_input_unit,
@@ -1268,6 +1270,7 @@ class Settings_Manager:
         self.app = settings
         self._drafts: dict[int, dict[str, object | hikari.UndefinedType]] = {}
         self._revision_key = secrets.token_bytes(32)
+        self._storage_lock = Lock()
         had_version_getter = self.app.has_version_getter
         self.app.set_version_getter(lambda: self.config.version)
         if not had_version_getter:
@@ -1504,27 +1507,40 @@ class Settings_Manager:
             pending_change_count=len(resolved),
         )
 
-    def load(self, actor_user_id: int | None = None) -> None:
-        previous_values = [(setting, setting.value) for setting in self.app._options]
-        previous_conditions = self.app.conditions
+    @contextmanager
+    def reserve_storage(self) -> Generator[None]:
+        """Exclude cross-thread saves and settings changes without waiting on another loop."""
+        if not self._storage_lock.acquire(blocking=False):
+            raise SettingsConflictError("A save or settings change is already in progress.")
         try:
-            self.app.load()
-        except Exception:
-            for setting, previous_value in previous_values:
-                setting.value = previous_value
-            log.error("Settings reload failed; restored loaded values: app=%s file=%s", self.config.name, self.app.pointer)
-            raise
-        if actor_user_id is None:
-            self._drafts.clear()
-            return
-        draft_count = len(self._drafts.pop(self._actor_key(actor_user_id), {}))
-        self._prune_redundant_drafts(previous_conditions)
-        audit_log(
-            "setting.drafts_reloaded",
-            actor_user_id=self._actor_key(actor_user_id),
-            app_name=self.config.name,
-            discarded_draft_count=draft_count,
-        )
+            if pending_import(self.config.directory):
+                raise SettingsConflictError(RECOVERY_REQUIRED)
+            yield
+        finally:
+            self._storage_lock.release()
+
+    def load(self, actor_user_id: int | None = None) -> None:
+        with self.reserve_storage():
+            previous_values = [(setting, setting.value) for setting in self.app._options]
+            previous_conditions = self.app.conditions
+            try:
+                self.app.load()
+            except Exception:
+                for setting, previous_value in previous_values:
+                    setting.value = previous_value
+                log.error("Settings reload failed; restored loaded values: app=%s file=%s", self.config.name, self.app.pointer)
+                raise
+            if actor_user_id is None:
+                self._drafts.clear()
+                return
+            draft_count = len(self._drafts.pop(self._actor_key(actor_user_id), {}))
+            self._prune_redundant_drafts(previous_conditions)
+            audit_log(
+                "setting.drafts_reloaded",
+                actor_user_id=self._actor_key(actor_user_id),
+                app_name=self.config.name,
+                discarded_draft_count=draft_count,
+            )
 
     def save(
         self, actor_user_id: int, *, edits: Sequence[tuple[Setting[T], str]] = (),
@@ -1532,43 +1548,44 @@ class Settings_Manager:
         snapshot: SettingsSnapshot | None = None, allow_reference_labels: bool = True,
     ) -> None:
         """Validate the entire batch before committing any of the actor's drafts."""
-        actor_key = self._actor_key(actor_user_id)
-        options = snapshot.options if snapshot else self._current_options()
-        _, drafts = self._prepare_edits(
-            actor_key, edits, options, saving=True, structured=structured, snapshot=snapshot,
-            allow_reference_labels=allow_reference_labels,
-        )
-        self.app.check_files_current()
-        previous_values = [(setting, setting.value) for setting in self.app._options]
-        for setting in options:
-            draft_value = drafts.get(setting.key, hikari.UNDEFINED)
-            if isinstance(draft_value, hikari.UndefinedType):
-                continue
-            setting.value = draft_value
-        try:
-            if structured:
-                self.app.save_structured(structured, snapshot=snapshot)
-            else:
-                self.app.save()
-        except Exception:
-            for setting, previous_value in previous_values:
-                setting.value = previous_value
-            log.error(
-                "Settings save failed; restored loaded values and retained drafts: app=%s file=%s setting_keys=%s",
-                self.config.name, self.app.pointer, sorted(drafts),
+        with self.reserve_storage():
+            actor_key = self._actor_key(actor_user_id)
+            options = snapshot.options if snapshot else self._current_options()
+            _, drafts = self._prepare_edits(
+                actor_key, edits, options, saving=True, structured=structured, snapshot=snapshot,
+                allow_reference_labels=allow_reference_labels,
             )
-            raise
-        self._drafts.pop(actor_key, None)
-        self._prune_redundant_drafts()
-        for setting, _ in edits:
-            setting._remember_input(setting.value, actor_user_id=actor_key)
-        audit_log(
-            "setting.drafts_saved",
-            actor_user_id=actor_key,
-            app_name=self.config.name,
-            saved_setting_keys=sorted(drafts.keys() | (structured or {}).keys()),
-            saved_setting_count=len(drafts) + len(structured or ()),
-        )
+            self.app.check_files_current()
+            previous_values = [(setting, setting.value) for setting in self.app._options]
+            for setting in options:
+                draft_value = drafts.get(setting.key, hikari.UNDEFINED)
+                if isinstance(draft_value, hikari.UndefinedType):
+                    continue
+                setting.value = draft_value
+            try:
+                if structured:
+                    self.app.save_structured(structured, snapshot=snapshot)
+                else:
+                    self.app.save()
+            except Exception:
+                for setting, previous_value in previous_values:
+                    setting.value = previous_value
+                log.error(
+                    "Settings save failed; restored loaded values and retained drafts: app=%s file=%s setting_keys=%s",
+                    self.config.name, self.app.pointer, sorted(drafts),
+                )
+                raise
+            self._drafts.pop(actor_key, None)
+            self._prune_redundant_drafts()
+            for setting, _ in edits:
+                setting._remember_input(setting.value, actor_user_id=actor_key)
+            audit_log(
+                "setting.drafts_saved",
+                actor_user_id=actor_key,
+                app_name=self.config.name,
+                saved_setting_keys=sorted(drafts.keys() | (structured or {}).keys()),
+                saved_setting_count=len(drafts) + len(structured or ()),
+            )
 
 
 # AiviA APasz

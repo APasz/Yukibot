@@ -10,7 +10,7 @@ import signal
 import ssl
 from asyncio.events import AbstractEventLoop
 from asyncio.locks import Lock
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -68,7 +68,8 @@ from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstallInput, AppInstanceTemplate
 from apps._registry import AppRegistration
-from apps._save_files import AppSaveEntry, AppSaveEntryKind, AppSaveRoot, AppSaveRootMode
+from apps._save_models import SaveFormat, SavePolicy
+from apps._save_files import AppSaveEntry, AppSaveEntryKind, AppSaveRoot, AppSaveRootMode, SaveApiUnavailable
 from apps._setting_metadata import RESTART_HINTS, ApplyTiming, SettingHints
 from apps._settings import (
     App_Settings,
@@ -878,17 +879,16 @@ class SatisfactorySaveHeader(BaseModel):
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True, str_strip_whitespace=True)
 
-    @field_validator("save_name", "session_name", mode="before")
-    def normalise_required_text(cls, raw: object) -> str:
-        text: str = str(raw).strip()
-        if not text:
-            raise ValueError("save metadata text field must not be empty")
+    @field_validator("save_name", "session_name")
+    def validate_required_text(cls, text: str) -> str:
+        if text in {"", ".", ".."} or any(ord(char) < 32 or char in "/\\" for char in text):
+            raise ValueError("Save and session names must be non-empty path segments.")
         return text
 
     @field_validator("save_date_time", mode="before")
     def normalise_save_date_time(cls, raw: object) -> datetime | object:
         if isinstance(raw, datetime):
-            return raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
+            return raw
 
         text: str = str(raw).strip()
         if not text:
@@ -911,7 +911,11 @@ class SatisfactorySaveHeader(BaseModel):
         except ValueError as xcp:
             raise ValueError("save date time must be a valid Satisfactory timestamp") from xcp
 
-    def to_app_save_entry(self) -> AppSaveEntry:
+    @field_validator("save_date_time")
+    def ensure_timezone(cls, value: datetime) -> datetime:
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+    def to_app_save_entry(self, *, ambiguous: bool = False) -> AppSaveEntry:
         relative_path = f"{self.session_name}/{self.save_name}"
         return AppSaveEntry(
             id=f"{_SATISFACTORY_SAVE_ROOT_ID}/{relative_path}",
@@ -922,6 +926,8 @@ class SatisfactorySaveHeader(BaseModel):
             kind=AppSaveEntryKind.FILE,
             size_bytes=0,
             modified_at=self.save_date_time,
+            world=self.session_name,
+            unavailable_reason="This filename occurs in multiple live sessions." if ambiguous else None,
         )
 
 
@@ -996,17 +1002,14 @@ class SatisfactorySessionEnumerationSnapshot(BaseModel):
         return cls.model_validate(_string_object_mapping(payload, label="enumerate sessions payload"))
 
     def save_entries(self) -> tuple[AppSaveEntry, ...]:
-        entries: list[AppSaveEntry] = []
-        for session in self.sessions:
-            entries.extend(save_header.to_app_save_entry() for save_header in session.save_headers)
-        return tuple(sorted(entries, key=lambda entry: entry.relative_path.casefold()))
-
-    def save_header_by_id(self) -> dict[str, SatisfactorySaveHeader]:
-        return {
-            save_header.to_app_save_entry().id: save_header
-            for session in self.sessions
-            for save_header in session.save_headers
-        }
+        # The server accepts only a filename for downloads and deletes.
+        names = Counter(header.save_name for session in self.sessions for header in session.save_headers)
+        entries = [
+            header.to_app_save_entry(ambiguous=names[header.save_name] > 1)
+            for session in self.sessions for header in session.save_headers
+        ]
+        entries.sort(key=lambda entry: (entry.relative_path.casefold(), entry.relative_path))
+        return tuple(entries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1049,36 +1052,42 @@ class SatisfactoryAPIClient(AsyncSatisfactoryAPI):
         form = aiohttp.FormData()
         form.add_field("_charset_", "utf-8")
         form.add_field("data", json.dumps(envelope), content_type="application/json")
-        form.add_field(
-            "saveGameFile",
-            source_path.read_bytes(),
-            filename=source_path.name,
-            content_type="application/octet-stream",
-        )
+        with source_path.open("rb") as stream:
+            form.add_field(
+                "saveGameFile",
+                stream,
+                filename=save_name,
+                content_type="application/octet-stream",
+            )
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, data=form, headers=headers, ssl=self._get_ssl()) as response:
-                if response.status not in (200, 201, 202, 204):
-                    error_data = await response.json(content_type=None)
-                    raise APIError(
-                        error_code=str(error_data.get("errorCode", "upload_failed")),
-                        message=str(error_data.get("errorMessage", "Save upload failed")),
-                    )
-                if response.status == 204:
-                    return SatisfactoryAPIResponse(success=True, data={})
-
-                content_type = response.headers.get("Content-Type", "")
-                if "application/json" in content_type:
-                    result = await response.json(content_type=None)
-                    if result.get("errorCode"):
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, data=form, headers=headers, ssl=self._get_ssl()) as response:
+                    if response.status not in (200, 201, 202, 204):
+                        error_data = await response.json(content_type=None)
+                        if not is_mapping(error_data):
+                            raise ValueError("Invalid save upload error response.")
                         raise APIError(
-                            error_code=str(result.get("errorCode")),
-                            message=str(result.get("errorMessage", "Save upload failed")),
+                            error_code=str(error_data.get("errorCode", "upload_failed")),
+                            message=str(error_data.get("errorMessage", "Save upload failed")),
                         )
-                    return SatisfactoryAPIResponse(success=True, data=result.get("data"))
-                if content_type == "application/octet-stream":
+                    if response.status == 204:
+                        return SatisfactoryAPIResponse(success=True, data={})
+
+                    content_type = response.headers.get("Content-Type", "")
+                    if "application/json" in content_type:
+                        result = await response.json(content_type=None)
+                        if not is_mapping(result):
+                            raise ValueError("Invalid save upload response.")
+                        if result.get("errorCode"):
+                            raise APIError(
+                                error_code=str(result.get("errorCode")),
+                                message=str(result.get("errorMessage", "Save upload failed")),
+                            )
+                        data = result.get("data")
+                        if data is not None and not is_mapping(data):
+                            raise ValueError("Invalid save upload response data.")
+                        return SatisfactoryAPIResponse(success=True, data=dict(data) if data is not None else {})
                     return SatisfactoryAPIResponse(success=True, data=await response.read())
-                return SatisfactoryAPIResponse(success=True, data=await response.read())
 
 
 class SatisfactoryBridge:
@@ -1118,6 +1127,8 @@ class SatisfactoryBridge:
         response = await method(*args, **kwargs)
         if not isinstance(response, SatisfactoryAPIResponse):
             raise TypeError(f"{method.__name__} returned {type(response).__name__}, expected Response")
+        if not response.success:
+            raise APIError(error_code="request_failed", message="The server declined the request.")
         return response.data
 
     async def query_server_state(self) -> SatisfactoryServerState:
@@ -1909,7 +1920,6 @@ class Satisfactory(App[Satisfactory_Config]):
         self._players: SatisfactoryPlayers = SatisfactoryPlayers(self)
         self._runtime_api_task: asyncio.Task[None] | None = None
         self._api_claim_pending = False
-        self._save_index: dict[str, SatisfactorySaveHeader] = {}
         self.set_activity_providers(_build_satisfactory_activity_providers(self))
 
     def detect_installed_version(self) -> AppVersion | None:
@@ -1946,13 +1956,7 @@ class Satisfactory(App[Satisfactory_Config]):
             ),
         )
 
-    @property
-    def supports_save_uploads(self) -> bool:
-        return True
-
-    @property
-    def supports_save_delete(self) -> bool:
-        return True
+    save_policy = SavePolicy(format=SaveFormat.LIVE, extensions=(".sav",))
 
     @property
     def supports_blueprints(self) -> bool:
@@ -1997,89 +2001,47 @@ class Satisfactory(App[Satisfactory_Config]):
 
     async def list_save_files_async(self) -> tuple[AppSaveEntry, ...]:
         if not self.check_running():
-            self._save_index = {}
             return ()
+        return (await self._enumerate_live_save_sessions()).save_entries()
+
+    async def _save_api[T](self, operation: Callable[[], Awaitable[T]]) -> T:
+        self._require_live_runtime_api()
         try:
-            enumeration = await self._enumerate_live_save_sessions()
-        except RuntimeError as xcp:
-            self._save_index = {}
-            log.warning("%s", xcp)
-            return ()
-        self._save_index = enumeration.save_header_by_id()
-        return enumeration.save_entries()
+            return await operation()
+        except (APIError, aiohttp.ClientError, OSError, TypeError, ValueError) as error:
+            raise SaveApiUnavailable(f"{self.friendly} save API is unavailable.") from error
 
     async def download_save_content(self, file_id: str) -> tuple[str, bytes] | None:
-        self._require_live_save_api()
-        save_header = await self._save_header_for_id(file_id)
-        content = await self._call_live_api(
-            lambda: self._bridge.download_save_game(save_header.save_name),
-            unavailable_detail=f"{self.friendly} save API is unavailable.",
-        )
-        return (save_header.save_name, content)
+        self._require_live_runtime_api()
+        save = next((item for item in await self.list_save_files_async() if item.id == file_id), None)
+        if save is None:
+            raise FileNotFoundError("Unknown save file.")
+        if save.unavailable_reason:
+            raise RuntimeError(save.unavailable_reason)
+        content = await self._save_api(lambda: self._bridge.download_save_game(save.label))
+        if not content:
+            raise SaveApiUnavailable("The server returned an empty save.")
+        return save.label, content
 
-    async def upload_save_file_async(self, *, root_id: str, upload_name: str, source_path: Path) -> AppSaveEntry:
-        self._require_live_save_api()
-        if root_id != _SATISFACTORY_SAVE_ROOT_ID:
-            raise ValueError(f"Unknown save root: {root_id}")
-        if "/" in upload_name or "\\" in upload_name or Path(upload_name).name != upload_name:
-            raise ValueError("Satisfactory save upload filename must not include path separators.")
-        if Path(upload_name).suffix.casefold() != ".sav":
-            raise ValueError("Satisfactory save uploads must use a .sav filename.")
-        await self._call_live_api(
-            lambda: self._bridge.upload_save_game(save_name=upload_name, source_path=source_path),
-            unavailable_detail=f"{self.friendly} save API is unavailable.",
-        )
-        save_header = await self._find_save_header_by_name(upload_name)
-        if save_header is None:
-            raise FileNotFoundError(f"Uploaded save is not yet visible through the Satisfactory API: {upload_name}")
-        return save_header.to_app_save_entry()
+    async def upload_live_save(self, source: Path) -> None:
+        # An accepted upload can take time to appear in the next session enumeration.
+        await self._save_api(lambda: self._bridge.upload_save_game(save_name=source.name, source_path=source))
 
-    async def delete_save_file_async(self, *, file_id: str) -> AppSaveEntry:
-        self._require_live_save_api()
-        save_header = await self._save_header_for_id(file_id)
-        await self._call_live_api(
-            lambda: self._bridge.delete_save_file(save_header.save_name),
-            unavailable_detail=f"{self.friendly} save API is unavailable.",
-        )
-        self._save_index.pop(file_id, None)
-        return save_header.to_app_save_entry()
+    async def delete_reviewed_save_async(self, save: AppSaveEntry) -> None:
+        if save.unavailable_reason:
+            raise RuntimeError(save.unavailable_reason)
+        await self._save_api(lambda: self._bridge.delete_save_file(save.label))
 
     @property
     def default_blueprint_session_name(self) -> str | None:
         return _SATISFACTORY_BLUEPRINT_SHARED_SESSION_NAME
-
-    async def _save_header_for_id(self, file_id: str) -> SatisfactorySaveHeader:
-        if save_header := self._save_index.get(file_id):
-            return save_header
-        enumeration = await self._enumerate_live_save_sessions()
-        self._save_index = enumeration.save_header_by_id()
-        if save_header := self._save_index.get(file_id):
-            return save_header
-        raise FileNotFoundError(f"Unknown save file: {file_id}")
-
-    async def _find_save_header_by_name(self, save_name: str) -> SatisfactorySaveHeader | None:
-        for save_header in (await self._enumerate_live_save_sessions()).save_header_by_id().values():
-            if save_header.save_name == save_name:
-                self._save_index[save_header.to_app_save_entry().id] = save_header
-                return save_header
-        return None
-
-    def _require_live_save_api(self) -> None:
-        self._require_live_runtime_api()
 
     def _require_live_runtime_api(self) -> None:
         if not self.check_running():
             raise RuntimeError(f"{self.friendly} is not running.")
 
     async def _enumerate_live_save_sessions(self) -> SatisfactorySessionEnumerationSnapshot:
-        enumeration = await self._call_live_api(
-            self._bridge.enumerate_sessions,
-            unavailable_detail=f"{self.friendly} save API is unavailable.",
-        )
-        with contextlib.suppress(Exception):
-            for session in enumeration.sessions:
-                self._ensure_shared_blueprint_session_link(session.session_name)
-        return enumeration
+        return await self._save_api(self._bridge.enumerate_sessions)
 
     async def _call_live_api(
         self,
@@ -2090,7 +2052,7 @@ class Satisfactory(App[Satisfactory_Config]):
         self._require_live_runtime_api()
         try:
             return await operation()
-        except (aiohttp.ClientError, OSError, TimeoutError) as xcp:
+        except (APIError, aiohttp.ClientError, OSError, TimeoutError) as xcp:
             raise RuntimeError(unavailable_detail) from xcp
 
     def _blueprint_root_path(self) -> Path:

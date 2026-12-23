@@ -58,6 +58,7 @@ from apps.sevendays import (
     parse_admin_add_value,
     parse_gamestat_value,
 )
+from apps._save_models import TerrainImport
 from apps.sevendays.horde import VagrantStormSnapshot, vagrant_storms_disable_vanilla
 from apps.sevendays.platform_config import SevenDaysPlatformConfig
 from checks.rar_helpers import stored_rar
@@ -754,7 +755,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 
             self.assertEqual(len(roots), 1)
             self.assertEqual(roots[0].path, app_dir / "userdata" / "Saves" / "Navezgane" / "AlphaWorld")
-            self.assertTrue(app.supports_save_uploads)
+            self.assertTrue(app.supports_save_files)
 
     def test_save_file_roots_use_redirected_userdata_folder(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -780,7 +781,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 
             self.assertEqual(len(roots), 1)
             self.assertEqual(roots[0].path, userdata_dir / "Saves" / "Navezgane" / "AlphaWorld")
-            self.assertTrue(app.supports_save_uploads)
+            self.assertTrue(app.supports_save_files)
 
     def test_list_save_files_discovers_redirected_saves_without_current_game_selection(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -809,9 +810,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 tuple((save.root_label, save.label) for save in saves),
                 (("Navezgane", "AlphaWorld"), ("Pregen10k", "BravoWorld")),
             )
-            self.assertTrue(app.supports_save_uploads)
+            self.assertTrue(app.supports_save_files)
 
-    def test_delete_save_file_removes_redirected_discovered_save_directory(self) -> None:
+    def test_delete_save_file_protects_redirected_configured_save(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             app_dir = root / "server"
@@ -836,10 +837,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             app.check_running = lambda: False
 
             save_id = next(save.id for save in app.list_save_files() if save.label == "AlphaWorld")
-            deleted = app.delete_save_file(file_id=save_id)
-
-            self.assertEqual(deleted.label, "AlphaWorld")
-            self.assertFalse(save_dir.exists())
+            with self.assertRaisesRegex(ValueError, "Select another save"):
+                app.delete_save_file(file_id=save_id)
+            self.assertTrue(save_dir.exists())
 
     def test_delete_generated_world_requires_its_saves_to_be_deleted_first(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -1027,9 +1027,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             app.directory = app_dir
             app.check_running = lambda: True
 
-            save_root_id = app.save_file_roots[0].id
+            prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             with self.assertRaisesRegex(ValueError, "Stop the server"):
-                app.upload_save_file(root_id=save_root_id, upload_name="upload.zip", source_path=archive_path)
+                prepared.install(TerrainImport(world="Navezgane", save="Example"), {})
 
     def test_upload_save_file_rejects_replacing_an_existing_save(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -1057,12 +1057,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             app.directory = app_dir
             app.check_running = lambda: False
 
-            with self.assertRaisesRegex(ValueError, "must import a new"):
-                app.upload_save_file(
-                    root_id=app.save_file_roots[0].id,
-                    upload_name="upload.zip",
-                    source_path=archive_path,
-                )
+            prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
+            with self.assertRaisesRegex(ValueError, "requires new"):
+                prepared.install(prepared.suggested, {app.list_save_files()[0].id: "a" * 64})
 
             self.assertEqual((save_dir / "old.txt").read_text(encoding="utf-8"), "old")
 
@@ -1088,12 +1085,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             app.directory = app_dir
             app.check_running = lambda: False
 
-            uploaded = app.upload_save_file(
-                root_id=SevenDays.new_save_upload_root_id(game_world="RWG", game_name="ImportedSave"),
-                upload_name="upload.zip",
-                source_path=archive_path,
-            )
-
+            prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
+            prepared.install(TerrainImport(world="RWG", save="ImportedSave"), {})
+            uploaded = next(entry for entry in app.list_save_files() if entry.role.value == "save")
             self.assertEqual(uploaded.root_label, "RWG")
             self.assertEqual(uploaded.label, "ImportedSave")
             self.assertEqual((userdata_dir / "Saves" / "RWG" / "ImportedSave" / "main.ttw").read_text(), "save-data")
@@ -1123,15 +1117,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             app.directory = app_dir
             app.check_running = lambda: False
 
-            uploaded = app.upload_save_file(
-                root_id=SevenDays.new_world_upload_root_id(
-                    game_world="Wizefoco Mountains",
-                    game_name="woabewbies",
-                ),
-                upload_name=archive_path.name,
-                source_path=archive_path,
-            )
-
+            prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
+            prepared.install(prepared.suggested, {})
+            uploaded = next(entry for entry in app.list_save_files() if entry.role.value == "save")
             self.assertEqual(uploaded.label, "woabewbies")
             self.assertEqual((save_dir / "main.ttw").read_text(encoding="utf-8"), "save-data")
             self.assertEqual(
@@ -1174,6 +1162,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 "sevendays_test_Wizefoco Mountains_woabewbies.zip",
                 arc_base=userdata_dir,
                 unique_output=True,
+                follow_links=False,
             )
 
     def test_upload_generated_world_without_save_leaves_fresh_save_path_empty(self) -> None:
@@ -1181,6 +1170,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             root = Path(temp_dir)
             app_dir = root / "server"
             userdata_dir = app_dir / "userdata"
+            generated_world_dir = userdata_dir / "GeneratedWorlds" / "Wizefoco Mountains"
             archive_path = root / "fresh-world.zip"
             app_dir.mkdir()
             (app_dir / "serverconfig.xml").write_text(
@@ -1197,13 +1187,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             app.directory = app_dir
             app.check_running = lambda: False
 
-            uploaded = app.upload_save_file(
-                root_id=SevenDays.new_world_upload_root_id(game_world="Wizefoco Mountains"),
-                upload_name=archive_path.name,
-                source_path=archive_path,
-            )
-
-            generated_world_dir = userdata_dir / "GeneratedWorlds" / "Wizefoco Mountains"
+            prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
+            prepared.install(prepared.suggested, {})
+            uploaded = next(entry for entry in app.list_save_files() if entry.role.value == "terrain")
             self.assertEqual(uploaded.label, "Wizefoco Mountains")
             self.assertEqual((generated_world_dir / "GenerationInfo.txt").read_text(encoding="utf-8"), "world-data")
             self.assertFalse((userdata_dir / "Saves" / "Wizefoco Mountains" / "FreshSave").exists())
@@ -1237,12 +1223,9 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             app.directory = app_dir
             app.check_running = lambda: False
 
+            prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             with self.assertRaisesRegex(FileExistsError, "already exists"):
-                app.upload_save_file(
-                    root_id=SevenDays.new_save_upload_root_id(game_world="RWG", game_name="ImportedSave"),
-                    upload_name="upload.zip",
-                    source_path=archive_path,
-                )
+                prepared.install(TerrainImport(world="RWG", save="ImportedSave"), {})
             self.assertEqual((save_dir / "main.ttw").read_text(encoding="utf-8"), "existing")
 
     def test_parse_gamestat_value_returns_none_for_empty_value(self) -> None:

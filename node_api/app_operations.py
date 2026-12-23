@@ -242,6 +242,21 @@ class NodeAppOperationsService:
         snapshot = manager.snapshot(actor_user_id)
         if snapshot.revision != edit.revision:
             raise self._http_exception(412, "Settings changed elsewhere. Load the latest settings before continuing.")
+        await self._commit_settings(manager, actor_user_id, snapshot, edit)
+        return self.build_setting_list(app=app, actor_user_id=actor_user_id)
+
+    async def select_save(self, app: App, actor_user_id: int, key: str, selection: str) -> None:
+        """Commit the selector against one fresh snapshot, leaving other drafts untouched."""
+        manager = self.require_settings_manager(app)
+        snapshot = manager.snapshot(actor_user_id)
+        if snapshot.pending_keys:
+            raise self._http_exception(409, "Resolve pending Settings edits first.")
+        edit = SettingsEdit(revision=snapshot.revision, action="save", values={key: selection})
+        await self._commit_settings(manager, actor_user_id, snapshot, edit)
+
+    async def _commit_settings(
+        self, manager: Settings_Manager, actor_user_id: int, snapshot: SettingsSnapshot, edit: SettingsEdit,
+    ) -> None:
         settings = snapshot.page_options
         edits = [
             (item, item.spec.hints.submitted_text(edit.values[item.key]))
@@ -264,7 +279,6 @@ class NodeAppOperationsService:
                 manager.save(
                     actor_user_id, edits=edits, structured=changes, snapshot=snapshot, allow_reference_labels=False,
                 )
-        return self.build_setting_list(app=app, actor_user_id=actor_user_id)
 
     async def update_setting(
         self,
