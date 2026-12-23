@@ -3,8 +3,8 @@
   import Icon from '../../Icon.svelte';
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { bytes } from '../../metrics';
+  import { offered } from '../api';
   import {
-    offered,
     operations,
     placements,
     policies,

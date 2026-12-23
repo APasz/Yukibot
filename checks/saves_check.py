@@ -1,6 +1,7 @@
 """Exercise reviewed Saves requests with real game storage and Settings."""
 
 import asyncio
+import errno
 import json
 import os
 import shutil
@@ -15,19 +16,18 @@ from zipfile import ZipFile
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 
 import config
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import App
-from apps._config import App_Config
-from apps._save_models import SaveAction, SaveCatalogue, SavePreview, TerrainImport, WorldImport
-from apps._save_transactions import SaveChangedError, commit_saves, save_state
+from apps._save_models import SaveAction, SaveCatalogue, SaveKind, SavePreview, TerrainImport, WorldImport
+from apps._save_transactions import SaveChangedError, SaveRecoveryError, commit_saves, save_state
 from apps._settings import SettingsConflictError, Settings_Manager
 from apps.ets import ETS
 from apps.factorio import Factorio
-from apps.minecraft import Minecraft, Minecraft_Settings
+from apps.minecraft import Minecraft, Minecraft_Config, Minecraft_Settings
 from apps.satisfactory import Satisfactory, SatisfactorySessionEnumerationSnapshot
 from apps.sevendays import SevenDays, SevenDays_Settings
 from apps.sevendays.profiles import PROFILE_SAVE_MAPPING_NAME
@@ -125,7 +125,7 @@ def test_nested_world_import_and_reviewed_delete(tmp_path: Path) -> None:
         preview = inspect(client, "New.zip", archive({"New/level.dat": "imported", "New/region/r": "x" * 3000}))
         assert preview.suggested == WorldImport(folder="New")
         assert not (tmp_path / "New").exists()
-        with manager.save_change(app):
+        with manager.save_change(manager.apps[app.name]):
             assert apply(client, preview).status_code == 409
         manager._pending_start_names.add(app.name)
         assert apply(client, preview).status_code == 409
@@ -200,6 +200,27 @@ def test_invalid_uploads_discard_and_ownership(tmp_path: Path) -> None:
         with patch("node_api.saves.time", monotonic=Mock(return_value=float("inf"))):
             assert apply(client, preview).status_code == 410
         assert not catalogue(client).rows
+
+
+@pytest.mark.parametrize(("error", "status"), [
+    (OSError(errno.ENAMETOOLONG, "Long path"), 400),
+    (NotADirectoryError(), 409),
+])
+def test_correctable_destination_errors_keep_the_upload(tmp_path: Path, error: OSError, status: int) -> None:
+    with workspace(game(Minecraft, tmp_path)) as (client, _, _, _):
+        preview = inspect(client, "world.zip", archive({"level.dat": "x"}))
+        with patch("apps.minecraft.commit_saves", side_effect=error):
+            assert apply(client, preview).status_code == status
+        assert apply(client, preview, destination=WorldImport(folder="New")).is_success
+        assert (tmp_path / "New/level.dat").read_text() == "x"
+
+
+def test_save_recovery_invalidates_the_upload(tmp_path: Path) -> None:
+    with workspace(game(Minecraft, tmp_path)) as (client, _, _, _):
+        preview = inspect(client, "world.zip", archive({"level.dat": "x"}))
+        with patch("apps.minecraft.commit_saves", side_effect=SaveRecoveryError("Recovery required")):
+            assert apply(client, preview).status_code == 412
+        assert apply(client, preview).status_code == 404
 
 
 def test_factorio_selection_uses_settings_permission_and_round_trips(tmp_path: Path) -> None:
@@ -288,6 +309,17 @@ def test_sevendays_preserves_history_and_requires_explicit_matching_terrain(tmp_
         assert (tmp_path / "userdata" / mapping).read_text() == history
         current = catalogue(client)
         first = next(row for row in current.rows if row.name == "Main")
+        standalone = client.get(f"{SAVES}/download", params={"save_id": first.id, "portable": False}).raise_for_status()
+        with ZipFile(BytesIO(standalone.content)) as zipped:
+            assert zipped.read(mapping).decode() == history
+            assert not any(name.startswith("GeneratedWorlds/") for name in zipped.namelist())
+        preview = inspect(client, "standalone.zip", standalone.content)
+        assert preview.suggested == TerrainImport(world="Alpha", save="Main")
+        assert preview.includes_save and not preview.includes_terrain
+        assert apply(client, preview, destination=TerrainImport(world="Alpha", save="Standalone")).is_success
+        restored = tmp_path / "userdata/Saves/Alpha/Standalone"
+        assert (restored / PROFILE_SAVE_MAPPING_NAME).read_text() == history
+        assert (restored / "main.ttw").read_text() == "save"
         response = client.get(f"{SAVES}/download", params={"save_id": first.id}).raise_for_status()
         with ZipFile(BytesIO(response.content)) as zipped:
             assert zipped.read(mapping).decode() == history
@@ -297,7 +329,7 @@ def test_sevendays_preserves_history_and_requires_explicit_matching_terrain(tmp_
         assert apply(client, preview, destination=second).status_code == 409
         assert apply(client, preview, destination=second.model_copy(update={"reuse_terrain": True})).is_success
         updated = catalogue(client)
-        assert len(updated.rows) == 3
+        assert len(updated.rows) == 4
         terrain = next(row for row in updated.rows if row.name == "Alpha")
         assert SaveAction.DELETE in terrain.disabled
         changed = archive({**files, "GeneratedWorlds/Alpha/GenerationInfo.txt": "changed"})
@@ -339,16 +371,36 @@ def test_portal_scopes_and_same_origin(action: str, scopes: tuple[NodeApiScope, 
         assert client.post(path, json=selection, headers={"origin": "https://evil.invalid"}).status_code == 403
         send.assert_not_awaited()
         assert client.post(path, json=selection).is_success
+        assert send.await_args is not None
         assert send.await_args.kwargs["scopes"] == scopes
         assert send.await_args.kwargs["json_payload"] == selection
 
 
-def test_live_writes_run_on_runtime_loop_and_review_once(tmp_path: Path) -> None:
-    app = game(Satisfactory, tmp_path)
+@contextmanager
+def live_workspace(path: Path) -> Generator[tuple[Satisfactory, _FakeBridge, TestClient, App_Manager]]:
+    app = game(Satisfactory, path)
     app.check_running = Mock(return_value=True)
     bridge = _FakeBridge()
-    app._bridge = bridge
+    with patch.object(app, "_bridge", bridge, create=True), workspace(app) as (client, manager, _, _):
+        yield app, bridge, client, manager
 
+
+@pytest.mark.parametrize("lost_response", [False, True])
+def test_live_stop_during_enumeration_clears_session(tmp_path: Path, lost_response: bool) -> None:
+    with live_workspace(tmp_path) as (app, bridge, client, _):
+        async def stop_during_listing() -> SatisfactorySessionEnumerationSnapshot:
+            app.check_running = Mock(return_value=False)
+            if lost_response:
+                raise RuntimeError("Stopped")
+            return await bridge.enumerate_sessions()
+
+        with patch.object(app, "_enumerate_live_save_sessions", side_effect=stop_during_listing):
+            stopped = catalogue(client)
+        assert stopped.status == "stopped"
+        assert not stopped.rows and not stopped.upload_allowed and not stopped.running
+
+
+def test_live_writes_run_on_runtime_loop_and_review_once(tmp_path: Path) -> None:
     async def enumerate_sessions() -> SatisfactorySessionEnumerationSnapshot:
         assert asyncio.get_running_loop() is manager.runtime_loop
         return await bridge.enumerate_sessions()
@@ -371,16 +423,16 @@ def test_live_writes_run_on_runtime_loop_and_review_once(tmp_path: Path) -> None
             listing.assert_awaited_once()
             assert bridge.deleted_save_names == ["fresh.sav"]
 
-    with workspace(app) as (client, manager, _, _):
+    with live_workspace(tmp_path) as (app, bridge, client, manager):
         asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("failure", [OSError, ValueError, TypeError])
 def test_lost_live_upload_response_cannot_be_replayed(tmp_path: Path, failure: type[Exception]) -> None:
-    app = game(Satisfactory, tmp_path)
-    app.check_running = Mock(return_value=True)
-    app._bridge = bridge = _FakeBridge()
-    with workspace(app) as (client, _, _, _), patch.object(bridge, "upload_save_game", side_effect=failure) as send:
+    with (
+        live_workspace(tmp_path) as (_, bridge, client, _),
+        patch.object(bridge, "upload_save_game", side_effect=failure) as send,
+    ):
         preview = inspect(client, "fresh.sav", b"save")
         assert apply(client, preview).status_code == 503
         assert apply(client, preview).status_code == 404
@@ -389,11 +441,7 @@ def test_lost_live_upload_response_cannot_be_replayed(tmp_path: Path, failure: t
 
 
 def test_live_save_actions_reject_ambiguous_filenames(tmp_path: Path) -> None:
-    app = game(Satisfactory, tmp_path)
-    app.check_running = Mock(return_value=True)
-    bridge = _FakeBridge()
-    app._bridge = bridge
-    with workspace(app) as (client, _, _, _):
+    with live_workspace(tmp_path) as (_, bridge, client, _):
         first, = catalogue(client).rows
         name = Path(first.name).name
         preview = inspect(client, name, b"another session")
@@ -461,8 +509,8 @@ def test_factorio_archive_validation_and_stale_replacement(tmp_path: Path) -> No
         assert path.read_bytes() == b"newer"
 
 
-@pytest.mark.parametrize("terrain", [True, False])
-def test_portable_sevendays_archive_retains_names(tmp_path: Path, terrain: bool) -> None:
+@pytest.mark.parametrize(("terrain", "portable"), [(True, True), (False, True), (False, False)])
+def test_sevendays_archive_retains_names(tmp_path: Path, terrain: bool, portable: bool) -> None:
     app = game(SevenDays, tmp_path)
     (tmp_path / "serverconfig.xml").write_text("<ServerSettings/>")
     root = "GeneratedWorlds/Player" if terrain else "Saves/Player/Region"
@@ -474,7 +522,7 @@ def test_portable_sevendays_archive_retains_names(tmp_path: Path, terrain: bool)
         row, = catalogue(client).rows
         roots.assert_called_once()
         roots.reset_mock()
-        response = client.get(f"{SAVES}/download", params={"save_id": row.id}).raise_for_status()
+        response = client.get(f"{SAVES}/download", params={"save_id": row.id, "portable": portable}).raise_for_status()
         roots.assert_called_once()
         preview = inspect(client, "download.zip", response.content)
         assert preview.includes_terrain is terrain
@@ -560,13 +608,17 @@ def test_preview_supersession_and_single_use(tmp_path: Path) -> None:
         assert not any(config.DIR_TMP.iterdir())
 
 
+def _minecraft_config(path: Path) -> Minecraft_Config:
+    return Minecraft_Config(name="minecraft_alpha", instance_key="alpha", directory=path, apps_dir=path, scope="minecraft")
+
+
 @pytest.mark.parametrize("game_type", [Minecraft, Factorio, SevenDays])
 def test_delete_requires_a_different_launch_target(tmp_path: Path, game_type: type[App]) -> None:
     app = game(game_type, tmp_path)
     if isinstance(app, Minecraft):
         properties = tmp_path / "server.properties"
         properties.write_text("level-name=folder/alpha\n")
-        app.cfg = App_Config(name="minecraft_alpha", instance_key="alpha", directory=tmp_path, apps_dir=tmp_path, scope="minecraft")
+        app.cfg = _minecraft_config(tmp_path)
         for name in ("alpha", "beta"):
             path = tmp_path / "folder" / name
             path.mkdir(parents=True)
@@ -657,7 +709,7 @@ def test_factorio_latest_skips_temporary_files_and_warns_before_start(tmp_path: 
     app = game(Factorio, tmp_path)
     saves = tmp_path / "saves"
     saves.mkdir()
-    names = ("old.zip", "attemptmp.zip", "autosave.tmp.zip", "tmp.zip")
+    names = ("_autosave-final.zip", "_AUTOSAVE2.ZIP", "attemptmp.zip", "autosave.tmp.zip", "tmp.zip")
     for index, name in enumerate(names, 1):
         path = saves / name
         path.write_bytes(name.encode())
@@ -667,7 +719,10 @@ def test_factorio_latest_skips_temporary_files_and_warns_before_start(tmp_path: 
     with workspace(app) as (client, _, _, _):
         rows = {row.name: row for row in catalogue(client).rows}
         assert set(rows) == set(names)
-        for name in names[2:]:
+        assert rows["_autosave-final.zip"].kind is SaveKind.SAVE
+        assert rows["_AUTOSAVE2.ZIP"].kind is SaveKind.AUTOSAVE
+        for name in names[-2:]:
+            assert rows[name].kind is SaveKind.TEMPORARY
             assert rows[name].warning and SaveAction.SELECT not in rows[name].actions
             response = client.get(f"{SAVES}/download", params={"save_id": rows[name].id}).raise_for_status()
             assert response.content == name.encode()
@@ -681,7 +736,7 @@ def test_raw_config_changes_cannot_race_a_save_write(tmp_path: Path) -> None:
     app = game(Minecraft, tmp_path)
     pointer = tmp_path / "server.properties"
     pointer.write_text("level-name=world\n")
-    app.cfg = App_Config(name="minecraft_alpha", instance_key="alpha", directory=tmp_path, apps_dir=tmp_path, scope="minecraft")
+    app.cfg = _minecraft_config(tmp_path)
     app.settings = Settings_Manager(app.cfg, Minecraft_Settings(pointer))
     with app.reserve_save_settings(), pytest.raises(SettingsConflictError):
         app.write_config_file("server/server.properties", "level-name=other\n")

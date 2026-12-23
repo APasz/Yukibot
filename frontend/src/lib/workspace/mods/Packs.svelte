@@ -8,7 +8,8 @@
   import { modsPath, type InstancePath } from '../api';
   import { sameFields, type Catalogue, type Row, type PackConfig } from './catalogue';
   import PackPolicy from './PackPolicy.svelte';
-  import { result, type Run } from './requests';
+  import { result } from '../requests';
+  import type { Run } from './requests';
 
   let {
     path,

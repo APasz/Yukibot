@@ -151,6 +151,10 @@
   });
   const blocked = $derived(!!pending || unavailable || stale);
   const changed = $derived(!!editCount || !!config?.pending_change_count);
+  export function hasLocalEdits() {
+    return editCount > 0 || pending === 'save' || pending === 'reload';
+  }
+
   const canSave = $derived(
     !blocked && config?.can_save && changed && !problems.size && !conflicts.length,
   );

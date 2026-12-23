@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
+import { offered } from '../api';
 import {
   indexCatalogue,
   orderedMods,
   visibleMods,
-  offered,
   selectionAllowed,
   policy,
   setPolicy,

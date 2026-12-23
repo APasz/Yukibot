@@ -1,15 +1,15 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
   import type { components } from '../../generated/api';
-  import { api, validatedData } from '../api';
+  import { api } from '../api';
   import { bytes } from '../metrics';
   import { resource } from '../resource.svelte';
-  import { redirectToSignIn } from '../signin';
+  import { result } from './requests';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
   import SelectionLabel from '../SelectionLabel.svelte';
   import ConsoleSearch from './ConsoleSearch.svelte';
-  import { logsPath, validationMessages, workspaceUrl, type InstancePath } from './api';
+  import { logsPath, workspaceUrl, type InstancePath } from './api';
 
   type LogInfo = components['schemas']['LogInfo'];
   type LogGroup = { current: LogInfo[]; history: LogInfo[] };
@@ -23,22 +23,17 @@
   let current = $state.raw<LogInfo>();
   let expanded = $state(false);
 
-  function logData<T>(result: { data?: T; error?: unknown; response: Response }) {
-    if (result.response.status === 401) redirectToSignIn();
-    return validatedData(result, validationMessages);
-  }
-
   const listing = resource(
     'server logs',
     () => true,
     async (signal) => {
-      const result = await api.GET(logsPath, { params: { path }, signal });
+      const reply = await api.GET(logsPath, { params: { path }, signal });
       signal.throwIfAborted();
-      if (result.response.status === 403) {
+      if (reply.response.status === 403) {
         selected.clear();
         current = undefined;
       }
-      const { files } = logData(result);
+      const { files } = result(reply);
       if (selected.size) {
         const available = new Set(files.map((file) => file.id));
         for (const id of selected) if (!available.has(id)) selected.delete(id);
@@ -50,12 +45,12 @@
     'log preview',
     () => !!current,
     async (signal) => {
-      const result = await api.GET(`${logsPath}/{log_id}/preview`, {
+      const reply = await api.GET(`${logsPath}/{log_id}/preview`, {
         params: { path: { ...path, log_id: current!.id }, query: { expanded } },
         signal,
       });
       signal.throwIfAborted();
-      return logData(result);
+      return result(reply);
     },
   );
   const files = $derived(listing.failed ? [] : (listing.data ?? []));

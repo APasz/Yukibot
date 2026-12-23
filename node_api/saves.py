@@ -160,7 +160,7 @@ def save_errors() -> Generator[None]:
         raise HTTPException(409, detail) from error
     except NotADirectoryError as error:
         raise HTTPException(409, "A file blocks the save destination.") from error
-    except SaveChangedError as error:
+    except (SaveChangedError, SaveRecoveryError) as error:
         raise HTTPException(412, str(error)) from error
     except SettingsConflictError as error:
         raise HTTPException(409, str(error)) from error
@@ -290,16 +290,24 @@ class NodeSaveService:
         configured: frozenset[str] = frozenset()
         unavailable = False
         if policy.format is SaveFormat.LIVE:
-            if app.check_running():
+            running = app.check_running()
+            if running:
                 try:
                     entries = await run_on_loop(self._manager().runtime_loop, app.list_save_files_async)
                 except RuntimeError:
-                    log.warning("Live save listing unavailable for %s", app.name, exc_info=True)
-                    unavailable = True
+                    running = app.check_running()
+                    if running:
+                        log.warning("Live save listing unavailable for %s", app.name, exc_info=True)
+                        unavailable = True
+                else:
+                    # A list returned during shutdown belongs to the old session.
+                    running = app.check_running()
+                    if not running:
+                        entries = ()
         else:
             entries, configured = await run_blocking_owned(_files, app)
+            running = app.check_running()
 
-        running = app.check_running()
         level = self._acl().level_of(actor)
         manager = app.settings
         setting = manager.app.get_setting(policy.setting_key) if manager and policy.setting_key else None
@@ -376,19 +384,22 @@ class NodeSaveService:
         upload = self._claim(app, actor, upload_id)
         keep = False
         try:
-            await run_on_loop(self._manager().runtime_loop, lambda: self._install(upload, request))
-        except (SaveApiUnavailable, SaveRecoveryError, SaveChangedError, asyncio.CancelledError):
-            # Retire uncertain or invalidated uploads even if the caller retries.
+            # Retention must agree with the error reported to the review dialog.
+            with save_errors():
+                await run_on_loop(self._manager().runtime_loop, lambda: self._install(upload, request))
+        except asyncio.CancelledError:
             self._invalidate(app)
             raise
-        except (ValueError, FileExistsError, RuntimeError, HTTPException) as error:
-            if isinstance(error, HTTPException) and error.status_code == 412:
+        except HTTPException as error:
+            if error.status_code not in (400, 409, 422):
+                self._invalidate(app)
                 raise
-            # Correcting a destination or replacement consent should not require another large transfer.
             with self._lock:
                 if not self._closed and self._current_upload_id(app, actor) is None and time.monotonic() < upload.expires:
                     self._uploads[upload_id] = upload
                     keep = True
+            if not keep:
+                raise HTTPException(410, "This preview is no longer available. Upload the files again.") from error
             raise
         else:
             self._invalidate(app)

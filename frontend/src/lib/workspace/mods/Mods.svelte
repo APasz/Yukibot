@@ -8,8 +8,9 @@
   import { livePanel, requirePanelViewer } from '../../live-panel.svelte';
   import { notificationsFor, truncateMessage, useRecovery } from '../../notifications';
   import { minimumPageSize, pageSizeOptions, type AppSettingsPageSize } from '../../user-settings';
-  import { modsPath, workspaceEvents, type InstancePath } from '../api';
-  import { download, result, type Run } from './requests';
+  import { modsPath, offered, workspaceEvents, type InstancePath } from '../api';
+  import { result } from '../requests';
+  import { download, type Run } from './requests';
   import {
     indexCatalogue,
     modTitle,
@@ -17,7 +18,6 @@
     visibleMods,
     selectionAllowed,
     summary,
-    offered,
     operations,
     orders,
     policies,

@@ -4,6 +4,7 @@ export const workspacePath = '/api/workspace/{node_name}/{app_name}';
 export const propertiesPath = `${workspacePath}/properties` as const;
 export const settingsPath = `${workspacePath}/settings` as const;
 export const modsPath = `${workspacePath}/mods` as const;
+export const savesPath = `${workspacePath}/saves` as const;
 export const logsPath = `${workspacePath}/logs` as const;
 export const consolePath = `${workspacePath}/console` as const;
 export type InstancePath = paths[typeof propertiesPath]['get']['parameters']['path'];
@@ -22,3 +23,11 @@ export const validationMessages = {
   413: 'Request too large.',
   422: 'Invalid input.',
 };
+
+/** Hidden actions have neither a grant nor a reason for being disabled. */
+export function offered<A extends string>(
+  row: { actions: readonly A[]; disabled: Partial<Record<A, string>> },
+  action: NoInfer<A>,
+) {
+  return row.actions.includes(action) || !!row.disabled[action];
+}

@@ -3519,7 +3519,7 @@ class SevenDays(App[App_Config]):
             install, inspection.includes_save, inspection.includes_generated_world, matching,
         )
 
-    def _portable_save(self, file_id: str) -> tuple[Path, tuple[Path, ...], str]:
+    def _save_archive(self, file_id: str, portable: bool) -> tuple[Path, tuple[Path, ...], str]:
         entry = self.save_entry(file_id)
         path = entry.path
         if path is None or entry.world is None:
@@ -3527,13 +3527,17 @@ class SevenDays(App[App_Config]):
         if entry.role is SaveKind.TERRAIN:
             return path.parent.parent, (path,), f"{self.name}_{entry.world}.zip"
         userdata = path.parents[2]
-        terrain = userdata / "GeneratedWorlds" / entry.world
-        require_save_path(userdata, terrain)
-        paths = (path, terrain) if terrain.is_dir() else (path,)
+        # The importer needs the Saves/<world>/<save> prefix even without terrain.
+        paths = (path,)
+        if portable:
+            terrain = userdata / "GeneratedWorlds" / entry.world
+            require_save_path(userdata, terrain)
+            if terrain.is_dir():
+                paths += (terrain,)
         return userdata, paths, f"{self.name}_{entry.world}_{path.name}.zip"
 
-    async def download_save_archive(self, file_id: str) -> tuple[str, Path]:
-        userdata, paths, name = await run_blocking_owned(self._portable_save, file_id)
+    async def download_save_archive(self, file_id: str, *, portable: bool = True) -> tuple[str, Path]:
+        userdata, paths, name = await run_blocking_owned(self._save_archive, file_id, portable)
         archive = await File_Utils.compress(paths, name, arc_base=userdata, unique_output=True, follow_links=False)
         return name, archive
 

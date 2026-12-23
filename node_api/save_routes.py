@@ -68,8 +68,7 @@ def register_save_routes(
     @router.post("/upload/{upload_id}/apply")
     async def apply(request: Request, app_name: str, upload_id: UploadId, payload: SaveApply) -> SaveResult:
         app, _, actor = await access(request, app_name, NodeApiScope.SAVES_WRITE)
-        with save_errors():
-            result = await saves.apply(app, actor, upload_id, payload)
+        result = await saves.apply(app, actor, upload_id, payload)
         audit_log("save.imported", actor_user_id=actor, node_name=auth.node_name, app_name=app_name,
                   upload_id=upload_id, replacements=payload.replace_ids, destination=payload.destination.model_dump())
         return result

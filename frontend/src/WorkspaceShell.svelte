@@ -8,6 +8,7 @@
   import { redirectToSignIn } from './lib/signin';
   import Console from './lib/workspace/Console.svelte';
   import AppSettings from './lib/workspace/AppSettings.svelte';
+  import DeferredPanel from './lib/workspace/DeferredPanel.svelte';
   import PropertiesDrawer from './lib/workspace/PropertiesDrawer.svelte';
   import { withProperties, type Snapshot } from './lib/workspace/properties';
   import { workspacePath, validationMessages, type InstancePath } from './lib/workspace/api';
@@ -58,11 +59,8 @@
   let propertiesOpen = $state(untrack(() => initial.properties && requested === 'properties'));
   const active = $derived(tabs.find((tab) => tab.id === requested)?.id ?? tabs[0]?.id);
 
-  const loadMods = () => import('./lib/workspace/mods/Mods.svelte');
-  let modsPanel = $state.raw<ReturnType<typeof loadMods>>();
-  $effect(() => {
-    if (active === 'mods') modsPanel ??= loadMods();
-  });
+  let settings = $state<ReturnType<typeof AppSettings>>();
+  let selectingSave = $state(false);
 
   function readTab() {
     return new URL(location.href).searchParams.get('tab')?.trim().toLowerCase();
@@ -182,8 +180,9 @@
       >
         {#if tab.id === 'settings'}
           <AppSettings
+            bind:this={settings}
             {path}
-            {unavailable}
+            unavailable={unavailable || selectingSave}
             active={active === tab.id}
             defaultPageSize={initial.app_settings_page_size}
           />
@@ -196,23 +195,40 @@
             logs={initial.logs}
             userId={initial.identity.user_id}
           />
-        {:else if tab.id === 'mods' && modsPanel}
-          {#await modsPanel}
-            <p class="panel muted" role="status">Loading mods…</p>
-          {:then { default: Mods }}
-            <Mods
-              {path}
-              {unavailable}
-              active={active === tab.id}
-              userId={initial.identity.user_id}
-              defaultPageSize={initial.app_settings_page_size}
-            />
-          {:catch}
-            <div class="notice error" role="alert">
-              Could not load the Mods tab.
-              <button onclick={() => location.reload()}>Reload page</button>
-            </div>
-          {/await}
+        {:else if tab.id === 'mods'}
+          <DeferredPanel
+            active={active === tab.id}
+            label={tab.label}
+            load={() => import('./lib/workspace/mods/Mods.svelte')}
+          >
+            {#snippet children(Mods)}
+              <Mods
+                {path}
+                {unavailable}
+                active={active === tab.id}
+                userId={initial.identity.user_id}
+                defaultPageSize={initial.app_settings_page_size}
+              />
+            {/snippet}
+          </DeferredPanel>
+        {:else if tab.id === 'saves'}
+          <DeferredPanel
+            active={active === tab.id}
+            label={tab.label}
+            load={() => import('./lib/workspace/saves/Saves.svelte')}
+          >
+            {#snippet children(Saves)}
+              <Saves
+                {path}
+                {unavailable}
+                active={active === tab.id}
+                userId={initial.identity.user_id}
+                running={runtime.running}
+                settingsBusy={settings?.hasLocalEdits() ?? false}
+                bind:selecting={selectingSave}
+              />
+            {/snippet}
+          </DeferredPanel>
         {:else if tab.id === 'chat'}
           <Chat
             nodeName={initial.node}
@@ -360,6 +376,18 @@
     }
     .kill :global(.icon) {
       display: none;
+    }
+  }
+  @media (max-width: 620px) {
+    .sections :global(.tabs:has(> :nth-child(5)) > button) {
+      flex-direction: column;
+      min-width: 0;
+      gap: 4px;
+      padding-inline: 2px;
+      font-size: clamp(0.52rem, 2.5vw, 0.68rem);
+    }
+    .sections :global(.tabs:has(> :nth-child(5)) .icon) {
+      display: block;
     }
   }
   @media (max-width: 380px) {

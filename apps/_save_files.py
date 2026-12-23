@@ -115,7 +115,7 @@ def _root_allows_path(*, root: AppSaveRoot, path: Path) -> bool:
 
 def describe_app_save_path(
     *, root: AppSaveRoot, path: Path, relative_path: str, selection: str | None = None, world: str | None = None,
-    warning: str | None = None,
+    warning: str | None = None, role: SaveKind | None = None,
 ) -> AppSaveEntry:
     info = path.stat()
     is_directory = stat.S_ISDIR(info.st_mode)
@@ -132,6 +132,6 @@ def describe_app_save_path(
         path=path,
         selection=selection,
         world=world,
-        role=root.role,
+        role=root.role if role is None else role,
         warning=warning,
     )

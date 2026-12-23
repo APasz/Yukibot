@@ -5,7 +5,7 @@
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { modsPath, type InstancePath } from '../api';
   import type { Catalogue, Schema } from './catalogue';
-  import { result } from './requests';
+  import { result } from '../requests';
 
   let { path, catalogue }: { path: InstancePath; catalogue: Catalogue } = $props();
   const formats = {

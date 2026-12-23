@@ -20,7 +20,7 @@ The power control takes the remaining space beside fixed-width Properties and Ki
 
 ## Sections
 
-[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Mods and Chat are available from Visitor level on games that support each feature. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
+[Home and the workspace](../web_dash/workspace.py) share the ordered list of supported tabs. At User level or higher, Settings comes first for games that support it, followed by Console for every game. Saves appears between Mods and Chat for supported games at User level or higher. Mods and Chat are available from Visitor level on games that support each feature. Missing or unavailable `?tab=` values select the first available section. Apps without sections still show their header and authorised controls. The other editors and Fake Chat are deferred.
 
 Switch sections with the tabs, arrow keys or browser history. The [shell](src/WorkspaceShell.svelte) keeps panel drafts in memory. Only the visible panel subscribes to its live feed. Returning to a panel refreshes its data. Leaving the page clears drafts.
 
@@ -30,13 +30,21 @@ Live connections retry automatically. One dismissible [notification](src/lib/not
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
+## Saves
+
+The [Saves panel](src/lib/workspace/saves/Saves.svelte) loads on first use at `?tab=saves`. Saves appear newest first within each world, session or file group. The [catalogue view](src/lib/workspace/saves/catalogue.ts) uses the game’s save format and row kinds. Factorio identifies numbered autosaves and temporary archives on the node. Generated terrain appears in its world header and counts once towards storage. Live saves omit unknown sizes.
+
+Select a row to compare the proposed next start with the current one. **Apply change** updates Settings. Local Settings drafts and pending edits on the node must be resolved first. Open **Manage** for details, the available actions and reasons for disabled actions. Downloads stream directly to the browser. When terrain is available, choose whether to include it before downloading.
+
+**Upload** inspects files before showing a destination and any replacements. Changing the world folder resets replacement consent. Closing the review discards the preview. An expired preview or a changed revision requires a fresh upload.
+
 ## Saves API
 
-The [Portal routes](../web_api/save_routes.py) under `/api/workspace/{node_name}/{app_name}/saves` and the [generated types](src/generated/api.d.ts) are ready for a future panel. The workspace does not expose the tab yet.
+The panel uses the [Portal routes](../web_api/save_routes.py) under `/api/workspace/{node_name}/{app_name}/saves` and their [generated types](src/generated/api.d.ts).
 
 1. Load `GET /catalogue`. Use each row's opaque `id`, `actions` and `disabled` reasons. Display `warning` when present, including on downloadable files. The catalogue reports the game policy, upload limits and revision. Satisfactory distinguishes a stopped server, an unavailable API and a ready session with no saves.
 2. Send one multipart `upload` field per file to `POST /upload`. A successful inspection supersedes the same actor's previous preview for that instance. A preview expires after 30 minutes or when the node restarts.
-3. Review `suggested` and the destination against a catalogue with the same revision. Send `revision`, `destination` and the exact existing IDs confirmed by the user in `replace_ids` to `POST /upload/{upload_id}/apply`. Include the destination's `kind`. Correct an invalid destination or missing confirmation on the same preview. A stale preview requires a new upload. To cancel, use `POST /upload/{upload_id}/discard`.
+3. Review `suggested` and the destination against a catalogue with the same revision. Send `revision`, `destination` and the exact existing IDs confirmed by the user in `replace_ids` to `POST /upload/{upload_id}/apply`. Include the destination's `kind`. On HTTP 400, 409 or 422, correct the destination or replacement consent on the same preview. HTTP 412 retires the preview. Resolve the reported issue and upload again. To cancel, use `POST /upload/{upload_id}/discard`.
 4. Send the current `id` and `revision` to `POST /select` for **Use on next start** or `POST /delete` for permanent deletion. Selection uses the corresponding Settings field permission. Resolve pending Settings edits first. A configured save cannot be deleted until another target is selected. The same protection covers terrain selected for fresh characters. Refresh both views after selection. On HTTP 412 reload the catalogue and review the change again.
 5. Use `GET /download?save_id=…` with a URL-encoded ID. Running games permit downloads unless their policy opts out. Live downloads can reflect writes during the transfer. Filesystem mutations require a stopped server.
 
@@ -44,7 +52,7 @@ The [Portal routes](../web_api/save_routes.py) under `/api/workspace/{node_name}
 | --- | --- |
 | Minecraft | Supply a ZIP with a non-empty `level.dat` at the archive root or inside one enclosing folder. The archive stem suggests an editable folder, including nested paths. Only an explicitly selected existing world can be replaced. |
 | Factorio | Upload a permanent save ZIP with `level.dat` or `level-init.dat` at the root or inside one enclosing folder. The archive stays intact. Latest Save uses the newest permanent file by modification time. The catalogue flags `tmp.zip` and `*.tmp.zip` as potentially incomplete. They remain downloadable and startup leaves them in place. New imports and selections require permanent names. |
-| 7 Days to Die | Import save data, generated terrain or both into new destinations. Set `reuse_terrain` only for a combined import with matching terrain. Portable downloads include generated terrain when available. Add `portable=false` for the save alone. Profile identity history travels with the save. |
+| 7 Days to Die | Import save data, generated terrain or both into new destinations. Set `reuse_terrain` only for a combined import with matching terrain. Save downloads include generated terrain when available. Set `portable=false` to omit it. Both modes preserve `Saves/<world>/<save>` and profile identity history. |
 | ETS2 and ATS | Submit both exported server package files together. Confirm every existing file that the pair will replace. |
 | Satisfactory | Upload a `.sav` to a running server. The game API identifies files by name, so ambiguous cross-session names disable download and deletion. |
 

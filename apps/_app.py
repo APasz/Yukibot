@@ -1368,9 +1368,9 @@ class App(Generic[ConfigT], ABC):
         del file_id
         return None
 
-    async def download_save_archive(self, file_id: str) -> tuple[str, Path] | None:
-        """Return a prepared save archive when a save spans multiple filesystem paths."""
-        del file_id
+    async def download_save_archive(self, file_id: str, *, portable: bool = True) -> tuple[str, Path] | None:
+        """Use the game's archive layout, optionally including companion data."""
+        del file_id, portable
         return None
 
     @property

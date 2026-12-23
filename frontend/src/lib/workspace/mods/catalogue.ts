@@ -3,7 +3,6 @@ import type { components } from '../../../generated/api';
 export type Schema = components['schemas'];
 export type Catalogue = Schema['ModCatalogue'];
 export type Row = Schema['ModRow'];
-export type Action = Schema['ModAction'];
 export type Batch = Schema['ModBatch']['action'];
 export type PackConfig = Schema['ClientPackConfig'];
 export type PackPolicy = PackConfig['policy'] | 'excluded';
@@ -55,10 +54,6 @@ export const orders = {
 export type Order = keyof typeof orders;
 export type Filter = 'all' | Row['placement'] | PackPolicy | 'notes' | 'blocked';
 export type Origin = 'all' | Row['source'] | 'workshop' | 'manual';
-
-export function offered(row: Row, action: Action) {
-  return row.actions.includes(action) || !!row.disabled[action];
-}
 
 export function policy(config: PackConfig): PackPolicy {
   return config.included_in_client ? config.policy : 'excluded';

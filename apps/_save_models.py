@@ -20,6 +20,8 @@ class SaveFormat(StrEnum):
 
 class SaveKind(StrEnum):
     SAVE = "save"
+    AUTOSAVE = "autosave"
+    TEMPORARY = "temporary"
     TERRAIN = "terrain"
     PACKAGE = "package"
 

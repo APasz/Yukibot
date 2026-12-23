@@ -1,12 +1,7 @@
-import { api, ApiError, validatedData } from '../../api';
-import { redirectToSignIn } from '../../signin';
-import { modsPath, validationMessages, type InstancePath } from '../api';
+import { api, ApiError } from '../../api';
+import { modsPath, type InstancePath } from '../api';
+import { result } from '../requests';
 import type { Schema } from './catalogue';
-
-export function result<T>(response: { data?: T; error?: unknown; response: Response }): T {
-  if (response.response.status === 401) redirectToSignIn();
-  return validatedData(response, validationMessages);
-}
 
 export type Run = (
   request: () => Promise<string | void>,

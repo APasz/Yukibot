@@ -22,6 +22,7 @@ from _json_data import decode_json
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, FloatRect, Locator, Page, Route
 
+    from apps._save_models import SaveCatalogue, SaveDestination, SavePolicy, SaveRow
     from apps._setting_models import SettingsEdit
     from apps._structured_settings import StructuredField
 
@@ -235,6 +236,342 @@ def test_chat_rechecks_the_viewer_before_sending_a_resumed_draft(
     chat.click()
     expect(page.get_by_text("Account changed. Reload this page.")).to_be_visible()
     expect(draft).to_have_count(0)
+
+
+def _save_row(name: str, *, world: str | None = None, terrain: bool = False, configured: bool = False) -> SaveRow:
+    from datetime import datetime, timezone
+
+    from apps._save_models import SaveAction, SaveKind, SaveRow
+
+    return SaveRow(
+        id=f"opaque/{world} & {name}#",
+        name=name, world=world, kind=SaveKind.TERRAIN if terrain else SaveKind.SAVE,
+        size_bytes=(600 if terrain else 24) * 1024**2, modified_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+        configured=configured,
+        actions=(SaveAction.DOWNLOAD,) if terrain or configured else tuple(SaveAction),
+        disabled={SaveAction.DELETE: "Protected by the current selection."} if terrain or configured else {},
+    )
+
+
+def _serve_saves(
+    page: Page, policy: SavePolicy | None, *rows: SaveRow, revision: str = "a" * 64,
+) -> SaveCatalogue:
+    from apps._save_models import SaveCatalogue
+
+    assert policy is not None
+    catalogue = SaveCatalogue(
+        policy=policy, rows=rows, revision=revision, running=False, status="ready",
+        upload_allowed=True, upload_disabled=None, max_upload_bytes=2**33, max_extracted_bytes=2**34,
+    )
+    page.route("**/saves/catalogue", lambda route: route.fulfill(json=catalogue.model_dump(mode="json")))
+    return catalogue
+
+
+@pytest.mark.parametrize("width", [320, 390, 1280])
+def test_workspace_saves(workspace_preview: str, page: Page, width: int) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    from playwright.sync_api import expect
+
+    from apps.sevendays import SevenDays
+
+    page.set_viewport_size({"width": width, "height": 900})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    world = "Jiwufiba County"
+    other = "West Bemito County"
+    target = _save_row("MyMeaton", world=other)
+    catalogue = _serve_saves(
+        page, SevenDays.save_policy,
+        _save_row(world, world=world, terrain=True, configured=True),
+        _save_row("MyMeaton", world=world, configured=True),
+        _save_row("MyGame", world=world),
+        _save_row(other, world=other, terrain=True), target,
+    )
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    panel = page.get_by_role("tabpanel", name="Saves")
+    expect(panel.get_by_text("3 saves")).to_be_visible()
+    expect(panel.get_by_text("2 worlds")).to_be_visible()
+    expect(panel.get_by_role("region", name=world).get_by_text("Next start")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if os.environ.get("YUKIBOT_WORKSPACE_SCREENSHOT"):
+        page.screenshot(path=f"/tmp/yukibot-saves-{width}.png")
+    panel.get_by_role("button", name=f"Download {other} / MyMeaton").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_text("624.0 MiB")).to_be_visible()
+    download = dialog.get_by_role("link", name="Download ZIP")
+
+    def query() -> dict[str, list[str]]:
+        return parse_qs(urlsplit(download.get_attribute("href") or "").query)
+
+    assert query() == {"save_id": [target.id]}
+    dialog.get_by_text("Include terrain").click()
+    assert query() == {"save_id": [target.id], "portable": ["false"]}
+    expect(dialog.get_by_text("624.0 MiB")).to_have_count(0)
+    page.keyboard.press("Escape")
+    panel.get_by_role("button", name=f"Manage {world} / Terrain").click()
+    expect(dialog.get_by_role("button", name="Delete")).to_be_disabled()
+    expect(dialog.get_by_text("Protected by the current selection.")).to_be_visible()
+    page.keyboard.press("Escape")
+    preview = panel.get_by_role("button", name=f"Preview next start with {other} / MyMeaton")
+    preview.click()
+    bar = panel.locator(".save-bar")
+    expect(bar.get_by_text(f"{world} / MyMeaton")).to_be_visible()
+    expect(bar.get_by_text(f"{other} / MyMeaton")).to_be_in_viewport()
+    apply = bar.get_by_role("button", name="Apply change")
+    expect(apply).to_be_in_viewport()
+    page.route("**/saves/select", lambda route: route.fulfill(status=412, json={"detail": "Review again."}))
+    with page.expect_response("**/saves/catalogue"), page.expect_request("**/saves/select") as request:
+        apply.click()
+    assert request.value.post_data_json == {"revision": catalogue.revision, "id": target.id}
+    expect(bar).not_to_be_visible()
+    expect(panel.get_by_role("alert")).to_have_text("Review again.")
+    assert not errors
+
+
+def test_save_comparison_keeps_actions_visible_with_long_names(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps.minecraft import Minecraft
+
+    page.set_viewport_size({"width": 320, "height": 560})
+    current = _save_row("Main", configured=True)
+    target = _save_row("W" * 199 + "2")
+    _serve_saves(page, Minecraft.save_policy, current, target)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    page.get_by_role("button", name=re.compile("Preview next start")).click()
+    bar = page.locator(".save-bar").filter(has_text="Proposed")
+    expect(bar.get_by_text(current.name)).to_be_in_viewport()
+    expect(bar.get_by_role("button", name="Apply change")).to_be_in_viewport()
+    expect(bar.get_by_text("Proposed", exact=False)).to_be_in_viewport()
+    assert bar.evaluate("element => element.clientHeight < innerHeight / 2")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_saves_preserve_settings_edits(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._save_models import SaveKind
+    from apps.factorio import Factorio
+
+    autosave = _save_row("_autosave5.zip").model_copy(update={"kind": SaveKind.AUTOSAVE})
+    _serve_saves(page, Factorio.save_policy, _save_row("factory.zip", configured=True), autosave)
+    page.goto(f"{workspace_preview}/?app_name=editable&search=xp")
+    field = page.get_by_label("XP multiplier numeric value")
+    field.fill("125")
+    page.get_by_role("tab", name="Saves").click()
+    expect(page.get_by_text("Named saves")).to_be_visible()
+    expect(page.get_by_text("Autosaves")).to_be_visible()
+    expect(page.get_by_text("Save or discard your Settings edits", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name=re.compile("Preview next start"))).to_have_count(0)
+    page.get_by_role("tab", name="Settings").click()
+    expect(field).to_have_value("125")
+
+
+def test_saves_confirm_selection_and_delete(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps.factorio import Factorio
+
+    original = _save_row("factory.zip", configured=True)
+    next_start = _save_row("factory2.zip")
+    catalogue = _serve_saves(page, Factorio.save_policy, original, next_start)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    panel = page.get_by_role("tabpanel", name="Saves")
+    panel.get_by_role("button", name="Manage factory2.zip").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="Use on next start").click()
+    expect(dialog.get_by_text(original.name)).to_be_visible()
+    page.route("**/saves/select", lambda route: route.fulfill(json={"message": "Selected."}))
+    selected = _serve_saves(
+        page, Factorio.save_policy, _save_row(original.name), _save_row(next_start.name, configured=True), revision="c" * 64,
+    )
+    with page.expect_request("**/saves/select") as selection:
+        dialog.get_by_role("button", name="Use on next start").click()
+    assert selection.value.post_data_json == {"revision": catalogue.revision, "id": next_start.id}
+    expect(panel.get_by_role("button", name="Details for factory2.zip")).to_contain_text("Next start")
+    with page.expect_response("**/editable/settings"):
+        page.get_by_role("tab", name="Settings").click()
+    with page.expect_response("**/saves/catalogue"):
+        page.get_by_role("tab", name="Saves").click()
+    panel.get_by_role("button", name="Manage factory.zip").click()
+    dialog.get_by_role("button", name="Delete").click()
+    expect(dialog.get_by_text(original.name)).to_be_visible()
+    page.route("**/saves/delete", lambda route: route.fulfill(json={"message": "Deleted."}))
+    _serve_saves(page, Factorio.save_policy, _save_row(next_start.name, configured=True))
+    with page.expect_request("**/saves/delete") as deletion:
+        dialog.get_by_role("button", name="Delete permanently").click()
+    assert deletion.value.post_data_json == {"revision": selected.revision, "id": original.id}
+    expect(panel.get_by_text(original.name)).to_have_count(0)
+
+
+def _stage_save(page: Page, catalogue: SaveCatalogue, suggested: SaveDestination) -> Locator:
+    from datetime import datetime, timedelta, timezone
+
+    from playwright.sync_api import expect
+
+    from apps._save_models import SavePreview, TerrainImport
+
+    terrain = isinstance(suggested, TerrainImport)
+    preview = SavePreview(
+        upload_id="b" * 32, revision=catalogue.revision, filenames=("world.zip",),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=30), includes_save=True,
+        includes_terrain=terrain, matching_terrain=terrain, suggested=suggested,
+    )
+    page.route("**/saves/upload", lambda route: route.fulfill(json=preview.model_dump(mode="json")), times=1)
+    page.get_by_role("button", name="Upload", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("Save files").set_input_files(
+        {"name": "world.zip", "mimeType": "application/zip", "buffer": b"placeholder"}
+    )
+    dialog.get_by_role("button", name="Upload for review").click()
+    expect(dialog.get_by_role("heading", name="Review upload")).to_be_visible()
+    return dialog
+
+
+def test_save_packages_require_two_non_empty_files(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._scs_truck_simulator import ScsTruckSimulator
+
+    catalogue = _serve_saves(page, ScsTruckSimulator.save_policy)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    page.get_by_role("button", name="Upload", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    files = dialog.get_by_label("Save files")
+    inspect = dialog.get_by_role("button", name="Upload for review")
+    config, data = catalogue.policy.filenames
+    files.set_input_files([
+        {"name": config, "mimeType": "text/plain", "buffer": b"config"},
+        {"name": data, "mimeType": "application/octet-stream", "buffer": b""},
+    ])
+    expect(inspect).to_be_disabled()
+    expect(dialog.get_by_text("Save files cannot be empty.", exact=False)).to_be_visible()
+    files.set_input_files([
+        {"name": data, "mimeType": "application/octet-stream", "buffer": b"package"},
+        {"name": config, "mimeType": "text/plain", "buffer": b"config"},
+    ])
+    expect(inspect).to_be_enabled()
+
+
+def test_workspace_save_upload(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._save_models import WorldImport
+    from apps.minecraft import Minecraft
+
+    world = _save_row("Nested/world")
+    catalogue = _serve_saves(page, Minecraft.save_policy, world)
+    suggested = WorldImport(folder="world")
+    apply_url = "**/saves/upload/*/apply"
+    discard_url = "**/saves/upload/*/discard"
+    page.route(apply_url, lambda route: route.fulfill(json={"message": "Installed."}))
+    page.route(discard_url, lambda route: route.fulfill(json={"message": "Discarded."}))
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    _stage_save(page, catalogue, suggested)
+    with page.expect_request(discard_url):
+        page.keyboard.press("Escape")
+    dialog = _stage_save(page, catalogue, suggested)
+    folder = dialog.get_by_label("World folder")
+    expect(folder).to_have_value(suggested.folder)
+    folder.fill(world.name)
+    consent = dialog.get_by_role("checkbox", name="Replace Nested/world")
+    apply = dialog.get_by_role("button", name="Apply upload")
+    expect(apply).to_be_disabled()
+    dialog.get_by_text("Replace Nested/world").click()
+    expect(apply).to_be_enabled()
+    folder.fill("New")
+    folder.fill(world.name)
+    expect(consent).not_to_be_checked()
+    dialog.get_by_text("Replace Nested/world").click()
+    with page.expect_request(apply_url) as request, page.expect_response("**/saves/catalogue"):
+        apply.click()
+    assert request.value.post_data_json == {
+        "revision": catalogue.revision, "destination": {"kind": "world", "folder": world.name}, "replace_ids": [world.id]
+    }
+    expect(dialog).not_to_be_visible()
+
+
+def test_leaving_saves_during_apply_discards_only_after_rejection(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._save_models import WorldImport
+    from apps.minecraft import Minecraft
+
+    catalogue = _serve_saves(page, Minecraft.save_policy)
+    pending: list[Route] = []
+    apply_url = "**/saves/upload/*/apply"
+    discard_url = "**/saves/upload/*/discard"
+    page.route(apply_url, lambda route: pending.append(route))
+    page.route(discard_url, lambda route: route.fulfill(json={"message": "Discarded."}))
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=settings")
+    page.get_by_role("tab", name="Saves").click()
+    dialog = _stage_save(page, catalogue, WorldImport(folder="world"))
+    with page.expect_request(apply_url):
+        dialog.get_by_role("button", name="Apply upload").click()
+    page.go_back()
+    expect(dialog).not_to_be_visible()
+    with page.expect_request(discard_url, timeout=5000):
+        pending[0].fulfill(status=409, json={"detail": "Choose a new name."})
+
+
+def test_workspace_save_reuse_terrain(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._save_models import TerrainImport
+    from apps.sevendays import SevenDays
+
+    world = "Moon"
+    catalogue = _serve_saves(page, SevenDays.save_policy, _save_row(world, world=world, terrain=True))
+    apply_url = "**/saves/upload/*/apply"
+    page.route(apply_url, lambda route: route.fulfill(json={"message": "Installed."}))
+    page.route(apply_url, lambda route: route.fulfill(status=409, json={"detail": "Choose a new name."}), times=1)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    dialog = _stage_save(page, catalogue, TerrainImport(world=world, save="Base"))
+    expect(dialog.get_by_label("World", exact=True)).not_to_be_editable()
+    scans: list[str] = []
+    page.on("request", lambda req: scans.append(req.url) if req.url.endswith("/saves/catalogue") else None)
+    apply = dialog.get_by_role("button", name="Apply upload")
+    expect(apply).to_be_disabled()
+    dialog.get_by_text("Reuse matching terrain").click()
+    apply.click()
+    expect(dialog.get_by_role("alert")).to_have_text("Choose a new name.")
+    dialog.get_by_label("Save name").fill("New")
+    assert not scans
+    with page.expect_request(apply_url) as request, page.expect_response("**/saves/catalogue"):
+        apply.click()
+    assert len(scans) == 1
+    assert request.value.post_data_json == {
+        "revision": catalogue.revision,
+        "destination": TerrainImport(world=world, save="New", reuse_terrain=True).model_dump(),
+        "replace_ids": [],
+    }
+    expect(dialog).not_to_be_visible()
+
+
+def test_save_upload_retries_catalogue_without_resending_files(workspace_preview: str, page: Page) -> None:
+    from playwright.sync_api import expect
+
+    from apps._save_models import WorldImport
+    from apps.minecraft import Minecraft
+
+    _serve_saves(page, Minecraft.save_policy)
+    page.goto(f"{workspace_preview}/?app_name=editable&tab=saves")
+    expect(page.get_by_text("No saves yet")).to_be_visible()
+    world = _save_row("New")
+    current = _serve_saves(page, Minecraft.save_policy, world, revision="d" * 64)
+    page.route("**/saves/catalogue", lambda route: route.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    dialog = _stage_save(page, current, WorldImport(folder=world.name))
+    expect(dialog.get_by_role("button", name="Apply upload")).to_be_disabled()
+    dialog.get_by_label("Dismiss notification").click()
+    retry = dialog.get_by_role("button", name="Retry catalogue")
+    expect(retry).to_be_visible()
+    retry.click()
+    expect(dialog.get_by_text("Replace New")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Apply upload")).to_be_disabled()
+    page.route("**/saves/upload/*/discard", lambda route: route.fulfill(json={"message": "Discarded."}))
+    with page.expect_request("**/saves/upload/*/discard"):
+        dialog.get_by_role("button", name="Discard").click()
 
 
 @pytest.mark.parametrize("width", [390, 1280])
@@ -2998,7 +3335,8 @@ def _serve_preview(port: int) -> None:
     )
     settings_node, settings_app = settings_fixture()
     editable = replace(
-        entry, name="editable", supports_settings=settings_node.build_property_entry(settings_app).supports_settings,
+        entry, name="editable", supports_saves=True,
+        supports_settings=settings_node.build_property_entry(settings_app).supports_settings,
     )
     outdoor = replace(editable, name="outdoor")
     minecraft = replace(editable, name="minecraft", scope="minecraft")

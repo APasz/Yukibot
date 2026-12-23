@@ -285,7 +285,7 @@ class NodeStorageService:
 
     async def build_save_download_response(self, *, app: App, save_id: str, portable: bool = True) -> Response:
         try:
-            if portable and (archive := await app.download_save_archive(save_id)):
+            if archive := await app.download_save_archive(save_id, portable=portable):
                 filename, archive_path = archive
                 if not archive_path.is_file():
                     raise FileNotFoundError("The save archive is unavailable.")

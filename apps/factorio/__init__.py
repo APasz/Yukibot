@@ -72,7 +72,7 @@ from apps._platform import AppPlatform
 from apps._rcon import RconClient
 from apps._registry import AppRegistration
 from apps._save_files import AppSaveEntry, AppSaveRoot, AppSaveRootMode, describe_app_save_path
-from apps._save_models import SaveFormat, SavePolicy
+from apps._save_models import SaveFormat, SaveKind, SavePolicy
 from apps._save_storage import PreparedSave, file_import, open_save_archive, save_archive_root
 from apps._save_transactions import require_save_path
 from apps._setting_metadata import NEW_WORLD_HINTS, SettingHints
@@ -402,6 +402,14 @@ def _normalise_factorio_save_filename(value: object) -> str:
 def _temporary_save(name: str) -> bool:
     filename = name.casefold()
     return filename == "tmp.zip" or filename.endswith(".tmp.zip")
+
+
+def _save_kind(name: str) -> SaveKind:
+    if _temporary_save(name):
+        return SaveKind.TEMPORARY
+    if re.fullmatch(r"_autosave[0-9]+\.zip", name, re.IGNORECASE):
+        return SaveKind.AUTOSAVE
+    return SaveKind.SAVE
 
 
 def _factorio_saves(directory: Path, *, include_temporary: bool = False) -> tuple[Path, ...]:
@@ -2237,9 +2245,10 @@ class Factorio(App[App_Config]):
         root, = self.save_file_roots
         entries: list[AppSaveEntry] = []
         for path in _factorio_saves(root.path, include_temporary=True):
-            temporary = _temporary_save(path.name)
+            role = _save_kind(path.name)
+            temporary = role is SaveKind.TEMPORARY
             entries.append(describe_app_save_path(
-                root=root, path=path, relative_path=path.name,
+                root=root, path=path, relative_path=path.name, role=role,
                 selection=None if temporary else _factorio_save_selection(path.name),
                 warning=_FACTORIO_TEMPORARY_SAVE_WARNING if temporary else None,
             ))

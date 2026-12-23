@@ -7,7 +7,8 @@
   import SelectionLabel from '../../SelectionLabel.svelte';
   import { modsPath, type InstancePath } from '../api';
   import type { Catalogue, Schema } from './catalogue';
-  import { result, type Run } from './requests';
+  import { multipartUpload, previewGone, result } from '../requests';
+  import type { Run } from './requests';
 
   let { path, catalogue, run }: { path: InstancePath; catalogue: Catalogue; run: Run } = $props();
   const inspect = untrack(() => catalogue.inspect_uploads);
@@ -26,12 +27,7 @@
         const response = result(
           await api.POST(`${modsPath}/upload`, {
             params: { path, query: { inspect, placement } },
-            body: { upload: uploads.map((file) => file.name) },
-            bodySerializer: () => {
-              const form = new FormData();
-              for (const file of uploads) form.append('upload', file);
-              return form;
-            },
+            ...multipartUpload(uploads),
           }),
         );
         if ('message' in response) return response.message;
@@ -46,10 +42,6 @@
       },
       { pending: () => !!preview },
     );
-  }
-
-  function previewGone(response: Response) {
-    return response.status === 404 || response.status === 410;
   }
 
   async function install(staged: Schema['NodeModUploadPreview']) {

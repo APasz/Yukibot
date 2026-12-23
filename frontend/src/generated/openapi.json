@@ -15131,6 +15131,8 @@
         "type": "string",
         "enum": [
           "save",
+          "autosave",
+          "temporary",
           "terrain",
           "package"
         ],
@@ -17719,6 +17721,7 @@
         "type": "string",
         "enum": [
           "mods",
+          "saves",
           "console",
           "chat",
           "settings"

@@ -5160,7 +5160,7 @@ export interface components {
          * SaveKind
          * @enum {string}
          */
-        SaveKind: "save" | "terrain" | "package";
+        SaveKind: "save" | "autosave" | "temporary" | "terrain" | "package";
         /** SavePolicy */
         SavePolicy: {
             format: components["schemas"]["SaveFormat"];
@@ -6025,7 +6025,7 @@ export interface components {
          * WorkspaceSection
          * @enum {string}
          */
-        WorkspaceSection: "mods" | "console" | "chat" | "settings";
+        WorkspaceSection: "mods" | "saves" | "console" | "chat" | "settings";
         /** WorkspaceShell */
         WorkspaceShell: {
             identity: components["schemas"]["BrowserIdentity"];
