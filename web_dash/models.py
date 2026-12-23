@@ -4,11 +4,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qsl, unquote
 
+from _errors import require_type
+from _json_data import decode_json
 from web_api.browser import SIGN_IN_PATH, safe_next_path
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 
 import authority_service
 
+from apps._config_models import FactorioGenerationRevision
 from apps._mod_catalog import ModAction, ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
 from apps.gmod import GMOD_MANAGE_EMBED_COLOR
@@ -66,9 +69,7 @@ from .runtime_imports import (
     NodeAppTransitionState,
     NodeBlueprintList,
     NodeBlueprintMutationResult,
-    NodeConfigContent,
-    NodeConfigList,
-    NodeConfigMutationResult,
+    ConfigCatalogue,
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
@@ -104,7 +105,6 @@ from .runtime_imports import (
     asyncio,
     cast,
     config,
-    json,
     quote,
     read_json_object,
     replace,
@@ -213,7 +213,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         if raw_payload is None:
             return ()
         try:
-            payload = json.loads(raw_payload)
+            payload = decode_json(raw_payload)
         except ValueError as xcp:
             log.warning("Mod web failed to parse DEV_CLUSTER_NODE_LINKS_JSON: %s", xcp)
             return ()
@@ -448,15 +448,14 @@ class ModWebModelsMixin(ModWebServiceSupport):
                 detail=detail,
                 recipe_id=mutation.recipe_id,
             )
-        if isinstance(mutation, MinecraftStonecuttingRecipe):
-            return ModWebMinecraftRecipeEntry(
-                operation=ModWebMinecraftRecipeOperationKind.ADD,
-                kind_label="Stonecutting",
-                title=cls._minecraft_recipe_item_text(mutation.output),
-                detail=f"Input: {cls._minecraft_recipe_ingredient_text(mutation.ingredient)}",
-                recipe_id=mutation.recipe_id,
-            )
-        raise TypeError(f"Unsupported Minecraft recipe mutation: {type(mutation).__name__}")
+        require_type(mutation, MinecraftStonecuttingRecipe, f"Unsupported Minecraft recipe mutation: {type(mutation).__name__}")
+        return ModWebMinecraftRecipeEntry(
+            operation=ModWebMinecraftRecipeOperationKind.ADD,
+            kind_label="Stonecutting",
+            title=cls._minecraft_recipe_item_text(mutation.output),
+            detail=f"Input: {cls._minecraft_recipe_ingredient_text(mutation.ingredient)}",
+            recipe_id=mutation.recipe_id,
+        )
 
     def _minecraft_recipe_summary(self, app: App) -> ModWebMinecraftRecipeBookSummary | None:
         if not isinstance(app, Minecraft):
@@ -661,7 +660,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
                     error=xcp,
                     load_warnings=load_warnings,
                 )
-        if app_entry.scope == config.AppScopes.factorio.value and self._user_has_level(user, config_read_level):
+        if configs.can_manage_mod_settings:
             try:
                 factorio_mod_settings = await access.factorio_mod_settings()
             except Exception as xcp:
@@ -1504,7 +1503,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         node: ModWebNodeLink,
         app_name: str,
         user: ModWebUser,
-    ) -> NodeConfigList:
+    ) -> ConfigCatalogue:
         return await self._http_app_access(node, app_name, user).configs()
 
     async def _remote_factorio_mod_settings_async(
@@ -1530,6 +1529,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         map_gen_settings: Mapping[str, object],
         map_settings: Mapping[str, object],
         user: ModWebUser,
+        *, revision: FactorioGenerationRevision,
     ) -> NodeFactorioGenerationState:
         payload = await self._remote_json_async(
             node=node,
@@ -1539,11 +1539,12 @@ class ModWebModelsMixin(ModWebServiceSupport):
             user=user,
             method="POST",
             json_payload={
+                "revision": revision.model_dump(),
                 "map_gen_settings": dict(map_gen_settings),
                 "map_settings": dict(map_settings),
             },
         )
-        return NodeFactorioGenerationState.from_mapping(payload)
+        return NodeFactorioGenerationState.model_validate(payload)
 
     async def _remote_factorio_map_exchange_import_async(
         self,
@@ -1551,6 +1552,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
         app_name: str,
         map_exchange_string: str,
         user: ModWebUser,
+        *, revision: FactorioGenerationRevision,
     ) -> NodeFactorioGenerationState:
         payload = await self._remote_json_async(
             node=node,
@@ -1559,16 +1561,17 @@ class ModWebModelsMixin(ModWebServiceSupport):
             scopes=(NodeApiScope.CONFIGS_WRITE,),
             user=user,
             method="POST",
-            json_payload={"map_exchange_string": map_exchange_string},
+            json_payload={"revision": revision.model_dump(), "map_exchange_string": map_exchange_string},
             timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
         )
-        return NodeFactorioGenerationState.from_mapping(payload)
+        return NodeFactorioGenerationState.model_validate(payload)
 
     async def _remote_factorio_generation_running_world_sync_async(
         self,
         node: ModWebNodeLink,
         app_name: str,
         user: ModWebUser,
+        *, revision: FactorioGenerationRevision,
     ) -> NodeFactorioGenerationState:
         payload = await self._remote_json_async(
             node=node,
@@ -1577,9 +1580,10 @@ class ModWebModelsMixin(ModWebServiceSupport):
             scopes=(NodeApiScope.CONFIGS_WRITE,),
             user=user,
             method="POST",
+            json_payload={"revision": revision.model_dump()},
             timeout=_REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
         )
-        return NodeFactorioGenerationState.from_mapping(payload)
+        return NodeFactorioGenerationState.model_validate(payload)
 
     async def _remote_factorio_map_exchange_export_async(
         self,
@@ -1633,7 +1637,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             payload: object = cast(object, response.json())
         except ValueError as xcp:
             raise RuntimeError("Remote node returned invalid JSON.") from xcp
-        return NodeFactorioModSettings.from_mapping(_json_object(payload, context="Remote node response"))
+        return NodeFactorioModSettings.model_validate(_json_object(payload, context="Remote node response"))
 
     async def _remote_factorio_mod_settings_delete_async(
         self,
@@ -1649,7 +1653,7 @@ class ModWebModelsMixin(ModWebServiceSupport):
             user=user,
             method="DELETE",
         )
-        return NodeFactorioModSettings.from_mapping(payload)
+        return NodeFactorioModSettings.model_validate(payload)
 
     async def _remote_save_list_async(
         self,
@@ -1830,82 +1834,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             self._remote_node_system_summary_async(node, None),
         )
         return app_entries, system_summary
-
-    async def _remote_config_content_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        config_id: str,
-        user: ModWebUser,
-    ) -> NodeConfigContent:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/configs/{quote(config_id, safe='/')}",
-            scopes=(NodeApiScope.CONFIGS_READ,),
-            user=user,
-        )
-        return NodeConfigContent.from_mapping(payload)
-
-    async def _remote_config_write_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        config_id: str,
-        content: str,
-        user: ModWebUser,
-    ) -> NodeConfigContent:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/configs/{quote(config_id, safe='/')}",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="PUT",
-            json_payload={"content": content},
-        )
-        return NodeConfigContent.from_mapping(payload)
-
-    async def _remote_config_create_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        root_id: str,
-        relative_path: str,
-        content: str,
-        user: ModWebUser,
-    ) -> NodeConfigContent:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/configs",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="POST",
-            json_payload={
-                "root_id": root_id,
-                "relative_path": relative_path,
-                "content": content,
-            },
-        )
-        return NodeConfigContent.from_mapping(payload)
-
-    async def _remote_config_delete_async(
-        self,
-        node: ModWebNodeLink,
-        app_name: str,
-        config_id: str,
-        user: ModWebUser,
-    ) -> NodeConfigMutationResult:
-        payload = await self._remote_json_async(
-            node=node,
-            app_name=app_name,
-            path=f"/apps/{quote(app_name, safe='')}/configs/{quote(config_id, safe='/')}",
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-            user=user,
-            method="DELETE",
-        )
-        return NodeConfigMutationResult.from_mapping(payload)
 
     async def _remote_setting_list_async(
         self,

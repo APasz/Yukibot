@@ -12,21 +12,23 @@ import re
 import socket
 import tempfile
 from collections.abc import Sequence
-from dataclasses import replace
 from enum import Enum, auto
 from pathlib import Path
-from typing import IO, Any, Final, cast
+from typing import IO, Final, cast
 from urllib.parse import parse_qs, urlsplit
 
 import hikari
 
 import config
 from _async_utils import run_blocking
+from _errors import require_type
+from _json_data import decode_json
 from _security import Power_Level
 from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdatePreset
-from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfigFileRoot
+from apps._config_files import AppConfigFileRoot
+from apps._config_models import AppConfigFileKind, ConfigRootMode
 from apps._installation_models import AppInstallInput, AppInstanceCreateRequest, AppInstanceTemplate
 from apps._registry import AppRegistration
 from apps._setting_metadata import SettingHints
@@ -209,12 +211,16 @@ def _require_gmod_x64_installation(directory: Path) -> None:
         )
 
 
+def _require_gmod_integer(value: object, label: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"Garry's Mod {label} must be an integer.")
+
+
 def resolve_gmod_game_port(port: int | None) -> int:
     """Resolve one configured Garry's Mod game port."""
 
-    if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
-        raise TypeError("Garry's Mod game port must be an integer.")
     resolved_port = GMOD_DEFAULT_PORT if port is None else port
+    _require_gmod_integer(resolved_port, "game port")
     if not 1 <= resolved_port <= 65535:
         raise ValueError("Garry's Mod game port must be between 1 and 65535.")
     return resolved_port
@@ -338,16 +344,14 @@ def gmod_start_command(
 ) -> list[str]:
     """Build the Linux dedicated-server command from persisted launch values."""
 
-    if isinstance(max_players, bool) or not isinstance(max_players, int):
-        raise TypeError("Garry's Mod max players must be an integer.")
+    _require_gmod_integer(max_players, "max players")
     if max_players < 1:
         raise ValueError("Garry's Mod max players must be at least 1.")
     resolved_port = resolve_gmod_game_port(port)
     resolved_gamemode = _normalise_gmod_launch_name(gamemode, label="gamemode")
     resolved_map = _normalise_gmod_launch_name(startup_map, label="startup map")
     token = normalise_steam_game_server_login_token(game_server_login_token)
-    if not isinstance(workshop_auto_update, bool):
-        raise TypeError("Garry's Mod Workshop auto-update setting must be a bool.")
+    require_type(workshop_auto_update, bool, "Garry's Mod Workshop auto-update setting must be a bool.")
     collection_id = (
         None
         if workshop_collection_id is None
@@ -535,14 +539,7 @@ def _write_gmod_console_status(stream: IO[str]) -> None:
     stream.flush()
 
 
-async def gmod_server_info_responds(
-    *,
-    port: int,
-    timeout_seconds: float | int = _GMOD_SERVER_INFO_QUERY_TIMEOUT_SECONDS,
-) -> bool:
-    """Return whether the local server answers a Source A2S_INFO query within the timeout."""
-
-    resolved_port = resolve_gmod_game_port(port)
+def _gmod_query_timeout(timeout_seconds: object) -> float:
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
         raise TypeError("Garry's Mod server-info query timeout must be a number.")
     try:
@@ -551,6 +548,18 @@ async def gmod_server_info_responds(
         raise ValueError("Garry's Mod server-info query timeout must be a positive finite number.") from xcp
     if not math.isfinite(resolved_timeout_seconds) or resolved_timeout_seconds <= 0:
         raise ValueError("Garry's Mod server-info query timeout must be a positive finite number.")
+    return resolved_timeout_seconds
+
+
+async def gmod_server_info_responds(
+    *,
+    port: int,
+    timeout_seconds: float | int = _GMOD_SERVER_INFO_QUERY_TIMEOUT_SECONDS,
+) -> bool:
+    """Return whether the local server answers a Source A2S_INFO query within the timeout."""
+
+    resolved_port = resolve_gmod_game_port(port)
+    resolved_timeout_seconds = _gmod_query_timeout(timeout_seconds)
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + resolved_timeout_seconds
@@ -630,20 +639,26 @@ def redact_gmod_game_server_login_token(text: str, *, token: str | None) -> str:
     return text.replace(token, _REDACTED_SECRET)
 
 
-def _load_gmod_settings_payload(pointer: Path) -> dict[str, Any]:
+def _load_gmod_settings_payload(pointer: Path) -> dict[str, object]:
     try:
-        raw_payload = json.loads(pointer.read_text(config.STR_ENCODE))
+        raw_payload = decode_json(pointer.read_text(config.STR_ENCODE))
     except json.JSONDecodeError as xcp:
         raise ValueError("Garry's Mod launch settings must be valid JSON.") from xcp
-    if not isinstance(raw_payload, dict) or not all(isinstance(key, str) for key in raw_payload):
+    if not isinstance(raw_payload, dict):
         raise ValueError("Garry's Mod launch settings must be a JSON object.")
-    return cast(dict[str, Any], raw_payload)
+    return cast(dict[str, object], raw_payload)
 
 
 def _gmod_version_needs_manifest_refresh(version: AppVersion | None) -> bool:
     """Return whether a stored version lacks a reliable GMod version identity."""
 
     return version is None or version.main is None or version.main == _GMOD_LEGACY_PLACEHOLDER_VERSION
+
+
+def _optional_workshop_collection_id(value: object) -> str | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return _normalise_gmod_workshop_item_id(value, label=_GMOD_WORKSHOP_COLLECTION_ID_LABEL)
 
 
 class _GmodWorkshopCollectionSettingSpec(StringSettingSpec):
@@ -653,9 +668,7 @@ class _GmodWorkshopCollectionSettingSpec(StringSettingSpec):
         super().__init__(allow_blank=True)
 
     def parse(self, raw_value: str) -> str:
-        if not raw_value.strip():
-            return ""
-        return _normalise_gmod_workshop_item_id(raw_value, label=_GMOD_WORKSHOP_COLLECTION_ID_LABEL)
+        return _optional_workshop_collection_id(raw_value) or ""
 
 
 class _GmodWorkshopItemListSettingSpec(SettingSpec[tuple[str, ...]]):
@@ -685,7 +698,7 @@ class _GmodWorkshopItemListSettingSpec(SettingSpec[tuple[str, ...]]):
         if not isinstance(value, (list, tuple)):
             raise TypeError(f"Garry's Mod {self._list_label} must be a list or tuple.")
         item_ids = _normalise_gmod_workshop_item_ids(
-            value,
+            cast(Sequence[object], value),
             item_label=self._item_label,
             list_label=self._list_label,
         )
@@ -790,7 +803,7 @@ class Gmod_Settings(App_Settings):
         for setting in self.options:
             setting.get(payload)
 
-    def save(self) -> dict[str, Any]:
+    def save(self) -> dict[str, object]:
         payload = _load_gmod_settings_payload(self.pointer)
         # This was a private implementation detail of the former default-opt-out
         # delivery model. A normal settings save is enough to discard stale data.
@@ -840,8 +853,8 @@ class Gmod_Settings(App_Settings):
         setting = self.get_setting(key)
         if setting is None:
             raise TypeError(f"Garry's Mod {key} setting is unavailable.")
-        value = cast(object, setting.value)
-        if not isinstance(value, tuple) or not all(isinstance(workshop_item_id, str) for workshop_item_id in value):
+        value = setting.value
+        if not isinstance(value, tuple) or not all(isinstance(item, str) for item in cast(tuple[object, ...], value)):
             raise TypeError(f"Garry's Mod {key} setting is unavailable.")
         return cast(tuple[str, ...], value)
 
@@ -887,6 +900,17 @@ def _redact_server_config_steam_account_command(content: str) -> str:
         return _GMOD_STEAM_ACCOUNT_VALUE_RE.sub(redact_value, active_content) + line[len(active_content) :]
 
     return "".join(redact_line(line) for line in content.splitlines(keepends=True))
+
+
+def _display_server_config(content: str) -> tuple[str, str | None]:
+    if _server_config_contains_steam_account_command(content):
+        return _redact_server_config_steam_account_command(content), _GMOD_LEGACY_STEAM_ACCOUNT_WARNING
+    return content, None
+
+
+def _validate_server_config(content: str) -> None:
+    if _server_config_contains_steam_account_command(content):
+        raise ValueError("sv_setsteamaccount is managed through the Steam Game Server Login Token setting.")
 
 
 async def prepare_gmod_server_installation(
@@ -1002,24 +1026,12 @@ class Gmod(App[App_Config]):
                 label="Server Config",
                 path=gmod_server_config_path(self.directory),
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset({".cfg"}),
+                display_content=_display_server_config,
+                content_validator=_validate_server_config,
             ),
         )
-
-    def read_config_file(self, file_id: str) -> AppConfigFileContent:
-        config_content = super().read_config_file(file_id)
-        has_legacy_steam_account_command = _server_config_contains_steam_account_command(config_content.content)
-        return replace(
-            config_content,
-            content=_redact_server_config_steam_account_command(config_content.content),
-            warning=_GMOD_LEGACY_STEAM_ACCOUNT_WARNING if has_legacy_steam_account_command else None,
-        )
-
-    def write_config_file(self, file_id: str, content: str) -> AppConfigFileContent:
-        if _server_config_contains_steam_account_command(content):
-            raise ValueError("sv_setsteamaccount is managed through the Steam Game Server Login Token setting.")
-        return super().write_config_file(file_id, content)
 
     def _require_settings(self) -> Gmod_Settings:
         """Return this instance's typed settings or fail before launch work begins."""
@@ -1038,17 +1050,7 @@ class Gmod(App[App_Config]):
     def update_workshop_collection(self, collection_id: str | None) -> None:
         """Persist one validated collection ID and invalidate its source snapshot."""
 
-        if collection_id is None:
-            normalised_collection_id = None
-        elif not isinstance(collection_id, str):
-            raise TypeError("Garry's Mod Workshop collection ID must be text.")
-        elif not collection_id.strip():
-            normalised_collection_id = None
-        else:
-            normalised_collection_id = _normalise_gmod_workshop_item_id(
-                collection_id,
-                label=_GMOD_WORKSHOP_COLLECTION_ID_LABEL,
-            )
+        normalised_collection_id = _optional_workshop_collection_id(collection_id)
         settings = self._require_settings()
         _normalise_gmod_client_content_workshop_ids(
             settings.client_content_workshop_ids,
@@ -1073,8 +1075,7 @@ class Gmod(App[App_Config]):
         snapshot intact so this local setting can be changed offline.
         """
 
-        if not isinstance(enabled, bool):
-            raise TypeError("Workshop auto-update enabled state must be a bool.")
+        require_type(enabled, bool, "Workshop auto-update enabled state must be a bool.")
         self._persist_workshop_setting(
             settings=self._require_settings(),
             key="workshop_auto_update",
@@ -1121,8 +1122,7 @@ class Gmod(App[App_Config]):
     def update_workshop_item_client_required(self, item_id: str, client_required: bool) -> Path:
         """Persist whether one collection-mounted item requires a client download."""
 
-        if not isinstance(client_required, bool):
-            raise TypeError("Garry's Mod Workshop client-required state must be a bool.")
+        require_type(client_required, bool, "Garry's Mod Workshop client-required state must be a bool.")
         normalised_item_id = _normalise_gmod_workshop_item_id(
             item_id,
             label=_GMOD_CLIENT_CONTENT_WORKSHOP_ITEM_LABEL,
@@ -1202,7 +1202,7 @@ class Gmod(App[App_Config]):
             raise ValueError("Garry's Mod Workshop settings update cannot be empty.")
         if len({key for key, _ in values}) != len(values):
             raise ValueError("Garry's Mod Workshop settings update cannot repeat a setting.")
-        previous_values: list[tuple[Setting[Any], str]] = []
+        previous_values: list[tuple[Setting[object], str]] = []
         try:
             for key, value in values:
                 setting = settings.get_setting(key)

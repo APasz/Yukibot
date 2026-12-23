@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -47,6 +47,7 @@ from apps._config import (
     normalise_app_title_font,
 )
 from apps._property_models import PROPERTY_CONFLICT, AppPropertyValues, StartupPins, startup_override
+from apps._setting_metadata import SettingsConflictError
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._node_api import (
     optional_int,
@@ -61,7 +62,16 @@ from .app_update_service import NodeAppUpdateOperationService
 from .operations import NodeOperationRecord
 from .route_contracts import DiscordHealthSnapshot, HttpExceptionFactory
 from .system import NodeSystemSummary
-from .transport import NodeJsonModel, NodeMapping, NodeNonBlankString, NodePowerLevel, NodeRecords, NodeString
+from .transport import (
+    NodeJsonModel,
+    NodeMapping,
+    NodeNonBlankString,
+    NodePowerLevel,
+    NodeRecords,
+    NodeString,
+    optional_record,
+    parse_records,
+)
 from node_auth import NodeApiScope
 
 _DEFAULT_REMOTE_CONFIG_READ_LEVEL = Power_Level.sudo
@@ -596,8 +606,6 @@ class NodeAppRuntimeSummary:
         storage_free_bytes = optional_int(payload, "storage_free_bytes")
         storage_total_bytes = optional_int(payload, "storage_total_bytes")
         footprint_bytes = optional_int(payload, "footprint_bytes")
-        raw_runtime_fault = payload.get("runtime_fault")
-        raw_activity_providers = payload.get("activity_providers", ())
 
         if not isinstance(running, bool):
             raise ValueError("Node app runtime summary running is invalid.")
@@ -618,12 +626,6 @@ class NodeAppRuntimeSummary:
             version_source = AppVersionSource(raw_version_source)
         except ValueError as xcp:
             raise ValueError("Node app runtime summary version_source is invalid.") from xcp
-        if raw_runtime_fault is not None and not isinstance(raw_runtime_fault, Mapping):
-            raise ValueError("Node app runtime summary runtime_fault is invalid.")
-        if not isinstance(raw_activity_providers, list | tuple):
-            raise ValueError("Node app runtime summary activity_providers is invalid.")
-        if any(not isinstance(provider_payload, Mapping) for provider_payload in raw_activity_providers):
-            raise ValueError("Node app runtime summary activity_providers is invalid.")
 
         return cls(
             running=running,
@@ -638,13 +640,13 @@ class NodeAppRuntimeSummary:
             storage_free_bytes=storage_free_bytes,
             storage_total_bytes=storage_total_bytes,
             footprint_bytes=footprint_bytes,
-            runtime_fault=AppRuntimeFault.from_mapping(cast(Mapping[str, object], raw_runtime_fault))
-            if raw_runtime_fault is not None
-            else None,
+            runtime_fault=optional_record(
+                AppRuntimeFault, payload.get("runtime_fault"), error="Node app runtime summary runtime_fault is invalid."
+            ),
             connected_player_names=connected_player_names,
-            activity_providers=tuple(
-                NodeAppActivityProviderEntry.from_mapping(cast(Mapping[str, object], provider_payload))
-                for provider_payload in raw_activity_providers
+            activity_providers=parse_records(
+                NodeAppActivityProviderEntry, payload.get("activity_providers", ()),
+                error="Node app runtime summary activity_providers is invalid.",
             ),
         )
 
@@ -689,10 +691,7 @@ class NodeAppMutationResult:
             action = NodeAppMutationAction(raw_action)
         except ValueError as xcp:
             raise ValueError("Node app mutation action is invalid.") from xcp
-        raw_app_stats = payload.get("app_stats")
         operation_id = payload.get("operation_id")
-        if raw_app_stats is not None and not isinstance(raw_app_stats, Mapping):
-            raise ValueError("Node app mutation app_stats are invalid.")
         if operation_id is not None and (
             not isinstance(operation_id, str) or not operation_id.strip()
         ):
@@ -703,7 +702,9 @@ class NodeAppMutationResult:
             node=node,
             action=action,
             message=message,
-            app_stats=NodeAppRuntimeSummary.from_mapping(raw_app_stats) if raw_app_stats is not None else None,
+            app_stats=optional_record(
+                NodeAppRuntimeSummary, payload.get("app_stats"), error="Node app mutation app_stats are invalid."
+            ),
             operation_id=operation_id.strip() if isinstance(operation_id, str) else None,
         )
 
@@ -988,6 +989,8 @@ class NodeAppMutationService:
 
         try:
             app.set_steam_game_server_login_token(token)
+        except SettingsConflictError:
+            raise self._http_exception(409, "Config storage is busy. Retry the Steam token change later.") from None
         except Exception as xcp:
             operation = "removal" if token is None else "update"
             self._log.warning(
@@ -1229,30 +1232,25 @@ class NodeAppStateStreamEvent:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeAppStateStreamEvent":
-        raw_app_stats = payload.get("app_stats")
-        raw_system_summary = payload.get("system_summary")
-        raw_update_info = payload.get("update_info")
-        raw_update_status = payload.get("update_status")
-        if raw_app_stats is not None and not isinstance(raw_app_stats, Mapping):
-            raise ValueError("Node app state stream event app stats are invalid.")
-        if raw_system_summary is not None and not isinstance(raw_system_summary, Mapping):
-            raise ValueError("Node app state stream event system summary is invalid.")
-        if raw_update_info is not None and not isinstance(raw_update_info, Mapping):
-            raise ValueError("Node app state stream event update info is invalid.")
-        if raw_update_status is not None and not isinstance(raw_update_status, Mapping):
-            raise ValueError("Node app state stream event update status is invalid.")
         return cls(
             app_name=required_string(payload, "app_name"),
             is_initial=required_bool(payload, "initial"),
             runtime_changed=required_bool(payload, "runtime_changed"),
             system_changed=required_bool(payload, "system_changed"),
             update_changed=required_bool(payload, "update_changed") if "update_changed" in payload else False,
-            app_stats=NodeAppRuntimeSummary.from_mapping(raw_app_stats) if raw_app_stats is not None else None,
-            system_summary=NodeSystemSummary.from_mapping(raw_system_summary)
-            if raw_system_summary is not None
-            else None,
-            update_info=AppUpdateInfo.from_mapping(raw_update_info) if raw_update_info is not None else None,
-            update_status=AppUpdateStatus.from_mapping(raw_update_status) if raw_update_status is not None else None,
+            app_stats=optional_record(
+                NodeAppRuntimeSummary, payload.get("app_stats"), error="Node app state stream event app stats are invalid."
+            ),
+            system_summary=optional_record(
+                NodeSystemSummary, payload.get("system_summary"),
+                error="Node app state stream event system summary is invalid.",
+            ),
+            update_info=optional_record(
+                AppUpdateInfo, payload.get("update_info"), error="Node app state stream event update info is invalid."
+            ),
+            update_status=optional_record(
+                AppUpdateStatus, payload.get("update_status"), error="Node app state stream event update status is invalid."
+            ),
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -1359,35 +1357,23 @@ class NodeStateStreamEvent:
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeStateStreamEvent":
         raw_entries = payload.get("app_entries")
-        raw_system_summary = payload.get("system_summary")
-        raw_discord_health = payload.get("discord_health")
-        if raw_entries is not None and (not isinstance(raw_entries, Sequence) or isinstance(raw_entries, (str, bytes))):
-            raise ValueError("Node state stream event app entries are invalid.")
-        if raw_system_summary is not None and not isinstance(raw_system_summary, Mapping):
-            raise ValueError("Node state stream event system summary is invalid.")
-        if raw_discord_health is not None and not isinstance(raw_discord_health, Mapping):
-            raise ValueError("Node state stream event Discord health is invalid.")
-        parsed_entries: tuple[NodeAppEntry, ...] | None = None
-        if raw_entries is not None:
-            parsed_entry_list: list[NodeAppEntry] = []
-            for entry in cast(Sequence[object], raw_entries):
-                if not isinstance(entry, Mapping):
-                    raise ValueError("Node state stream event app entries are invalid.")
-                parsed_entry_list.append(NodeAppEntry.from_mapping(cast(Mapping[str, object], entry)))
-            parsed_entries = tuple(parsed_entry_list)
+        entries = None if raw_entries is None else parse_records(
+            NodeAppEntry, raw_entries, error="Node state stream event app entries are invalid."
+        )
         return cls(
             node_name=required_string(payload, "node_name"),
             is_initial=required_bool(payload, "initial"),
             apps_changed=required_bool(payload, "apps_changed"),
             system_changed=required_bool(payload, "system_changed"),
             health_changed=required_bool(payload, "health_changed") if "health_changed" in payload else False,
-            app_entries=parsed_entries,
-            system_summary=NodeSystemSummary.from_mapping(raw_system_summary)
-            if raw_system_summary is not None
-            else None,
-            discord_health=DiscordHealthSnapshot.from_mapping(raw_discord_health)
-            if raw_discord_health is not None
-            else None,
+            app_entries=entries,
+            system_summary=optional_record(
+                NodeSystemSummary, payload.get("system_summary"), error="Node state stream event system summary is invalid."
+            ),
+            discord_health=optional_record(
+                DiscordHealthSnapshot, payload.get("discord_health"),
+                error="Node state stream event Discord health is invalid.",
+            ),
         )
 
     def to_mapping(self) -> dict[str, object]:

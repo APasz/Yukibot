@@ -1475,6 +1475,176 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/configs/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalogue */
+        get: operations["workspace_configs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read */
+        get: operations["workspace_read_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/write": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update */
+        post: operations["workspace_write_config"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create */
+        post: operations["workspace_create_config"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete */
+        post: operations["workspace_delete_config"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download */
+        get: operations["workspace_download_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/mod-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Mod Settings */
+        get: operations["workspace_factorio_mod_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/mod-settings/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Mod Settings */
+        get: operations["workspace_download_mod_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/mod-settings/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Mod Settings */
+        post: operations["workspace_upload_mod_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/configs/mod-settings/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset Mod Settings */
+        post: operations["workspace_reset_mod_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
         parameters: {
             query?: never;
@@ -1697,6 +1867,11 @@ export interface components {
             /** Minecraft Uuid */
             minecraft_uuid: string;
         };
+        /**
+         * AppConfigFileKind
+         * @enum {string}
+         */
+        AppConfigFileKind: "game" | "mod";
         AppFriendlyName: string;
         /**
          * AppInstallInput
@@ -2161,6 +2336,135 @@ export interface components {
          * @enum {string}
          */
         ClientPackPolicy: "required" | "optional" | "alternative";
+        /**
+         * ConfigAction
+         * @enum {string}
+         */
+        ConfigAction: "read" | "write" | "delete";
+        /** ConfigCatalogue */
+        ConfigCatalogue: {
+            /** App Name */
+            app_name: string;
+            /** App Friendly */
+            app_friendly: string;
+            /** Node */
+            node: string;
+            /** Configs */
+            configs: components["schemas"]["ConfigEntry"][];
+            /**
+             * Roots
+             * @default []
+             */
+            roots: components["schemas"]["ConfigRoot"][];
+            /**
+             * Max Bytes
+             * @default 1048576
+             */
+            max_bytes: number;
+            /**
+             * Can Manage Mod Settings
+             * @default false
+             */
+            can_manage_mod_settings: boolean;
+            /** Settings Warning */
+            settings_warning?: string | null;
+        };
+        /** ConfigCreate */
+        ConfigCreate: {
+            /** Root Id */
+            root_id: string;
+            /** Relative Path */
+            relative_path: string;
+            /**
+             * Content
+             * @default
+             */
+            content: string;
+        };
+        /** ConfigDeleted */
+        ConfigDeleted: {
+            /** Id */
+            id: string;
+            /** Message */
+            message: string;
+            /** Settings Warning */
+            settings_warning?: string | null;
+        };
+        /** ConfigDocument */
+        ConfigDocument: {
+            file: components["schemas"]["ConfigEntry"];
+            /** Content */
+            content: string;
+            /** Revision */
+            revision: string;
+            /** Warning */
+            warning?: string | null;
+            /** Settings Warning */
+            settings_warning?: string | null;
+        };
+        /** ConfigEntry */
+        ConfigEntry: {
+            /** Id */
+            id: string;
+            /** Root Id */
+            root_id: string;
+            /** Root Label */
+            root_label: string;
+            /** Relative Path */
+            relative_path: string;
+            kind: components["schemas"]["AppConfigFileKind"];
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Modified At
+             * Format: date-time
+             */
+            modified_at: string;
+            /** Actions */
+            actions: components["schemas"]["ConfigAction"][];
+            /** Disabled */
+            disabled: {
+                [key: string]: string;
+            };
+            /** Write Notice */
+            write_notice?: string | null;
+        };
+        /** ConfigRoot */
+        ConfigRoot: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            kind: components["schemas"]["AppConfigFileKind"];
+            mode: components["schemas"]["ConfigRootMode"];
+            /** Can Create */
+            can_create: boolean;
+            /** Can Download */
+            can_download: boolean;
+            /** Suffixes */
+            suffixes: string[];
+        };
+        /**
+         * ConfigRootMode
+         * @enum {string}
+         */
+        ConfigRootMode: "file" | "directory" | "tree";
+        /** ConfigSelection */
+        ConfigSelection: {
+            /** Id */
+            id: string;
+            /** Revision */
+            revision: string;
+        };
+        /** ConfigWrite */
+        ConfigWrite: {
+            /** Id */
+            id: string;
+            /** Revision */
+            revision: string;
+            /** Content */
+            content: string;
+        };
         /** ConsoleAction */
         ConsoleAction: {
             /** Key */
@@ -4332,6 +4636,23 @@ export interface components {
             credential_kinds: components["schemas"]["FactorioCredentialKind"][];
             /** Unavailable Reason */
             unavailable_reason?: string | null;
+        };
+        /** NodeFactorioModSettings */
+        NodeFactorioModSettings: {
+            /** App Name */
+            app_name: string;
+            /** App Friendly */
+            app_friendly: string;
+            /** Node */
+            node: string;
+            /** File Exists */
+            file_exists: boolean;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /** Size Text */
+            size_text?: string | null;
+            /** Modified At */
+            modified_at?: string | null;
         };
         /** NodeModUploadComponent */
         NodeModUploadComponent: {
@@ -8835,6 +9156,346 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModUploadDiscarded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_configs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_read_config: {
+        parameters: {
+            query: {
+                file_id: string;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigDocument"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_write_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigDocument"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_create_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigDocument"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_delete_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_download_config: {
+        parameters: {
+            query: {
+                root_id: string;
+                relative_path?: string | null;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_factorio_mod_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeFactorioModSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_download_mod_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_upload_mod_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    upload: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeFactorioModSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_reset_mod_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeFactorioModSettings"];
                 };
             };
             /** @description Validation Error */

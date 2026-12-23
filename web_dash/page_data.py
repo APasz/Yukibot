@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from apps.factorio.node_api import NodeFactorioGenerationState, NodeFactorioModSettings
+from apps.factorio.node_api import NodeFactorioGenerationState
 from apps.satisfactory.node_api import NodeBlueprintList
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionList
-from node_api.files import NodeConfigList, NodeSaveList
+from apps._config_models import ConfigCatalogue, NodeFactorioModSettings
+from node_api.files import NodeSaveList
 from node_api.mod import NodeModList
 from node_api.settings import NodeSettingList
 
@@ -27,7 +28,7 @@ from .types import (
 @dataclass(frozen=True, slots=True)
 class AppPageData:
     app_entry: NodeAppEntry
-    configs: NodeConfigList
+    configs: ConfigCatalogue
     saves: NodeSaveList | None
     blueprints: NodeBlueprintList | None
     settings: NodeSettingList | None

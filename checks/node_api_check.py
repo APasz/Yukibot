@@ -76,12 +76,8 @@ from apps._config import (
     ModType,
     SteamUpdateConfig,
 )
-from apps._config_files import (
-    AppConfigFile,
-    AppConfigFileContent,
-    AppConfigFileKind,
-    AppConfigFileRoot,
-)
+from apps._config_files import AppConfigFileRoot
+from apps._config_models import AppConfigFileKind, ConfigDocument, NodeFactorioModSettings
 from apps import _console_hints as console_hints
 from apps._console import (
     ConsoleAction,
@@ -120,6 +116,7 @@ from apps._settings import (
     SettingStateForceRule,
     StringSettingSpec,
 )
+from apps._config_models import FactorioGenerationRevision
 from apps._steam import SteamGameServerLoginTokenStatus
 from apps._updater import (
     AppUpdateBranchState,
@@ -140,7 +137,6 @@ from apps.factorio import (
     FactorioModPortalResolution,
 )
 from apps.factorio.node_api import (
-    NodeFactorioModSettings,
     NodeModPortalInstallRequest,
     NodeModPortalResolveResult,
     NodeModPortalVersionEntry,
@@ -236,8 +232,6 @@ from node_api.console import (
     NodeConsoleStdoutStreamEventKind,
 )
 from node_api.files import (
-    NodeConfigContent,
-    NodeConfigList,
     NodeSaveList,
 )
 from node_api.mod import (
@@ -1869,9 +1863,9 @@ class NodeApiTests(unittest.TestCase):
         parsed = urlsplit(url)
         self.assertEqual(
             parsed.path,
-            "/api/node/apps/minecraft%20alpha/configs/mod-configs/Foo%20Bar/config.toml",
+            "/api/node/apps/minecraft%20alpha/configs/file",
         )
-        self.assertEqual(parsed.query, "")
+        self.assertEqual(parsed.query, "file_id=mod-configs%2FFoo+Bar%2Fconfig.toml")
 
     def test_config_root_download_url_omits_bearer_token_and_escapes_path(self) -> None:
         server = replace(
@@ -1887,9 +1881,9 @@ class NodeApiTests(unittest.TestCase):
         parsed = urlsplit(url)
         self.assertEqual(
             parsed.path,
-            "/api/node/apps/minecraft%20alpha/configs/roots/mod-configs/download",
+            "/api/node/apps/minecraft%20alpha/configs/download",
         )
-        self.assertEqual(parsed.query, "")
+        self.assertEqual(parsed.query, "root_id=mod-configs")
 
     def test_settings_url_omits_bearer_token_and_escapes_path(self) -> None:
         server = replace(
@@ -1963,7 +1957,10 @@ class NodeApiTests(unittest.TestCase):
         self.assertIn("/api/node/operations/{operation_id}/cancel", handlers)
         self.assertIn("/api/node/operations/stream", handlers)
         self.assertIn("/api/node/apps/{app_name}/chat/stream", handlers)
-        self.assertIn("/api/node/apps/{app_name}/factorio/generation/running-world", handlers)
+        # The OpenAPI schema includes nested private routers.
+        paths = app.openapi()["paths"]
+        self.assertIn("post", paths["/api/node/apps/{app_name}/factorio/generation/running-world"])
+        self.assertIn("post", paths["/api/node/apps/{app_name}/configs/write"])
 
     def test_websocket_routes_delegate_to_realtime_service(self) -> None:
         app = FastAPI()
@@ -2434,6 +2431,32 @@ class NodeApiTests(unittest.TestCase):
         restored = NodeStateStreamEvent.from_mapping(mapped)
 
         self.assertEqual(restored, event)
+
+    def test_node_state_distinguishes_absent_and_empty_app_entries(self) -> None:
+        payload = {"node_name": "erin", "initial": False, "apps_changed": True, "system_changed": False}
+        self.assertIsNone(NodeStateStreamEvent.from_mapping(payload).app_entries)
+        self.assertIsNone(NodeStateStreamEvent.from_mapping({**payload, "app_entries": None}).app_entries)
+        for entries in ([], ()):
+            with self.subTest(entries=entries):
+                self.assertEqual(NodeStateStreamEvent.from_mapping({**payload, "app_entries": entries}).app_entries, ())
+
+        for field, value, detail in (
+            ("app_entries", "", "app entries are invalid"),
+            ("app_entries", [None], "app entries are invalid"),
+            ("system_summary", [], "system summary is invalid"),
+        ):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, detail):
+                NodeStateStreamEvent.from_mapping({**payload, field: value})
+
+    def test_save_list_validates_required_entries_and_optional_roots(self) -> None:
+        payload = {"app_name": "factorio_lab", "app_friendly": "Factorio Lab", "node": "erin"}
+        self.assertEqual(NodeSaveList.from_mapping({**payload, "saves": []}).roots, ())
+        with self.assertRaisesRegex(ValueError, "saves are invalid"):
+            NodeSaveList.from_mapping(payload)
+        with self.assertRaisesRegex(ValueError, "invalid root entry"):
+            NodeSaveList.from_mapping({**payload, "roots": ["saves"], "saves": []})
+        with self.assertRaisesRegex(ValueError, "invalid save entry"):
+            NodeSaveList.from_mapping({**payload, "saves": [False]})
 
     def test_websocket_exception_from_http_maps_policy_and_internal_failures(
         self,
@@ -4748,6 +4771,27 @@ class NodeApiTests(unittest.TestCase):
         self.assertTrue(entry.steam_game_server_login_token_status.configured)
         self.assertNotIn("token-value", json.dumps(mapped))
         self.assertEqual(NodeAppEntry.from_mapping(mapped), entry)
+
+    def test_app_listing_rejects_raw_credentials_in_place_of_token_status(self) -> None:
+        app = _build_app(Mock(), app_type=_SteamGameServerLoginTokenApp)
+        with (
+            patch.object(_SteamGameServerLoginTokenApp, "steam_game_server_login_token_status", "sensitive input"),
+            self.assertRaisesRegex(TypeError, "must return SteamGameServerLoginTokenStatus") as failure,
+        ):
+            NodeApiService().build_app_entry(app)
+        self.assertNotIn("sensitive input", str(failure.exception))
+
+    def test_unreadable_token_config_does_not_break_app_listing_or_leak_values(self) -> None:
+        class DamagedConfig(_DummyApp):
+            @property
+            def steam_game_server_login_token_status(self) -> SteamGameServerLoginTokenStatus:
+                raise ValueError("sensitive input")
+
+        app = _build_app(Mock(), app_type=DamagedConfig)
+        with self.assertLogs("node_api.service", level="WARNING") as logs:
+            entry = NodeApiService().build_app_entry(app)
+        self.assertIsNone(entry.steam_game_server_login_token_status)
+        self.assertNotIn("sensitive input", str(logs.output))
 
     def test_build_app_entry_captures_relay_advancement_metadata(self) -> None:
         app = _build_app(Mock(), app_type=_RelayApp)
@@ -10506,110 +10550,38 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(summary.bot_uptime_seconds, 300)
         self.assertEqual(summary.uptime_seconds, 1_800)
 
-    def test_build_config_list_uses_app_config_files(self) -> None:
-        app = _build_app(Mock())
-        config_file = AppConfigFile(
-            id="server/server.properties",
-            label="server.properties",
-            relative_path="server.properties",
-            root_id="server",
-            root_label="Server Properties",
-            kind=AppConfigFileKind.GAME,
-            read_power_level=Power_Level.user,
-            write_power_level=Power_Level.sudo,
-            size_bytes=14,
-            modified_at=datetime(2026, 5, 26, 12, 0, 0),
-            write_notice="Restart the game to apply this config file.",
-        )
-        app.list_config_files = Mock(return_value=(config_file,))  # type: ignore[method-assign]
+    def test_config_list_filters_by_actor_and_round_trips_documents(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            for name in ("public", "private"):
+                (directory / name).mkdir()
+                (directory / name / "test.toml").write_text("enabled=true\n")
 
-        server = replace(config.MOD_WEB_SERVER, node_name="erin")
-        with patch.object(config, "MOD_WEB_SERVER", server):
+            class ConfigApp(_DummyApp):
+                @property
+                def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
+                    return tuple(
+                        AppConfigFileRoot(
+                            id=name, label=name, path=directory / name, kind=AppConfigFileKind.MOD,
+                            read_power_level_override=level, write_notice="Restart to apply.",
+                        )
+                        for name, level in (("public", Power_Level.visitor), ("private", Power_Level.root))
+                    )
+
+            app = _build_app(Mock(), app_type=ConfigApp)
             service = NodeApiService()
-            model = service.storage.build_config_list(app=app)
-
-        self.assertIsInstance(model, NodeConfigList)
-        self.assertEqual(model.node, "erin")
-        self.assertEqual(model.configs[0].id, "server/server.properties")
-        self.assertEqual(model.configs[0].kind, "game")
-        self.assertEqual(model.configs[0].read_power_level, Power_Level.user)
-        self.assertEqual(model.configs[0].write_power_level, Power_Level.sudo)
-        self.assertEqual(model.configs[0].write_notice, "Restart the game to apply this config file.")
-        self.assertIn("B", model.configs[0].size_text)
-
-    def test_build_config_list_filters_entries_above_actor_level(self) -> None:
-        app = _build_app(Mock())
-        public_config = AppConfigFile(
-            id="public/visitor.toml",
-            label="visitor.toml",
-            relative_path="visitor.toml",
-            root_id="public",
-            root_label="Public Configs",
-            kind=AppConfigFileKind.MOD,
-            read_power_level=Power_Level.visitor,
-            write_power_level=Power_Level.sudo,
-            size_bytes=12,
-            modified_at=datetime(2026, 5, 26, 12, 0, 0),
-        )
-        private_config = AppConfigFile(
-            id="private/admin.toml",
-            label="admin.toml",
-            relative_path="admin.toml",
-            root_id="private",
-            root_label="Private Configs",
-            kind=AppConfigFileKind.GAME,
-            read_power_level=Power_Level.user,
-            write_power_level=Power_Level.root,
-            size_bytes=13,
-            modified_at=datetime(2026, 5, 26, 12, 1, 0),
-        )
-        app.list_config_files = Mock(return_value=(public_config, private_config))  # type: ignore[method-assign]
-
-        service = NodeApiService()
-        acl = Access_Control(pointer=Path("missing-users.json"))
-        acl._roles = {42: Power_Level.visitor}  # type: ignore[attr-defined]
-        service.set_acl(acl)
-
-        model = service.storage.build_config_list(app=app, actor_user_id=42)
-
-        self.assertEqual([entry.id for entry in model.configs], ["public/visitor.toml"])
-
-    def test_read_config_file_wraps_app_content(self) -> None:
-        app = _build_app(Mock())
-        config_file = AppConfigFile(
-            id="server/server.properties",
-            label="server.properties",
-            relative_path="server.properties",
-            root_id="server",
-            root_label="Server Properties",
-            kind=AppConfigFileKind.GAME,
-            read_power_level=Power_Level.user,
-            write_power_level=Power_Level.sudo,
-            size_bytes=11,
-            modified_at=datetime(2026, 5, 26, 12, 0, 0),
-        )
-        app.read_config_file = Mock(  # type: ignore[method-assign]
-            return_value=AppConfigFileContent(
-                file=config_file,
-                content="motd=hello\n",
-                warning="This config needs attention.",
-            )
-        )
-
-        service = NodeApiService()
-        content = service.storage.read_config_file(
-            app=app,
-            config_id="server/server.properties",
-        )
-
-        self.assertEqual(content.app_name, "minecraft_alpha")
-        self.assertEqual(content.content, "motd=hello\n")
-        self.assertEqual(content.config.relative_path, "server.properties")
-        self.assertEqual(content.warning, "This config needs attention.")
-        self.assertEqual(NodeConfigContent.from_mapping(content.to_mapping()), content)
-        legacy_payload = content.to_mapping()
-        legacy_payload.pop("warning")
-        self.assertIsNone(NodeConfigContent.from_mapping(legacy_payload).warning)
+            acl = Access_Control(pointer=directory / "users.json")
+            acl._roles = {42: Power_Level.visitor}
+            service.set_acl(acl)
+            listing = asyncio.run(service.configs.catalogue(app, 42))
+            self.assertEqual([entry.id for entry in listing.configs], ["public/test.toml"])
+            entry, = listing.configs
+            self.assertFalse(entry.can_write)
+            self.assertEqual(entry.write_notice, "Restart to apply.")
+            loaded = asyncio.run(service.configs.read(app, 42, entry.id))
+            self.assertEqual(loaded.content, "enabled=true\n")
+            self.assertEqual(loaded.file, entry)
+            self.assertEqual(ConfigDocument.model_validate_json(loaded.model_dump_json()), loaded)
 
     def test_config_root_download_creates_archive_from_visible_root_files(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -10639,15 +10611,10 @@ class NodeApiTests(unittest.TestCase):
 
             app = _build_app(Mock(), app_type=_ConfigDownloadApp)
 
-            with patch("node_api.storage_service.File_Utils.compress", new=AsyncMock(return_value=archive_path)) as compress:
+            with patch("node_api.configs.File_Utils.compress", new=AsyncMock(return_value=archive_path)) as compress:
                 service = NodeApiService()
-                response = asyncio.run(
-                    service.storage.build_config_root_download_response(
-                        app=app,
-                        root_id="mod-configs",
-                        actor_user_id=None,
-                    )
-                )
+                files = app.config_files(Power_Level.visitor)
+                response = asyncio.run(service.configs.download(app, files, files.root("mod-configs"), None))
 
         assert isinstance(response, FileResponse)
         self.assertEqual(Path(response.path), archive_path)
@@ -10656,6 +10623,7 @@ class NodeApiTests(unittest.TestCase):
             "Minecraft_Alpha_mod-configs_configs.zip",
             arc_base=root_path,
             unique_output=True,
+            follow_links=False,
         )
 
     def test_factorio_mod_settings_state_reports_missing_file(self) -> None:
@@ -10673,6 +10641,7 @@ class NodeApiTests(unittest.TestCase):
         app.name = "factorio_lab"
         app.friendly = "Factorio Lab"
         app.running_map_exchange_string = AsyncMock(return_value=">>>eA==<<<")
+        revision = FactorioGenerationRevision(map_settings="1" * 64, map_gen_settings="2" * 64)
         expected_state = object()
         service = NodeApiService()
 
@@ -10684,11 +10653,11 @@ class NodeApiTests(unittest.TestCase):
             patch.object(service, "_invalidate_state_caches") as invalidate_state_caches,
             patch.object(service._factorio, "generation_state", return_value=expected_state),
         ):
-            result = asyncio.run(service.sync_factorio_generation_from_running_world(app=app))
+            result = asyncio.run(service.sync_factorio_generation_from_running_world(app=app, revision=revision))
 
         self.assertIs(result, expected_state)
         app.running_map_exchange_string.assert_awaited_once_with()
-        import_map_exchange_string.assert_awaited_once_with(app=app, map_exchange_string=">>>eA==<<<")
+        import_map_exchange_string.assert_awaited_once_with(app=app, revision=revision, map_exchange_string=">>>eA==<<<")
         invalidate_state_caches.assert_called_once_with(app_name="factorio_lab")
 
     def test_factorio_mod_settings_state_reports_existing_file(self) -> None:

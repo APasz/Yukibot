@@ -490,6 +490,8 @@ def test_start_blocks_settings_io_until_cancelled_worker_finishes(
     app._overhaul_installation = None
     settings = SevenDays_Settings(timer_root / "serverconfig.xml", maintenance_lock=app._maintenance_lock)
     manager = _manager(settings)
+    app.cfg = manager.config
+    app.settings = manager
     manager.update_setting(123, _timer(settings, BagTimerKey.PLAYER_BAG), "180")
     started, release, stopped = Event(), Event(), Event()
 

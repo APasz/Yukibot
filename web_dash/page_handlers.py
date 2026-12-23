@@ -24,7 +24,7 @@ from .runtime_imports import (
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
     NodeBlueprintList,
-    NodeConfigList,
+    ConfigCatalogue,
     NodeConsoleActionList,
     NodeFactorioGenerationState,
     NodeFactorioModSettings,
@@ -275,12 +275,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 timeout=self._aiohttp_client_timeout(_REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT),
             ) as response:
                 status_code = response.status
-                response_headers = getattr(response, "headers", None)
-                raw_discord_service_state = (
-                    response_headers.get(NODE_DISCORD_SERVICE_STATE_HEADER)
-                    if response_headers is not None and hasattr(response_headers, "get")
-                    else None
-                )
+                raw_discord_service_state = response.headers.get(NODE_DISCORD_SERVICE_STATE_HEADER) if status_code == 204 else None
         except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
             if log_failures and not (self._shutting_down or config.IS_SHUTTINGDOWN):
                 log.warning("Remote mod web login status probe failed: node=%s error=%s", node.node_name, xcp)
@@ -349,7 +344,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 operation=lambda: self._remote_config_list_async(node, app_name, user),
             )
             factorio_mod_settings: NodeFactorioModSettings | None = None
-            if app_entry.scope == config.AppScopes.factorio.value:
+            if configs.can_manage_mod_settings:
                 factorio_mod_settings = await self._safe_remote_optional_page_section(
                     node=node,
                     app_name=app_name,
@@ -483,7 +478,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                 ui=ui, title="Page unavailable", detail=str(xcp), app_name=app_name,
                 exception=xcp, node_name=node_name,
             )
-            return
         try:
             app_entry = self._resolved_remote_app_entry(await self._remote_app_entry_async(node, app_name, user))
             can_manage_app = self._user_has_level(user, Power_Level.user)
@@ -522,6 +516,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     operation=lambda: self._remote_factorio_mod_settings_async(node, app_name, user),
                 )
                 if app_entry.scope == config.AppScopes.factorio.value
+                and self._user_has_level(user, Power_Level.sudo)
                 and can_read_configs
                 and active_tab_id == "configs"
                 else asyncio.sleep(0, result=None)
@@ -638,7 +633,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                     runtime_job,
                 )
                 mods = cast(NodeModList, remote_results[0])
-                configs = cast(NodeConfigList, remote_results[1])
+                configs = cast(ConfigCatalogue, remote_results[1])
                 saves = cast(NodeSaveList | None, remote_results[2])
                 blueprints = cast(NodeBlueprintList | None, remote_results[3])
                 settings = cast(NodeSettingList | None, remote_results[4])
@@ -795,7 +790,7 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         error_context="Remote mod web overview system summary failed",
                     ),
                 )
-                configs = cast(NodeConfigList, remote_results[0])
+                configs = cast(ConfigCatalogue, remote_results[0])
                 saves = cast(NodeSaveList | None, remote_results[1])
                 blueprints = cast(NodeBlueprintList | None, remote_results[2])
                 settings = cast(NodeSettingList | None, remote_results[3])

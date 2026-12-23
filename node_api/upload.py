@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import tempfile
 import asyncio
 import logging
-from time import perf_counter
+import tempfile
+from collections.abc import Iterable, Mapping, MutableMapping
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from time import perf_counter
+from typing import Protocol, cast
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -16,6 +17,8 @@ from _async_utils import run_blocking
 from _file import InsufficientDiskSpaceError, require_free_disk_space
 
 _MULTIPART_OVERHEAD_BYTES = 1024**2
+_SPACE_CHECK_INTERVAL_BYTES = 64 * 1024**2
+_UPLOAD_CHUNK_BYTES = 1024**2
 log = logging.getLogger(__name__)
 
 
@@ -37,6 +40,36 @@ class _UploadStorageFullError(Exception):
     """Abort reception before exhausting the temporary filesystem."""
 
 
+def _validate_size_limit(value: object, label: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{label} size limit must be a positive integer.")
+
+
+def _body_headers(scope: Scope) -> tuple[int | None, bool]:
+    """Read the first Content-Length and multipart flag in one pass over the ASGI headers."""
+    headers = cast(Iterable[tuple[bytes, bytes]], scope.get("headers", ()))
+    raw_length: bytes | None = None
+    multipart = False
+    for name, value in headers:
+        key = name.lower()
+        if key == b"content-length" and raw_length is None:
+            raw_length = value
+        elif key == b"content-type" and value.lower().startswith(b"multipart/form-data"):
+            multipart = True
+    try:
+        length = int(raw_length) if raw_length is not None else None
+    except (TypeError, ValueError):
+        length = None
+    return length, multipart
+
+
+def _request_chunk_size(message: Mapping[str, object]) -> int | None:
+    if message.get("type") != "http.request":
+        return None
+    body = message.get("body", b"")
+    return len(body) if isinstance(body, bytes) else None
+
+
 class NodeApiRequestBodyLimitMiddleware:
     """Reject oversized Node API request bodies before multipart parsing writes them to disk."""
 
@@ -49,16 +82,16 @@ class NodeApiRequestBodyLimitMiddleware:
         mod_max_bytes: int | None = None,
         save_max_bytes: int | None = None,
     ) -> None:
-        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
-            raise ValueError("Node API request size limit must be a positive integer.")
+        _validate_size_limit(max_bytes, "Node API request")
+        if mod_max_bytes is not None:
+            _validate_size_limit(mod_max_bytes, "Mod upload")
+        if save_max_bytes is not None:
+            _validate_size_limit(save_max_bytes, "Save upload")
+
         self._app = app
         self._max_bytes = max_bytes
         self._api_prefix = api_prefix
         self._apps_prefix = f"{api_prefix.rstrip('/')}/apps/"
-        if mod_max_bytes is not None and (isinstance(mod_max_bytes, bool) or not isinstance(mod_max_bytes, int) or mod_max_bytes <= 0):
-            raise ValueError("Mod upload size limit must be a positive integer.")
-        if save_max_bytes is not None and (isinstance(save_max_bytes, bool) or not isinstance(save_max_bytes, int) or save_max_bytes <= 0):
-            raise ValueError("Save upload size limit must be a positive integer.")
         self._upload_limits = {
             "mods/upload": mod_max_bytes,
             "mods/upload/inspect": mod_max_bytes,
@@ -66,28 +99,36 @@ class NodeApiRequestBodyLimitMiddleware:
         }
         self._upload_lock = asyncio.Lock()
 
+    def _limited_path(self, scope: Mapping[str, object]) -> str | None:
+        if scope.get("type") != "http" or scope.get("method") not in {"POST", "PUT", "PATCH"}:
+            return None
+        path = scope.get("path")
+        return path if isinstance(path, str) and path.startswith(self._api_prefix) else None
+
+    def _upload_limit(self, path: str) -> int | None:
+        if not path.startswith(self._apps_prefix):
+            return None
+        app_name, _, route = path[len(self._apps_prefix):].partition("/")
+        return self._upload_limits.get(route) if app_name else None
+
     async def __call__(
         self,
         scope: Scope,
         receive: Receive,
         send: Send,
     ) -> None:
-        if not self._should_limit(scope):
+        path = self._limited_path(scope)
+        if path is None:
             await self._app(scope, receive, send)
             return
 
-        path = scope["path"]
-        upload_limit = None
-        if path.startswith(self._apps_prefix):
-            app_name, _, route = path[len(self._apps_prefix):].partition("/")
-            if app_name:
-                upload_limit = self._upload_limits.get(route)
+        upload_limit = self._upload_limit(path)
         limit = self._max_bytes if upload_limit is None else upload_limit + _MULTIPART_OVERHEAD_BYTES
         if upload_limit is not None and self._upload_lock.locked():
             await self._send_error(send, 429, "Another upload is being received. Please retry shortly.")
             return
 
-        content_length = self._content_length(scope)
+        content_length, multipart = _body_headers(scope)
         if content_length is not None and content_length > limit:
             await self._send_too_large_response(send, limit)
             return
@@ -109,77 +150,59 @@ class NodeApiRequestBodyLimitMiddleware:
         largest_chunk_gap = 0.0
         received_chunks = 0
         response_status: int | None = None
-        next_space_check = 64 * 1024**2
-        response_started = False
+        next_space_check = _SPACE_CHECK_INTERVAL_BYTES
 
         async def limited_receive() -> Message:
             nonlocal received_bytes, next_space_check, last_chunk_at, largest_chunk_gap, received_chunks
             message = await receive()
-            if message.get("type") == "http.request":
-                body = message.get("body", b"")
-                if isinstance(body, bytes):
-                    now = perf_counter()
-                    largest_chunk_gap = max(largest_chunk_gap, now - last_chunk_at)
-                    last_chunk_at = now
-                    received_chunks += 1
-                    received_bytes += len(body)
-                    if received_bytes > limit:
-                        raise _RequestBodyTooLargeError
-                    if upload_limit is not None and received_bytes >= next_space_check:
-                        try:
-                            await run_blocking(require_free_disk_space, Path(tempfile.gettempdir()), 0)
-                        except InsufficientDiskSpaceError as xcp:
-                            raise _UploadStorageFullError(str(xcp)) from xcp
-                        next_space_check = received_bytes + 64 * 1024**2
+            chunk_size = _request_chunk_size(message)
+            if chunk_size is None:
+                return message
+            if multipart:
+                now = perf_counter()
+                largest_chunk_gap = max(largest_chunk_gap, now - last_chunk_at)
+                last_chunk_at = now
+                received_chunks += 1
+            received_bytes += chunk_size
+            if received_bytes > limit:
+                raise _RequestBodyTooLargeError
+            if upload_limit is not None and received_bytes >= next_space_check:
+                try:
+                    await run_blocking(require_free_disk_space, Path(tempfile.gettempdir()), 0)
+                except InsufficientDiskSpaceError as xcp:
+                    raise _UploadStorageFullError(str(xcp)) from xcp
+                next_space_check = received_bytes + _SPACE_CHECK_INTERVAL_BYTES
             return message
 
-        async def tracked_send(message: Message) -> None:
-            nonlocal response_started, response_status
+        async def tracked_send(message: MutableMapping[str, object]) -> None:
+            nonlocal response_status
             if message.get("type") == "http.response.start":
-                response_started = True
-                response_status = message["status"]
+                status = message["status"]
+                if not isinstance(status, int):
+                    raise TypeError("ASGI response status must be an integer.")
+                response_status = status
             await send(message)
 
         try:
             await self._app(scope, limited_receive, tracked_send)
         except _RequestBodyTooLargeError:
-            if not response_started:
+            if response_status is None:
                 await self._send_too_large_response(tracked_send, limit)
         except _UploadStorageFullError as xcp:
-            if not response_started:
+            if response_status is None:
                 await self._send_error(tracked_send, 507, str(xcp))
         finally:
             if upload_limit is not None:
                 self._upload_lock.release()
-            if any(name.lower() == b"content-type" and value.lower().startswith(b"multipart/form-data")
-                   for name, value in scope.get("headers", [])):
+            if multipart:
                 receive_duration = last_chunk_at - started_at
                 log.info(
                     "Upload request finished: path=%s status=%s bytes=%s expected_bytes=%s chunks=%s "
                     "receive_seconds=%.3f request_seconds=%.3f bytes_per_second=%.0f max_chunk_gap_seconds=%.3f",
-                    scope["path"], response_status, received_bytes, content_length, received_chunks, receive_duration,
+                    path, response_status, received_bytes, content_length, received_chunks, receive_duration,
                     perf_counter() - started_at, received_bytes / receive_duration if receive_duration > 0 else 0,
                     largest_chunk_gap,
                 )
-
-    def _should_limit(self, scope: Scope) -> bool:
-        return (
-            scope.get("type") == "http"
-            and scope.get("method") in {"POST", "PUT", "PATCH"}
-            and isinstance(scope.get("path"), str)
-            and scope["path"].startswith(self._api_prefix)
-        )
-
-    @staticmethod
-    def _content_length(scope: Scope) -> int | None:
-        for raw_name, raw_value in scope.get("headers", []):
-            if raw_name.lower() != b"content-length":
-                continue
-            try:
-                return int(raw_value)
-            except (TypeError, ValueError):
-                return None
-        return None
 
     async def _send_too_large_response(
         self,
@@ -219,28 +242,30 @@ def validated_upload_filename(filename: str, *, kind: str) -> str:
     return resolved
 
 
-async def persist_upload_to_temp(upload: UploadStream, *, max_bytes: int | None = None) -> Path:
+async def persist_upload_to_temp(
+    upload: UploadStream, *, max_bytes: int | None = None, directory: Path | None = None,
+) -> Path:
     """Write an upload to a temporary file and close its request stream."""
-    limit = config.NODE_API_UPLOAD_MAX_BYTES if max_bytes is None else max_bytes
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
-        raise ValueError("Upload size limit must be a positive integer.")
-    suffix = Path(upload.filename or "upload").suffix
     temp_path: Path | None = None
-    uploaded_bytes = 0
     try:
-        with tempfile.NamedTemporaryFile(
-            prefix="yukibot-upload-", suffix=suffix, delete=False
-        ) as handle:
-            temp_path = Path(handle.name)
-            while chunk := await upload.read(1024 * 1024):
-                uploaded_bytes += len(chunk)
-                if uploaded_bytes > limit:
-                    raise ValueError(f"Upload exceeds the {limit} byte limit.")
-                handle.write(chunk)
+        try:
+            limit = config.NODE_API_UPLOAD_MAX_BYTES if max_bytes is None else max_bytes
+            _validate_size_limit(limit, "Upload")
+            suffix = Path(upload.filename or "upload").suffix if directory is None else ".tmp"
+            uploaded_bytes = 0
+            with tempfile.NamedTemporaryFile(
+                prefix="yukibot-upload-", suffix=suffix, dir=directory, delete=False,
+            ) as handle:
+                temp_path = Path(handle.name)
+                while chunk := await upload.read(_UPLOAD_CHUNK_BYTES):
+                    uploaded_bytes += len(chunk)
+                    if uploaded_bytes > limit:
+                        raise ValueError(f"Upload exceeds the {limit} byte limit.")
+                    handle.write(chunk)
             return temp_path
+        finally:
+            await upload.close()
     except BaseException:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
         raise
-    finally:
-        await upload.close()

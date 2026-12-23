@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from pydantic import JsonValue
+
 from .nicegui_protocols import ModWebUi, _value_as_bool, _value_as_text
 from .runtime_imports import Checkbox, Input, ModWebUser, NodeFactorioGenerationState, Power_Level
 from .service_base import ModWebServiceSupport
@@ -210,6 +212,11 @@ _ADVANCED_SETTINGS: tuple[_FactorioMapSettingNumber, ...] = (
 )
 
 
+def _map_section(settings: Mapping[str, JsonValue], key: str) -> Mapping[str, JsonValue]:
+    section = settings.get(key)
+    return section if isinstance(section, dict) else {}
+
+
 class ModWebAppPageFactorioMixin(ModWebServiceSupport):
     @staticmethod
     def _factorio_generation_tab_badges(
@@ -226,8 +233,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
             return (_ModWebBadgeSpec(text="Load error", tone="warn"),)
         if state.map_gen_settings is None:
             return ()
-        controls = state.map_gen_settings.get("autoplace_controls")
-        control_count = len(controls) if isinstance(controls, Mapping) else 0
+        control_count = len(_map_section(state.map_gen_settings, "autoplace_controls"))
         badges: list[_ModWebBadgeSpec] = [
             _ModWebBadgeSpec(text=f"{control_count} overrides", tone="black" if control_count else "grey"),
         ]
@@ -263,7 +269,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
                 detail_text="Reload the tab after the node is reachable.",
             )
             return
-        if state.load_error is not None or state.map_gen_settings is None or state.map_settings is None:
+        if state.load_error is not None or state.map_gen_settings is None or state.map_settings is None or state.revision is None:
             self._render_flat_tab_empty_state(
                 ui=ui,
                 title="Generation",
@@ -272,6 +278,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
             )
             return
 
+        revision = state.revision
         map_gen_settings = state.map_gen_settings
         map_settings = state.map_settings
         general_inputs: dict[str, object] = {}
@@ -296,6 +303,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
                     updated_map_gen_settings,
                     updated_map_settings,
                     user,
+                    revision=revision,
                 )
             except Exception as xcp:
                 ui.notify(f"Generation settings were not saved: {xcp}", type="negative")
@@ -309,7 +317,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
                 if not raw_value.strip():
                     raise ValueError("Paste a Factorio map exchange string first.")
                 node = self._remote_node_link(model.node_name)
-                await self._remote_factorio_map_exchange_import_async(node, model.app_name, raw_value, user)
+                await self._remote_factorio_map_exchange_import_async(node, model.app_name, raw_value, user, revision=revision)
             except Exception as xcp:
                 ui.notify(f"Map exchange import failed: {xcp}", type="negative")
                 return
@@ -333,7 +341,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
         async def sync_running_world_generation() -> None:
             try:
                 node = self._remote_node_link(model.node_name)
-                await self._remote_factorio_generation_running_world_sync_async(node, model.app_name, user)
+                await self._remote_factorio_generation_running_world_sync_async(node, model.app_name, user, revision=revision)
             except Exception as xcp:
                 ui.notify(f"Running-world generation sync failed: {xcp}", type="negative")
                 return
@@ -555,7 +563,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
         self,
         *,
         ui: ModWebUi,
-        map_gen_settings: Mapping[str, object],
+        map_gen_settings: Mapping[str, JsonValue],
         title: str,
         controls: tuple[tuple[str, str], ...],
         columns: tuple[tuple[str, str], ...],
@@ -597,11 +605,10 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
         self,
         *,
         ui: ModWebUi,
-        map_gen_settings: Mapping[str, object],
+        map_gen_settings: Mapping[str, JsonValue],
         general_inputs: dict[str, object],
     ) -> None:
-        raw_expressions = map_gen_settings.get("property_expression_names")
-        expressions = raw_expressions if isinstance(raw_expressions, Mapping) else {}
+        expressions = _map_section(map_gen_settings, "property_expression_names")
         raw_elevation = expressions.get("elevation")
         elevation = raw_elevation.strip() if isinstance(raw_elevation, str) else ""
         map_type_options = {
@@ -646,7 +653,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
         self,
         *,
         ui: ModWebUi,
-        map_settings: Mapping[str, object],
+        map_settings: Mapping[str, JsonValue],
         title: str,
         toggle: tuple[str, str, str, bool] | None,
         settings: tuple[_FactorioMapSettingNumber, ...],
@@ -777,12 +784,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
             "cliffs": _CLIFF_CONTROL_IDS,
             "enemy": _ENEMY_CONTROL_IDS,
         }[category]
-        raw_controls = state.map_gen_settings.get("autoplace_controls")
-        configured_ids = (
-            {control_id for control_id in raw_controls if isinstance(control_id, str)}
-            if isinstance(raw_controls, Mapping)
-            else set[str]()
-        )
+        configured_ids = _map_section(state.map_gen_settings, "autoplace_controls").keys()
         available_ids = configured_ids | {control_id for control_id, _label in _CONTROL_GROUPS[0][1]}
         if state.space_age_enabled:
             for _group_name, controls in _CONTROL_GROUPS[1:]:
@@ -816,15 +818,12 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
     @classmethod
     def _factorio_control_field_values(
         cls,
-        map_gen_settings: Mapping[str, object],
+        map_gen_settings: Mapping[str, JsonValue],
         control_id: str,
     ) -> dict[str, float | None]:
-        raw_controls = map_gen_settings.get("autoplace_controls")
-        raw_control = raw_controls.get(control_id) if isinstance(raw_controls, Mapping) else None
-        return {
-            field: cls._factorio_map_gen_size(raw_control.get(field)) if isinstance(raw_control, Mapping) else None
-            for field in ("frequency", "size", "richness")
-        }
+        controls = _map_section(map_gen_settings, "autoplace_controls")
+        control = _map_section(controls, control_id)
+        return {field: cls._factorio_map_gen_size(control.get(field)) for field in ("frequency", "size", "richness")}
 
     @staticmethod
     def _factorio_control_is_enabled(values: Mapping[str, float | None]) -> bool:
@@ -834,28 +833,22 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
     @classmethod
     def _factorio_map_setting_number(
         cls,
-        map_settings: Mapping[str, object],
+        map_settings: Mapping[str, JsonValue],
         *,
         section: str,
         field: str,
     ) -> float | None:
-        raw_section = map_settings.get(section)
-        if not isinstance(raw_section, Mapping):
-            return None
-        return cls._factorio_map_gen_size(raw_section.get(field))
+        return cls._factorio_map_gen_size(_map_section(map_settings, section).get(field))
 
     @staticmethod
     def _factorio_map_setting_bool(
-        map_settings: Mapping[str, object],
+        map_settings: Mapping[str, JsonValue],
         *,
         section: str,
         field: str,
         default: bool,
     ) -> bool:
-        raw_section = map_settings.get(section)
-        if not isinstance(raw_section, Mapping):
-            return default
-        raw_value = raw_section.get(field)
+        raw_value = _map_section(map_settings, section).get(field)
         return raw_value if isinstance(raw_value, bool) else default
 
     @staticmethod
@@ -879,13 +872,13 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
     def _factorio_generation_settings_from_form(
         cls,
         *,
-        initial_map_gen_settings: Mapping[str, object],
-        initial_map_settings: Mapping[str, object],
+        initial_map_gen_settings: Mapping[str, JsonValue],
+        initial_map_settings: Mapping[str, JsonValue],
         general_inputs: Mapping[str, object],
         control_inputs: Mapping[str, _FactorioAutoplaceInputs],
         map_setting_number_inputs: Mapping[tuple[str, str], tuple[_FactorioMapSettingNumber, Input]],
         map_setting_toggle_inputs: Mapping[tuple[str, str], Checkbox],
-    ) -> tuple[dict[str, object], dict[str, object]]:
+    ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
         map_gen_settings = dict(initial_map_gen_settings)
         seed = cls._factorio_uint_input(general_inputs["seed"], field="Seed", maximum=_UINT32_MAX)
         if seed is None:
@@ -908,8 +901,7 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
             map_gen_settings["starting_area"] = starting_area
         map_gen_settings["peaceful_mode"] = _value_as_bool(general_inputs["peaceful_mode"])
         map_gen_settings["no_enemies_mode"] = _value_as_bool(general_inputs["no_enemies_mode"])
-        existing_expressions = map_gen_settings.get("property_expression_names")
-        expressions: dict[str, object] = dict(existing_expressions) if isinstance(existing_expressions, Mapping) else {}
+        expressions = dict(_map_section(map_gen_settings, "property_expression_names"))
         map_type = _value_as_text(general_inputs["map_type"]).strip()
         if map_type:
             expressions["elevation"] = map_type
@@ -939,11 +931,9 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
         else:
             map_gen_settings.pop("property_expression_names", None)
 
-        existing_controls = map_gen_settings.get("autoplace_controls")
-        controls: dict[str, object] = dict(existing_controls) if isinstance(existing_controls, Mapping) else {}
+        controls = dict(_map_section(map_gen_settings, "autoplace_controls"))
         for control_id, inputs in control_inputs.items():
-            raw_control = controls.get(control_id)
-            control = dict(raw_control) if isinstance(raw_control, Mapping) else {}
+            control = dict(_map_section(controls, control_id))
             if not _value_as_bool(inputs.enabled):
                 for field in inputs.fields:
                     control[field] = 0.0
@@ -963,13 +953,12 @@ class ModWebAppPageFactorioMixin(ModWebServiceSupport):
         map_gen_settings["autoplace_controls"] = controls
 
         map_settings = dict(initial_map_settings)
-        mutable_sections: dict[str, dict[str, object]] = {}
+        mutable_sections: dict[str, dict[str, JsonValue]] = {}
 
-        def section_for(section_name: str) -> dict[str, object]:
+        def section_for(section_name: str) -> dict[str, JsonValue]:
             section = mutable_sections.get(section_name)
             if section is None:
-                raw_section = map_settings.get(section_name)
-                section = dict(raw_section) if isinstance(raw_section, Mapping) else {}
+                section = dict(_map_section(map_settings, section_name))
                 mutable_sections[section_name] = section
             return section
 

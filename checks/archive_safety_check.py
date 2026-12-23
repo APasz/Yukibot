@@ -125,7 +125,7 @@ class ArchiveSafetyTests(unittest.TestCase):
 
 
 class NodeUploadLimitTests(unittest.TestCase):
-    def test_streamed_upload_stops_at_configured_limit(self) -> None:
+    def test_streamed_upload_closes_on_invalid_or_exceeded_limit(self) -> None:
         class _Upload:
             filename: str | None = "save.zip"
 
@@ -140,10 +140,15 @@ class NodeUploadLimitTests(unittest.TestCase):
             async def close(self) -> None:
                 self.closed = True
 
-        upload = _Upload()
-        with self.assertRaisesRegex(ValueError, "3 byte limit"):
-            asyncio.run(persist_upload_to_temp(upload, max_bytes=3))
-        self.assertTrue(upload.closed)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for limit, error in ((3, "3 byte limit"), (True, "positive integer"), (0, "positive integer")):
+                with self.subTest(limit=limit):
+                    upload = _Upload()
+                    with self.assertRaisesRegex(ValueError, error):
+                        asyncio.run(persist_upload_to_temp(upload, max_bytes=limit, directory=root))
+                    self.assertTrue(upload.closed)
+                    self.assertEqual(list(root.iterdir()), [])
 
     def test_request_middleware_rejects_chunked_uploads_that_exceed_limit(self) -> None:
         received_messages: list[Message] = [
@@ -179,7 +184,8 @@ class NodeUploadLimitTests(unittest.TestCase):
 
         self.assertEqual(sent_messages[0].get("status"), 413)
 
-    def test_request_middleware_returns_413_before_fastapi_body_parsing(self) -> None:
+    @staticmethod
+    def _upload_app() -> FastAPI:
         app = FastAPI()
         app.add_middleware(NodeApiRequestBodyLimitMiddleware, max_bytes=3, api_prefix="/api/node")
 
@@ -187,10 +193,24 @@ class NodeUploadLimitTests(unittest.TestCase):
         async def _upload(request: Request) -> dict[str, int]:
             return {"bytes": len(await request.body())}
 
-        with TestClient(app) as client:
+        return app
+
+    def test_request_middleware_returns_413_before_fastapi_body_parsing(self) -> None:
+        with TestClient(self._upload_app()) as client:
             response = client.post("/api/node/upload", content=b"1234")
 
         self.assertEqual(response.status_code, 413)
+
+    def test_malformed_length_still_limits_multipart_body_and_records_status(self) -> None:
+        with TestClient(self._upload_app()) as client, self.assertLogs("node_api.upload", level="INFO") as logs:
+            response = client.post(
+                "/api/node/upload",
+                content=b"1234",
+                headers={"Content-Length": "unknown", "Content-Type": "Multipart/Form-Data; boundary=test"},
+            )
+
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("status=413 bytes=4 expected_bytes=None", logs.output[-1])
 
 
 class SafeHttpTests(unittest.TestCase):

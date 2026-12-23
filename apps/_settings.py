@@ -12,12 +12,14 @@ from logging import Logger
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
-from typing import Any, Generic, Never, TypeAlias, TypeVar, cast
+from typing import Generic, Never, Protocol, TypeAlias, TypeVar, cast
+from xml.etree.ElementTree import ParseError
 
 import hikari
 from pydantic import TypeAdapter
 
 from _audit import audit_log
+from _errors import require_type
 from _file import atomic_write_files
 from _security import Power_Level
 from apps._config import App_Config, AppVersion, normalise_app_version
@@ -32,6 +34,7 @@ from apps._structured_settings import SettingChange
 log: Logger = logging.getLogger(__name__)
 HideRevealLevel: TypeAlias = Power_Level | None
 DraftSettingValue: TypeAlias = object | hikari.UndefinedType
+type DraftState = tuple[int, tuple[tuple[str, DraftSettingValue], ...]]
 SettingStateValue: TypeAlias = str | bool | int | float
 PERCENTAGE_SLIDER_STOPS = (0, 10, 20, 25, 40, 50, 75, 100)
 MULTIPLIER_SLIDER_STOPS = (*PERCENTAGE_SLIDER_STOPS, 125, 150, 200, 300)
@@ -45,6 +48,12 @@ def _setting_flag(value: object, name: str) -> bool:
     return value
 
 
+def _validate_reference_source(source: str, provider: object) -> None:
+    _SOURCE_NAME.validate_python(source, strict=True)
+    if not callable(provider):
+        raise TypeError("A reference source requires a callable provider.")
+
+
 def reference_ids(values: Iterable[str]) -> ReferenceOptions:
     """Use exact IDs as labels, with deterministic ordering even for case variants."""
     return {name: name for name in sorted(values, key=lambda name: (name.casefold(), name))}
@@ -56,6 +65,23 @@ type FileStamp = tuple[int, int, int, int, int]
 def file_stamp(path: Path) -> FileStamp:
     info = path.stat()
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def watch_settings_files(*paths: Path) -> Callable[[], None]:
+    """Guard files merged from disk during a save, including optional sources."""
+    def stamp(path: Path) -> FileStamp | None:
+        try:
+            return file_stamp(path)
+        except FileNotFoundError:
+            return None
+
+    originals = {path: stamp(path) for path in paths}
+
+    def check() -> None:
+        if any(stamp(path) != original for path, original in originals.items()):
+            raise SettingsConflictError("Configuration changed on disk during the update. Reload and try again.")
+
+    return check
 
 
 def file_reference_source(
@@ -354,8 +380,6 @@ class SettingSpec(Generic[T]):
         ):
             raise IndexError(f"{value} must match provided choices")
         parsed = self.parse(value)
-        if loading:
-            parsed = self.coerce_loaded_value(parsed)
         self.validate_value(parsed)
         return parsed
 
@@ -395,6 +419,10 @@ class SettingSpec(Generic[T]):
     def serialise_value(self, value: T | hikari.UndefinedType) -> str:
         if isinstance(value, hikari.UndefinedType):
             return ""
+        if isinstance(value, str):
+            return value
+        if type(value) is not self.python_type and not (self.python_type is float and type(value) is int):
+            raise TypeError(f"Expected a {self.python_type.__name__} value.")
         if isinstance(value, bool):
             return "true" if value else "false"
         return str(value)
@@ -416,9 +444,6 @@ class SettingSpec(Generic[T]):
 
     def validate_value(self, value: T) -> None:
         del value
-
-    def coerce_loaded_value(self, value: T) -> T:
-        return value
 
 
 class StringSettingSpec(SettingSpec[str]):
@@ -458,6 +483,9 @@ class StringSettingSpec(SettingSpec[str]):
     def validate_value(self, value: str) -> None:
         if self.max_length is not None and len(value) > self.max_length:
             raise ValueError(f"must be at most {self.max_length} characters")
+        if not value.isascii():
+            # Escaped properties can contain unpaired surrogates that cannot cross the Settings API.
+            value.encode("utf-8")
 
     def blank_value(self) -> str:
         return ""
@@ -559,15 +587,6 @@ class IntSettingSpec(SettingSpec[int]):
     def parse(self, raw_value: str) -> int:
         return int(raw_value)
 
-    def coerce_loaded_value(self, value: int) -> int:
-        if self.hints.special_values:
-            return value
-        if self.min_value is not None and value < self.min_value:
-            return self.min_value
-        if self.max_value is not None and value > self.max_value:
-            return self.max_value
-        return value
-
     def validate_value(self, value: int) -> None:
         self.hints.check_number(value, self.min_value, self.max_value)
 
@@ -607,6 +626,12 @@ class FloatSettingSpec(SettingSpec[float]):
         if not math.isfinite(value):
             raise ValueError("Values must be finite numbers.")
         self.hints.check_number(value, self.min_value, self.max_value)
+
+
+class _SettingRegistration(Protocol):
+    """Register heterogeneous settings without making mutable Setting[T] covariant."""
+
+    def _as_option(self) -> "Setting[object]": ...
 
 
 class Setting(Generic[T]):
@@ -661,8 +686,8 @@ class Setting(Generic[T]):
             label = label.value
         self.label = label.title()
         self.power_level = power_level
-        if group is not None and not isinstance(group, Setting_Group):
-            raise TypeError("Setting group must be a Setting_Group value or None.")
+        if group is not None:
+            require_type(group, Setting_Group, "Setting group must be a Setting_Group value or None.")
         self.group = group
         self.source_label = SETTING_SOURCE_LABEL.validate_python(source_label) if source_label is not None else None
         self.desc = desc
@@ -692,6 +717,9 @@ class Setting(Generic[T]):
             raise ValueError("References require string identifiers.")
         raw = self.spec.serialise_value(value)
         return self.spec.parse_loaded_input(raw) if self.spec.hints.reference else self.spec.parse_input(raw)
+
+    def _as_option(self) -> "Setting[object]":
+        return cast(Setting[object], self)
 
     def _section(self, data: dict[str, object], *, create: bool) -> dict[str, object]:
         for key in self.path:
@@ -766,7 +794,7 @@ class Setting(Generic[T]):
         detail = "" if self.redact_value else f": {self.spec.display_value(value)}"
         return (
             f"{app_name} setting `{self.label}` updated{detail}. "
-            "Settings are saved on launch or via Save Settings."
+            "Use Save Settings to apply your changes."
         )
 
     @property
@@ -892,6 +920,8 @@ class Setting(Generic[T]):
 
 
 class App_Settings:
+    _loaded_files: tuple[bytes, ...] = ()
+    config_warning: str | None = None
     _settings_by_label: dict[str, Setting[object]]
     _settings_by_key: dict[str, Setting[object]]
     conditions: tuple[SettingCondition, ...] = ()
@@ -907,12 +937,13 @@ class App_Settings:
     def __init__(
         self,
         pointer: Path,
-        # Adapters register mixed value types. Mutable Setting[T] is invariant in T.
-        options: Sequence[Setting[Any]],
+        options: Sequence[_SettingRegistration],
         *,
         version_getter: Callable[[], AppVersion | None] | None = None,
+        allow_incompatible: bool = False,
     ) -> None:
         self.pointer = pointer
+        self.allow_incompatible = allow_incompatible
         if not pointer.exists():
             raise FileNotFoundError("App_Settings file missing")
         self._settings_by_label = {}
@@ -922,7 +953,7 @@ class App_Settings:
         self._swap_groups: dict[str, list[Setting[object]]] = {}
         self._version_getter = version_getter
 
-        self._options: list[Setting[object]] = sorted(options)
+        self._options = sorted(option._as_option() for option in options)
         for setting in self._options:
             key = setting.key.casefold()
             if not key.strip() or key in self._settings_by_key:
@@ -944,13 +975,14 @@ class App_Settings:
             ):
                 raise ValueError(f"Swap group {key!r} requires matching visible choices, versions and permissions.")
         self._validate_forced_state_rules()
-        self.load()
+        if allow_incompatible:
+            self.load_from_config()
+        else:
+            self.load()
 
     def register_reference_source(self, source: str, provider: Callable[[], ReferenceOptions]) -> None:
         """Register a lazy ID-to-label mapping. A field must opt in before clients can query it."""
-        _SOURCE_NAME.validate_python(source, strict=True)
-        if not callable(provider):
-            raise TypeError("A reference source requires a callable provider.")
+        _validate_reference_source(source, provider)
         if source in self._reference_sources:
             raise ValueError(f"Duplicate setting reference source: {source}.")
         self._reference_sources[source] = provider
@@ -1002,10 +1034,45 @@ class App_Settings:
 
         return [setting for setting in self.options if setting.show_in_settings]
 
-    def load(self) -> None:
+    def load(self) -> set[str]:
+        if self.allow_incompatible or self.config_warning:
+            changed = self.load_from_config()
+            self.require_loaded()
+            return changed
+        return self._reload()
+
+    def _reload(self) -> set[str]:
+        """Reload as a unit and report changes for reconciling pending edits."""
         loaded = self._file_digests()
-        self._load()
+        previous = [(item, item.value, item.desc) for item in self._options]
+        conditions = self.conditions
+        try:
+            self._load()
+        except Exception:
+            for item, value, description in previous:
+                item.value, item.desc = value, description
+            self.conditions = conditions
+            raise
         self._loaded_files = loaded
+        self.config_warning = None
+        return {item.key for item, value, _ in previous if item.value != value}
+
+    def require_loaded(self) -> None:
+        if self.config_warning:
+            raise SettingsConflictError(self.config_warning)
+
+    def uses_config_file(self, path: Path) -> bool:
+        """Adapters can include additional files merged into the structured editor."""
+        return any(source.resolve() == path for source in self.scalar_files)
+
+    def load_from_config(self) -> set[str]:
+        """Keep raw configuration accessible when a game outgrows the Settings schema."""
+        try:
+            return self._reload()
+        except (ValueError, TypeError, LookupError, ParseError) as error:
+            self.config_warning = "Settings cannot load the current configuration. Repair it in Configs to resume editing."
+            log.warning("Settings unavailable after config load: file=%s error=%s", self.pointer, type(error).__name__)
+            return set()
 
     def _load(self) -> None:
         raise NotImplementedError
@@ -1026,18 +1093,31 @@ class App_Settings:
                 digests.append(file_digest(source, blake2b).digest())
         return tuple(digests)
 
-    def _write_settings_files(self, contents: Mapping[Path, bytes]) -> None:
+    def _write_settings_files(
+        self, contents: Mapping[Path, bytes], *, check_merged: Callable[[], None] | None = None,
+    ) -> None:
         """Track successful writes from every entry point, including game startup and live refresh."""
+        self.require_loaded()
         digests = tuple(blake2b(contents[path]).digest() for path in self.scalar_files)
-        atomic_write_files(contents)
+
+        def check_sources() -> None:
+            self.check_files_current()
+            if check_merged is not None:
+                check_merged()
+
+        atomic_write_files(contents, before_replace=check_sources)
         self._loaded_files = digests
 
+    def files_changed(self) -> bool:
+        return self._loaded_files != self._file_digests()
+
     def check_files_current(self) -> None:
+        self.require_loaded()
         try:
-            current = self._file_digests()
+            changed = self.files_changed()
         except (FileNotFoundError, IsADirectoryError):
             raise SettingsConflictError("Settings file missing. Restore the file and reload settings.") from None
-        if self._loaded_files != current:
+        if changed:
             raise SettingsConflictError("Settings files changed on disk. Reload from disk before saving.")
 
     def structured_fields(self) -> tuple[StructuredSetting, ...]:
@@ -1270,15 +1350,17 @@ class Settings_Manager:
         self.app = settings
         self._drafts: dict[int, dict[str, object | hikari.UndefinedType]] = {}
         self._revision_key = secrets.token_bytes(32)
+        self._config_generation = 0
+        self._draft_conflicts: dict[int, set[str]] = {}
         self._storage_lock = Lock()
         had_version_getter = self.app.has_version_getter
         self.app.set_version_getter(lambda: self.config.version)
-        if not had_version_getter:
+        if not had_version_getter and not self.app.config_warning:
             self.app.load()
 
-    def _current_options(self, *, refresh_choices: bool = True) -> list[Setting[object]]:
-        """Prune unavailable drafts. Only edits and editor snapshots need catalogue discovery."""
-        options = self.app.options if refresh_choices else self.app.available_options
+    def _current_options(self) -> list[Setting[object]]:
+        """Discover choices and prune unavailable drafts under the storage reservation."""
+        options = self.app.options
         if not self._drafts:
             return options
         supported_keys = {setting.key for setting in options}
@@ -1291,14 +1373,22 @@ class Settings_Manager:
                     "Discarded unavailable setting drafts: app=%s actor=%s setting_keys=%s",
                     self.config.name, actor_key, sorted(unsupported_keys),
                 )
-            if not drafts:
-                self._drafts.pop(actor_key, None)
+            self._sync_drafts(actor_key, drafts)
         return options
 
     def _actor_key(self, actor_user_id: int) -> int:
         return int(actor_user_id)
 
-    def _prune_redundant_drafts(self, previous_conditions: tuple[SettingCondition, ...] = ()) -> None:
+    def draft_state(self, actor_user_id: int) -> DraftState:
+        """Capture only what can change during authorisation, without scanning game catalogues."""
+        drafts = self._drafts.get(self._actor_key(actor_user_id))
+        return self._config_generation, tuple(drafts.items()) if drafts else ()
+
+    def _reconcile_drafts(self, changed: set[str], previous_conditions: tuple[SettingCondition, ...]) -> None:
+        """Keep independent edits, retire redundant ones and flag overlapping writes."""
+        self._config_generation += 1
+        if not self._drafts:
+            return
         # A reload may replace world-specific settings with identically named fields from another world.
         expired = {
             key for rule in previous_conditions
@@ -1310,8 +1400,19 @@ class Settings_Manager:
                 setting = self.app.get_setting(key)
                 if key in expired or setting is None or value == setting.value:
                     del drafts[key]
-            if not drafts:
-                self._drafts.pop(actor_key, None)
+            self._sync_drafts(actor_key, drafts)
+            if conflicts := changed.intersection(drafts):
+                self._draft_conflicts.setdefault(actor_key, set()).update(conflicts)
+
+    def _sync_drafts(self, actor: int, drafts: dict[str, DraftSettingValue]) -> None:
+        if drafts:
+            self._drafts[actor] = drafts
+        else:
+            self._drafts.pop(actor, None)
+        if (conflicts := self._draft_conflicts.get(actor)) is not None:
+            conflicts.intersection_update(drafts)
+            if not conflicts:
+                del self._draft_conflicts[actor]
 
     def has_pending_changes(self, actor_user_id: int) -> bool:
         return bool(self._resolved_drafts(actor_user_id))
@@ -1323,7 +1424,7 @@ class Settings_Manager:
         return setting.key in self._resolved_drafts(actor_user_id)
 
     def pending_change_level(self, actor_user_id: int) -> Power_Level | None:
-        options = self._current_options(refresh_choices=False)
+        options = self.app.available_options
         return self._draft_change_level(self._resolved_drafts(actor_user_id, options), options)
 
     @staticmethod
@@ -1349,7 +1450,7 @@ class Settings_Manager:
         self, actor_user_id: int, options: Sequence[Setting[object]] | None = None,
     ) -> dict[str, object]:
         if options is None:
-            options = self._current_options(refresh_choices=False)
+            options = self.app.available_options
         return self.app.resolve_draft_values(self._drafts.get(self._actor_key(actor_user_id), {}), options=options)
 
     def is_active(self, actor_user_id: int, key: str) -> bool:
@@ -1360,6 +1461,11 @@ class Settings_Manager:
         return not any(key in rule.targets for rule in inactive)
 
     def snapshot(self, actor_user_id: int) -> SettingsSnapshot:
+        with self.reserve_storage(read_only=True):
+            self.app.require_loaded()
+            return self._snapshot(actor_user_id)
+
+    def _snapshot(self, actor_user_id: int) -> SettingsSnapshot:
         options = self._current_options()
         drafts = self._resolved_drafts(actor_user_id, options)
         structured = self.app.structured_by_key()
@@ -1391,7 +1497,7 @@ class Settings_Manager:
             for item in structured
         ]
         conditions = [condition.model_dump() for condition in self.app.conditions]
-        payload = json.dumps((actor_user_id, state, nested, conditions)).encode()
+        payload = json.dumps((actor_user_id, self._config_generation, state, nested, conditions)).encode()
         return blake2b(payload, key=self._revision_key, digest_size=32).hexdigest()
 
     def current_input_value(self, setting: Setting[T], actor_user_id: int) -> str:
@@ -1485,17 +1591,20 @@ class Settings_Manager:
         *,
         remember_input: bool = False,
         allow_reference_labels: bool = True,
+        expected: DraftState | None = None,
     ) -> None:
         actor_key = self._actor_key(actor_user_id)
-        proposed, resolved = self._prepare_edits(
-            actor_key, [(setting, value)], self._current_options(), allow_reference_labels=allow_reference_labels,
-        )
-        if proposed:
-            self._drafts[actor_key] = proposed
-        else:
-            self._drafts.pop(actor_key, None)
-        if remember_input:
-            setting._remember_input(cast(T, proposed.get(setting.key, setting.value)), actor_user_id=actor_key)
+        with self.reserve_storage():
+            self.app.require_loaded()
+            self._check_snapshot(actor_key, expected)
+            proposed, resolved = self._prepare_edits(
+                actor_key, [(setting, value)], self._current_options(), allow_reference_labels=allow_reference_labels,
+            )
+            if conflicts := self._draft_conflicts.get(actor_key):
+                conflicts.discard(setting.key)
+            self._sync_drafts(actor_key, proposed)
+            if remember_input:
+                setting._remember_input(cast(T, proposed.get(setting.key, setting.value)), actor_user_id=actor_key)
         audit_log(
             "setting.draft_updated",
             actor_user_id=actor_key,
@@ -1508,33 +1617,71 @@ class Settings_Manager:
         )
 
     @contextmanager
-    def reserve_storage(self) -> Generator[None]:
+    def reserve_storage(self, *, read_only: bool = False) -> Generator[None]:
         """Exclude cross-thread saves and settings changes without waiting on another loop."""
         if not self._storage_lock.acquire(blocking=False):
             raise SettingsConflictError("A save or settings change is already in progress.")
         try:
-            if pending_import(self.config.directory):
+            if not read_only and pending_import(self.config.directory):
                 raise SettingsConflictError(RECOVERY_REQUIRED)
             yield
         finally:
             self._storage_lock.release()
 
-    def load(self, actor_user_id: int | None = None) -> None:
+    def _refresh_loaded_settings(self, *, allow_incompatible: bool) -> None:
+        conditions = self.app.conditions
+        changed = self.app.load_from_config() if allow_incompatible else self.app.load()
+        if not self.app.config_warning:
+            self._reconcile_drafts(changed, conditions)
+
+    def refresh_from_config(self, paths: tuple[Path, ...]) -> str | None:
+        """Refresh under the writer's reservation without applying another actor's draft."""
+        try:
+            if any(map(self.app.uses_config_file, paths)):
+                self._refresh_loaded_settings(allow_incompatible=True)
+        except Exception as error:
+            # The raw commit is already durable. Never offer a retry of the write itself.
+            self.app.config_warning = "Settings could not refresh from disk. Check the files and reload Settings."
+            log.warning("Settings refresh failed: app=%s error=%s", self.config.name, type(error).__name__)
+        return self.app.config_warning
+
+    def refresh_from_disk(self, *, force: bool = False) -> None:
+        """Reconcile startup or recovery with disk without writing files or applying drafts."""
         with self.reserve_storage():
-            previous_values = [(setting, setting.value) for setting in self.app._options]
-            previous_conditions = self.app.conditions
-            try:
-                self.app.load()
-            except Exception:
-                for setting, previous_value in previous_values:
-                    setting.value = previous_value
-                log.error("Settings reload failed; restored loaded values: app=%s file=%s", self.config.name, self.app.pointer)
-                raise
+            if force or self.app.config_warning or self.app.files_changed():
+                self._refresh_loaded_settings(
+                    allow_incompatible=self.app.allow_incompatible or self.app.config_warning is not None,
+                )
+
+    def _check_snapshot(self, actor: int, snapshot: SettingsSnapshot | DraftState | None) -> None:
+        # Access checks can yield between taking the snapshot and reserving storage.
+        if snapshot is None:
+            return
+        if isinstance(snapshot, SettingsSnapshot):
+            changed = snapshot.revision != self.revision(
+                actor, options=snapshot.options, structured=snapshot.structured_by_key.values(),
+            )
+        else:
+            changed = snapshot != self.draft_state(actor)
+        if changed:
+            raise SettingsConflictError("Configuration changed. Review the latest settings before continuing.")
+
+    def load(
+        self, actor_user_id: int | None = None, *, snapshot: SettingsSnapshot | DraftState | None = None,
+    ) -> None:
+        with self.reserve_storage():
             if actor_user_id is None:
+                self.app.load()
+                self._config_generation += 1
                 self._drafts.clear()
+                self._draft_conflicts.clear()
                 return
-            draft_count = len(self._drafts.pop(self._actor_key(actor_user_id), {}))
-            self._prune_redundant_drafts(previous_conditions)
+            actor = self._actor_key(actor_user_id)
+            self._check_snapshot(actor, snapshot)
+            draft_count = len(self._drafts.get(actor, ()))
+            self._refresh_loaded_settings(allow_incompatible=False)
+            self._draft_conflicts.pop(actor, None)
+            self._drafts.pop(actor, None)
             audit_log(
                 "setting.drafts_reloaded",
                 actor_user_id=self._actor_key(actor_user_id),
@@ -1550,12 +1697,18 @@ class Settings_Manager:
         """Validate the entire batch before committing any of the actor's drafts."""
         with self.reserve_storage():
             actor_key = self._actor_key(actor_user_id)
+            self.app.require_loaded()
+            self._check_snapshot(actor_key, snapshot)
+            conflicts = self._draft_conflicts.get(actor_key)
+            if conflicts and conflicts.difference(item.key for item, _ in edits):
+                raise SettingsConflictError("Another edit changed a pending setting. Re-enter the affected values or reload.")
             options = snapshot.options if snapshot else self._current_options()
             _, drafts = self._prepare_edits(
                 actor_key, edits, options, saving=True, structured=structured, snapshot=snapshot,
                 allow_reference_labels=allow_reference_labels,
             )
             self.app.check_files_current()
+            previous_conditions = self.app.conditions
             previous_values = [(setting, setting.value) for setting in self.app._options]
             for setting in options:
                 draft_value = drafts.get(setting.key, hikari.UNDEFINED)
@@ -1576,7 +1729,9 @@ class Settings_Manager:
                 )
                 raise
             self._drafts.pop(actor_key, None)
-            self._prune_redundant_drafts()
+            self._draft_conflicts.pop(actor_key, None)
+            changed = {item.key for item, previous in previous_values if item.value != previous}
+            self._reconcile_drafts(changed, previous_conditions)
             for setting, _ in edits:
                 setting._remember_input(setting.value, actor_user_id=actor_key)
             audit_log(

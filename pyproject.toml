@@ -31,6 +31,7 @@ dependencies = [
     "python-dateutil",
     "python-dotenv>=1.2.2",
     "pywin32; platform_system == 'Windows'",
+    "pyyaml",
     "rarfile>=4.5,<5",
     "regex",
     "requests",

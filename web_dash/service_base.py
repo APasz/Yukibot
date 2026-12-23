@@ -52,9 +52,7 @@ from .runtime_imports import (
     NodeBlueprintMutationResult,
     NodeBulkLauncherMetadataApplyResult,
     NodeCapacityMutationResult,
-    NodeConfigContent,
-    NodeConfigList,
-    NodeConfigMutationResult,
+    ConfigCatalogue,
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
@@ -553,7 +551,7 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_delete_selection_label"]) -> Callable[..., str]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_empty_config_list"]) -> Callable[..., NodeConfigList]: ...
+    def __getattr__(self, name: Literal["_empty_config_list"]) -> Callable[..., ConfigCatalogue]: ...
 
     @overload
     def __getattr__(self, name: Literal["_flat_tab_card_classes"]) -> Callable[..., str]: ...
@@ -828,28 +826,8 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(
-        self, name: Literal["_remote_config_content_async"]
-    ) -> Callable[..., Awaitable[NodeConfigContent]]: ...
-
-    @overload
-    def __getattr__(
         self, name: Literal["_remote_config_list_async"]
-    ) -> Callable[..., Awaitable[NodeConfigList]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_config_write_async"]
-    ) -> Callable[..., Awaitable[NodeConfigContent]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_config_create_async"]
-    ) -> Callable[..., Awaitable[NodeConfigContent]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_remote_config_delete_async"]
-    ) -> Callable[..., Awaitable[NodeConfigMutationResult]]: ...
+    ) -> Callable[..., Awaitable[ConfigCatalogue]]: ...
 
     @overload
     def __getattr__(

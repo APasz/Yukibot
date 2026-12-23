@@ -8,12 +8,13 @@ from urllib.parse import quote
 
 from apps._app import App
 from apps._names import NameGroup, name_groups_from_mapping
-from apps.factorio.node_api import NodeFactorioGenerationState, NodeFactorioModSettings
+from apps.factorio.node_api import NodeFactorioGenerationState
 from apps.satisfactory.node_api import NodeBlueprintList
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry, NodeAppRuntimeSummary
 from node_api.console import NodeConsoleActionList
-from node_api.files import NodeConfigList, NodeSaveList
+from apps._config_models import ConfigCatalogue, NodeFactorioModSettings
+from node_api.files import NodeSaveList
 from node_api.mod import NodeModList
 from node_api.service import NodeApiService
 from node_api.settings import NodeSettingList
@@ -30,7 +31,7 @@ class NodeAppAccess(Protocol):
     async def entry(self, *, properties_only: bool = False) -> NodeAppEntry: ...
     async def mods(self) -> NodeModList: ...
     async def runtime(self) -> NodeAppRuntimeSummary: ...
-    async def configs(self) -> NodeConfigList: ...
+    async def configs(self) -> ConfigCatalogue: ...
     async def saves(self) -> NodeSaveList: ...
     async def blueprints(self) -> NodeBlueprintList: ...
     async def settings(self) -> NodeSettingList: ...
@@ -72,10 +73,8 @@ class LocalNodeAppAccess:
     async def runtime(self) -> NodeAppRuntimeSummary:
         return await self._api.build_app_runtime_summary(self._app)
 
-    async def configs(self) -> NodeConfigList:
-        return self._api.storage.build_config_list(
-            app=self._app, actor_user_id=self._actor_user_id
-        )
+    async def configs(self) -> ConfigCatalogue:
+        return await self._api.configs.catalogue(self._app, self._actor_user_id)
 
     async def saves(self) -> NodeSaveList:
         return await self._api.storage.build_save_list(self._app)
@@ -162,9 +161,9 @@ class HttpNodeAppAccess:
             await self._read("/runtime", NodeApiScope.MODS_READ)
         )
 
-    async def configs(self) -> NodeConfigList:
-        return NodeConfigList.from_mapping(
-            await self._read("/configs", NodeApiScope.CONFIGS_READ)
+    async def configs(self) -> ConfigCatalogue:
+        return ConfigCatalogue.model_validate(
+            await self._read("/configs/catalogue", NodeApiScope.CONFIGS_READ)
         )
 
     async def saves(self) -> NodeSaveList:
@@ -188,12 +187,12 @@ class HttpNodeAppAccess:
         )
 
     async def factorio_generation(self) -> NodeFactorioGenerationState:
-        return NodeFactorioGenerationState.from_mapping(
+        return NodeFactorioGenerationState.model_validate(
             await self._read("/factorio/generation", NodeApiScope.CONFIGS_READ)
         )
 
     async def factorio_mod_settings(self) -> NodeFactorioModSettings:
-        return NodeFactorioModSettings.from_mapping(
+        return NodeFactorioModSettings.model_validate(
             await self._read("/factorio/mod-settings", NodeApiScope.CONFIGS_READ)
         )
 

@@ -62,7 +62,9 @@ from apps._config import (
     ModPageLink,
     known_mod_page_provider_for_url,
 )
-from apps._config_files import AppConfigFileKind, AppConfigFileRoot, prepare_instance_config_update
+from apps._config_files import AppConfigFileRoot, prepare_instance_config_update
+from apps._config_models import AppConfigFileKind, ConfigRootMode
+from apps._config_syntax import settings_json_object
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleExecutor, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
@@ -90,6 +92,7 @@ from apps._settings import (
     SettingStateForceRule,
     SettingsConflictError,
     StringSettingSpec,
+    watch_settings_files,
 )
 from apps._tailer import Tailer
 from apps._updater import (
@@ -142,7 +145,8 @@ _FACTORIO_TEMPORARY_SAVE_WARNING = (
 )
 _FACTORIO_INFO_JSON_NAME = "info.json"
 _FACTORIO_MOD_LIST = "mod-list.json"
-_FACTORIO_IGNORED_MOD_FILES = frozenset({_FACTORIO_MOD_LIST, "mod-settings.dat"})
+_FACTORIO_MOD_SETTINGS_FILENAME = "mod-settings.dat"
+_FACTORIO_IGNORED_MOD_FILES = frozenset({_FACTORIO_MOD_LIST, _FACTORIO_MOD_SETTINGS_FILENAME})
 _FACTORIO_MOD_VERSION_RE: Pattern[str] = re.compile(
     r"_(?P<version>v?\d+(?:\.\d+)+(?:[-+._][A-Za-z0-9]+)*)$",
     re.IGNORECASE,
@@ -158,12 +162,12 @@ _FACTORIO_MOD_PORTAL_BASE_URL = f"https://{_FACTORIO_MOD_PORTAL_HOST}"
 _FACTORIO_MOD_PORTAL_TIMEOUT = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
 _FACTORIO_MOD_PORTAL_ID_RE: Pattern[str] = re.compile(r"^[A-Za-z0-9_-]+$")
 _FACTORIO_MOD_DEPENDENCY_RE: Pattern[str] = re.compile(r"^(?P<mod_id>[A-Za-z0-9_-]+)(?=\s|[<>=!~]|$)")
+FACTORIO_GENERATION_ACCESS_LEVEL = Power_Level.sudo
 _FACTORIO_CONFIG_FILENAMES: tuple[str, ...] = (
     "server-settings.json",
     "map-settings.json",
     "map-gen-settings.json",
 )
-_FACTORIO_MOD_SETTINGS_FILENAME = "mod-settings.dat"
 _FACTORIO_MAP_EXCHANGE_MAX_LENGTH = 262_144
 _FACTORIO_MAP_EXCHANGE_OUTPUT_FILENAME = "yukibot-map-exchange-settings.json"
 _FACTORIO_MAP_EXCHANGE_STRING_OUTPUT_FILENAME = "yukibot-map-exchange-string.txt"
@@ -1451,6 +1455,7 @@ class Factorio_Settings(App_Settings):
         saves_directory: Path | None = None,
         cfg: App_Config | None = None,
         version_getter: Callable[[], AppVersion | None] | None = None,
+        allow_incompatible: bool = False,
     ) -> None:
         self._definitions: tuple[_FactorioSettingDefinitionItem, ...] = _FACTORIO_SETTING_DEFINITIONS
         self._saves_directory = saves_directory or pointer.parent.parent / "saves"
@@ -1490,7 +1495,7 @@ class Factorio_Settings(App_Settings):
                 self._save_selection_setting,
                 self._fresh_save_file_setting,
             ],
-            version_getter=version_getter,
+            version_getter=version_getter, allow_incompatible=allow_incompatible,
         )
 
     def _save_choices(self) -> ChoiceSpec:
@@ -1527,8 +1532,11 @@ class Factorio_Settings(App_Settings):
                 continue
             setting.desc = comment_desc
 
+    def _server_settings(self) -> dict[str, object]:
+        return dict(settings_json_object(self.pointer.read_text(config.STR_ENCODE)))
+
     def _load(self) -> None:
-        data = _load_json_object(self.pointer.read_text(config.STR_ENCODE), label="Factorio server settings")
+        data = self._server_settings()
         self._apply_descriptions(data)
         for definition in self._definitions:
             setting = self.get_setting(definition.key)
@@ -1551,7 +1559,7 @@ class Factorio_Settings(App_Settings):
         )
 
     def save(self) -> dict[str, object]:
-        data = _load_json_object(self.pointer.read_text(config.STR_ENCODE), label="Factorio server settings")
+        data = self._server_settings()
         for definition in self._definitions:
             setting = self.get_setting(definition.key)
             if setting is None:
@@ -1566,13 +1574,15 @@ class Factorio_Settings(App_Settings):
             _normalise_factorio_fresh_save_filename(fresh_save_file)
             if create_fresh_world else _factorio_save_filename_from_selection(self._save_selection_setting.value)
         )
-        contents = {self.pointer: json.dumps(data, indent=4).encode(config.STR_ENCODE)}
+        contents = {self.pointer: json.dumps(data, indent=4, allow_nan=False).encode(config.STR_ENCODE)}
+        check = None
         if self._cfg is not None and (
             self._cfg.factorio_save_file != save_filename
             or self._cfg.factorio_create_fresh_world != create_fresh_world
             or self._cfg.factorio_fresh_save_file != fresh_save_file
         ):
             instances_path = self._cfg.apps_dir / "instances.json"
+            check = watch_settings_files(instances_path)
             contents[instances_path] = prepare_instance_config_update(
                 instances_path, self._cfg.instance_key, {
                     "factorio_save_file": save_filename,
@@ -1585,7 +1595,7 @@ class Factorio_Settings(App_Settings):
                     "factorio_fresh_save_file": self._cfg.factorio_fresh_save_file,
                 },
             )
-        self._write_settings_files(contents)
+        self._write_settings_files(contents, check_merged=check)
         if self._cfg is not None:
             self._cfg.factorio_save_file = save_filename
             self._cfg.factorio_create_fresh_world = create_fresh_world
@@ -1944,7 +1954,7 @@ class Factorio(App[App_Config]):
                 file_settings,
                 saves_directory=cfg.directory / "saves",
                 cfg=cfg,
-                version_getter=lambda: cfg.version,
+                allow_incompatible=True, version_getter=lambda: cfg.version,
             ),
             Mod_Factorio,
         )
@@ -2163,7 +2173,7 @@ class Factorio(App[App_Config]):
         return self.yuki_bridge_enabled and isinstance(getattr(self, "_bridge_map_exchange_string", None), str)
 
     @property
-    def activity_providers(self) -> tuple[AppActivityProvider["Factorio"], ...]:
+    def activity_providers(self) -> tuple[AppActivityProvider, ...]:
         self._activities.configure_providers()
         return super().activity_providers
 
@@ -2199,7 +2209,7 @@ class Factorio(App[App_Config]):
                 label="Server Settings",
                 path=factorio_config_path(self.directory, "server-settings.json"),
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".json"}),
             ),
             AppConfigFileRoot(
@@ -2207,20 +2217,20 @@ class Factorio(App[App_Config]):
                 label="Map Settings",
                 path=factorio_config_path(self.directory, "map-settings.json"),
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".json"}),
-                read_power_level_override=Power_Level.sudo,
-                write_power_level_override=Power_Level.sudo,
+                read_power_level_override=FACTORIO_GENERATION_ACCESS_LEVEL,
+                write_power_level_override=FACTORIO_GENERATION_ACCESS_LEVEL,
             ),
             AppConfigFileRoot(
                 id="map-gen-settings",
                 label="Map Gen Settings",
                 path=factorio_config_path(self.directory, "map-gen-settings.json"),
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".json"}),
-                read_power_level_override=Power_Level.sudo,
-                write_power_level_override=Power_Level.sudo,
+                read_power_level_override=FACTORIO_GENERATION_ACCESS_LEVEL,
+                write_power_level_override=FACTORIO_GENERATION_ACCESS_LEVEL,
             ),
         )
 
@@ -2256,7 +2266,7 @@ class Factorio(App[App_Config]):
 
     def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
         # Older installations can explicitly target a temporary filename.
-        cfg = getattr(self, "cfg", None)
+        cfg: App_Config | None = getattr(self, "cfg", None)
         if cfg is None or cfg.factorio_create_fresh_world or cfg.factorio_save_file is None:
             return super().configured_save_ids(entries)
         selected = _normalise_factorio_save_filename(cfg.factorio_save_file)

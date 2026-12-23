@@ -7,6 +7,7 @@ import unittest
 from calendar import Day
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import AbstractContextManager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -159,9 +160,11 @@ from node_api.console import (
     NodeConsoleActionParameter,
     NodeConsoleStdoutSnapshot,
 )
+from apps._config_models import (
+    ConfigEntry,
+    ConfigCatalogue,
+)
 from node_api.files import (
-    NodeConfigEntry,
-    NodeConfigList,
     NodeSaveEntry,
     NodeSaveList,
     NodeSaveRootEntry,
@@ -228,6 +231,7 @@ from web_dash.app_page import (
 )
 from web_dash.app_page_factorio import (
     _ENEMY_EXPANSION_SETTINGS,
+    _FactorioAutoplaceInputs,
     ModWebAppPageFactorioMixin,
 )
 from web_dash.app_properties import title_font_style, title_fonts
@@ -510,6 +514,37 @@ class _FakeTabbedSectionUi:
 
 
 class ModWebTests(unittest.TestCase):
+    def test_factorio_generation_edits_preserve_mod_fields_and_loaded_values(self) -> None:
+        generation = {
+            "property_expression_names": {"elevation": "old", "mod:noise": "custom"},
+            "autoplace_controls": {"mod-ore": {"size": 2, "custom": [True, None]}},
+        }
+        settings = {"pollution": {"enabled": True, "mod": {"radius": 4}}}
+        snapshot = deepcopy((generation, settings))
+        inputs = {
+            key: SimpleNamespace(value="")
+            for key in ("seed", "width", "height", "starting_area", "moisture_scale", "moisture_bias", "aux_scale", "aux_bias")
+        }
+        inputs.update(
+            map_type=SimpleNamespace(value="new"),
+            peaceful_mode=SimpleNamespace(value=False),
+            no_enemies_mode=SimpleNamespace(value=False),
+        )
+
+        edited, world = ModWebAppPageFactorioMixin._factorio_generation_settings_from_form(
+            initial_map_gen_settings=generation,
+            initial_map_settings=settings,
+            general_inputs=inputs,
+            control_inputs={"mod-ore": _FactorioAutoplaceInputs(enabled=Mock(value=True), fields={"size": Mock(value="3")})},
+            map_setting_number_inputs={},
+            map_setting_toggle_inputs={("pollution", "enabled"): Mock(value=False)},
+        )
+
+        self.assertEqual((generation, settings), snapshot)
+        self.assertEqual(edited["property_expression_names"], {"elevation": "new", "mod:noise": "custom"})
+        self.assertEqual(edited["autoplace_controls"], {"mod-ore": {"size": 3, "custom": [True, None]}})
+        self.assertEqual(world, {"pollution": {"enabled": False, "mod": {"radius": 4}}})
+
     def test_factorio_cooldowns_display_minutes_and_save_as_ticks(self) -> None:
         cooldowns = {
             specification.field: specification
@@ -886,21 +921,18 @@ class ModWebTests(unittest.TestCase):
         root_label: str,
         relative_path: str,
         kind: str = "game",
-        read_power_level: Power_Level = Power_Level.user,
         size_bytes: int = 123,
         modified_at: str = "2026-05-27 12:00:00",
-    ) -> NodeConfigEntry:
-        return NodeConfigEntry(
+    ) -> ConfigEntry:
+        return ConfigEntry(
             id=f"{root_id}/{relative_path}",
-            label=Path(relative_path).name,
             relative_path=relative_path,
             root_id=root_id,
             root_label=root_label,
             kind=kind,
-            read_power_level=read_power_level,
+            actions=("read", "write"), disabled={},
             size_bytes=size_bytes,
-            size_text=f"{size_bytes}B",
-            modified_at=modified_at,
+            modified_at=modified_at + "Z",
         )
 
     @staticmethod
@@ -1324,7 +1356,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -1513,7 +1545,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -2208,7 +2240,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -5596,7 +5628,7 @@ class ModWebTests(unittest.TestCase):
                     lifecycle_notice_crashed=True,
                 ),
                 mods=mods,
-                configs=NodeConfigList(
+                configs=ConfigCatalogue(
                     app_name="minecraft alpha",
                     app_friendly="Minecraft Alpha",
                     node="yuki",
@@ -6286,7 +6318,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -9219,7 +9251,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -9289,7 +9321,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
                 node="yuki",
@@ -9360,7 +9392,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -10629,7 +10661,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft alpha",
                 app_friendly="Minecraft Alpha",
                 node="erin",
@@ -10755,7 +10787,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.visitor,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft alpha",
                 app_friendly="Minecraft Alpha",
                 node="erin",
@@ -11348,7 +11380,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="ets_test", app_friendly="ETS2", node="yuki", configs=()
             ),
             saves=None,
@@ -11428,7 +11460,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
                 node="yuki",
@@ -11565,7 +11597,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
                 node="yuki",
@@ -12719,7 +12751,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -13591,7 +13623,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -13917,7 +13949,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -13995,7 +14027,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -15209,7 +15241,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -15304,7 +15336,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -17623,7 +17655,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -17662,7 +17694,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.sudo,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
                 node="yuki",
@@ -17698,7 +17730,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -17747,7 +17779,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -17780,7 +17812,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
                 node="yuki",
@@ -17847,7 +17879,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
                 node="yuki",
@@ -17894,7 +17926,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
                 node="yuki",
@@ -17930,7 +17962,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(app_name="sevendays1", app_friendly="7D2D-1", node="yuki", configs=()),
+            configs=ConfigCatalogue(app_name="sevendays1", app_friendly="7D2D-1", node="yuki", configs=()),
             saves=None,
             app_stats=NodeAppRuntimeSummary(
                 running=False,
@@ -17972,7 +18004,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="sevendays_alpha",
                 app_friendly="7D2D Alpha",
                 node="yuki",
@@ -18493,22 +18525,21 @@ class ModWebTests(unittest.TestCase):
             supports_mods=False,
             supports_configs=True,
         )
-        empty_configs = NodeConfigList(
+        empty_configs = ConfigCatalogue(
             app_name="factorio_alpha",
             app_friendly="Factorio Alpha",
             node="erin",
             configs=(),
         )
-        loaded_configs = replace(
-            empty_configs,
-            configs=(
+        loaded_configs = empty_configs.model_copy(update={
+            "configs": (
                 self._config_entry(
                     root_id="server",
                     root_label="Server",
                     relative_path="server.properties",
                 ),
             ),
-        )
+        })
         model_without_tabs = ModWebOverviewPageModel(
             node_name="erin",
             app_name="factorio_alpha",
@@ -18703,7 +18734,7 @@ class ModWebTests(unittest.TestCase):
                 scope="factorio",
                 config_read_level=Power_Level.visitor,
             )
-            configs = NodeConfigList(
+            configs = ConfigCatalogue(
                 app_name="factorio_alpha",
                 app_friendly="Factorio Alpha",
                 node="erin",
@@ -18888,7 +18919,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_all_fabric",
                 app_friendly="Minecraft All Fabric",
                 node="erin",
@@ -18932,7 +18963,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -19011,7 +19042,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -19123,7 +19154,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="satisfactory_alpha",
                 app_friendly="Satisfactory Alpha",
                 node="yuki",
@@ -19151,7 +19182,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=True,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.admin,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="factorio",
                 app_friendly="Factorio",
                 node="yuki",
@@ -19181,7 +19212,7 @@ class ModWebTests(unittest.TestCase):
             supports_configs=False,
             config_read_level=Power_Level.user,
             config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
+            configs=ConfigCatalogue(
                 app_name="minecraft_alpha",
                 app_friendly="Minecraft Alpha",
                 node="yuki",
@@ -21104,43 +21135,6 @@ class ModWebTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "pending name mutations remain queued"):
                 ModWebService._sync_name_cache_with_authority_if_remote(name_cache=cast(Any, cache))
-
-    def test_read_config_content_uses_entry_read_level(self) -> None:
-        service = ModWebService()
-        model = ModWebBasePageModel(
-            node_name="erin",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=True,
-            config_read_level=Power_Level.visitor,
-            config_write_level=Power_Level.sudo,
-            configs=NodeConfigList(
-                app_name="minecraft_alpha",
-                app_friendly="Minecraft Alpha",
-                node="erin",
-                configs=(
-                    self._config_entry(
-                        root_id="server",
-                        root_label="Server Configs",
-                        relative_path="secret.toml",
-                        read_power_level=Power_Level.user,
-                    ),
-                ),
-            ),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-        )
-        user = ModWebUser(discord_id=42, username="visitor", global_name=None, avatar_hash=None)
-        service._acl = cast(
-            Any,
-            SimpleNamespace(can=lambda user_id, required_level: required_level <= Power_Level.visitor),
-        )
-
-        with self.assertRaisesRegex(PermissionError, "User access is required"):
-            asyncio.run(service._read_config_content(model=model, config_id="server/secret.toml", user=user))
 
     def test_async_title_stats_refresher_skips_overlapping_runs(self) -> None:
         async def exercise() -> None:

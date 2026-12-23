@@ -14,15 +14,16 @@ from xml.parsers import expat
 from xml.sax.saxutils import quoteattr
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from _file import atomic_write_bytes
+from _file import atomic_create_bytes, atomic_write_bytes
 from archive_safety import validate_archive_member_layout
 from apps._app import App
 from apps._config import mod_capabilities_for_scope
-from apps._config_files import MAX_CONFIG_FILE_BYTES
+from apps._config_models import MAX_CONFIG_FILE_BYTES
 from apps._names import NameGroup, validate_name
 from apps._mod import Mod
 
 _NAME_FILE_LOCK = RLock()
+_NAMES_CHANGED = "This name group changed on disk. Reload the Names tab before saving."
 _XML_TAG = re.compile(rb"<[^>\"']*(?:(?:\"[^\"]*\"|'[^']*')[^>\"']*)*>", re.DOTALL)
 _XML_ATTRIBUTE = re.compile(rb"([^\s=/>]+)\s*=\s*(\"[^\"]*\"|'[^']*')", re.DOTALL)
 _COMMA_SPACING = re.compile(r"\s*,\s*")
@@ -287,7 +288,7 @@ def save_name_group(app: App, group_id: str, names: tuple[str, ...], *, expected
             if current.load_error is not None:
                 raise ValueError(current.load_error)
             if expected_revision != current.revision:
-                raise RuntimeError("This name group changed on disk. Reload the Names tab before saving.")
+                raise RuntimeError(_NAMES_CHANGED)
             normalized_names: list[str] = []
             for name in names:
                 name = validate_name(name)
@@ -305,6 +306,17 @@ def save_name_group(app: App, group_id: str, names: tuple[str, ...], *, expected
             if len(updated) > MAX_CONFIG_FILE_BYTES:
                 raise ValueError(f"Name file exceeds {MAX_CONFIG_FILE_BYTES} bytes.")
             file.path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_bytes(file.path.resolve(), updated)
+            destination = file.path.resolve()
+            if data is None:
+                try:
+                    atomic_create_bytes(destination, updated)
+                except FileExistsError:
+                    raise RuntimeError(_NAMES_CHANGED) from None
+            else:
+                def check_source() -> None:
+                    if _read_bytes(destination) != data:
+                        raise RuntimeError(_NAMES_CHANGED)
+
+                atomic_write_bytes(destination, updated, before_replace=check_source)
             return replace(current, names=normalized, revision=_revision(normalized))
     raise FileNotFoundError("This name group is no longer supplied by an enabled naming mod.")

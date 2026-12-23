@@ -119,10 +119,16 @@ class NodeAppOperationsService:
         )
         return result
 
+    def _settings_snapshot(self, manager: Settings_Manager, actor: int) -> SettingsSnapshot:
+        try:
+            return manager.snapshot(actor)
+        except SettingsConflictError as error:
+            raise self._http_exception(409, str(error)) from None
+
     def build_setting_list(self, *, app: App, actor_user_id: int) -> NodeSettingList:
         acl = self._require_acl()
         settings_manager = self.require_settings_manager(app)
-        snapshot = settings_manager.snapshot(actor_user_id)
+        snapshot = self._settings_snapshot(settings_manager, actor_user_id)
         entries = tuple(
             self._setting_entry(
                 setting,
@@ -239,7 +245,7 @@ class NodeAppOperationsService:
         self, *, app: App, actor_user_id: int, edit: SettingsEdit,
     ) -> NodeSettingList:
         manager = self.require_settings_manager(app)
-        snapshot = manager.snapshot(actor_user_id)
+        snapshot = self._settings_snapshot(manager, actor_user_id)
         if snapshot.revision != edit.revision:
             raise self._http_exception(412, "Settings changed elsewhere. Load the latest settings before continuing.")
         await self._commit_settings(manager, actor_user_id, snapshot, edit)
@@ -248,7 +254,7 @@ class NodeAppOperationsService:
     async def select_save(self, app: App, actor_user_id: int, key: str, selection: str) -> None:
         """Commit the selector against one fresh snapshot, leaving other drafts untouched."""
         manager = self.require_settings_manager(app)
-        snapshot = manager.snapshot(actor_user_id)
+        snapshot = self._settings_snapshot(manager, actor_user_id)
         if snapshot.pending_keys:
             raise self._http_exception(409, "Resolve pending Settings edits first.")
         edit = SettingsEdit(revision=snapshot.revision, action="save", values={key: selection})
@@ -274,7 +280,7 @@ class NodeAppOperationsService:
         await self._require_access(actor_user_id, max(levels))
         with self._settings_errors(edit.action):
             if edit.action == "reload":
-                manager.load(actor_user_id)
+                manager.load(actor_user_id, snapshot=snapshot)
             else:
                 manager.save(
                     actor_user_id, edits=edits, structured=changes, snapshot=snapshot, allow_reference_labels=False,
@@ -288,14 +294,15 @@ class NodeAppOperationsService:
         value: str,
         actor_user_id: int,
     ) -> NodeSettingMutationResult:
+        settings_manager = self.require_settings_manager(app)
+        expected = settings_manager.draft_state(actor_user_id)
         setting = self.resolve_setting(app=app, setting_key=setting_key)
         await self._require_access(actor_user_id, setting.power_level)
-        settings_manager = self.require_settings_manager(app)
 
         try:
             settings_manager.update_setting(
                 actor_user_id, setting, setting.spec.hints.submitted_text(value),
-                remember_input=True, allow_reference_labels=False,
+                remember_input=True, allow_reference_labels=False, expected=expected,
             )
         except SettingsConflictError as error:
             raise self._http_exception(409, str(error)) from None
@@ -311,7 +318,7 @@ class NodeAppOperationsService:
             setting.key,
             actor_user_id,
         )
-        snapshot = settings_manager.snapshot(actor_user_id)
+        snapshot = self._settings_snapshot(settings_manager, actor_user_id)
         return NodeSettingMutationResult(
             app_name=app.name,
             app_friendly=app.friendly,
@@ -331,9 +338,10 @@ class NodeAppOperationsService:
         self, *, app: App, actor_user_id: int
     ) -> NodeSettingsActionResult:
         settings_manager = self.require_settings_manager(app)
-        await self._require_access(actor_user_id, settings_manager.required_save_level(actor_user_id))
+        snapshot = self._settings_snapshot(settings_manager, actor_user_id)
+        await self._require_access(actor_user_id, snapshot.required_level)
         with self._settings_errors("save"):
-            settings_manager.save(actor_user_id)
+            settings_manager.save(actor_user_id, snapshot=snapshot)
         self._traffic_log.info(
             "Node API settings saved: node=%s app=%s actor=%s",
             self._node_name(),
@@ -350,10 +358,11 @@ class NodeAppOperationsService:
     async def reload_settings(
         self, *, app: App, actor_user_id: int
     ) -> NodeSettingsActionResult:
-        settings_manager = self.require_settings_manager(app)
+        settings_manager = self.require_settings_manager(app, for_reload=True)
+        expected = settings_manager.draft_state(actor_user_id)
         await self._require_access(actor_user_id, settings_manager.required_reload_level(actor_user_id))
         with self._settings_errors("reload"):
-            settings_manager.load(actor_user_id)
+            settings_manager.load(actor_user_id, snapshot=expected)
         self._traffic_log.info(
             "Node API settings reloaded: node=%s app=%s actor=%s",
             self._node_name(),
@@ -496,12 +505,14 @@ class NodeAppOperationsService:
             raise self._http_exception(404, f"Unknown setting: {setting_key}")
         return setting
 
-    def require_settings_manager(self, app: App) -> Settings_Manager:
+    def require_settings_manager(self, app: App, *, for_reload: bool = False) -> Settings_Manager:
         settings_manager = app.settings
         if settings_manager is None:
             raise self._http_exception(
                 404, f"{app.friendly} does not support settings."
             )
+        if not for_reload and (warning := settings_manager.app.config_warning):
+            raise self._http_exception(409, warning)
         return settings_manager
 
     @staticmethod

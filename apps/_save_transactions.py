@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from _file import artifact_state, require_free_disk_space, sync_directory
+from _file import artifact_state, has_linked_component, require_free_disk_space, sync_directory
 from ._save_models import MAX_SAVE_FILES, Revision, SaveModel, UploadId
 
 log = logging.getLogger(__name__)
@@ -47,11 +47,8 @@ def require_save_path(root: Path, target: Path) -> None:
     relative = target.relative_to(root)
     if not relative.parts or ".." in relative.parts:
         raise ValueError("Invalid save destination.")
-    current = root
-    for part in relative.parts:
-        current /= part
-        if current.is_symlink() or current.is_junction():
-            raise ValueError("Save destinations cannot contain links.")
+    if has_linked_component(root, target):
+        raise ValueError("Save destinations cannot contain links.")
 
 
 def save_state(path: Path) -> tuple[int, str]:
@@ -217,7 +214,7 @@ def commit_saves(
             if not (target.is_dir() if source.is_dir() else target.is_file()):
                 raise FileExistsError("The save destination has the wrong type.")
             existing[target] = save_id
-    if set(existing.values()) != replacements.keys():
+    if set(existing.values()) != set(replacements):
         raise FileExistsError("Confirm exactly the existing saves being replaced.")
 
     transaction = uuid4().hex

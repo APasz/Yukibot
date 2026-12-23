@@ -25,6 +25,8 @@ def _is_continued(line: str) -> bool:
 
 
 def _decode_value(raw: str) -> str:
+    if "\\" not in raw:
+        return raw
     characters: list[str] = []
     index = 0
     while index < len(raw):
@@ -75,12 +77,17 @@ def parse_properties(source: str) -> tuple[PropertyEntry, ...]:
         index += 1
         if not line or line.startswith(("#", "!")):
             continue
-        while _is_continued(line):
-            line = line[:-1]
-            if not line or index == len(lines):
-                break
-            line += lines[index].lstrip(_WHITESPACE)
-            index += 1
+        if _is_continued(line):
+            # Join once. Repeatedly slicing a growing logical line is quadratic.
+            parts = [line[:-1]]
+            while parts[0] and index < len(lines):
+                continuation = lines[index].lstrip(_WHITESPACE)
+                index += 1
+                if not _is_continued(continuation):
+                    parts.append(continuation)
+                    break
+                parts.append(continuation[:-1])
+            line = "".join(parts)
         if not line:
             if index == len(lines) or (index == len(lines) - 1 and not lines[index]):
                 entries.append(PropertyEntry("", "", start, len(lines)))

@@ -21,7 +21,7 @@ from apps._config import (
 from apps._mod_catalog import ModAction, ModSourceKind
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppMutationAction, NodeAppMutationResult, NodeAppRuntimeSummary, NodeAppTransitionState
-from node_api.files import NodeConfigList
+from apps._config_models import ConfigCatalogue
 from node_api.mod import NodeModEntry, NodeModList, NodeModSourceStatus, NodeModSummary
 from web_dash.mod_page_context import ModPageContext
 from web_dash.nicegui_protocols import ModWebUi
@@ -179,7 +179,7 @@ def page_context(
         supports_configs=False,
         config_read_level=Power_Level.user,
         config_write_level=Power_Level.sudo,
-        configs=NodeConfigList(
+        configs=ConfigCatalogue(
             app_name="minecraft_alpha",
             app_friendly="Minecraft Alpha",
             node="test-node",

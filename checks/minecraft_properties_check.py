@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from apps.minecraft import MinecraftServerPropertiesSnapshot, Minecraft_Settings
-from apps.minecraft.properties import parse_properties, replace_properties
+from apps._java_properties import parse_properties, replace_properties
 
 
 class MinecraftPropertiesTests(unittest.TestCase):
@@ -40,6 +40,13 @@ class MinecraftPropertiesTests(unittest.TestCase):
             {entry.key: entry.value for entry in parse_properties(replaced)},
             {**entries, "motd": "Changed\nAgain"},
         )
+
+    def test_many_continuations_keep_exact_line_boundaries(self) -> None:
+        source = "motd=First\\\r\n" + "  x\\\n" * 5000 + "  \\\n  Last\nnext=preserved\n"
+        motd, other = parse_properties(source)
+        self.assertEqual(motd.value, "First" + "x" * 5000 + "Last")
+        self.assertEqual(motd.end_line, other.start_line)
+        self.assertEqual(replace_properties(source, {"motd": "Updated"}), "motd=Updated\nnext=preserved\n")
 
     def test_rejects_malformed_unicode_escapes(self) -> None:
         for value in (r"\u", r"\u123", r"\uGGGG", r"\uu1234"):

@@ -68,6 +68,7 @@ class _Inventory:
     recovery_required: bool
     configured: frozenset[str]
     can_select: bool
+    settings_warning: str | None
     pending: bool
     occupied_worlds: frozenset[str]
 
@@ -81,6 +82,8 @@ class _Inventory:
                 permitted[SaveAction.DELETE] = "Select another save in Settings or Saves before deleting this one."
         if self.can_select and entry.selection is not None:
             permitted[SaveAction.SELECT] = "Resolve pending Settings edits first." if self.pending else None
+            if self.settings_warning:
+                permitted[SaveAction.SELECT] = self.settings_warning
             if self.recovery_required:
                 permitted[SaveAction.SELECT] = RECOVERY_REQUIRED
         return dict.fromkeys(permitted, entry.unavailable_reason) if entry.unavailable_reason else permitted
@@ -142,6 +145,8 @@ def _write_blocker(app: App, policy: SavePolicy, running: bool, recovery_require
         return "Stop the server before changing saves."
     if recovery_required:
         return RECOVERY_REQUIRED
+    if app.settings and app.settings.app.config_warning:
+        return app.settings.app.config_warning
     if (status := app.update_status) is not None and status.running:
         return "Wait for the server update to finish."
     return None
@@ -156,7 +161,8 @@ def save_errors() -> Generator[None]:
     except FileNotFoundError as error:
         raise HTTPException(404, "The selected save is no longer available.") from error
     except FileExistsError as error:
-        detail = "The destination already exists." if error.filename else str(error)
+        # Only explicitly raised single-message conflicts are safe to show. OS errors may include paths.
+        detail = str(error) if len(error.args) == 1 else "The destination already exists."
         raise HTTPException(409, detail) from error
     except NotADirectoryError as error:
         raise HTTPException(409, "A file blocks the save destination.") from error
@@ -312,7 +318,8 @@ class NodeSaveService:
         manager = app.settings
         setting = manager.app.get_setting(policy.setting_key) if manager and policy.setting_key else None
         can_select = setting is not None and setting.show_in_settings and level >= setting.power_level
-        pending = bool(manager and can_select and manager.pending_change_count(actor))
+        warning = manager.app.config_warning if manager else None
+        pending = bool(manager and can_select and not warning and manager.pending_change_count(actor))
         if len({entry.id for entry in entries}) != len(entries):
             raise ValueError("Duplicate save IDs.")
         identity = (app.name, actor, running, pending, setting.value if setting else None, tuple(
@@ -324,7 +331,7 @@ class NodeSaveService:
             policy=policy, running=running, unavailable=unavailable, can_write=level >= app.save_file_write_level,
             recovery_required=recovery_required,
             write_blocker="The save API is unavailable." if unavailable else _write_blocker(app, policy, running, recovery_required),
-            configured=configured, can_select=can_select, pending=pending,
+            configured=configured, can_select=can_select, settings_warning=warning, pending=pending,
             occupied_worlds=frozenset(e.world for e in entries if e.role is SaveKind.SAVE and e.world),
         )
 
@@ -431,7 +438,7 @@ class NodeSaveService:
                 await run_blocking_owned(upload.prepared.install, request.destination, replacements)
                 return
             source = upload.prepared
-            matches = {e.id for e in inventory.entries if e.label == source.name}
+            matches = frozenset(entry.id for entry in inventory.entries if entry.label == source.name)
             if not isinstance(request.destination, FileImport) or len(matches) > 1 or matches != replace_ids:
                 raise HTTPException(409, "Confirm the matching live save before replacing it.")
             await app.upload_live_save(source)

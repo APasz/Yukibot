@@ -36,16 +36,30 @@ def _nonblank(value: str) -> str:
     return value
 
 
-def _sequence(value: object) -> list[object] | tuple[object, ...]:
+def _sequence(value: object, *, error: str = "Value must be a list or tuple.") -> list[object] | tuple[object, ...]:
     if not isinstance(value, list | tuple):
-        raise ValueError("Value must be a list or tuple.")
+        raise ValueError(error)
     return cast(list[object] | tuple[object, ...], value)
 
 
-def _mapping_object(value: object) -> Mapping[str, object]:
+def _mapping_object(value: object, *, error: str = "Value must be an object.") -> Mapping[str, object]:
     if not isinstance(value, Mapping):
-        raise ValueError("Value must be an object.")
+        raise ValueError(error)
     return cast(Mapping[str, object], value)
+
+
+def optional_record[T: MappingContract](model: type[T], value: object, *, error: str) -> T | None:
+    if value is None:
+        return None
+    return model.from_mapping(_mapping_object(value, error=error))
+
+
+def parse_records[T: MappingContract](
+    model: type[T], value: object, *, error: str, item_error: str | None = None,
+) -> tuple[T, ...]:
+    records = _sequence(value, error=error)
+    entry_error = item_error or error
+    return tuple(model.from_mapping(_mapping_object(item, error=entry_error)) for item in records)
 
 
 def _mapping_schema(

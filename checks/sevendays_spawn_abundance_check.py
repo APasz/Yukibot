@@ -719,8 +719,9 @@ def test_launch_regenerates_files_and_skips_unchanged_writes(ul_root: Path) -> N
 
 
 def test_start_rejects_bad_spawn_configuration_before_launch(ul_root: Path) -> None:
-    (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text('{"abundance":{"ChuckAbundance":-1}}')
     app = object.__new__(SevenDays)
+    app.cfg = _manager(_settings(ul_root)).config
+    (ul_root / SPAWN_ABUNDANCE_CONFIG_PATH).write_text('{"abundance":{"ChuckAbundance":-1}}')
     app._profile_storage_lock = Lock()
     app.directory = ul_root
     app._maintenance_lock = asyncio.Lock()

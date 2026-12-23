@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import hikari
 
+from _security import Power_Level
 from _manager import AppInstallInput, AppSteamInstallRecipe, App_Manager
 from apps._app import AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, NetworkProtocol
 from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateConfig
@@ -159,6 +160,23 @@ class GmodSettingsTests(unittest.TestCase):
             self.assertEqual(settings.workshop_auto_update, GMOD_DEFAULT_WORKSHOP_AUTO_UPDATE)
             self.assertEqual(settings.client_content_workshop_ids, ())
             self.assertTrue(gmod_server_config_path(directory).is_file())
+
+    def test_launch_rejects_boolean_numbers_and_non_boolean_flags(self) -> None:
+        with self.assertRaisesRegex(TypeError, "game port must be an integer"):
+            resolve_gmod_game_port(True)
+        with self.assertRaisesRegex(TypeError, "timeout must be a number"):
+            asyncio.run(gmod_server_info_responds(port=GMOD_DEFAULT_PORT, timeout_seconds=True))
+        with self.assertRaisesRegex(TypeError, "max players must be an integer"):
+            gmod_start_command(
+                port=None, max_players=True, gamemode=GMOD_DEFAULT_GAMEMODE,
+                startup_map=GMOD_DEFAULT_STARTUP_MAP, game_server_login_token="example",
+            )
+        with self.assertRaisesRegex(TypeError, "auto-update setting must be a bool"):
+            gmod_start_command(
+                port=None, max_players=GMOD_DEFAULT_MAX_PLAYERS, gamemode=GMOD_DEFAULT_GAMEMODE,
+                startup_map=GMOD_DEFAULT_STARTUP_MAP, game_server_login_token="example",
+                workshop_auto_update=cast(bool, object()),
+            )
 
     def test_custom_launch_settings_drive_the_generated_command(self) -> None:
         token = "A0B1C2D3E4F5G6H7I8J9K0L1M2"
@@ -1091,9 +1109,8 @@ class GmodIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            response = asyncio.run(
-                NodeApiService().storage.build_config_root_download_response(app=app, root_id="server")
-            )
+            files = app.config_files(Power_Level.root)
+            response = asyncio.run(NodeApiService().configs.download(app, files, files.root("server"), None))
 
         downloaded_content = bytes(response.body).decode("utf-8")
         self.assertEqual(

@@ -117,7 +117,6 @@ from apps._updater import (
 from apps.factorio.node_api import (
     NodeFactorioGenerationState,
     NodeFactorioMapExchangeString,
-    NodeFactorioModSettings,
     NodeModDependencyEntry,
     NodeModDependencyResolutionResult,
     NodeModPortalResolveResult,
@@ -211,12 +210,14 @@ from node_api.console import (
     NodeConsoleStdoutSnapshot,
     NodeConsoleStdoutStreamEvent,
 )
+from apps._config_models import (
+    ConfigDocument,
+    ConfigEntry,
+    ConfigCatalogue,
+    ConfigDeleted,
+    NodeFactorioModSettings,
+)
 from node_api.files import (
-    NodeConfigContent,
-    NodeConfigEntry,
-    NodeConfigList,
-    NodeConfigMutationResult,
-    NodeConfigRootEntry,
     NodeSaveEntry,
     NodeSaveList,
 )
@@ -368,11 +369,10 @@ __all__: tuple[str, ...] = (
     "NodeChatRoomSnapshot",
     "NodeChatStreamEvent",
     "NodeChatStreamEventKind",
-    "NodeConfigContent",
-    "NodeConfigEntry",
-    "NodeConfigList",
-    "NodeConfigMutationResult",
-    "NodeConfigRootEntry",
+    "ConfigDocument",
+    "ConfigEntry",
+    "ConfigCatalogue",
+    "ConfigDeleted",
     "NodeCapacityMutationResult",
     "NodeDiskEntry",
     "NodeDiskManagementState",

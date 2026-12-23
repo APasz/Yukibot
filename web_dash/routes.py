@@ -28,6 +28,7 @@ from web_api.about_routes import create_about_router
 from web_api.app_installer_routes import create_app_installer_router
 from web_api.properties_routes import create_properties_router
 from node_api.mod import mod_download_scopes, reject_download_publication, required_mod_download_level
+from web_api.config_routes import create_config_router
 from web_api.save_routes import create_save_router
 from web_api.mod_routes import create_mod_router
 from web_api.workspace_routes import create_workspace_router
@@ -47,6 +48,7 @@ from web_api.user_settings_routes import create_user_settings_router
 from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .app_properties import ModWebPropertiesMixin
+from .app_configs import ModWebConfigsMixin
 from .app_saves import ModWebSavesMixin
 from .app_mods import ModWebModsMixin
 from .chat import ModWebChatMixin
@@ -159,6 +161,7 @@ class ModWebRoutesMixin(
     ModWebMonitoringMixin,
     ModWebChatMixin,
     ModWebPropertiesMixin,
+    ModWebConfigsMixin,
     ModWebSavesMixin,
     ModWebModsMixin,
 ):
@@ -240,6 +243,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_workspace_router(self))
         nicegui_app.include_router(create_properties_router(self))
         nicegui_app.include_router(create_mod_router(self))
+        nicegui_app.include_router(create_config_router(self))
         nicegui_app.include_router(create_save_router(self))
         nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))
@@ -915,7 +919,7 @@ class ModWebRoutesMixin(
             app_entry = await self._remote_app_entry_async(node, app_name, user)
             self._require_user_level(user=user, required_level=app_entry.config_read_level)
             configs = await self._remote_config_list_async(node, app_name, user)
-            return configs.to_mapping()
+            return configs.model_dump(mode="json")
 
         @nicegui_app.get(
             f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/configs/roots/{{root_id}}/download"
@@ -931,7 +935,8 @@ class ModWebRoutesMixin(
             return await self._remote_stream_response_async(
                 node=node,
                 app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/configs/roots/{quote(root_id, safe='')}/download",
+                path=f"/apps/{quote(app_name, safe='')}/configs/download",
+                query={"root_id": root_id},
                 request=request,
                 timeout=_REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
                 user=user,
@@ -965,33 +970,6 @@ class ModWebRoutesMixin(
                 user=user,
                 scopes=(NodeApiScope.SAVES_DOWNLOAD,),
             )
-
-        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/configs/{{config_id:path}}")
-        async def _proxy_config_read(
-            node_name: str, app_name: str, config_id: str, request: Request
-        ) -> dict[str, object]:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            app_entry = await self._remote_app_entry_async(node, app_name, user)
-            self._require_user_level(user=user, required_level=app_entry.config_read_level)
-            content = await self._remote_config_content_async(node, app_name, config_id, user)
-            return content.to_mapping()
-
-        @nicegui_app.put(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/configs/{{config_id:path}}")
-        async def _proxy_config_write(
-            node_name: str,
-            app_name: str,
-            config_id: str,
-            payload: dict[str, object],
-            request: Request,
-        ) -> dict[str, object]:
-            user = self._require_http_user(request=request, required_level=Power_Level.user)
-            node = self._remote_node_link(node_name)
-            content = payload.get("content")
-            if not isinstance(content, str):
-                raise _http_exception(400, "Config content is invalid.")
-            updated = await self._remote_config_write_async(node, app_name, config_id, content, user)
-            return updated.to_mapping()
 
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/settings")
         async def _proxy_settings(node_name: str, app_name: str, request: Request) -> dict[str, object]:

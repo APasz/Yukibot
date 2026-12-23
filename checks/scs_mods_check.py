@@ -119,7 +119,9 @@ class ScsModTests(unittest.IsolatedAsyncioTestCase):
                     package_path.write_bytes(replacement)
                 await catalog.refresh()
                 self.assertFalse(catalog.source_statuses[0].healthy)
-                self.assertTrue(catalog.source_statuses[0].warning)
+                warning = catalog.source_statuses[0].warning
+                self.assertTrue(warning)
+                self.assertEqual("Upload server_packages" in (warning or ""), replacement is None)
                 self.assertFalse(catalog.source_statuses[0].using_cached_entries)
                 self.assertEqual(catalog.list_entries(), ())
 

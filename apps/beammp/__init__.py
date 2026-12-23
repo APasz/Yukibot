@@ -4,13 +4,13 @@ import logging
 import re
 import tomllib
 import zipfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from logging import Logger
 from pathlib import Path
 from re import Match
 from threading import Lock
-from typing import Any, Final, cast
+from typing import Final, cast
 
 import hikari
 import tomli_w
@@ -25,11 +25,13 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
+from _json_data import is_mapping
 from _security import Power_Level
 from apps._logs import LogPattern
 from apps._app import App, AppPortClaim, NetworkProtocol, tcp_udp_port_claims
 from apps._config import App_Config, AppVersion, Mod_Config, ModPageLink
-from apps._config_files import AppConfigFileKind, AppConfigFileRoot
+from apps._config_files import AppConfigFileRoot
+from apps._config_models import AppConfigFileKind, ConfigRootMode
 from apps._installation_models import AppInstanceTemplate
 from apps._mod import Mod, humanise_mod_identifier
 from apps._registry import AppRegistration
@@ -110,7 +112,7 @@ def _beammp_network_ports(pointer: Path, *, fallback: int | None) -> BeamMPNetwo
     general = data.get("General")
     if general is None:
         game_port = default_port
-    elif not isinstance(general, Mapping):
+    elif not is_mapping(general):
         raise ValueError(f"BeamMP General config must be a table: {pointer}")
     else:
         game_port = _beammp_config_port(
@@ -123,7 +125,7 @@ def _beammp_network_ports(pointer: Path, *, fallback: int | None) -> BeamMPNetwo
     http = data.get("HTTP")
     if http is None:
         return BeamMPNetworkPorts(game_port=game_port, http_port=None)
-    if not isinstance(http, Mapping):
+    if not is_mapping(http):
         raise ValueError(f"BeamMP HTTP config must be a table: {pointer}")
     enabled = http.get("HTTPServerEnabled", False)
     if type(enabled) is not bool:
@@ -139,10 +141,6 @@ def _beammp_network_ports(pointer: Path, *, fallback: int | None) -> BeamMPNetwo
         else None
     )
     return BeamMPNetworkPorts(game_port=game_port, http_port=http_port)
-
-
-def _beammp_server_port(pointer: Path, *, fallback: int | None) -> int:
-    return _beammp_network_ports(pointer, fallback=fallback).game_port
 
 
 def _beammp_metadata_text(payload: Mapping[str, object], *field_names: str) -> str | None:
@@ -328,7 +326,10 @@ def _level_choice(level: str) -> ChoiceOption:
 
 
 class BeamMP_Settings(App_Settings):
-    def __init__(self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None) -> None:
+    def __init__(
+        self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None,
+        allow_incompatible: bool = False,
+    ) -> None:
         self._map_lock = Lock()
         self._archives: dict[Path, tuple[FileStamp, tuple[str, ...]]] = {}
         self._map_catalogue: ChoiceSpec | None = None
@@ -389,7 +390,7 @@ class BeamMP_Settings(App_Settings):
                 power_level=Power_Level.guest,
             ),
         ]
-        super().__init__(pointer, options, version_getter=version_getter)
+        super().__init__(pointer, options, version_getter=version_getter, allow_incompatible=allow_incompatible)
 
     def _map_choices(self) -> ChoiceSpec:
         # Concurrent searches share archive reads without changing the editor's selected choices.
@@ -451,13 +452,14 @@ class BeamMP(App[App_Config]):
             "./BeamMP-Server",
         ]
         file_settings: Path = cfg.directory.absolute() / "ServerConfig.toml"
-        super().__init__(bot, am, cfg, BeamMP_Settings(file_settings, version_getter=lambda: cfg.version), Mod_BeamMP)
+        settings = BeamMP_Settings(file_settings, allow_incompatible=True, version_getter=lambda: cfg.version)
+        super().__init__(bot, am, cfg, settings, Mod_BeamMP)
         self.act_err_threshold = 100
 
         self.cur_player: int = 0
 
         self._tail: Tailer | None = None
-        self._tail_machers: set[Any] = set[Any]()
+        self._tail_machers: set[Callable[[str], Awaitable[None]]] = set()
         self.am_receiver = Receiver(self)
         self._players: Players = Players(self)
         self._matchers: Matchers = Matchers(self)
@@ -470,7 +472,7 @@ class BeamMP(App[App_Config]):
                 label="Server Config",
                 path=self.directory / "ServerConfig.toml",
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".toml"}),
             ),
         )
@@ -592,7 +594,7 @@ class Matchers:
                 )
             )
 
-    async def match_player_count(self, line: str):
+    async def match_player_count(self, line: str) -> None:
         match: Match[str] | None = re.search(r"Total Players:\s+(\d+)", line)
         log.debug(
             f"MATCH_PLAYER: {self.app.cur_player=} | {self.app.settings.app.max_player if self.app.settings else None} | {match=}"

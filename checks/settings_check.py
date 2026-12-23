@@ -596,51 +596,18 @@ class SettingTests(unittest.TestCase):
         self.assertEqual(value, 8)
         self.assertEqual(setting.value, 8)
 
-    def test_setting_get_clamps_loaded_int_values_to_declared_range(self) -> None:
-        min_clamped_setting = Setting(
-            IntSettingSpec(min_value=2, max_value=8),
-            "Max Players",
-            "max_players",
-            [],
-            default=4,
+    def test_loaded_int_values_outside_declared_range_are_rejected(self) -> None:
+        setting = Setting(
+            IntSettingSpec(min_value=2, max_value=8), "Max Players", "max_players", [], default=4,
         )
-        max_clamped_setting = Setting(
-            IntSettingSpec(min_value=2, max_value=8),
-            "Max Players",
-            "max_players",
-            [],
-            default=4,
-        )
-
-        min_loaded_value = min_clamped_setting.get({"max_players": "1"})
-        max_loaded_value = max_clamped_setting.get({"max_players": "9"})
-
-        self.assertEqual(min_loaded_value, 2)
-        self.assertEqual(min_clamped_setting.value, 2)
-        self.assertEqual(max_loaded_value, 8)
-        self.assertEqual(max_clamped_setting.value, 8)
-
-    def test_setting_load_value_clamps_loaded_int_values_to_declared_range(self) -> None:
-        min_clamped_setting = Setting(
-            IntSettingSpec(min_value=2, max_value=8),
-            "Max Players",
-            "max_players",
-            [],
-            default=4,
-        )
-        max_clamped_setting = Setting(
-            IntSettingSpec(min_value=2, max_value=8),
-            "Max Players",
-            "max_players",
-            [],
-            default=4,
-        )
-
-        min_clamped_setting.load_value("1")
-        max_clamped_setting.load_value("9")
-
-        self.assertEqual(min_clamped_setting.value, 2)
-        self.assertEqual(max_clamped_setting.value, 8)
+        setting.load_value("6")
+        for value in ("1", "9"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Invalid stored value"):
+                    setting.get({"max_players": value})
+                with self.assertRaisesRegex(ValueError, "Invalid stored value"):
+                    setting.load_value(value)
+                self.assertEqual(setting.value, 6)
 
     def test_setting_can_enforce_inclusive_app_version_bounds(self) -> None:
         setting = Setting(
@@ -910,11 +877,14 @@ class SettingTests(unittest.TestCase):
             self.assertIs(settings.get_setting("password"), exact_key_setting)
             self.assertIs(settings.get_setting("game_password"), label_alias_setting)
 
-    def test_truck_player_sliders_preserve_loaded_clamping_and_reject_invalid_edits(self) -> None:
+    def test_truck_player_sliders_reject_unsupported_values_on_load_and_edit(self) -> None:
         for settings_type in (ETS_Settings, ATS_Settings):
             with self.subTest(game=settings_type.__name__), TemporaryDirectory() as temp:
                 pointer = Path(temp) / "server_config.sii"
                 pointer.write_text("max_players: 20\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "max_players"):
+                    settings_type(pointer)
+                pointer.write_text("max_players: 8\n", encoding="utf-8")
                 settings = settings_type(pointer)
                 players = settings.get_setting("max_players")
                 assert players is not None
@@ -954,6 +924,11 @@ class SettingTests(unittest.TestCase):
                 Path(temp), server_properties={"ServerMaxAllowedViewDistance": "99", **dict.fromkeys(keys, "137")},
             )
             version = AppVersion(main="2.6")
+            with self.assertRaisesRegex(ValueError, "View Distance"):
+                SevenDays_Settings(pointer, version_getter=lambda: version)
+            pointer, _ = _write_sevendays_xml_files(
+                Path(temp), server_properties={"ServerMaxAllowedViewDistance": "12", **dict.fromkeys(keys, "137")},
+            )
             settings = SevenDays_Settings(pointer, version_getter=lambda: version)
             distance = settings.get_setting("ServerMaxAllowedViewDistance")
             assert distance is not None

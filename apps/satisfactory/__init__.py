@@ -79,6 +79,7 @@ from apps._settings import (
     IntSettingSpec,
     Setting,
     StringSettingSpec,
+    watch_settings_files,
 )
 from apps._tailer import Tailer
 from apps._updater import SteamCmd_Update_Manager
@@ -1062,32 +1063,35 @@ class SatisfactoryAPIClient(AsyncSatisfactoryAPI):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, data=form, headers=headers, ssl=self._get_ssl()) as response:
-                    if response.status not in (200, 201, 202, 204):
-                        error_data = await response.json(content_type=None)
-                        if not is_mapping(error_data):
-                            raise ValueError("Invalid save upload error response.")
-                        raise APIError(
-                            error_code=str(error_data.get("errorCode", "upload_failed")),
-                            message=str(error_data.get("errorMessage", "Save upload failed")),
-                        )
                     if response.status == 204:
                         return SatisfactoryAPIResponse(success=True, data={})
+                    body = await response.read()
+                    failed = response.status not in (200, 201, 202)
+                    if not failed and response.content_type != "application/json":
+                        return SatisfactoryAPIResponse(success=True, data=body)
+                    result = decode_json(body)
+                    if not isinstance(result, dict):
+                        raise ValueError("Invalid save upload response.")
+                    if failed or result.get("errorCode"):
+                        raise APIError(
+                            error_code=str(result.get("errorCode", "upload_failed")),
+                            message=str(result.get("errorMessage", "Save upload failed")),
+                        )
+                    data = result.get("data")
+                    if data is not None and not isinstance(data, dict):
+                        raise ValueError("Invalid save upload response data.")
+                    return SatisfactoryAPIResponse(success=True, data=data if data is not None else {})
 
-                    content_type = response.headers.get("Content-Type", "")
-                    if "application/json" in content_type:
-                        result = await response.json(content_type=None)
-                        if not is_mapping(result):
-                            raise ValueError("Invalid save upload response.")
-                        if result.get("errorCode"):
-                            raise APIError(
-                                error_code=str(result.get("errorCode")),
-                                message=str(result.get("errorMessage", "Save upload failed")),
-                            )
-                        data = result.get("data")
-                        if data is not None and not is_mapping(data):
-                            raise ValueError("Invalid save upload response data.")
-                        return SatisfactoryAPIResponse(success=True, data=dict(data) if data is not None else {})
-                    return SatisfactoryAPIResponse(success=True, data=await response.read())
+
+class _SDKResponse(Protocol):
+    @property
+    def data(self) -> Mapping[str, object] | bytes: ...
+
+
+def _has_sdk_options(options: ServerOptions | AdvancedGameSettings) -> bool:
+    """Skip empty requests without serialising the SDK dataclass twice."""
+    fields = cast(Mapping[str, object], vars(options))
+    return any(value is not None for value in fields.values())
 
 
 class SatisfactoryBridge:
@@ -1129,7 +1133,7 @@ class SatisfactoryBridge:
             raise TypeError(f"{method.__name__} returned {type(response).__name__}, expected Response")
         if not response.success:
             raise APIError(error_code="request_failed", message="The server declined the request.")
-        return response.data
+        return cast(_SDKResponse, response).data
 
     async def query_server_state(self) -> SatisfactoryServerState:
         client = await self._client()
@@ -1156,7 +1160,7 @@ class SatisfactoryBridge:
             client = await self._client()
             await self._call(client.set_auto_load_session_name, auto_load_session_name)
         server_options = settings.to_sdk_server_options()
-        if server_options.to_dict():
+        if _has_sdk_options(server_options):
             if client is None:
                 client = await self._client()
             await self._call(client.apply_server_options, server_options)
@@ -1170,7 +1174,7 @@ class SatisfactoryBridge:
 
     async def apply_advanced_game_settings(self, settings: SatisfactoryAdvancedGameSettingsSnapshot) -> None:
         advanced_game_settings: AdvancedGameSettings = settings.to_sdk_advanced_game_settings()
-        if advanced_game_settings.to_dict():
+        if _has_sdk_options(advanced_game_settings):
             client = await self._client()
             await self._call(client.apply_advanced_game_settings, advanced_game_settings)
 
@@ -1465,7 +1469,10 @@ class SatisfactorySettings(App_Settings):
             None if snapshot.server_options.network_quality is None else snapshot.server_options.network_quality.value,
         )
         for field_name, setting in self._advanced_game_bool_settings.items():
-            self._assign_setting(setting, getattr(snapshot.advanced_game_settings, field_name))
+            value = cast(object, getattr(snapshot.advanced_game_settings, field_name))
+            if value is not None and not isinstance(value, bool):
+                raise TypeError(f"Expected a boolean for {field_name}.")
+            self._assign_setting(setting, value)
         self._assign_setting(self._set_game_phase, snapshot.advanced_game_settings.set_game_phase)
         self._assign_setting(self._give_items, snapshot.advanced_game_settings.give_items)
         self._creative_mode_enabled = snapshot.advanced_game_settings.creative_mode_enabled
@@ -1491,13 +1498,15 @@ class SatisfactorySettings(App_Settings):
         payload = self._snapshot_from_settings().model_dump(mode="json", exclude_none=True)
         contents = {self.pointer: json.dumps(payload, indent=4).encode(config.STR_ENCODE)}
         password = self._cfg.validate_admin_password(self._optional_setting_value(self._admin_password, str))
+        check = None
         if password != self._cfg.admin_password:
+            check = watch_settings_files(self._instances_path)
             contents[self._instances_path] = prepare_instance_config_update(
                 self._instances_path, self._cfg.instance_key, {"admin_password": password},
                 expected={"admin_password": self._cfg.admin_password},
             )
 
-        self._write_settings_files(contents)
+        self._write_settings_files(contents, check_merged=check)
         self._admin_password.value = password
         if password != self._cfg.admin_password:
             self._cfg.admin_password = password

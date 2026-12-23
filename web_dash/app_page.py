@@ -137,6 +137,18 @@ if TYPE_CHECKING:
 _LEAFLET_VENDOR_DIRECTORY: Path = Path(__file__).resolve().parent.parent / "resources" / "vendor" / "leaflet"
 
 
+class _TabDetailsHandler[T](Protocol):
+    def __call__(
+        self, *, model: ModWebBasePageModel, user: ModWebUser, tab: ModWebAppTabDefinition,
+    ) -> tuple[T, ...]: ...
+
+
+class _TabRenderHandler(Protocol):
+    def __call__(
+        self, *, ui: ModWebUi, model: ModWebBasePageModel, user: ModWebUser, tab: ModWebAppTabDefinition,
+    ) -> Callable[[ModWebBasePageModel], None] | None: ...
+
+
 class _ModActionAvailability(Protocol):
     """The action mixin contract used by the aggregate mod list."""
 
@@ -993,9 +1005,8 @@ class ModWebAppPageMixin(
                 activity_badge_bindings: list[tuple[Element, Html]] = []
                 for index, _provider in enumerate(activity_providers):
                     with ui.element("span").classes(self._badge_class_name(tone="black")) as activity_badge_wrapper:
-                        activity_badge_content = cast(
-                            Html,
-                            ui.html(initial_activity_badges[index] if index < len(initial_activity_badges) else ""),
+                        activity_badge_content = ui.html(
+                            initial_activity_badges[index] if index < len(initial_activity_badges) else ""
                         )
                     activity_badge_bindings.append((activity_badge_wrapper, activity_badge_content))
                 activity_badges: tuple[Element, ...] = tuple(binding[0] for binding in activity_badge_bindings)
@@ -1140,7 +1151,7 @@ class ModWebAppPageMixin(
         if tab.builtin_kind is None:
             if tab.badge_handler_name is None:
                 return ()
-            badge_handler = getattr(self, tab.badge_handler_name, None)
+            badge_handler: _TabDetailsHandler[_ModWebBadgeSpec] | None = getattr(self, tab.badge_handler_name, None)
             if badge_handler is None:
                 raise ValueError(f"Unknown app tab badge handler: {tab.badge_handler_name}")
             return badge_handler(model=model, user=user, tab=tab)
@@ -1189,7 +1200,7 @@ class ModWebAppPageMixin(
             )
         if tab.action_handler_name is None:
             return ()
-        action_handler = getattr(self, tab.action_handler_name, None)
+        action_handler: _TabDetailsHandler[_ModWebTabActionSpec] | None = getattr(self, tab.action_handler_name, None)
         if action_handler is None:
             raise ValueError(f"Unknown app tab action handler: {tab.action_handler_name}")
         return action_handler(model=model, user=user, tab=tab)
@@ -1201,10 +1212,8 @@ class ModWebAppPageMixin(
         user: ModWebUser,
     ) -> tuple[_ModWebBadgeSpec, ...]:
         can_read: bool = self._user_has_level(user, model.config_read_level)
-        can_write: bool = (
-            any(self._user_has_level(user, entry.write_power_level) for entry in model.configs.configs)
-            if model.configs.configs
-            else self._user_has_level(user, model.config_write_level)
+        can_write = model.configs.can_manage_mod_settings or any(entry.can_write for entry in model.configs.configs) or any(
+            root.can_create for root in model.configs.roots
         )
         if not can_read:
             return (_ModWebBadgeSpec(text="Locked", tone="grey"),)
@@ -1349,7 +1358,7 @@ class ModWebAppPageMixin(
         user: ModWebUser,
         tab: ModWebAppTabDefinition,
     ) -> tuple[_ModWebTabActionSpec, ...]:
-        del tab
+        del user, tab
         if model.map_url is None:
             return ()
         return (_ModWebTabActionSpec(label="Open Public", url=model.map_url, new_tab=True),)
@@ -1872,7 +1881,7 @@ class ModWebAppPageMixin(
             if tab.render_handler_name == "_render_names_section":
                 self._render_names_section(ui=ui, model=model, user=user, tab=tab, on_saved=on_names_saved)
                 return None
-            render_handler = getattr(self, tab.render_handler_name, None)
+            render_handler: _TabRenderHandler | None = getattr(self, tab.render_handler_name, None)
             if render_handler is None:
                 raise ValueError(f"Unknown app tab render handler: {tab.render_handler_name}")
             return render_handler(ui=ui, model=model, user=user, tab=tab)

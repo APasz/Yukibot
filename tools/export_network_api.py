@@ -24,6 +24,7 @@ from web_api.app_installer_routes import create_app_installer_router  # noqa: E4
 from web_api.properties_routes import create_properties_router  # noqa: E402
 from web_api.mod_models import ModPanelFeed  # noqa: E402
 from web_api.mod_routes import create_mod_router  # noqa: E402
+from web_api.config_routes import create_config_router  # noqa: E402
 from web_api.save_routes import create_save_router  # noqa: E402
 from web_api.chat_routes import create_chat_router  # noqa: E402
 from web_api.chat_models import ChatSnapshot  # noqa: E402
@@ -125,6 +126,7 @@ def main() -> None:
     application.add_api_route("/contracts/monitor/operations", contract_only, response_model=MonitorOperations)
     application.include_router(create_properties_router())
     application.include_router(create_mod_router())
+    application.include_router(create_config_router())
     application.include_router(create_save_router())
     destination = ROOT / "frontend" / "src" / "generated"
     destination.mkdir(parents=True, exist_ok=True)

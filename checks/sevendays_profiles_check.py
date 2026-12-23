@@ -16,7 +16,6 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from apps._config import AppVersion
-from apps._app import App
 from apps._updater import AppUpdateState, AppUpdateStatus
 from apps.sevendays import SevenDays
 from apps.sevendays.platform_config import NativePlatform
@@ -990,12 +989,12 @@ def test_profile_review_excludes_a_config_write_already_running_on_another_threa
     app._preview_profile_migration = Mock()
     started, release = Event(), Event()
 
-    def blocked_write(*_args: object) -> None:
+    def blocked_write(*_args: object, **_kwargs: object) -> None:
         started.set()
         if not release.wait(3):
             raise TimeoutError("Config write was not released")
 
-    with patch.object(App, "write_config_file", side_effect=blocked_write), ThreadPoolExecutor(max_workers=1) as executor:
+    with patch("apps._config_files.ConfigFiles.write", side_effect=blocked_write), ThreadPoolExecutor(max_workers=1) as executor:
         writing = executor.submit(app.write_config_file, "platform/platform.cfg", "updated")
         try:
             assert started.wait(2)

@@ -5,7 +5,6 @@ import contextlib
 import enum
 import logging
 import os
-import signal
 import subprocess
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Collection, Coroutine, Generator, Mapping, Sequence
@@ -13,7 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import IO, Any, BinaryIO, Callable, ClassVar, Generic, Protocol, TypeVar, cast
+from threading import Lock
+from typing import IO, BinaryIO, Callable, ClassVar, Final, Generic, TypeVar, cast
 
 import hikari
 import psutil
@@ -22,6 +22,7 @@ from hikari.snowflakes import Snowflake
 import _errors
 import config
 from _async_utils import run_blocking, run_blocking_owned
+from _discord import AM_Receiver as AM_Receiver
 from _file import LogTail as AppStdoutTail, read_log_tail
 from _security import Power_Level
 from apps._blueprint_files import AppBlueprintEntry
@@ -43,20 +44,8 @@ from apps._config import (
     normalise_client_pack_changelog,
     normalise_client_pack_mod_snapshots,
 )
-from apps._config_files import (
-    AppConfigFile,
-    AppConfigFileContent,
-    AppConfigFileRoot,
-    create_app_config_file,
-    delete_app_config_file,
-    effective_config_root_read_level,
-    effective_config_root_write_level,
-    list_app_config_files,
-    read_app_config_file,
-    resolve_app_config_path,
-    resolve_app_config_root,
-    write_app_config_file,
-)
+from apps._config_files import AppConfigFileRoot, ConfigFiles
+from apps._config_models import ConfigDocument
 from apps._console import ConsoleAction, ConsoleResponseSource
 from apps._mod import Mod, Mod_Manager
 from apps._mod_catalog import LocalModSource, ModCatalog, ModInventorySource
@@ -77,12 +66,38 @@ from relay_notices import PlayerSessionAction, PlayerSessionNotice, RelayNoticeS
 
 log = logging.getLogger(__name__)
 
-ConfigT = TypeVar("ConfigT", bound=App_Config, default=Any)
-AppProviderT = TypeVar("AppProviderT", bound="App[Any]")
+ConfigT = TypeVar("ConfigT", bound=App_Config, default=App_Config, covariant=True)
+AppProviderT = TypeVar("AppProviderT", bound="App", default="App", covariant=True)
 
 
-class AM_Receiver(Protocol):
-    async def send(self, payload: Any) -> None: ...
+def _nonblank_text(value: object, field: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be text.")
+    if not (text := value.strip()):
+        raise ValueError(f"{field} must not be blank.")
+    return text
+
+
+def _validate_platforms(platforms: Collection[object], adapter: str) -> None:
+    if not isinstance(platforms, frozenset) or any(not isinstance(target, AppPlatform) for target in platforms):
+        raise TypeError(f"{adapter}.supported_platforms must be a frozenset of AppPlatform values.")
+    if not platforms:
+        raise ValueError(f"{adapter}.supported_platforms must not be empty.")
+
+
+def signal_app_process(
+    process: subprocess.Popen[str] | asyncio.subprocess.Process, *, group: bool, force: bool,
+) -> None:
+    """Stop a launcher and its process group when supported, or just the stored process."""
+    kill_group = os.killpg if group and os.name == "posix" else None
+    if kill_group is not None:
+        import signal
+
+        kill_group(process.pid, signal.Signals["SIGKILL" if force else "SIGTERM"])
+    elif force:
+        process.kill()
+    else:
+        process.terminate()
 
 
 class ChatRelaySupport(enum.StrEnum):
@@ -141,18 +156,12 @@ class AppPortClaim:
     purpose: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.protocol, NetworkProtocol):
-            raise TypeError("App port claim protocol must be a NetworkProtocol.")
+        _errors.require_type(self.protocol, NetworkProtocol, "App port claim protocol must be a NetworkProtocol.")
         if type(self.port) is not int:
             raise TypeError("App port claim port must be an integer.")
         if not 1 <= self.port <= 65535:
             raise ValueError("App port claim port must be between 1 and 65535.")
-        if not isinstance(self.purpose, str):
-            raise TypeError("App port claim purpose must be a string.")
-        purpose = self.purpose.strip()
-        if not purpose:
-            raise ValueError("App port claim purpose must not be blank.")
-        object.__setattr__(self, "purpose", purpose)
+        object.__setattr__(self, "purpose", _nonblank_text(self.purpose, "App port claim purpose"))
 
     @property
     def endpoint(self) -> tuple[NetworkProtocol, int]:
@@ -204,24 +213,13 @@ class AppRuntimeFault:
     remediation: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.kind, AppRuntimeFaultKind):
-            raise TypeError("App runtime fault kind must be an AppRuntimeFaultKind.")
-        if self.code is not None and not isinstance(self.code, AppRuntimeFaultCode):
-            raise TypeError("App runtime fault code must be an AppRuntimeFaultCode.")
+        _errors.require_type(self.kind, AppRuntimeFaultKind, "App runtime fault kind must be an AppRuntimeFaultKind.")
+        if self.code is not None:
+            _errors.require_type(self.code, AppRuntimeFaultCode, "App runtime fault code must be an AppRuntimeFaultCode.")
         if self.summary is not None:
-            if not isinstance(self.summary, str):
-                raise TypeError("App runtime fault summary must be text.")
-            summary = self.summary.strip()
-            if not summary:
-                raise ValueError("App runtime fault summary must not be blank.")
-            object.__setattr__(self, "summary", summary)
+            object.__setattr__(self, "summary", _nonblank_text(self.summary, "App runtime fault summary"))
         if self.remediation is not None:
-            if not isinstance(self.remediation, str):
-                raise TypeError("App runtime fault remediation must be text.")
-            remediation = self.remediation.strip()
-            if not remediation:
-                raise ValueError("App runtime fault remediation must not be blank.")
-            object.__setattr__(self, "remediation", remediation)
+            object.__setattr__(self, "remediation", _nonblank_text(self.remediation, "App runtime fault remediation"))
         if self.code is not None and self.summary is None:
             raise ValueError("A recognised app runtime fault must include a summary.")
 
@@ -295,7 +293,7 @@ class AppActivityProvider(ABC, Generic[AppProviderT]):
             raise TypeError(f"{cls.__name__} must define AppActivityProviderMetadata in metadata.")
 
     def __init__(self, app: AppProviderT) -> None:
-        self.app: AppProviderT = app
+        self.app: Final[AppProviderT] = app
         self.activity_scope_name = app.name
         try:
             self.task_funcs = tuple(self.task_funcs)
@@ -345,7 +343,7 @@ class App(Generic[ConfigT], ABC):
     supported_platforms: ClassVar[frozenset[AppPlatform]] = frozenset({LINUX_X86_64})
     cfg_cls: type[ConfigT] = cast(type[ConfigT], App_Config)
     bot: hikari.GatewayBot
-    cfg: ConfigT
+    cfg: Final[ConfigT]
     file_instances: Path
     name: str
     friendly: str
@@ -359,9 +357,9 @@ class App(Generic[ConfigT], ABC):
     server_log: Path | None
     mods: Mod_Manager | None = None
     mod_catalog: ModCatalog | None = None
-    settings: Settings_Manager | None
+    settings: Settings_Manager | None = None
     updater: Update_Manager | None = None
-    process: subprocess.Popen[Any] | None = None
+    process: subprocess.Popen[str] | None = None
     file_stdout: Path
     file_errout: Path
     act_err_counts: dict[str, int] = {}
@@ -381,7 +379,7 @@ class App(Generic[ConfigT], ABC):
     chat_channel_overrides: tuple[hikari.Snowflake, ...] = ()
     chat_channel_source: RelayChannelSource = RelayChannelSource.NONE
     activity_manager: Activity_Manager
-    providers: list[AppActivityProvider[Any]]
+    providers: list[AppActivityProvider]
     manage_embed_color: int = 0x96212B
     relay_advancement_terms: RelayAdvancementTerms = RelayAdvancementTerms()
     relay_notice_player_session_supported: bool = False
@@ -402,12 +400,7 @@ class App(Generic[ConfigT], ABC):
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()
-        if not isinstance(cls.supported_platforms, frozenset) or any(
-            not isinstance(target, AppPlatform) for target in cls.supported_platforms
-        ):
-            raise TypeError(f"{cls.__name__}.supported_platforms must be a frozenset of AppPlatform values.")
-        if not cls.supported_platforms:
-            raise ValueError(f"{cls.__name__}.supported_platforms must not be empty.")
+        _validate_platforms(cls.supported_platforms, cls.__name__)
 
     @classmethod
     def platform_support_error(cls, host: AppPlatform | None = None) -> str | None:
@@ -881,11 +874,11 @@ class App(Generic[ConfigT], ABC):
         self.cfg.client_pack_verified_hash = published_hash
         self.persist_instance_config_overrides()
 
-    def set_activity_providers(self, providers: Sequence[AppActivityProvider[Any]]) -> None:
+    def set_activity_providers(self, providers: Sequence[AppActivityProvider]) -> None:
         self.providers = list(providers)
 
     @property
-    def activity_providers(self) -> tuple[AppActivityProvider[Any], ...]:
+    def activity_providers(self) -> tuple[AppActivityProvider, ...]:
         try:
             app_providers = self.providers
         except AttributeError:
@@ -894,11 +887,11 @@ class App(Generic[ConfigT], ABC):
         return tuple(app_providers)
 
     @classmethod
-    def activity_provider_id(cls, provider: AppActivityProvider[Any]) -> str:
+    def activity_provider_id(cls, provider: AppActivityProvider) -> str:
         return provider.provider_id
 
     @classmethod
-    def activity_provider_label(cls, provider: AppActivityProvider[Any]) -> str:
+    def activity_provider_label(cls, provider: AppActivityProvider) -> str:
         return provider.label
 
     @property
@@ -911,7 +904,7 @@ class App(Generic[ConfigT], ABC):
             if provider_id.casefold() in known_ids
         )
 
-    def activity_provider_enabled(self, provider: AppActivityProvider[Any]) -> bool:
+    def activity_provider_enabled(self, provider: AppActivityProvider) -> bool:
         provider_id = self.activity_provider_id(provider)
         return provider_id.casefold() not in {item.casefold() for item in self.disabled_activity_provider_ids}
 
@@ -947,7 +940,7 @@ class App(Generic[ConfigT], ABC):
             for entry, current_value, detail_value in zip(base_entries, current_values, detail_values, strict=True)
         )
 
-    async def _activity_provider_current_value(self, provider: AppActivityProvider[Any]) -> str | None:
+    async def _activity_provider_current_value(self, provider: AppActivityProvider) -> str | None:
         if not self.activity_provider_enabled(provider):
             return None
         try:
@@ -965,7 +958,7 @@ class App(Generic[ConfigT], ABC):
         current_value = raw_value.strip()
         return current_value or None
 
-    async def _activity_provider_detail_value(self, provider: AppActivityProvider[Any]) -> str | None:
+    async def _activity_provider_detail_value(self, provider: AppActivityProvider) -> str | None:
         if not self.activity_provider_enabled(provider):
             return None
         try:
@@ -1051,6 +1044,7 @@ class App(Generic[ConfigT], ABC):
         return self.relay_advancements_enabled is not None
 
     def apply_relay_advancements_enabled(self, enabled: bool) -> None:
+        del enabled
         raise ValueError(f"{self.friendly} does not support {self.relay_advancement_term.lower()} relay.")
 
     @property
@@ -1115,7 +1109,7 @@ class App(Generic[ConfigT], ABC):
 
         self._unexpected_stop_exit_code = None
 
-    def _capture_unexpected_stop_exit_code(self, process: subprocess.Popen[Any]) -> int | None:
+    def _capture_unexpected_stop_exit_code(self, process: subprocess.Popen[str]) -> int | None:
         """Retain a completed process's exit code without retaining the process itself."""
 
         try:
@@ -1238,51 +1232,36 @@ class App(Generic[ConfigT], ABC):
             return None
         return max((setting.power_level for setting in self.settings.app.available_options), default=None)
 
+    def _config_levels(self) -> tuple[Power_Level, Power_Level]:
+        read = self.config_file_read_level_override
+        write = self.config_file_write_level_override
+        if read is None or write is None:
+            highest = self.highest_setting_power_level
+            if read is None:
+                read = highest if highest is not None else Power_Level.sudo
+            if write is None:
+                write = highest if highest is not None else Power_Level.root
+        return read, write
+
     @property
     def config_file_read_level(self) -> Power_Level:
-        if self.config_file_read_level_override is not None:
-            return self.config_file_read_level_override
-        highest_setting_level = self.highest_setting_power_level
-        if highest_setting_level is not None:
-            return highest_setting_level
-        return Power_Level.sudo
+        return self._config_levels()[0]
 
     @property
     def config_file_write_level(self) -> Power_Level:
-        if self.config_file_write_level_override is not None:
-            return self.config_file_write_level_override
-        highest_setting_level = self.highest_setting_power_level
-        if highest_setting_level is not None:
-            return highest_setting_level
-        return Power_Level.root
+        return self._config_levels()[1]
 
     @property
     def lowest_config_file_read_level(self) -> Power_Level:
-        roots = self.config_file_roots
-        if not roots:
-            return self.config_file_read_level
-        return min(
-            effective_config_root_read_level(root=root, default=self.config_file_read_level) for root in roots
-        )
-
-    def config_file_read_level_for_id(self, file_id: str) -> Power_Level:
-        root, _, _ = resolve_app_config_path(self.config_file_roots, file_id)
-        return effective_config_root_read_level(root=root, default=self.config_file_read_level)
-
-    def config_file_write_level_for_id(self, file_id: str) -> Power_Level:
-        root, _, _ = resolve_app_config_path(self.config_file_roots, file_id)
-        return effective_config_root_write_level(root=root, default=self.config_file_write_level)
-
-    def resolve_config_root(self, root_id: str) -> AppConfigFileRoot:
-        return resolve_app_config_root(self.config_file_roots, root_id)
+        return self.config_files(Power_Level.root, discover=False).lowest_read_level
 
     def config_file_read_level_for_root(self, root_id: str) -> Power_Level:
-        root = self.resolve_config_root(root_id)
-        return effective_config_root_read_level(root=root, default=self.config_file_read_level)
+        files = self.config_files(Power_Level.root)
+        return files.root(root_id).read_level(files.default_read_level)
 
     def config_file_write_level_for_root(self, root_id: str) -> Power_Level:
-        root = self.resolve_config_root(root_id)
-        return effective_config_root_write_level(root=root, default=self.config_file_write_level)
+        files = self.config_files(Power_Level.root)
+        return files.root(root_id).write_level(files.default_write_level)
 
     save_policy: ClassVar[SavePolicy | None] = None
 
@@ -1300,34 +1279,48 @@ class App(Generic[ConfigT], ABC):
     async def recover_saves(self) -> None:
         async with self.save_mutation_guard():
             await run_blocking_owned(lambda: recover_save_import(self.directory, self.save_storage_root))
-        if self.settings is not None:
-            with self.settings.reserve_storage():
-                await run_blocking_owned(self.settings.app.load)
+            if self.settings is not None:
+                # Recovery can replace a world without changing the file that selects it.
+                await run_blocking_owned(self.settings.refresh_from_disk, force=True)
 
     @contextlib.contextmanager
     def reserve_save_settings(self) -> Generator[None]:
         """A raw config edit may change the active save or write inside the world."""
+        if self.settings is not None:
+            with self.settings.reserve_storage():
+                yield
+            return
         if self.save_import_pending:
             raise SaveRecoveryError(RECOVERY_REQUIRED)
-        settings = getattr(self, "settings", None)
-        with settings.reserve_storage() if settings and self.save_policy else contextlib.nullcontext():
+        if not self._storage_lock.acquire(blocking=False):
+            raise RuntimeError("A storage change is already in progress.")
+        try:
             yield
+        finally:
+            self._storage_lock.release()
+
+    @cached_property
+    def _storage_lock(self) -> Lock:
+        return Lock()
 
     def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
         policy = self.save_policy
-        manager = getattr(self, "settings", None)
-        if not manager or not policy or not policy.setting_key:
+        manager = self.settings
+        if manager is None or policy is None or not policy.setting_key:
             return frozenset()
         setting = manager.app.get_setting(policy.setting_key)
-        if setting is None or not isinstance(setting.value, str):
+        selection = setting.value if setting is not None else None
+        if not isinstance(selection, str):
             return frozenset()
-        return frozenset(entry.id for entry in entries if entry.selection == setting.value)
+        return frozenset(entry.id for entry in entries if entry.selection == selection)
 
     def prepare_save_archive(self, archive: Path | BinaryIO, *, directory: Path, name: str) -> PreparedSave:
         """Extract the request spool directly into an owned staging directory."""
+        del archive, directory, name
         raise ValueError(f"{self.friendly} does not support extracted save archives.")
 
     def prepare_save_import(self, files: tuple[Path, ...]) -> PreparedSave:
+        del files
         raise ValueError(f"{self.friendly} does not support filesystem save imports.")
 
     @contextlib.asynccontextmanager
@@ -1380,6 +1373,7 @@ class App(Generic[ConfigT], ABC):
         return Power_Level.sudo
 
     async def upload_live_save(self, source: Path) -> None:
+        del source
         raise ValueError(f"{self.friendly} does not support live save uploads.")
 
     def delete_reviewed_save(self, save: AppSaveEntry) -> None:
@@ -1424,6 +1418,7 @@ class App(Generic[ConfigT], ABC):
         config_upload_name: str | None = None,
         config_source_path: Path | None = None,
     ) -> AppBlueprintEntry:
+        del session_name, upload_name, source_path, actor_user_id, config_upload_name, config_source_path
         raise ValueError(f"{self.friendly} does not support blueprint uploads.")
 
     def delete_blueprint_file(
@@ -1433,6 +1428,7 @@ class App(Generic[ConfigT], ABC):
         actor_user_id: int,
         actor_is_sudo: bool,
     ) -> AppBlueprintEntry:
+        del file_id, actor_user_id, actor_is_sudo
         raise ValueError(f"{self.friendly} does not support blueprint deletion.")
 
     @property
@@ -1440,57 +1436,36 @@ class App(Generic[ConfigT], ABC):
         return ()
 
     @property
+    def config_access_roots(self) -> tuple[AppConfigFileRoot, ...]:
+        """Roots that determine Configs availability and the lowest read level in app listings."""
+        return self.config_file_roots
+
+    @property
     def supports_config_files(self) -> bool:
-        return bool(self.config_file_roots)
+        return bool(self.config_access_roots)
 
-    def list_config_files(self) -> tuple[AppConfigFile, ...]:
-        return list_app_config_files(
-            self.config_file_roots,
-            default_read_level=self.config_file_read_level,
-            default_write_level=self.config_file_write_level,
+    def config_files(self, level: Power_Level, *, discover: bool = True) -> ConfigFiles:
+        """Resolve dynamic roots only when accessing the files themselves."""
+        read, write = self._config_levels()
+        return ConfigFiles(
+            self.config_file_roots if discover else self.config_access_roots, read, write, level,
+            refresh_settings=self.settings.refresh_from_config if self.settings else None,
+            settings_warning=self.settings.app.config_warning if self.settings else None,
+            instance_directory=self.directory.absolute(),
         )
 
-    def resolve_config_file(self, file_id: str) -> Path:
-        _root, path, _relative_path = resolve_app_config_path(self.config_file_roots, file_id)
-        return path
-
-    def read_config_file(self, file_id: str) -> AppConfigFileContent:
-        return read_app_config_file(
-            self.config_file_roots,
-            file_id,
-            default_read_level=self.config_file_read_level,
-            default_write_level=self.config_file_write_level,
-        )
-
-    def write_config_file(self, file_id: str, content: str) -> AppConfigFileContent:
+    @contextlib.contextmanager
+    def reserve_config_files(self, level: Power_Level) -> Generator[ConfigFiles]:
         with self.reserve_save_settings():
-            return write_app_config_file(
-                self.config_file_roots,
-                file_id,
-                content,
-                default_read_level=self.config_file_read_level,
-                default_write_level=self.config_file_write_level,
-            )
+            yield self.config_files(level)
 
-    def create_config_file(self, *, root_id: str, relative_path: str, content: str) -> AppConfigFileContent:
-        with self.reserve_save_settings():
-            return create_app_config_file(
-                self.config_file_roots,
-                root_id,
-                relative_path,
-                content,
-                default_read_level=self.config_file_read_level,
-                default_write_level=self.config_file_write_level,
-            )
+    def read_config_file(self, file_id: str) -> ConfigDocument:
+        return self.config_files(Power_Level.root).read(file_id)
 
-    def delete_config_file(self, file_id: str) -> AppConfigFile:
-        with self.reserve_save_settings():
-            return delete_app_config_file(
-                self.config_file_roots,
-                file_id,
-                default_read_level=self.config_file_read_level,
-                default_write_level=self.config_file_write_level,
-            )
+    def write_config_file(self, file_id: str, content: str) -> ConfigDocument:
+        """Trusted game-side write. Interactive writes require the reviewed revision."""
+        with self.reserve_config_files(Power_Level.root) as files:
+            return files.write(file_id, content, revision=None)
 
     def read_stdout_tail(self, *, max_lines: int = 200, max_bytes: int | None = None) -> AppStdoutTail:
         return self._read_log_tail(self.file_stdout, max_lines=max_lines, max_bytes=max_bytes)
@@ -1735,7 +1710,7 @@ class App(Generic[ConfigT], ABC):
             log.info(f"Terminating {self.name} via stored process")
 
             try:
-                self._signal_stored_process(process, signal.SIGTERM)
+                self._signal_stored_process(process, force=False)
                 await run_blocking(process.wait, 5)
                 await self._drain_stderr_task()
             except Exception as xcp:
@@ -1747,7 +1722,7 @@ class App(Generic[ConfigT], ABC):
                 await asyncio.sleep(0.3)
             else:
                 try:
-                    self._signal_stored_process(process, signal.SIGKILL)
+                    self._signal_stored_process(process, force=True)
                     await run_blocking(process.wait, 5)
                     await self._drain_stderr_task()
                     log.warning(f"{self.name} kill escalation")
@@ -1762,18 +1737,8 @@ class App(Generic[ConfigT], ABC):
 
         await run_blocking(self._terminate_leftover_processes_sync)
 
-    def _signal_stored_process(
-        self,
-        process: subprocess.Popen[Any],
-        signal_number: signal.Signals,
-    ) -> None:
-        if self.uses_process_group_termination:
-            os.killpg(process.pid, signal_number)
-            return
-        if signal_number is signal.SIGTERM:
-            process.terminate()
-            return
-        process.kill()
+    def _signal_stored_process(self, process: subprocess.Popen[str], *, force: bool) -> None:
+        signal_app_process(process, group=self.uses_process_group_termination, force=force)
 
     def _terminate_leftover_processes_sync(self) -> None:
         if not self.proc_name:
@@ -1794,7 +1759,7 @@ class App(Generic[ConfigT], ABC):
                 process_name = raw_name
                 raw_process_id = proc.info.get("pid")
                 process_id = raw_process_id if type(raw_process_id) is int else None
-                command_line = tuple(str(argument).casefold() for argument in raw_cmdline)
+                command_line = tuple(str(argument).casefold() for argument in cast(list[object], raw_cmdline))
                 raw_cwd = proc.info.get("cwd")
                 process_cwd = raw_cwd if isinstance(raw_cwd, str) else None
                 if expected_process_name not in raw_name.casefold() or not self._matches_leftover_process(

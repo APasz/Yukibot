@@ -20,14 +20,14 @@ from httpx2 import Response
 
 import config
 from _manager import App_Manager
-from _security import Access_Control, Power_Level
+from _security import Power_Level
 from apps._app import App
 from apps._save_models import SaveAction, SaveCatalogue, SaveKind, SavePreview, TerrainImport, WorldImport
 from apps._save_transactions import SaveChangedError, SaveRecoveryError, commit_saves, save_state
 from apps._settings import SettingsConflictError, Settings_Manager
 from apps.ets import ETS
 from apps.factorio import Factorio
-from apps.minecraft import Minecraft, Minecraft_Config, Minecraft_Settings
+from apps.minecraft import Minecraft, Minecraft_Settings
 from apps.satisfactory import Satisfactory, SatisfactorySessionEnumerationSnapshot
 from apps.sevendays import SevenDays, SevenDays_Settings
 from apps.sevendays.profiles import PROFILE_SAVE_MAPPING_NAME
@@ -35,11 +35,9 @@ from checks.satisfactory_check import _FakeBridge
 from checks.settings_check import (
     _factorio_settings_with_instance_config, _sevendays_settings_manager, _write_sevendays_xml_files,
 )
+from checks.storage_helpers import game, minecraft_config, workspace
 from checks.workspace_shell_check import BASE, NODE, USER
 from node_api.request_auth import NodeRequestContext
-from node_api.save_routes import register_save_routes
-from node_api.service import NodeApiService
-from node_api.upload import NodeApiRequestBodyLimitMiddleware
 from node_auth import NodeApiScope
 from web_api.save_routes import create_save_router
 from web_dash.service import ModWebService
@@ -53,49 +51,6 @@ def archive(files: dict[str, str]) -> bytes:
         for name, data in files.items():
             zipped.writestr(name, data)
     return output.getvalue()
-
-
-def game[T: App](game_type: type[T], path: Path) -> T:
-    app = object.__new__(game_type)
-    app.directory = path
-    app.name = "example"
-    app.friendly = "Example"
-    app.settings = None
-    app.check_running = Mock(return_value=False)
-    return app
-
-
-@contextmanager
-def workspace(app: App) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]:
-    manager = object.__new__(App_Manager)
-    manager.apps = {app.name: app}
-    acl = Mock(spec=Access_Control, _guests_enabled=True, level_of=Mock(return_value=Power_Level.sudo))
-    acl.can = Access_Control.can.__get__(acl)
-    acl.perm_check = Access_Control.perm_check.__get__(acl)
-    node = NodeApiService()
-    node.set_manager(manager)
-    node.set_acl(acl)
-    api = FastAPI()
-    api.add_middleware(NodeApiRequestBodyLimitMiddleware, api_prefix="/api/node", max_bytes=2048, save_max_bytes=4096)
-    register_save_routes(
-        api, auth=node.request_auth, resolve_app=manager.apps.__getitem__, saves=node.saves,
-        storage=node.storage, downloads=node._downloads, api_prefix="/api/node",
-    )
-    context = NodeRequestContext(grant=Mock(subject="user"), actor_user_id=USER.discord_id)
-    with (
-        patch.object(node.request_auth, "require_access", return_value=context) as access,
-        patch("node_api.save_routes.audit_log"),
-        patch.object(config, "DIR_TMP", app.directory / ".tmp") as staging,
-        patch.object(config, "DIR_ZIPS", app.directory / ".archives") as downloads,
-        TestClient(api) as client,
-    ):
-        downloads.mkdir()
-        staging.mkdir()
-        try:
-            yield client, manager, acl, access
-        finally:
-            node.saves.close()
-            node._downloads.close()
 
 
 def catalogue(client: TestClient) -> SaveCatalogue:
@@ -202,15 +157,21 @@ def test_invalid_uploads_discard_and_ownership(tmp_path: Path) -> None:
         assert not catalogue(client).rows
 
 
-@pytest.mark.parametrize(("error", "status"), [
-    (OSError(errno.ENAMETOOLONG, "Long path"), 400),
-    (NotADirectoryError(), 409),
+@pytest.mark.parametrize(("error", "status", "detail"), [
+    (OSError(errno.ENAMETOOLONG, "Long path"), 400, "A save filename or folder path is too long."),
+    (NotADirectoryError(), 409, "A file blocks the save destination."),
+    (FileExistsError("Choose another world."), 409, "Choose another world."),
+    (FileExistsError(errno.EEXIST, "Exists", "/private/world"), 409, "The destination already exists."),
 ])
-def test_correctable_destination_errors_keep_the_upload(tmp_path: Path, error: OSError, status: int) -> None:
+def test_correctable_destination_errors_keep_the_upload(
+    tmp_path: Path, error: OSError, status: int, detail: str,
+) -> None:
     with workspace(game(Minecraft, tmp_path)) as (client, _, _, _):
         preview = inspect(client, "world.zip", archive({"level.dat": "x"}))
         with patch("apps.minecraft.commit_saves", side_effect=error):
-            assert apply(client, preview).status_code == status
+            response = apply(client, preview)
+            assert response.status_code == status
+            assert response.json()["detail"] == detail
         assert apply(client, preview, destination=WorldImport(folder="New")).is_success
         assert (tmp_path / "New/level.dat").read_text() == "x"
 
@@ -457,6 +418,25 @@ def test_live_save_actions_reject_ambiguous_filenames(tmp_path: Path) -> None:
         assert not bridge.deleted_save_names
 
 
+def test_userdata_redirect_preserves_comments_and_refreshes_settings(tmp_path: Path) -> None:
+    app = game(SevenDays, tmp_path)
+    app._profile_storage_lock = Lock()
+    app._maintenance_lock = asyncio.Lock()
+    pointer, _ = _write_sevendays_xml_files(tmp_path, server_properties={"GameName": "Current"})
+    app.settings = _sevendays_settings_manager(SevenDays_Settings(pointer, maintenance_lock=app._maintenance_lock))
+    app.write_config_file(
+        "server/serverconfig.xml",
+        '<ServerSettings><!-- keep --><property name="GameName" value="Current"/></ServerSettings>',
+    )
+    with workspace(app) as (client, _, _, _):
+        preview = inspect(client, "pair.zip", archive({"Saves/Alpha/Main/main.ttw": "save"}))
+        result = apply(client, preview)
+        assert result.is_success, result.text
+    assert "<!-- keep -->" in pointer.read_text()
+    assert "UserDataFolder" in pointer.read_text()
+    app.settings.app.check_files_current()
+
+
 def test_failed_userdata_redirect_rolls_back_save_and_terrain(tmp_path: Path) -> None:
     app = game(SevenDays, tmp_path)
     app._profile_storage_lock = Lock()
@@ -608,17 +588,13 @@ def test_preview_supersession_and_single_use(tmp_path: Path) -> None:
         assert not any(config.DIR_TMP.iterdir())
 
 
-def _minecraft_config(path: Path) -> Minecraft_Config:
-    return Minecraft_Config(name="minecraft_alpha", instance_key="alpha", directory=path, apps_dir=path, scope="minecraft")
-
-
 @pytest.mark.parametrize("game_type", [Minecraft, Factorio, SevenDays])
 def test_delete_requires_a_different_launch_target(tmp_path: Path, game_type: type[App]) -> None:
     app = game(game_type, tmp_path)
     if isinstance(app, Minecraft):
         properties = tmp_path / "server.properties"
         properties.write_text("level-name=folder/alpha\n")
-        app.cfg = _minecraft_config(tmp_path)
+        app.cfg = minecraft_config(tmp_path)
         for name in ("alpha", "beta"):
             path = tmp_path / "folder" / name
             path.mkdir(parents=True)
@@ -736,7 +712,7 @@ def test_raw_config_changes_cannot_race_a_save_write(tmp_path: Path) -> None:
     app = game(Minecraft, tmp_path)
     pointer = tmp_path / "server.properties"
     pointer.write_text("level-name=world\n")
-    app.cfg = _minecraft_config(tmp_path)
+    app.cfg = minecraft_config(tmp_path)
     app.settings = Settings_Manager(app.cfg, Minecraft_Settings(pointer))
     with app.reserve_save_settings(), pytest.raises(SettingsConflictError):
         app.write_config_file("server/server.properties", "level-name=other\n")

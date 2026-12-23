@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
 from threading import Lock
@@ -9,23 +10,22 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from _security import Power_Level
-from apps._config_files import (
-    MAX_CONFIG_FILE_BYTES,
-    AppConfigFileKind,
-    AppConfigFileRoot,
-    create_app_config_file,
-    delete_app_config_file,
-    list_app_config_files,
-    prepare_instance_config_update,
-    read_app_config_file,
-    resolve_app_config_path,
-    write_app_config_file,
-)
+from apps._config_files import AppConfigFileRoot, ConfigFiles, prepare_instance_config_update
+from apps._config_models import MAX_CONFIG_FILE_BYTES, AppConfigFileKind, ConfigRootMode
 from apps.beammp import BeamMP
 from apps.ets import ETS
 from apps.factorio import Factorio
 from apps.minecraft import Minecraft
 from apps.sevendays import SevenDays
+
+
+def _sevendays_app(directory: Path) -> SevenDays:
+    app = object.__new__(SevenDays)
+    app._profile_storage_lock = Lock()
+    app._maintenance_lock = asyncio.Lock()
+    app.directory = directory
+    app.settings = None
+    return app
 
 
 class ConfigFileTests(unittest.TestCase):
@@ -68,28 +68,13 @@ class ConfigFileTests(unittest.TestCase):
                 ),
             )
 
-            files = list_app_config_files(
-                roots,
-                default_read_level=Power_Level.user,
-                default_write_level=Power_Level.sudo,
-            )
-            loaded = read_app_config_file(
-                roots,
-                "mods/example.toml",
-                default_read_level=Power_Level.user,
-                default_write_level=Power_Level.sudo,
-            )
-            saved = write_app_config_file(
-                roots,
-                "mods/example.toml",
-                "enabled=false\n",
-                default_read_level=Power_Level.user,
-                default_write_level=Power_Level.sudo,
-            )
+            storage = ConfigFiles(roots, Power_Level.user, Power_Level.sudo, Power_Level.sudo)
+            _, files = storage.catalogue()
+            loaded = storage.read("mods/example.toml")
+            saved = storage.write("mods/example.toml", "enabled=false\n", revision=loaded.revision)
 
         self.assertEqual([file.id for file in files], ["mods/example.toml"])
-        self.assertEqual(files[0].read_power_level, Power_Level.user)
-        self.assertEqual(files[0].write_power_level, Power_Level.sudo)
+        self.assertTrue(files[0].can_write)
         self.assertEqual(loaded.content, "enabled=true\n")
         self.assertEqual(saved.content, "enabled=false\n")
 
@@ -107,7 +92,7 @@ class ConfigFileTests(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(ValueError, "invalid segment"):
-                resolve_app_config_path(roots, "mods/../server.properties")
+                roots[0].resolve("../server.properties")
 
     def test_list_skips_symlinks_that_escape_config_root(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -126,11 +111,7 @@ class ConfigFileTests(unittest.TestCase):
                 ),
             )
 
-            files = list_app_config_files(
-                roots,
-                default_read_level=Power_Level.user,
-                default_write_level=Power_Level.sudo,
-            )
+            _, files = ConfigFiles(roots, Power_Level.user, Power_Level.sudo, Power_Level.user).catalogue()
 
         self.assertEqual(files, ())
 
@@ -151,22 +132,13 @@ class ConfigFileTests(unittest.TestCase):
                 ),
             )
 
-            files = list_app_config_files(
-                roots,
-                default_read_level=Power_Level.user,
-                default_write_level=Power_Level.sudo,
-            )
-            loaded = read_app_config_file(
-                roots,
-                "mods/visitor.toml",
-                default_read_level=Power_Level.user,
-                default_write_level=Power_Level.sudo,
-            )
+            def storage(level: Power_Level) -> ConfigFiles:
+                return ConfigFiles(roots, Power_Level.user, Power_Level.sudo, level)
 
-        self.assertEqual(files[0].read_power_level, Power_Level.visitor)
-        self.assertEqual(files[0].write_power_level, Power_Level.admin)
-        self.assertEqual(loaded.file.read_power_level, Power_Level.visitor)
-        self.assertEqual(loaded.file.write_power_level, Power_Level.admin)
+            _, files = storage(Power_Level.visitor).catalogue()
+            self.assertFalse(files[0].can_write)
+            self.assertEqual(storage(Power_Level.visitor).read(files[0].id).file, files[0])
+            self.assertTrue(storage(Power_Level.admin).read(files[0].id).file.can_write)
 
     def test_managed_config_root_creates_and_deletes_unmanaged_files(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -185,20 +157,9 @@ class ConfigFileTests(unittest.TestCase):
                 ),
             )
 
-            created = create_app_config_file(
-                roots,
-                "kubejs-server-scripts",
-                "custom/example.js",
-                "ServerEvents.recipes(() => {})\n",
-                default_read_level=Power_Level.sudo,
-                default_write_level=Power_Level.sudo,
-            )
-            deleted = delete_app_config_file(
-                roots,
-                "kubejs-server-scripts/custom/example.js",
-                default_read_level=Power_Level.sudo,
-                default_write_level=Power_Level.sudo,
-            )
+            storage = ConfigFiles(roots, Power_Level.sudo, Power_Level.sudo, Power_Level.sudo)
+            created = storage.create("kubejs-server-scripts", "custom/example.js", "ServerEvents.recipes(() => {})\n")
+            deleted = storage.delete(created.file.id, revision=created.revision)
             file_exists_after_delete = (root_path / "custom" / "example.js").exists()
 
         self.assertEqual(created.file.relative_path, "custom/example.js")
@@ -227,44 +188,17 @@ class ConfigFileTests(unittest.TestCase):
                 ),
             )
 
-            listed = list_app_config_files(
-                roots,
-                default_read_level=Power_Level.sudo,
-                default_write_level=Power_Level.sudo,
-            )
+            storage = ConfigFiles(roots, Power_Level.sudo, Power_Level.sudo, Power_Level.sudo)
+            _, listed = storage.catalogue()
+            loaded = storage.read("kubejs-server-scripts/yuki_recipes.js")
             with self.assertRaisesRegex(ValueError, "cannot be modified"):
-                write_app_config_file(
-                    roots,
-                    "kubejs-server-scripts/yuki_recipes.js",
-                    "edited\n",
-                    default_read_level=Power_Level.sudo,
-                    default_write_level=Power_Level.sudo,
-                )
+                storage.write(loaded.file.id, "edited\n", revision=loaded.revision)
             with self.assertRaisesRegex(ValueError, "cannot be deleted"):
-                delete_app_config_file(
-                    roots,
-                    "kubejs-server-scripts/yuki_recipes.js",
-                    default_read_level=Power_Level.sudo,
-                    default_write_level=Power_Level.sudo,
-                )
+                storage.delete(loaded.file.id, revision=loaded.revision)
             with self.assertRaisesRegex(ValueError, "cannot be created"):
-                create_app_config_file(
-                    roots,
-                    "kubejs-server-scripts",
-                    "yuki_recipes.js",
-                    "",
-                    default_read_level=Power_Level.sudo,
-                    default_write_level=Power_Level.sudo,
-                )
+                storage.create("kubejs-server-scripts", "yuki_recipes.js", "")
             with self.assertRaisesRegex(ValueError, "suffix is not allowed"):
-                create_app_config_file(
-                    roots,
-                    "kubejs-server-scripts",
-                    "not-a-script.json",
-                    "{}",
-                    default_read_level=Power_Level.sudo,
-                    default_write_level=Power_Level.sudo,
-                )
+                storage.create("kubejs-server-scripts", "not-a-script.json", "{}")
             reserved_content = reserved_path.read_text(encoding="utf-8")
 
         self.assertFalse(listed[0].can_write)
@@ -281,19 +215,12 @@ class ConfigFileTests(unittest.TestCase):
                     label="Server Properties",
                     path=root_path,
                     kind=AppConfigFileKind.GAME,
-                    recursive=False,
+                    mode=ConfigRootMode.DIRECTORY,
                 ),
             )
 
             with self.assertRaisesRegex(ValueError, "does not allow nested"):
-                create_app_config_file(
-                    roots,
-                    "server",
-                    "nested/server.toml",
-                    "enabled=true\n",
-                    default_read_level=Power_Level.user,
-                    default_write_level=Power_Level.sudo,
-                )
+                roots[0].resolve("nested/server.toml")
 
     def test_minecraft_exposes_server_properties_mod_config_and_world_serverconfig_roots(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -312,10 +239,7 @@ class ConfigFileTests(unittest.TestCase):
 
     def test_sevendays_server_config_rejects_invalid_game_names_before_writing(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            app = object.__new__(SevenDays)
-            app._profile_storage_lock = Lock()
-            app.directory = Path(temp_dir)
-            app.settings = None
+            app = _sevendays_app(Path(temp_dir))
             pointer = app.directory / "serverconfig.xml"
             original = '<ServerSettings><property name="GameName" value="MyGame" /></ServerSettings>'
             pointer.write_text(original, encoding="utf-8")
@@ -332,6 +256,8 @@ class ConfigFileTests(unittest.TestCase):
                 "<ServerSettings />",
                 '<ServerSettings><property name="GameName" /></ServerSettings>',
                 '<ServerSettings><group><property name="GameName" value="MyGame" /></group></ServerSettings>',
+                '<ServerSettings><group><property name="GameName" value="../Save" /></group>'
+                '<property name="GameName" value="MyGame" /></ServerSettings>',
                 '<ServerSettings><property name="GameName" value="First" />'
                 '<property name="GameName" value="Second" /></ServerSettings>',
                 '<wrong-root><property name="GameName" value="MyGame" /></wrong-root>',
@@ -346,21 +272,48 @@ class ConfigFileTests(unittest.TestCase):
                 app.write_config_file("server/serverconfig.xml", "<" * (MAX_CONFIG_FILE_BYTES + 1))
             self.assertEqual(pointer.read_text(encoding="utf-8"), original)
 
-            with self.assertRaisesRegex(ValueError, "Invalid 7D2D server config XML"):
-                app.write_config_file("server/serverconfig.xml", "<ServerSettings>")
-            self.assertEqual(pointer.read_text(encoding="utf-8"), original)
+            for invalid in (
+                "<ServerSettings>",
+                '<?xml version="1.0" encoding="UTF-16"?>' + original,
+                '<?xml version="1.0" encoding="unknown"?>' + original,
+            ):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Invalid 7D2D server config XML"):
+                    app.write_config_file("server/serverconfig.xml", invalid)
+                self.assertEqual(pointer.read_text(encoding="utf-8"), original)
 
             valid = original.replace("MyGame", "The Leg.2_7-40")
             updated = app.write_config_file("server/serverconfig.xml", valid)
             self.assertEqual(updated.content, valid)
             self.assertEqual(pointer.read_text(encoding="utf-8"), valid)
 
+    def test_sevendays_config_edits_cannot_redirect_save_or_profile_storage(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            app = _sevendays_app(Path(temp_dir))
+            pointer = app.directory / "serverconfig.xml"
+            managed = (app.directory / "userdata").resolve()
+            template = '<ServerSettings><property name="GameName" value="MyGame" />{}</ServerSettings>'
+            folder = '<property name="UserDataFolder" value="{}" />'
+            relative = folder.format("userdata")
+            pointer.write_text(template.format(""))
+            for field in (
+                folder.format("../other"), folder.format(app.directory / "other"),
+                folder.format(""), '<property name="UserDataFolder" />',
+                relative * 2, f'<group>{folder.format("other")}</group>{relative}',
+            ):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "UserDataFolder"):
+                    app.write_config_file("server/serverconfig.xml", template.format(field))
+                self.assertEqual(pointer.read_text(), template.format(""))
+
+            for field in (relative, folder.format("./userdata/"), folder.format(managed), ""):
+                with self.subTest(field=field):
+                    content = template.format(field)
+                    app.write_config_file("server/serverconfig.xml", content)
+                    self.assertEqual(pointer.read_text(), content)
+                    self.assertEqual(app._userdata_root_path(), managed)
+
     def test_sevendays_game_name_validation_is_limited_to_server_config(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            app = object.__new__(SevenDays)
-            app._profile_storage_lock = Lock()
-            app.directory = Path(temp_dir)
-            app.settings = None
+            app = _sevendays_app(Path(temp_dir))
             pointer = app.directory / "Data" / "Config" / "rwgmixer.xml"
             pointer.parent.mkdir(parents=True)
             pointer.write_text("<rwgmixer />", encoding="utf-8")
@@ -389,11 +342,8 @@ class ConfigFileTests(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(ValueError, "Rejected content"):
-                create_app_config_file(
-                    roots, "custom", "config.txt", "invalid",
-                    default_read_level=Power_Level.user,
-                    default_write_level=Power_Level.sudo,
-                )
+                storage = ConfigFiles(roots, Power_Level.user, Power_Level.sudo, Power_Level.sudo)
+                storage.create("custom", "config.txt", "invalid")
 
             self.assertFalse(root_path.exists())
 
@@ -417,7 +367,7 @@ class ConfigFileTests(unittest.TestCase):
             )
             startup_script_path.parent.mkdir(parents=True)
             startup_script_path.write_text("managed\n", encoding="utf-8")
-            scripts = app.list_config_files()
+            _, scripts = app.config_files(Power_Level.sudo).catalogue()
 
         kubejs_roots = roots[3:]
         managed_startup_script = next(script for script in scripts if script.id == "kubejs-startup-scripts/yuki_item_registry.js")

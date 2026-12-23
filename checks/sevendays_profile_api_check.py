@@ -15,9 +15,9 @@ from apps.sevendays.profiles import (
     ProfileIdentity, ProfileInventory, ProfileMigrationExecution, ProfileMigrationPreview,
     ProfileMigrationRequest, ProfileMigrationResult, ProfileSelection,
 )
+from checks.storage_helpers import workspace
 from node_api.app_operations import NodeAppOperationsService
 from node_api.profile_routes import register_profile_routes
-from node_api.storage_service import NodeStorageService
 from node_auth import NodeApiScope
 
 
@@ -111,17 +111,12 @@ def test_malformed_or_unreviewed_requests_never_reach_execution(tmp_path: Path) 
 
 
 def test_config_writes_during_migration_report_the_maintenance_conflict(tmp_path: Path) -> None:
-    _client, app, _acl, _auth, invalidate = profile_api(tmp_path)
+    _, app, *_ = profile_api(tmp_path)
     app._profile_migration_active = True
-    storage = NodeStorageService(
-        node_name=lambda: "local", current_acl=lambda: None,
-        invalidate_client_pack_content=invalidate,
-        http_exception=lambda status, detail: HTTPException(status, detail),
-        runtime_http_exception=lambda *, app, action, error: HTTPException(409, str(error)),
-        traffic_log=logging.getLogger(__name__),
-    )
-    with pytest.raises(HTTPException) as raised:
-        storage.write_config_file(app=app, config_id="platform/platform.cfg", content="updated")
-    assert raised.value.status_code == 409
-    assert raised.value.detail == "Player profile migration is in progress."
+    with workspace(app) as (client, *_), patch.object(app, "invalidate_client_pack_content") as invalidate:
+        response = client.post("/api/node/apps/sevendays_test/configs/write", json={
+            "id": "platform/platform.cfg", "revision": "a" * 64, "content": "updated",
+        })
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Player profile migration is in progress."
     invalidate.assert_not_called()

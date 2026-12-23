@@ -43,12 +43,12 @@ from apps._config import (
 )
 from apps._steam import SteamGameServerLoginTokenStatus
 from apps._updater import AppUpdateOperationKind
+from apps._config_models import FactorioGenerationRevision, NodeFactorioModSettings
 from apps.factorio.node_api import (
     NodeFactorioGenerationState,
     NodeFactorioGenerationUpdateRequest,
     NodeFactorioMapExchangeImportRequest,
     NodeFactorioMapExchangeString,
-    NodeFactorioModSettings,
 )
 from apps.satisfactory.node_api import (
     NodeBlueprintList,
@@ -125,6 +125,8 @@ from .settings import (
 )
 from .settings_routes import register_settings_routes
 from .profile_routes import register_profile_routes
+from .config_routes import register_config_routes
+from .configs import NodeConfigService
 from .save_routes import register_save_routes
 from .saves import NodeSaveService
 from .storage_routes import register_storage_routes
@@ -202,19 +204,24 @@ def _is_executor_shutdown_error(error: BaseException) -> bool:
     ) and "cannot schedule new futures after shutdown" in str(error)
 
 
-def _validated_steam_game_server_login_token_status(
-    raw_status: object,
-    *,
-    app_class_name: str,
-) -> SteamGameServerLoginTokenStatus | None:
-    if raw_status is None:
+def _steam_login_token_status(app: App) -> SteamGameServerLoginTokenStatus | None:
+    try:
+        status = app.steam_game_server_login_token_status
+    except (OSError, ValueError) as error:
+        # A damaged server config must remain accessible for repair through the app listing.
+        log.warning("Steam login token status unavailable: app=%s error=%s", app.name, type(error).__name__)
         return None
-    if not isinstance(raw_status, SteamGameServerLoginTokenStatus):
-        raise TypeError(
-            f"{app_class_name}.steam_game_server_login_token_status must return "
-            "SteamGameServerLoginTokenStatus or None."
-        )
-    return raw_status
+    return _validated_token_status(status, app=app)
+
+
+def _validated_token_status(value: object, *, app: App) -> SteamGameServerLoginTokenStatus | None:
+    """Reject an adapter returning a raw credential before building a public app entry."""
+    if value is None or isinstance(value, SteamGameServerLoginTokenStatus):
+        return value
+    raise TypeError(
+        f"{type(app).__name__}.steam_game_server_login_token_status must return "
+        "SteamGameServerLoginTokenStatus or None."
+    )
 
 
 class NodeApiService:
@@ -398,11 +405,14 @@ class NodeApiService:
             manager=self._require_manager, acl=self._require_acl, operations=self._app_operations,
             invalidate=self._saves_changed,
         )
+        self.configs = NodeConfigService(
+            node_name=lambda: self.node_name, manager=self._require_manager, acl=self._require_acl,
+            invalidate=self._invalidate_client_pack_content,
+            client_pack_lock=self._client_packs._client_pack_lock,
+        )
         self.storage = storage_service.NodeStorageService(
             runtime_loop=lambda: self._manager.runtime_loop if self._manager is not None else None,
             node_name=lambda: self.node_name,
-            current_acl=lambda: self._acl,
-            invalidate_client_pack_content=self._invalidate_client_pack_content,
             http_exception=_http_exception,
             runtime_http_exception=self._runtime_http_exception,
             traffic_log=traffic_log,
@@ -788,6 +798,10 @@ class NodeApiService:
             downloads=downloads,
         )
 
+        register_config_routes(
+            nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, configs=self.configs,
+            downloads=downloads, api_prefix=_NODE_API_PREFIX,
+        )
         register_save_routes(
             nicegui_app, auth=self.request_auth, resolve_app=self._resolve_app, saves=self.saves,
             storage=self.storage, downloads=downloads, api_prefix=_NODE_API_PREFIX,
@@ -800,7 +814,6 @@ class NodeApiService:
             factorio=self._factorio,
             blueprints=self._satisfactory_blueprints,
             api_prefix=_NODE_API_PREFIX,
-            http_exception=_http_exception,
             traffic_log=traffic_log,
             downloads=downloads,
         )
@@ -896,6 +909,7 @@ class NodeApiService:
 
     def build_property_entry(self, app: App[ConfigT]) -> NodeAppEntry:
         """Read current configuration without polling players or scanning client packs."""
+        configs = app.config_files(Power_Level.root, discover=False)
         app_scope = getattr(app, "scope", None)
         relay_notice_player_session = getattr(
             app, "relay_notice_player_session_enabled", None
@@ -908,10 +922,6 @@ class NodeApiService:
         rcon_requires_online_players = getattr(
             app, "rcon_requires_online_players_enabled", None
         )
-        steam_game_server_login_token_status = _validated_steam_game_server_login_token_status(
-            app.steam_game_server_login_token_status,
-            app_class_name=type(app).__name__,
-        )
         return NodeAppEntry(
             name=app.name,
             friendly=app.friendly,
@@ -921,7 +931,7 @@ class NodeApiService:
             supports_mods=getattr(app, "mod_catalog", None) is not None,
             client_pack_published_version=app.cfg.client_pack_published_version,
             supports_saves=app.supports_save_files,
-            supports_configs=app.supports_config_files,
+            supports_configs=bool(configs.roots),
             supports_settings=app.supports_settings,
             supports_console_actions=bool(
                 getattr(app, "supports_console_actions", False)
@@ -934,8 +944,8 @@ class NodeApiService:
             if isinstance(app_scope, str)
             else app_scope_from_name(app.name),
             install_profile=app.install_profile,
-            config_read_level=app.lowest_config_file_read_level,
-            config_write_level=app.config_file_write_level,
+            config_read_level=configs.lowest_read_level,
+            config_write_level=configs.default_write_level,
             save_write_level=app.save_file_write_level,
             resource_points=NodeAppResourcePointSummary.from_profile(app.cfg.resource_points),
             title_font_preset=getattr(
@@ -965,7 +975,7 @@ class NodeApiService:
                 else None
             ),
             rcon_requires_online_players=rcon_requires_online_players,
-            steam_game_server_login_token_status=steam_game_server_login_token_status,
+            steam_game_server_login_token_status=_steam_login_token_status(app),
             activity_providers=self._activity_provider_entries(app.activity_provider_entries),
         )
 
@@ -1771,9 +1781,9 @@ class NodeApiService:
         )
 
     async def sync_factorio_generation_from_running_world(
-        self, *, app: App
+        self, *, app: App, revision: FactorioGenerationRevision,
     ) -> NodeFactorioGenerationState:
-        return await self._factorio.sync_generation_from_running_world(app=app)
+        return await self._factorio.sync_generation_from_running_world(app=app, revision=revision)
 
     async def export_factorio_map_exchange_string(
         self, *, app: App
@@ -1807,8 +1817,10 @@ class NodeApiService:
         return self._factorio.delete_mod_settings(app=app)
 
     def _invalidate_client_pack_content(self, app: App) -> None:
-        app.invalidate_client_pack_content()
-        self._invalidate_state_caches(app_name=app.name)
+        try:
+            app.invalidate_client_pack_content()
+        finally:
+            self._invalidate_state_caches(app_name=app.name)
 
     @staticmethod
     def _runtime_http_exception(
@@ -2049,7 +2061,7 @@ class NodeApiService:
         self, app_name: str, *, subject: str = "web", base_url: str | None = None
     ) -> str:
         del subject
-        return f"{self._base_url(base_url)}/apps/{quote(app_name, safe='')}/configs"
+        return f"{self._base_url(base_url)}/apps/{quote(app_name, safe='')}/configs/catalogue"
 
     def config_file_url(
         self,
@@ -2057,11 +2069,10 @@ class NodeApiService:
         config_id: str,
         *,
         subject: str = "web",
-        writable: bool = False,
         base_url: str | None = None,
     ) -> str:
-        del subject, writable
-        return f"{self._base_url(base_url)}/apps/{quote(app_name, safe='')}/configs/{quote(config_id, safe='/')}"
+        del subject
+        return f"{self._base_url(base_url)}/apps/{quote(app_name, safe='')}/configs/file?{urlencode({'file_id': config_id})}"
 
     def config_root_download_url(
         self,
@@ -2072,7 +2083,7 @@ class NodeApiService:
         base_url: str | None = None,
     ) -> str:
         del subject
-        return f"{self._base_url(base_url)}/apps/{quote(app_name, safe='')}/configs/roots/{quote(root_id, safe='')}/download"
+        return f"{self._base_url(base_url)}/apps/{quote(app_name, safe='')}/configs/download?{urlencode({'root_id': root_id})}"
 
     def list_saves_url(
         self, app_name: str, *, subject: str = "web", base_url: str | None = None

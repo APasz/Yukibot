@@ -4,23 +4,32 @@ import json
 import logging
 import os
 import re
-import signal
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, ClassVar, Final, Literal, cast
+from typing import ClassVar, Final, Literal, cast
 
 import hikari
 
 import config
 from _async_utils import run_blocking
 from _discord import DC_Bound, DC_Relay
+from _file import atomic_write_files
 from _security import Power_Level
-from apps._app import App, AppPortClaim, AppRuntimeFault, AppRuntimeFaultCode, AppRuntimeFaultKind, tcp_udp_port_claims
+from apps._app import (
+    App,
+    AppPortClaim,
+    AppRuntimeFault,
+    AppRuntimeFaultCode,
+    AppRuntimeFaultKind,
+    signal_app_process,
+    tcp_udp_port_claims,
+)
 from apps._config import App_Config, AppVersion, ClientPackConfig, ModPageLink, ModPlacement, ModType, SteamUpdatePreset
-from apps._config_files import AppConfigFileKind, AppConfigFileRoot
+from apps._config_files import AppConfigFileRoot
+from apps._config_models import AppConfigFileKind, ConfigRootMode
 from apps._installation_models import AppInstallInput, AppInstanceCreateRequest, AppInstanceTemplate
 from apps._mod import Mod
 from apps._mod_catalog import (
@@ -44,6 +53,7 @@ from apps._settings import (
     Setting,
     Setting_Label,
     StringSettingSpec,
+    watch_settings_files,
 )
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
 from apps._tailer import Tailer
@@ -70,21 +80,13 @@ _SCS_SERVER_LOGON_TOKEN_FIELD: Final[str] = "server_logon_token"
 _SCS_INITIAL_CONFIG_WAIT_SECONDS: Final[float] = 20.0
 _SCS_INITIAL_CONFIG_POLL_SECONDS: Final[float] = 0.1
 _SCS_INITIAL_PROCESS_STOP_WAIT_SECONDS: Final[float] = 5.0
-_SCS_SERVER_PORT_FIELDS: Final[tuple[str, str]] = (
-    "connection_dedicated_port",
-    "query_dedicated_port",
-)
+_SCS_CONNECTION_PORT_FIELD: Final = "connection_dedicated_port"
+_SCS_QUERY_PORT_FIELD: Final = "query_dedicated_port"
+_SCS_SERVER_PORT_FIELDS: Final = (_SCS_CONNECTION_PORT_FIELD, _SCS_QUERY_PORT_FIELD)
 _SCS_SHORT_TEXT_MAX_LENGTH: Final[int] = 63
 _SCS_WELCOME_MESSAGE_MAX_LENGTH: Final[int] = 127
-_SCS_SERVER_PORT_FIELD_PATTERN: Final[str] = "|".join(
-    re.escape(field) for field in _SCS_SERVER_PORT_FIELDS
-)
-_SCS_SERVER_CONFIG_PORT_RE = re.compile(
-    rf"^(?P<prefix>\s*(?P<field>{_SCS_SERVER_PORT_FIELD_PATTERN})\s*:\s*)"
-    r"(?P<port>\d+)\s*$"
-)
 _SCS_SERVER_CONFIG_ASSIGNMENT_RE = re.compile(
-    r"^(?P<prefix>\s*(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*)(?P<value>.*)$"
+    r"^\s*(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*:(?P<value>.*)$"
 )
 _SCS_SERVER_CONFIG_BARE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _SCS_PACKAGE_UNIT_RE = re.compile(
@@ -252,6 +254,7 @@ def scs_steam_update_preset(profile: ScsTruckSimulatorProfile) -> SteamUpdatePre
 
 @dataclass(frozen=True, slots=True)
 class _ScsServerConfigAssignment:
+    index: int
     key: str
     prefix: str
     value_text: str
@@ -260,24 +263,10 @@ class _ScsServerConfigAssignment:
 
 
 @dataclass(frozen=True, slots=True)
-class _ScsServerConfigAssignmentLocation:
-    index: int
-    assignment: _ScsServerConfigAssignment
-
-
-@dataclass(frozen=True, slots=True)
 class _ScsServerConfigBlockLocation:
     opening_line_index: int
     closing_line_index: int
     closing_column: int
-
-
-@dataclass(frozen=True, slots=True)
-class _ScsServerConfigPortLine:
-    index: int
-    prefix_end: int
-    port_end: int
-    line_ending: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,9 +317,9 @@ def scs_server_log_file_template(profile: ScsTruckSimulatorProfile) -> str:
 
 
 def resolve_scs_connection_port(*, profile: ScsTruckSimulatorProfile, port: int | None) -> int:
-    if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
-        raise TypeError(f"{profile.abbreviation} connection port must be an integer.")
     resolved_port = SCS_DEFAULT_CONNECTION_PORT if port is None else port
+    if type(resolved_port) is not int:
+        raise TypeError(f"{profile.abbreviation} connection port must be an integer.")
     if not 1 <= resolved_port < 65535:
         raise ValueError(
             f"{profile.abbreviation} connection port must be between 1 and 65534 because its query port is one higher."
@@ -348,6 +337,14 @@ def missing_scs_server_package_names(
     )
 
 
+def _scs_port_updates(profile: ScsTruckSimulatorProfile, port: int | None) -> dict[str, str]:
+    connection = resolve_scs_connection_port(profile=profile, port=port)
+    return {
+        _SCS_CONNECTION_PORT_FIELD: str(connection),
+        _SCS_QUERY_PORT_FIELD: str(connection + 1),
+    }
+
+
 def configure_scs_server_ports(
     *,
     config_path: Path,
@@ -355,55 +352,9 @@ def configure_scs_server_ports(
     profile: ScsTruckSimulatorProfile,
 ) -> None:
     """Set the dedicated connection/query port pair in a generated SCS config."""
-
-    resolved_connection_port = resolve_scs_connection_port(profile=profile, port=connection_port)
-    port_by_field = {
-        "connection_dedicated_port": resolved_connection_port,
-        "query_dedicated_port": resolved_connection_port + 1,
-    }
-    data = config_path.read_text(config.STR_ENCODE)
-    lines = data.splitlines(keepends=True)
-    matched_lines: dict[str, _ScsServerConfigPortLine] = {}
-    in_block_comment = False
-    for index, line in enumerate(lines):
-        content, line_ending = _split_line_ending(line)
-        code_content, in_block_comment = _mask_scs_server_config_comments(
-            content,
-            in_block_comment=in_block_comment,
-        )
-        match = _SCS_SERVER_CONFIG_PORT_RE.fullmatch(code_content)
-        if match is None:
-            continue
-        field = match.group("field")
-        if field in matched_lines:
-            raise ValueError(f"{profile.abbreviation} server config contains multiple {field} entries: {config_path}")
-        matched_lines[field] = _ScsServerConfigPortLine(
-            index=index,
-            prefix_end=match.end("prefix"),
-            port_end=match.end("port"),
-            line_ending=line_ending,
-        )
-
-    _ensure_scs_server_config_block_comments_closed(
-        in_block_comment=in_block_comment,
-        config_path=config_path,
-        profile=profile,
+    _write_scs_server_config_fields(
+        config_path=config_path, profile=profile, updates=_scs_port_updates(profile, connection_port),
     )
-    missing_fields = tuple(field for field in _SCS_SERVER_PORT_FIELDS if field not in matched_lines)
-    if missing_fields:
-        raise ValueError(
-            f"{profile.abbreviation} server config is missing dedicated port fields: "
-            f"{', '.join(missing_fields)} ({config_path})"
-    )
-
-    for field in _SCS_SERVER_PORT_FIELDS:
-        matched_line = matched_lines[field]
-        content, _ = _split_line_ending(lines[matched_line.index])
-        lines[matched_line.index] = (
-            f"{content[:matched_line.prefix_end]}{port_by_field[field]}"
-            f"{content[matched_line.port_end:]}{matched_line.line_ending}"
-        )
-    config_path.write_text("".join(lines), config.STR_ENCODE)
 
 
 async def prepare_scs_server_installation(
@@ -415,24 +366,16 @@ async def prepare_scs_server_installation(
 ) -> None:
     """Initialise an SCS dedicated server home, ports, and optional Steam token."""
 
-    normalised_game_server_login_token = (
-        None
-        if game_server_login_token is None
-        else normalise_steam_game_server_login_token(game_server_login_token)
-    )
+    updates = _scs_port_updates(profile, connection_port)
+    if game_server_login_token is not None:
+        token = normalise_steam_game_server_login_token(game_server_login_token)
+        updates[_SCS_SERVER_LOGON_TOKEN_FIELD] = _serialise_scs_server_logon_token(token)
     config_path = scs_server_config_path(directory, profile=profile)
     if config_path.exists() and not config_path.is_file():
         raise ValueError(f"{profile.abbreviation} server config path is not a file: {config_path}")
     if not config_path.is_file():
         await _create_scs_server_config(directory=directory, config_path=config_path, profile=profile)
-    configure_scs_server_ports(config_path=config_path, connection_port=connection_port, profile=profile)
-    if normalised_game_server_login_token is not None:
-        _write_scs_server_config_field(
-            config_path=config_path,
-            key=_SCS_SERVER_LOGON_TOKEN_FIELD,
-            value_text=_serialise_scs_server_logon_token(normalised_game_server_login_token),
-            profile=profile,
-        )
+    _write_scs_server_config_fields(config_path=config_path, profile=profile, updates=updates)
 
 
 async def _create_scs_server_config(
@@ -481,23 +424,15 @@ async def _create_scs_server_config(
 
 
 async def _stop_scs_initialisation_process(process: asyncio.subprocess.Process) -> None:
-    _signal_scs_initialisation_process_group(process, signal.SIGTERM)
+    # The server may still be running in the group after the launcher exits.
+    with contextlib.suppress(ProcessLookupError):
+        signal_app_process(process, group=True, force=False)
     try:
         await asyncio.wait_for(process.wait(), timeout=_SCS_INITIAL_PROCESS_STOP_WAIT_SECONDS)
     except TimeoutError:
-        _signal_scs_initialisation_process_group(process, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            signal_app_process(process, group=True, force=True)
         await process.wait()
-
-
-def _signal_scs_initialisation_process_group(
-    process: asyncio.subprocess.Process,
-    signal_number: signal.Signals,
-) -> None:
-    # The launcher can exit after spawning the server. Its session can still
-    # contain that child, so signal the process group even after the launcher
-    # itself has returned.
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, signal_number)
 
 
 def _split_line_ending(line: str) -> tuple[str, str]:
@@ -506,6 +441,7 @@ def _split_line_ending(line: str) -> tuple[str, str]:
 
 
 def _parse_scs_server_config_assignment(
+    index: int,
     line: str,
     *,
     in_block_comment: bool,
@@ -518,13 +454,22 @@ def _parse_scs_server_config_assignment(
     match = _SCS_SERVER_CONFIG_ASSIGNMENT_RE.fullmatch(code_content)
     if match is None:
         return None, next_block_comment
-    value_text = match.group("value").rstrip()
-    value_end = match.start("value") + len(value_text)
+    raw_value = match.group("value")
+    value_text = raw_value.strip()
+    value_start = len(content) - len(raw_value.lstrip())
+    suffix = content[value_start + len(value_text):]
+    if not value_text:
+        # Masking turns a comment after an empty value into leading whitespace.
+        comment = content[match.start("value"):].lstrip()
+        if comment:
+            value_start -= len(comment)
+            suffix = f" {comment}"
     return _ScsServerConfigAssignment(
-        key=match.group("key"),
-        prefix=content[: match.end("prefix")],
+        index=index,
+        key=match.group("key").casefold(),
+        prefix=content[:value_start],
         value_text=value_text,
-        suffix=content[value_end:],
+        suffix=suffix,
         line_ending=line_ending,
     ), next_block_comment
 
@@ -578,16 +523,6 @@ def _mask_scs_server_config_comments(
     return "".join(characters), in_block_comment
 
 
-def _ensure_scs_server_config_block_comments_closed(
-    *,
-    in_block_comment: bool,
-    config_path: Path,
-    profile: ScsTruckSimulatorProfile,
-) -> None:
-    if in_block_comment:
-        raise ValueError(f"{profile.abbreviation} server config has an unterminated block comment: {config_path}")
-
-
 def _parse_scs_server_config_string(raw_value: str) -> str:
     if not raw_value:
         return ""
@@ -608,7 +543,7 @@ def _serialise_scs_server_config_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _serialise_scs_server_config_setting_value(setting: Setting[Any]) -> str:
+def _serialise_scs_server_config_setting_value(setting: Setting[object]) -> str:
     value_text = setting.serialise_value()
     if setting.value_type is str:
         return _serialise_scs_server_config_string(value_text)
@@ -683,19 +618,18 @@ def _scs_server_config_indentation(
     *,
     lines: list[str],
     block: _ScsServerConfigBlockLocation,
-    last_setting_location: _ScsServerConfigAssignmentLocation | None,
+    last_setting: _ScsServerConfigAssignment | None,
 ) -> str:
     if (
-        last_setting_location is not None
-        and block.opening_line_index < last_setting_location.index < block.closing_line_index
+        last_setting is not None
+        and block.opening_line_index < last_setting.index < block.closing_line_index
     ):
-        return _scs_server_config_leading_whitespace(last_setting_location.assignment.prefix)
+        return _scs_server_config_leading_whitespace(last_setting.prefix)
 
     in_block_comment = False
     for line_index, line in enumerate(lines):
         assignment, in_block_comment = _parse_scs_server_config_assignment(
-            line,
-            in_block_comment=in_block_comment,
+            line_index, line, in_block_comment=in_block_comment,
         )
         if (
             assignment is not None
@@ -720,7 +654,7 @@ def _append_missing_scs_server_config_settings(
     lines: list[str],
     assignments: list[str],
     block: _ScsServerConfigBlockLocation | None,
-    last_setting_location: _ScsServerConfigAssignmentLocation | None,
+    last_setting: _ScsServerConfigAssignment | None,
 ) -> None:
     if not assignments:
         return
@@ -730,7 +664,7 @@ def _append_missing_scs_server_config_settings(
         indentation = _scs_server_config_indentation(
             lines=lines,
             block=block,
-            last_setting_location=last_setting_location,
+            last_setting=last_setting,
         )
         inserted_lines = [f"{indentation}{assignment}{line_ending}" for assignment in assignments]
         if block.opening_line_index != block.closing_line_index:
@@ -750,12 +684,12 @@ def _append_missing_scs_server_config_settings(
     # Wrapper-free configs have no enclosing SII object to target.
     insertion_index = len(lines)
     indentation = ""
-    if last_setting_location is not None:
-        insertion_index = last_setting_location.index + 1
-        indentation = _scs_server_config_leading_whitespace(last_setting_location.assignment.prefix)
-        content, existing_line_ending = _split_line_ending(lines[last_setting_location.index])
+    if last_setting is not None:
+        insertion_index = last_setting.index + 1
+        indentation = _scs_server_config_leading_whitespace(last_setting.prefix)
+        content, existing_line_ending = _split_line_ending(lines[last_setting.index])
         if not existing_line_ending:
-            lines[last_setting_location.index] = f"{content}{line_ending}"
+            lines[last_setting.index] = f"{content}{line_ending}"
     elif lines:
         content, existing_line_ending = _split_line_ending(lines[-1])
         if not existing_line_ending:
@@ -763,32 +697,48 @@ def _append_missing_scs_server_config_settings(
     lines[insertion_index:insertion_index] = [f"{indentation}{assignment}{line_ending}" for assignment in assignments]
 
 
-def _find_scs_server_config_assignment(
-    *,
-    lines: list[str],
-    key: str,
-    config_path: Path,
-    profile: ScsTruckSimulatorProfile,
-) -> _ScsServerConfigAssignmentLocation | None:
-    matching_assignment: _ScsServerConfigAssignmentLocation | None = None
-    key_casefold = key.casefold()
-    in_block_comment = False
-    for index, line in enumerate(lines):
-        assignment, in_block_comment = _parse_scs_server_config_assignment(
-            line,
-            in_block_comment=in_block_comment,
-        )
-        if assignment is None or assignment.key.casefold() != key_casefold:
-            continue
-        if matching_assignment is not None:
-            raise ValueError(f"{profile.abbreviation} server config contains multiple {key} entries: {config_path}")
-        matching_assignment = _ScsServerConfigAssignmentLocation(index=index, assignment=assignment)
-    _ensure_scs_server_config_block_comments_closed(
-        in_block_comment=in_block_comment,
-        config_path=config_path,
-        profile=profile,
-    )
-    return matching_assignment
+class _ScsServerConfig:
+    """One SII snapshot, indexed only for the fields needed by this operation."""
+
+    def __init__(self, path: Path, *, keys: Collection[str], profile: ScsTruckSimulatorProfile) -> None:
+        self.path = path
+        self.profile = profile
+        self.original = path.read_text(config.STR_ENCODE, newline="")
+        self.lines = self.original.splitlines(keepends=True)
+        self.fields: dict[str, _ScsServerConfigAssignment] = {}
+        in_block_comment = False
+        for index, line in enumerate(self.lines):
+            field, in_block_comment = _parse_scs_server_config_assignment(
+                index, line, in_block_comment=in_block_comment,
+            )
+            if field is None or field.key not in keys:
+                continue
+            if field.key in self.fields:
+                raise ValueError(f"{profile.abbreviation} server config contains multiple {field.key} entries: {path}")
+            self.fields[field.key] = field
+        if in_block_comment:
+            raise ValueError(f"{profile.abbreviation} server config has an unterminated block comment: {path}")
+
+    def _require_field(self, key: str) -> _ScsServerConfigAssignment:
+        field = self.fields.get(key)
+        if field is None:
+            raise ValueError(f"{self.profile.abbreviation} server config is missing {key}: {self.path}")
+        if key in _SCS_SERVER_PORT_FIELDS and not field.value_text.isdecimal():
+            raise ValueError(f"{self.profile.abbreviation} server config {key} must be an integer: {self.path}")
+        return field
+
+    def physical_port(self, key: str) -> int:
+        port = int(self._require_field(key).value_text)
+        if not 1 <= port <= 65535:
+            raise ValueError(f"{self.profile.abbreviation} server config {key} must be between 1 and 65535: {self.path}")
+        return port
+
+    def replace_value(self, key: str, value: str) -> None:
+        field = self._require_field(key)
+        self.lines[field.index] = f"{field.prefix}{value}{field.suffix}{field.line_ending}"
+
+    def encode(self) -> bytes:
+        return "".join(self.lines).encode(config.STR_ENCODE)
 
 
 def _read_scs_server_config_field(
@@ -797,38 +747,9 @@ def _read_scs_server_config_field(
     key: str,
     profile: ScsTruckSimulatorProfile,
 ) -> str | None:
-    lines = config_path.read_text(config.STR_ENCODE).splitlines(keepends=True)
-    matching_assignment = _find_scs_server_config_assignment(
-        lines=lines,
-        key=key,
-        config_path=config_path,
-        profile=profile,
-    )
-    if matching_assignment is None:
-        return None
-    return matching_assignment.assignment.value_text
-
-
-def _scs_server_config_physical_port(
-    *,
-    config_path: Path,
-    field: str,
-    profile: ScsTruckSimulatorProfile,
-) -> int:
-    raw_port = _read_scs_server_config_field(
-        config_path=config_path,
-        key=field,
-        profile=profile,
-    )
-    if raw_port is None:
-        raise ValueError(f"{profile.abbreviation} server config is missing {field}: {config_path}")
-    port_text = raw_port.strip()
-    if not port_text.isdecimal():
-        raise ValueError(f"{profile.abbreviation} server config {field} must be an integer: {config_path}")
-    port = int(port_text)
-    if not 1 <= port <= 65535:
-        raise ValueError(f"{profile.abbreviation} server config {field} must be between 1 and 65535: {config_path}")
-    return port
+    document = _ScsServerConfig(config_path, keys=(key,), profile=profile)
+    field = document.fields.get(key)
+    return field.value_text if field is not None else None
 
 
 def scs_server_network_ports(
@@ -837,52 +758,33 @@ def scs_server_network_ports(
     fallback_connection_port: int | None,
     profile: ScsTruckSimulatorProfile,
 ) -> ScsServerNetworkPorts:
-    """Read physical listener ports from an existing SCS config, with a new-install fallback."""
+    """Read both listener ports from one config snapshot, with a new-install fallback."""
 
     config_path = scs_server_config_path(directory, profile=profile)
     if not config_path.exists():
         connection_port = resolve_scs_connection_port(profile=profile, port=fallback_connection_port)
-        return ScsServerNetworkPorts(
-            connection_port=connection_port,
-            query_port=connection_port + 1,
-        )
+        return ScsServerNetworkPorts(connection_port=connection_port, query_port=connection_port + 1)
     if not config_path.is_file():
         raise ValueError(f"{profile.abbreviation} server config is not a file: {config_path}")
+    document = _ScsServerConfig(config_path, keys=_SCS_SERVER_PORT_FIELDS, profile=profile)
     return ScsServerNetworkPorts(
-        connection_port=_scs_server_config_physical_port(
-            config_path=config_path,
-            field="connection_dedicated_port",
-            profile=profile,
-        ),
-        query_port=_scs_server_config_physical_port(
-            config_path=config_path,
-            field="query_dedicated_port",
-            profile=profile,
-        ),
+        connection_port=document.physical_port(_SCS_CONNECTION_PORT_FIELD),
+        query_port=document.physical_port(_SCS_QUERY_PORT_FIELD),
     )
 
 
-def _write_scs_server_config_field(
+def _write_scs_server_config_fields(
     *,
     config_path: Path,
-    key: str,
-    value_text: str,
+    updates: Mapping[str, str],
     profile: ScsTruckSimulatorProfile,
 ) -> None:
-    lines = config_path.read_text(config.STR_ENCODE).splitlines(keepends=True)
-    matching_assignment = _find_scs_server_config_assignment(
-        lines=lines,
-        key=key,
-        config_path=config_path,
-        profile=profile,
-    )
-    if matching_assignment is None:
-        raise ValueError(f"{profile.abbreviation} server config is missing {key}: {config_path}")
-    assignment = matching_assignment.assignment
-    lines[matching_assignment.index] = (
-        f"{assignment.prefix}{value_text}{assignment.suffix}{assignment.line_ending}"
-    )
-    config_path.write_text("".join(lines), config.STR_ENCODE)
+    """Apply all requested changes together, preserving comments and line endings."""
+    check = watch_settings_files(config_path)
+    document = _ScsServerConfig(config_path, keys=updates, profile=profile)
+    for key, value in updates.items():
+        document.replace_value(key, value)
+    atomic_write_files({config_path: document.encode()}, before_replace=check)
 
 
 def _scs_server_logon_token_is_configured(raw_value: str | None) -> bool:
@@ -929,14 +831,12 @@ def _scs_server_config_has_dedicated_port_fields(config_path: Path) -> bool:
         return False
     fields: set[str] = set()
     in_block_comment = False
-    for line in data.splitlines():
-        code_line, in_block_comment = _mask_scs_server_config_comments(
-            line,
-            in_block_comment=in_block_comment,
+    for index, line in enumerate(data.splitlines()):
+        assignment, in_block_comment = _parse_scs_server_config_assignment(
+            index, line, in_block_comment=in_block_comment,
         )
-        match = _SCS_SERVER_CONFIG_PORT_RE.fullmatch(code_line)
-        if match is not None:
-            fields.add(match.group("field"))
+        if assignment is not None and assignment.key in _SCS_SERVER_PORT_FIELDS and assignment.value_text.isdecimal():
+            fields.add(assignment.key)
     return all(field in fields for field in _SCS_SERVER_PORT_FIELDS)
 
 
@@ -1113,9 +1013,9 @@ class ScsServerPackageModSource:
             # Never show stale requirements after an export was removed or replaced.
             self._entries = ()
             warning = (
-                "Upload server_packages.sii and server_packages.dat in Saves to view the exported mod list."
+                f"Upload {_SCS_SERVER_PACKAGE_CONFIG_FILENAME} and {_SCS_SERVER_PACKAGE_DATA_FILENAME} "
+                "in Saves to view the exported mod list."
                 if isinstance(xcp, FileNotFoundError)
-                and xcp.filename == str(package_path)
                 else f"Cannot read the server package mod list: {xcp}"
             )
             self._status = ModSourceStatus.unavailable(self.kind, warning=warning)
@@ -1124,7 +1024,9 @@ class ScsServerPackageModSource:
         self._status = ModSourceStatus.ready(self.kind)
 
     def _read_entries(self, package_path: Path) -> tuple[ModInventoryEntry, ...]:
-        units = _parse_scs_package_units(package_path.read_text(config.STR_ENCODE))
+        with package_path.open(encoding=config.STR_ENCODE) as package:
+            units = _parse_scs_package_units(package.read())
+            added = datetime.fromtimestamp(os.fstat(package.fileno()).st_mtime, tz=timezone.utc)
         info_units = tuple(
             unit for unit in units if unit.kind == "server_packages_info"
         )
@@ -1144,13 +1046,15 @@ class ScsServerPackageModSource:
             raise ValueError(
                 "Server packages mod_list count does not match its entries."
             )
-        added = datetime.fromtimestamp(package_path.stat().st_mtime, tz=timezone.utc)
         config_path = scs_server_config_path(self._directory, profile=self._profile)
-        optional_setting = _read_scs_server_config_field(
-            config_path=config_path,
-            key="mods_optioning",
-            profile=self._profile,
-        )
+        try:
+            optional_setting = _read_scs_server_config_field(
+                config_path=config_path,
+                key="mods_optioning",
+                profile=self._profile,
+            )
+        except FileNotFoundError as xcp:
+            raise ValueError(f"{config_path.name} is missing.") from xcp
         if optional_setting not in (None, "true", "false"):
             raise ValueError("Server config mods_optioning must be true or false.")
         entries: list[ModInventoryEntry] = []
@@ -1226,6 +1130,7 @@ class ScsTruckSimulatorSettings(App_Settings):
         *,
         profile: ScsTruckSimulatorProfile,
         version_getter: Callable[[], AppVersion | None] | None = None,
+        allow_incompatible: bool = False,
     ) -> None:
         self.profile = profile
         short_text = StringSettingSpec(max_length=_SCS_SHORT_TEXT_MAX_LENGTH, allow_blank=True)
@@ -1383,36 +1288,22 @@ class ScsTruckSimulatorSettings(App_Settings):
                 desc="Show player name tags above vehicles.",
             ),
         ]
-        super().__init__(pointer, options, version_getter=version_getter)
+        super().__init__(pointer, options, version_getter=version_getter, allow_incompatible=allow_incompatible)
+
+    def _read_settings(self) -> _ScsServerConfig:
+        document = _ScsServerConfig(self.pointer, keys=self._settings_by_key, profile=self.profile)
+        if not document.original:
+            raise ValueError("config must not be empty")
+        return document
 
     def _load(self) -> None:
-        data = self.pointer.read_text(config.STR_ENCODE)
-        if not data:
-            raise ValueError("config must not be empty")
-
+        document = self._read_settings()
         for setting in self.options:
             setting.value = setting.default
-        seen_keys: set[str] = set()
-        in_block_comment = False
-        lines = data.splitlines(keepends=True)
-        for line in lines:
-            assignment, in_block_comment = _parse_scs_server_config_assignment(
-                line,
-                in_block_comment=in_block_comment,
-            )
-            if assignment is None:
-                continue
-            setting = self._setting_for_exact_key(assignment.key)
-            if setting is None:
-                continue
-            setting_key = setting.key.casefold()
-            if setting_key in seen_keys:
-                raise ValueError(
-                    f"{self.profile.abbreviation} server config contains multiple {setting.key} entries: {self.pointer}"
-                )
-            seen_keys.add(setting_key)
+        for key, field in document.fields.items():
+            setting = self._settings_by_key[key]
             try:
-                value_text = assignment.value_text
+                value_text = field.value_text
                 if setting.value_type is str:
                     value_text = _parse_scs_server_config_string(value_text)
                 setting.load_value(value_text)
@@ -1422,64 +1313,28 @@ class ScsTruckSimulatorSettings(App_Settings):
                 raise ValueError(
                     f"Invalid {self.profile.abbreviation} server config value for {setting.key}: {xcp}"
                 ) from xcp
-        _ensure_scs_server_config_block_comments_closed(
-            in_block_comment=in_block_comment,
-            config_path=self.pointer,
-            profile=self.profile,
-        )
 
     def save(self) -> str:
-        data = self.pointer.read_text(config.STR_ENCODE)
-        if not data:
-            raise ValueError("config must not be empty")
-
-        seen_keys: set[str] = set()
-        in_block_comment = False
-        lines = data.splitlines(keepends=True)
-        last_setting_location: _ScsServerConfigAssignmentLocation | None = None
-        for index, line in enumerate(lines):
-            assignment, in_block_comment = _parse_scs_server_config_assignment(
-                line,
-                in_block_comment=in_block_comment,
-            )
-            if assignment is None:
-                continue
-            setting = self._setting_for_exact_key(assignment.key)
-            if setting is None:
-                continue
-            setting_key = setting.key.casefold()
-            if setting_key in seen_keys:
-                raise ValueError(
-                    f"{self.profile.abbreviation} server config contains multiple {setting.key} entries: {self.pointer}"
-                )
-            seen_keys.add(setting_key)
-            value_text = _serialise_scs_server_config_setting_value(setting)
-            lines[index] = f"{assignment.prefix}{value_text}{assignment.suffix}{assignment.line_ending}"
-            last_setting_location = _ScsServerConfigAssignmentLocation(index=index, assignment=assignment)
-        _ensure_scs_server_config_block_comments_closed(
-            in_block_comment=in_block_comment,
-            config_path=self.pointer,
-            profile=self.profile,
-        )
+        document = self._read_settings()
+        for key in document.fields:
+            document.replace_value(key, _serialise_scs_server_config_setting_value(self._settings_by_key[key]))
         missing_assignments = [
             f"{setting.key}: {_serialise_scs_server_config_setting_value(setting)}"
             for setting in self.options
-            if setting.key.casefold() not in seen_keys
+            if setting.key.casefold() not in document.fields
         ]
         if missing_assignments:
             block = _find_scs_server_config_block(
-                lines=lines,
-                config_path=self.pointer,
-                profile=self.profile,
+                lines=document.lines, config_path=self.pointer, profile=self.profile,
             )
             _append_missing_scs_server_config_settings(
-                lines=lines,
+                lines=document.lines,
                 assignments=missing_assignments,
                 block=block,
-                last_setting_location=last_setting_location,
+                last_setting=next(reversed(document.fields.values()), None),
             )
-        self._write_settings_files({self.pointer: "".join(lines).encode(config.STR_ENCODE)})
-        return data
+        self._write_settings_files({self.pointer: document.encode()})
+        return document.original
 
 
 class ScsTruckSimulator(App[App_Config]):
@@ -1504,7 +1359,9 @@ class ScsTruckSimulator(App[App_Config]):
             bot,
             am,
             cfg,
-            ScsTruckSimulatorSettings(file_settings, profile=self.profile, version_getter=lambda: cfg.version),
+            ScsTruckSimulatorSettings(
+                file_settings, profile=self.profile, allow_incompatible=True, version_getter=lambda: cfg.version,
+            ),
         )
         self.add_mod_source(ScsServerPackageModSource(cfg.directory, profile=self.profile))
         self.act_err_threshold = 100
@@ -1551,12 +1408,14 @@ class ScsTruckSimulator(App[App_Config]):
         )
 
     def _set_steam_game_server_login_token(self, token: str | None) -> None:
-        _write_scs_server_config_field(
-            config_path=scs_server_config_path(self.directory, profile=self.profile),
-            key=_SCS_SERVER_LOGON_TOKEN_FIELD,
-            value_text=_serialise_scs_server_logon_token(token),
-            profile=self.profile,
-        )
+        pointer = scs_server_config_path(self.directory, profile=self.profile)
+        with self.reserve_save_settings():
+            _write_scs_server_config_fields(
+                config_path=pointer, profile=self.profile,
+                updates={_SCS_SERVER_LOGON_TOKEN_FIELD: _serialise_scs_server_logon_token(token)},
+            )
+            if self.settings is not None:
+                self.settings.refresh_from_config((pointer.resolve(),))
 
     def _matches_leftover_process(
         self,
@@ -1586,7 +1445,7 @@ class ScsTruckSimulator(App[App_Config]):
                 label="Server Config",
                 path=scs_server_config_path(self.directory, profile=self.profile),
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".sii"}),
                 # This file contains the write-only Steam login token.
                 read_power_level_override=Power_Level.root,

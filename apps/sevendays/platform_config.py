@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 import logging
@@ -15,8 +16,9 @@ from _async_utils import run_blocking, run_blocking_cancellable, wait_with_defer
 from _file import atomic_write_files
 from apps._profile_models import NativePlatform as NativePlatform
 from apps._config import AppVersion, SteamUpdateBranch
-from apps._config_files import MAX_CONFIG_FILE_BYTES
+from apps._config_models import MAX_CONFIG_FILE_BYTES
 from apps._installation_models import AppInstanceCreateRequest
+from apps._settings import SettingsConflictError, watch_settings_files
 from apps._updater import SteamCmd_Update_Manager, UpdateManagerApp, find_steam_app_manifest, read_steam_app_manifest
 
 
@@ -153,17 +155,18 @@ def load_platform_config(directory: Path) -> SevenDaysPlatformConfig:
     return SevenDaysPlatformConfig.parse(content.decode("utf-8"))
 
 
-def _write_platform_config(directory: Path, content: str) -> None:
+def _write_platform_config(directory: Path, content: str, *, check: Callable[[], None] | None = None) -> None:
     pointer = directory / PLATFORM_CONFIG_NAME
     if pointer.is_symlink():
         raise ValueError("platform.cfg must not be a symbolic link.")
-    atomic_write_files({pointer: content.encode("utf-8")})
+    atomic_write_files({pointer: content.encode("utf-8")}, before_replace=check)
 
 
 def configure_platform_file(
     directory: Path, *, version: AppVersion | None = None, branch_id: str | None = None,
     previous_crossplatform: CrossPlatform | None = None,
 ) -> None:
+    check = watch_settings_files(directory / PLATFORM_CONFIG_NAME)
     parsed = load_platform_config(directory)
     crossplatform = (
         CrossPlatform.NONE if requires_disabled_crossplatform(version, branch_id=branch_id)
@@ -171,7 +174,7 @@ def configure_platform_file(
     )
     if parsed.crossplatform is crossplatform:
         return
-    _write_platform_config(directory, parsed.with_crossplatform(crossplatform))
+    _write_platform_config(directory, parsed.with_crossplatform(crossplatform), check=check)
     log.warning("Set %s crossplatform=%s. %s", directory / PLATFORM_CONFIG_NAME, crossplatform, PLATFORM_PROFILE_NOTICE)
 
 
@@ -220,6 +223,10 @@ class SevenDaysSteamUpdater(SteamCmd_Update_Manager):
                     )
                 succeeded = True
             return completed
+        except SettingsConflictError:
+            # Restoring the pre-update file would overwrite the concurrent edit too.
+            previous = None
+            raise
         finally:
             if not succeeded and previous is not None:
                 restoration = asyncio.create_task(run_blocking(_write_platform_config, self.app.directory, previous.content))

@@ -148,6 +148,20 @@ class ETSSettingsTests(unittest.TestCase):
         self.assertIn('lobby_name: "Unquoted Lobby"', saved)
         self.assertIn('password: ""', saved)
 
+    def test_settings_preserve_crlf_when_replacing_and_adding_fields(self) -> None:
+        with TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "server_config.sii"
+            config_path.write_bytes(b"server_config : Server {\r\n traffic: false // test\r\n}\r\n")
+            settings = ETS_Settings(config_path)
+            traffic = settings.get_setting("traffic")
+            assert traffic is not None
+            traffic.update("true")
+            settings.save()
+            saved = config_path.read_bytes()
+
+        self.assertIn(b" traffic: true // test\r\n", saved)
+        self.assertNotIn(b"\n", saved.replace(b"\r\n", b""))
+
     def test_server_config_settings_use_declared_defaults_for_missing_optional_fields(self) -> None:
         with TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "server_config.sii"
@@ -477,27 +491,40 @@ class ETSVersionDetectionTests(unittest.TestCase):
             root = Path(tmp)
             config_path = ets_server_config_path(root)
             config_path.parent.mkdir(parents=True)
-            config_path.write_text(
-                "\n".join(
-                    (
-                        "connection_dedicated_port: 27015",
-                        "query_dedicated_port: 27016",
-                        'server_logon_token: ""',
-                    )
-                ),
-                encoding="utf-8",
+            config_path.write_bytes(
+                b"connection_dedicated_port: 27015\r\n"
+                b"query_dedicated_port: 27016\r\n"
+                b"server_logon_token: // token"
             )
 
             asyncio.run(
                 prepare_ets_server_installation(
                     directory=root,
-                    connection_port=None,
+                    connection_port=31000,
                     game_server_login_token=f"  {token}  ",
                 )
             )
-            saved = config_path.read_text(encoding="utf-8")
+            saved = config_path.read_bytes()
 
-        self.assertIn(f"server_logon_token: {token}", saved)
+        self.assertEqual(
+            saved,
+            b"connection_dedicated_port: 31000\r\n"
+            b"query_dedicated_port: 31001\r\n"
+            + f"server_logon_token: {token} // token".encode(),
+        )
+
+    def test_missing_token_field_leaves_both_ports_unchanged(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_path = ets_server_config_path(root)
+            config_path.parent.mkdir(parents=True)
+            original = b"connection_dedicated_port: 27015\nquery_dedicated_port: 27016\n"
+            config_path.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "missing server_logon_token"):
+                asyncio.run(prepare_ets_server_installation(
+                    directory=root, connection_port=31000, game_server_login_token="TESTTOKEN",
+                ))
+            self.assertEqual(config_path.read_bytes(), original)
 
     def test_prepare_server_installation_validates_gslt_before_changing_config(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -612,6 +639,20 @@ class ETSVersionDetectionTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "query_dedicated_port"):
                 configure_ets_server_ports(config_path=config_path, connection_port=27015)
+
+    def test_invalid_or_duplicate_query_port_leaves_config_untouched(self) -> None:
+        with TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "server_config.sii"
+            for query, message in (
+                ("query_dedicated_port: malformed", "must be an integer"),
+                ("query_dedicated_port: 27016\nQUERY_DEDICATED_PORT: 27017", "multiple query_dedicated_port"),
+            ):
+                with self.subTest(query=query):
+                    original = f"connection_dedicated_port: 27015\n{query}\n".encode()
+                    config_path.write_bytes(original)
+                    with self.assertRaisesRegex(ValueError, message):
+                        configure_ets_server_ports(config_path=config_path, connection_port=31000)
+                    self.assertEqual(config_path.read_bytes(), original)
 
     def test_configure_ports_ignores_block_comments_and_preserves_inline_comments(self) -> None:
         with TemporaryDirectory() as tmp:

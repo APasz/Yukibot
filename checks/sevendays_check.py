@@ -48,7 +48,7 @@ from apps.sevendays import (
     SevenDaysSandboxOptionsSnapshot,
     _candidate_sevendays_logs,
     _discover_sevendays_runtime_log,
-    _ensure_serverconfig_join_port,
+    _ensure_managed_serverconfig,
     _preferred_sevendays_runtime_log,
     _read_serverconfig_value,
     _sevendays_telnet_port,
@@ -687,7 +687,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            _ensure_serverconfig_join_port(serverconfig, 26900)
+            _ensure_managed_serverconfig(serverconfig, join_port=26900)
 
             self.assertEqual(_read_serverconfig_value(serverconfig, "ServerPort"), "26900")
 
@@ -2912,7 +2912,6 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("apps.sevendays.Tailer", return_value=tailer) as tailer_cls,
             patch("apps.sevendays._discover_sevendays_runtime_log", new=AsyncMock(return_value=None)),
-            patch("apps.sevendays._ensure_serverconfig_userdata_redirect") as ensure_userdata_redirect,
         ):
             result = await SevenDays.start(app)
 
@@ -2920,7 +2919,6 @@ class SevenDaysRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(app._running)
         self.assertEqual(call_order, ["ready", "players", "activities"])
         app._std_launch.assert_awaited_once()
-        ensure_userdata_redirect.assert_not_called()
         app._relay.setup.assert_awaited_once()
         tailer.start.assert_awaited_once_with(app._tail_matchers | app._console_response_matchers)
         tailer_cls.assert_called_once()

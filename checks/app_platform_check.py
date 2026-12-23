@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -46,6 +49,30 @@ class _WindowsAdapter(_Adapter):
 
 class _MixedAdapter(_Adapter):
     supported_platforms: ClassVar[frozenset[AppPlatform]] = frozenset({WINDOWS_X86_64, LINUX_ARM64})
+
+
+@pytest.mark.parametrize("force", (False, True))
+def test_windows_termination_signals_the_stored_process(force: bool) -> None:
+    app = object.__new__(_WindowsAdapter)
+    app.uses_process_group_termination = True
+    process = Mock(spec=subprocess.Popen)
+    with patch("apps._app.os.name", "nt"):
+        app._signal_stored_process(process, force=force)
+    assert process.terminate.call_count == int(not force)
+    assert process.kill.call_count == int(force)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX.")
+@pytest.mark.parametrize("force", (False, True))
+def test_posix_termination_signals_the_configured_group(force: bool) -> None:
+    app = object.__new__(_Adapter)
+    app.uses_process_group_termination = True
+    process = Mock(spec=subprocess.Popen, pid=123)
+    with patch("apps._app.os.killpg") as killpg:
+        app._signal_stored_process(process, force=force)
+    killpg.assert_called_once_with(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+    process.terminate.assert_not_called()
+    process.kill.assert_not_called()
 
 
 @pytest.fixture

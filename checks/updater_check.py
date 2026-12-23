@@ -34,6 +34,8 @@ from apps._updater import (
     read_steam_app_manifest,
 )
 from apps.sevendays.platform_config import SevenDaysSteamUpdater
+from apps._settings import SettingsConflictError
+from checks.storage_helpers import concurrent_edit
 
 
 class _FakeApp:
@@ -115,6 +117,25 @@ class UpdaterTests(unittest.TestCase):
                 pointer.write_text(invalid, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     read_steam_app_manifest(pointer, app_id=294420)
+
+    def test_sevendays_keeps_concurrent_platform_edits_during_steam_update(self) -> None:
+        with TemporaryDirectory() as temporary:
+            app = _FakeApp(Path(temporary))
+            pointer = app.directory / "platform.cfg"
+            pointer.write_bytes(b"platform=Steam\ncrossplatform=NONE\n")
+
+            async def replace_config(**_kwargs: object) -> bool:
+                pointer.write_bytes(b"platform=Steam\ncrossplatform=EOS\n")
+                return True
+
+            with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                updater = SevenDaysSteamUpdater(app, maintenance_lock=asyncio.Lock())
+            with (
+                patch.object(SteamCmd_Update_Manager, "_run_steamcmd", new=AsyncMock(side_effect=replace_config)),
+                concurrent_edit(pointer, b"# external\nplatform=Steam\ncrossplatform=NONE\n"),
+                self.assertRaises(SettingsConflictError),
+            ):
+                asyncio.run(updater._run_steamcmd(branch=SteamUpdateBranch(branch_id="public"), validate=True))
 
     def test_failed_or_cancelled_sevendays_updates_restore_the_original_config(self) -> None:
         async def exercise(outcome: Literal["false", "error", "cancel"]) -> None:

@@ -3,10 +3,12 @@ from __future__ import annotations
 import math
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal, LiteralString
+from typing import TYPE_CHECKING, Literal, LiteralString, Never
 
 from _async_utils import run_blocking
+from _utils import Utilities
 from apps._blueprint_files import BlueprintUploadPair, classify_blueprint_upload_filenames
+from apps._config_models import ConfigCreate, ConfigRead, ConfigSelection, ConfigWrite
 from apps._console import ConsoleResponseSource
 from apps._mod_catalog import ModSourceKind
 from apps._scs_truck_simulator import SCS_TRUCK_SIMULATOR_PROFILES_BY_SCOPE
@@ -14,6 +16,7 @@ from apps._settings import SettingStateValue, is_signed_int_text
 from node_api.console import NodeConsoleActionExecuteRequest
 from node_api.console import console_tail_delta
 
+from .app_configs import request_config
 from .constants import (
     CONSOLE_MAX_LINES,
     _CONFIG_EDITOR_DOCKERFILE_LANGUAGE,
@@ -54,11 +57,10 @@ from .runtime_imports import (
     NodeBlueprintFileEntry,
     NodeBlueprintList,
     NodeBlueprintMutationResult,
-    NodeConfigContent,
-    NodeConfigEntry,
-    NodeConfigList,
-    NodeConfigMutationResult,
-    NodeConfigRootEntry,
+    ConfigDocument,
+    ConfigEntry,
+    ConfigCatalogue,
+    ConfigDeleted,
     NodeConsoleActionEntry,
     NodeConsoleActionExecutionResult,
     NodeConsoleActionList,
@@ -153,8 +155,18 @@ _SEVENDAYS_NEW_SAVE_ROOT_PREFIX = "new-save:"
 _SEVENDAYS_NEW_WORLD_ROOT_PREFIX = "new-world:"
 
 
+def _unsupported_sort_order(kind: Literal["file", "mod"], order: Never) -> Never:
+    raise ValueError(f"Unsupported {kind} sort order: {order!r}")
+
+
 class _ModWebSelectOptionsControl(Protocol):
-    def set_options(self, options: dict[str, str], *, value: str | None = None) -> None: ...
+    def set_options(self, options: dict[str, str], *, value: str | None = None) -> object: ...
+
+
+def _set_select_options(
+    control: _ModWebSelectOptionsControl, options: dict[str, str], *, value: str | None = None,
+) -> None:
+    control.set_options(options, value=value)
 
 
 class ModWebEditorsMixin(ModWebServiceSupport):
@@ -773,7 +785,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                                         return
                                     displayed_history = history
                                     if recent_select is not None:
-                                        recent_select.set_options({value: value for value in history}, value=None)
+                                        _set_select_options(recent_select, {value: value for value in history})
                                         self._set_element_visibility(recent_select, visible=bool(history))
                                     if value_input is not None:
                                         value_input._props["data-console-history"] = json.dumps(history)
@@ -847,14 +859,12 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                             )
                             .classes("mod-console-select mod-console-select-compact mod-console-select-black")
                         )
-                    stdout_feed = cast(Html, ui.html(_console_stdout_markup(stdout_snapshot)).classes("w-full"))
+                    stdout_feed = ui.html(_console_stdout_markup(stdout_snapshot)).classes("w-full")
                     _bind_stdout_feed()
                     _set_stdout_feed_height(stdout_height_value)
                     _jump_stdout_feed_to_bottom()
 
         loop = asyncio.get_running_loop()
-        if stdout_feed is None:
-            raise RuntimeError("Console stdout feed was not rendered.")
         stdout_updates = CoalescedUiUpdate[ModWebConsoleStdoutUpdate](ui=ui, target=stdout_feed, apply=_apply_stdout_update)
 
         def _queue_stdout_update(update: ModWebConsoleStdoutUpdate) -> None:
@@ -1975,7 +1985,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             return
 
         can_read = self._user_has_level(user, model.config_read_level)
-        app_level_can_write = self._user_has_level(user, model.config_write_level)
         if not can_read:
             self._render_flat_tab_empty_state(
                 ui=ui,
@@ -1990,23 +1999,25 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             )
             return
 
-        configs: tuple[NodeConfigEntry, ...] = model.configs.configs
-        creatable_roots: tuple[NodeConfigRootEntry, ...] = tuple(
-            root
-            for root in model.configs.roots
-            if root.can_create and self._user_has_level(user, root.write_power_level)
-        )
-        can_write = (
-            any(self._user_has_level(user, entry.write_power_level) for entry in configs)
-            if configs
-            else app_level_can_write
-        )
-        is_factorio_app: bool = model.app_scope == config.AppScopes.factorio.value
+        configs: tuple[ConfigEntry, ...] = model.configs.configs
+        creatable_roots = tuple(root for root in model.configs.roots if root.can_create)
+        manage_mod_settings = model.configs.can_manage_mod_settings
 
         create_dialog: Dialog | None = None
         create_root_select: Select | None = None
         create_path_input: Input | None = None
         create_submit_button: Button | None = None
+
+        def notify_result(result: ConfigDocument | ConfigDeleted, message: str | None = None) -> None:
+            warnings = [result.warning] if isinstance(result, ConfigDocument) and result.warning else []
+            if result.settings_warning:
+                warnings.append(result.settings_warning)
+            if warnings:
+                if message:
+                    warnings.insert(0, message)
+                ui.notify("\n".join(warnings), type="warning", multi_line=True)
+            elif message:
+                ui.notify(message, type="positive")
 
         async def _create_selected_config() -> None:
             if create_dialog is None or create_root_select is None or create_path_input is None:
@@ -2020,7 +2031,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 ui.notify("Enter a file path first.", type="warning")
                 return
             try:
-                created: NodeConfigContent = await self._create_config_file(
+                created: ConfigDocument = await self._create_config_file(
                     model=model,
                     root_id=root_id,
                     relative_path=relative_path,
@@ -2039,10 +2050,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 ui.notify(f"Config create failed: {xcp}", type="negative")
                 return
             create_dialog.close()
-            ui.notify(
-                f"Created {created.config.root_label} / {created.config.relative_path}.",
-                type="positive",
-            )
+            notify_result(created, f"Created {created.file.root_label} / {created.file.relative_path}.")
             self._guarded_reload(ui=ui)
 
         async def create_selected_config() -> None:
@@ -2087,7 +2095,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             if creatable_roots:
                 ui.button("New File", on_click=open_create_config_dialog).classes("mod-list-button")
 
-        if not configs and not is_factorio_app:
+        if not configs and not manage_mod_settings:
             if not creatable_roots:
                 self._render_flat_tab_empty_state(
                     ui=ui,
@@ -2109,18 +2117,16 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                         render_create_config_button()
             return
         if not configs:
-            self._render_factorio_mod_settings_panel(ui=ui, model=model, user=user, can_write=can_write)
+            self._render_factorio_mod_settings_panel(ui=ui, model=model, user=user)
             return
 
         layout: ModWebConfigEditorLayout = self._config_editor_layout(configs)
-        config_by_id: dict[str, NodeConfigEntry] = {entry.id: entry for entry in configs}
-        configs_by_root: dict[str, tuple[NodeConfigEntry, ...]] = self._configs_by_root(configs)
+        config_by_id: dict[str, ConfigEntry] = {entry.id: entry for entry in configs}
+        configs_by_root: dict[str, tuple[ConfigEntry, ...]] = self._configs_by_root(configs)
         root_options: tuple[ModWebSearchOption, ...] = self._config_root_options(configs_by_root)
-        state: dict[str, str] = {
-            "root_id": layout.selected_root_id,
-            "config_id": layout.selected_config_id,
-            "loaded_config_id": "",
-        }
+        selected_root = layout.selected_root_id
+        selected_file = layout.selected_config_id
+        selection: ConfigSelection | None = None
         load_generation = 0
 
         config_select: Select | None = None
@@ -2128,21 +2134,20 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         delete_button: Button | None = None
         write_notice_label: Label | None = None
 
-        def selected_config_entry() -> NodeConfigEntry | None:
-            return config_by_id.get(state["config_id"])
+        def selected_config_entry() -> ConfigEntry | None:
+            return config_by_id.get(selected_file)
 
         def update_selected_config_action_controls() -> None:
             selected_entry = selected_config_entry()
             can_save_selected = (
                 selected_entry is not None
-                and state["loaded_config_id"] == state["config_id"]
+                and selection is not None
                 and selected_entry.can_write
-                and self._user_has_level(user, selected_entry.write_power_level)
             )
             can_delete_selected = (
                 selected_entry is not None
                 and selected_entry.can_delete
-                and self._user_has_level(user, selected_entry.write_power_level)
+                and selection is not None
             )
             if save_button is not None:
                 if can_save_selected:
@@ -2156,31 +2161,44 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                     delete_button.disable()
 
         def set_selected_config(config_id: str | None) -> None:
-            state["config_id"] = config_id or ""
-            state["loaded_config_id"] = ""
+            nonlocal selected_root, selected_file, selection
+            selected_file = config_id or ""
+            selection = None
             if write_notice_label is not None:
                 write_notice_label.set_visibility(False)
             if not config_id:
                 update_selected_config_action_controls()
                 return
-            selected_entry: NodeConfigEntry | None = config_by_id.get(config_id)
+            selected_entry: ConfigEntry | None = config_by_id.get(config_id)
             if selected_entry is not None:
-                state["root_id"] = selected_entry.root_id
+                selected_root = selected_entry.root_id
+            update_selected_config_action_controls()
+
+        def apply_document(document: ConfigDocument) -> None:
+            nonlocal selection
+            if loaded_label is None or meta_label is None:
+                raise ValueError("Config tab header labels are not available.")
+            entry = document.file
+            config_by_id[entry.id] = entry
+            selection = ConfigSelection(id=entry.id, revision=document.revision)
+            loaded_label.set_text(f"{entry.root_label} / {entry.relative_path}")
+            meta_label.set_text(f"{Utilities.humanise_bytes(entry.size_bytes)} · modified {entry.modified_at}")
+            if write_notice_label is not None:
+                write_notice_label.set_text(entry.write_notice or "")
+                write_notice_label.set_visibility(bool(entry.write_notice))
             update_selected_config_action_controls()
 
         async def load_config(config_id: str, *, notify: bool = False) -> None:
-            nonlocal load_generation
+            nonlocal load_generation, selection
             if not config_id:
                 ui.notify("Select a config file first.", type="warning")
                 return
-            if loaded_label is None or meta_label is None:
-                raise ValueError("Config tab header labels are not available.")
             load_generation += 1
             generation = load_generation
-            state["loaded_config_id"] = ""
+            selection = None
             update_selected_config_action_controls()
             try:
-                loaded: NodeConfigContent = await self._read_config_content(model=model, config_id=config_id, user=user)
+                loaded: ConfigDocument = await self._read_config_content(model=model, config_id=config_id, user=user)
             except Exception as xcp:
                 log.warning(
                     "Config load failed: node=%s app=%s config=%s error=%s",
@@ -2189,37 +2207,25 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                     config_id,
                     xcp,
                 )
-                if generation == load_generation and config_id == state["config_id"]:
+                if generation == load_generation and config_id == selected_file:
                     ui.notify(f"Config load failed: {xcp}", type="negative")
                 return
-            if generation != load_generation or config_id != state["config_id"]:
+            if generation != load_generation or config_id != selected_file:
                 return
-            config_by_id[config_id] = loaded.config
-            editor.set_language(self._config_editor_language(loaded.config))
+            editor.set_language(self._config_editor_language(loaded.file))
             editor.set_value(loaded.content)
-            state["loaded_config_id"] = config_id
-            loaded_label.set_text(f"{loaded.config.root_label} / {loaded.config.relative_path}")
-            meta_label.set_text(f"{loaded.config.size_text} · modified {loaded.config.modified_at}")
-            if write_notice_label is not None:
-                write_notice_label.set_text(loaded.config.write_notice or "")
-                write_notice_label.set_visibility(bool(loaded.config.write_notice))
-            update_selected_config_action_controls()
-            if loaded.warning is not None:
-                ui.notify(loaded.warning, type="warning", multi_line=True)
-            elif notify:
-                ui.notify("Config loaded.", type="positive")
+            apply_document(loaded)
+            notify_result(loaded, "Config loaded." if notify else None)
 
         async def load_selected_config() -> None:
-            await load_config(state["config_id"], notify=True)
+            await load_config(selected_file, notify=True)
 
         async def save_selected_config() -> None:
-            if loaded_label is None or meta_label is None:
-                raise ValueError("Config tab header labels are not available.")
-            config_id: str = state["config_id"]
+            config_id: str = selected_file
             if not config_id:
                 ui.notify("Select a config file first.", type="warning")
                 return
-            if state["loaded_config_id"] != config_id:
+            if selection is None or selection.id != config_id:
                 ui.notify("Wait for the selected config file to load before saving.", type="warning")
                 return
             selected_entry = selected_config_entry()
@@ -2229,16 +2235,11 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             if not selected_entry.can_write:
                 ui.notify("This file is managed by YukiBot and cannot be edited here.", type="warning")
                 return
-            required_level = self._config_write_level_for_id(model=model, config_id=config_id)
-            if not self._user_has_level(user, required_level):
-                ui.notify(
-                    f"{required_level.name.title()} access is required to save this config file.",
-                    type="warning",
-                )
-                return
             try:
-                saved: NodeConfigContent = await self._write_config_content(
+                reviewed = selection
+                saved: ConfigDocument = await self._write_config_content(
                     model=model,
+                    revision=reviewed.revision,
                     config_id=config_id,
                     content=_value_as_text(editor),
                     user=user,
@@ -2253,33 +2254,26 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 )
                 ui.notify(f"Config save failed: {xcp}", type="negative")
                 return
-            if config_id == state["loaded_config_id"]:
-                loaded_label.set_text(f"{saved.config.root_label} / {saved.config.relative_path}")
-                meta_label.set_text(f"{saved.config.size_text} · modified {saved.config.modified_at}")
-            ui.notify(saved.config.write_notice or "Config saved.", type="positive")
+            if selection is reviewed:
+                apply_document(saved)
+            notify_result(saved, saved.file.write_notice or "Config saved.")
 
         delete_dialog: Dialog | None = None
         delete_submit_button: Button | None = None
+        delete_prompt: Label | None = None
+        delete_target: ConfigSelection | None = None
 
         async def _delete_selected_config() -> None:
-            config_id: str = state["config_id"]
-            selected_entry = selected_config_entry()
-            if not config_id or selected_entry is None:
-                ui.notify("Select a config file first.", type="warning")
+            if delete_target is None or selection is not delete_target:
+                if delete_dialog is not None:
+                    delete_dialog.close()
+                ui.notify("The selection changed. Review the file before deleting it.", type="warning")
                 return
-            if not selected_entry.can_delete:
-                ui.notify("This config file cannot be deleted.", type="warning")
-                return
-            required_level = self._config_write_level_for_id(model=model, config_id=config_id)
-            if not self._user_has_level(user, required_level):
-                ui.notify(
-                    f"{required_level.name.title()} access is required to delete this config file.",
-                    type="warning",
-                )
-                return
+            config_id = delete_target.id
             try:
-                deleted: NodeConfigMutationResult = await self._delete_config_file(
+                deleted: ConfigDeleted = await self._delete_config_file(
                     model=model,
+                    revision=delete_target.revision,
                     config_id=config_id,
                     user=user,
                 )
@@ -2295,7 +2289,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                 return
             if delete_dialog is not None:
                 delete_dialog.close()
-            ui.notify(deleted.message, type="positive")
+            notify_result(deleted, deleted.message)
             self._guarded_reload(ui=ui)
 
         async def delete_selected_config() -> None:
@@ -2304,7 +2298,12 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             await self._run_with_loading_button(button=delete_submit_button, action=_delete_selected_config)
 
         def open_delete_config_dialog() -> None:
-            nonlocal delete_dialog, delete_submit_button
+            nonlocal delete_dialog, delete_submit_button, delete_prompt, delete_target
+            entry = selected_config_entry()
+            if selection is None or entry is None or selection.id != entry.id or not entry.can_delete:
+                ui.notify("Select a deletable config file first.", type="warning")
+                return
+            delete_target = selection
             if delete_dialog is None:
                 with ui.dialog() as created_dialog:
                     delete_dialog = created_dialog
@@ -2312,22 +2311,23 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                         with ui.column().classes("w-full gap-4 p-5"):
                             with ui.column().classes("gap-1"):
                                 ui.label("Delete Config File").classes("text-xl font-black mod-title-small")
-                                ui.label(
-                                    "Permanently delete the selected config file? This cannot be undone."
-                                ).classes("mod-subtitle text-sm")
+                                delete_prompt = ui.label("").classes("mod-subtitle text-sm")
                             with ui.row().classes("w-full justify-end gap-2"):
                                 ui.button("Cancel", on_click=created_dialog.close).classes("mod-list-button secondary")
                                 delete_submit_button = ui.button(
                                     "Delete", on_click=delete_selected_config
                                 ).classes("mod-list-button danger")
+            if delete_prompt is None:
+                raise RuntimeError("Missing config deletion prompt.")
+            delete_prompt.set_text(f"Permanently delete {entry.root_label} / {entry.relative_path}? This cannot be undone.")
             delete_dialog.open()
 
         async def download_selected_root() -> None:
-            root_id: str = state["root_id"]
+            root_id: str = selected_root
             if not root_id:
                 ui.notify("Select a config root first.", type="warning")
                 return
-            root_entries: tuple[NodeConfigEntry, ...] = configs_by_root.get(root_id, ())
+            root_entries: tuple[ConfigEntry, ...] = configs_by_root.get(root_id, ())
             if not root_entries:
                 ui.notify("No readable config files are available in that root.", type="warning")
                 return
@@ -2357,8 +2357,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             next_config_id: str | None = preferred_config_id if preferred_config_id in options else None
             if next_config_id is None and options:
                 next_config_id = next(iter(options))
-            select_control = cast(_ModWebSelectOptionsControl, cast(object, config_select))
-            select_control.set_options(options, value=next_config_id)
+            _set_select_options(config_select, options, value=next_config_id)
             set_selected_config(next_config_id)
             return next_config_id
 
@@ -2370,12 +2369,13 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             await load_config(config_id)
 
         async def load_initial_config() -> None:
-            if state["loaded_config_id"] != state["config_id"]:
-                await load_config(state["config_id"])
+            if selection is None:
+                await load_config(selected_file)
 
         async def root_selection_changed(event: ModWebValueContainer) -> None:
+            nonlocal selected_root
             root_id: str = _value_as_text(event).strip()
-            state["root_id"] = root_id
+            selected_root = root_id
             next_config_id: str | None = set_file_selector_options(root_id=root_id, preferred_config_id=None)
             if next_config_id is not None:
                 await load_config(next_config_id)
@@ -2395,8 +2395,8 @@ class ModWebEditorsMixin(ModWebServiceSupport):
                     raise ValueError("Config tab header labels are not available.")
                 write_notice_label = ui.label("").classes("text-warning text-sm")
                 write_notice_label.set_visibility(False)
-                if is_factorio_app:
-                    self._render_factorio_mod_settings_panel(ui=ui, model=model, user=user, can_write=can_write)
+                if manage_mod_settings:
+                    self._render_factorio_mod_settings_panel(ui=ui, model=model, user=user)
                 with ui.row().classes("mod-tab-toolbar mod-tab-toolbar-surface w-full"):
                     if layout.shows_root_selector:
                         ui.select(
@@ -2450,7 +2450,6 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         ui: ModWebUi,
         model: ModWebBasePageModel,
         user: ModWebUser,
-        can_write: bool,
     ) -> None:
         mod_settings: NodeFactorioModSettings | None = model.factorio_mod_settings
 
@@ -2459,7 +2458,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             if len(upload_files) != 1:
                 ui.notify("Choose one mod-settings.dat file.", type="warning")
                 return
-            upload_file = cast("FileUpload", upload_files[0])
+            upload_file = upload_files[0]
             try:
                 updated = await self._upload_factorio_mod_settings(model=model, upload_file=upload_file, user=user)
             except Exception as xcp:
@@ -2494,23 +2493,17 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             with ui.row().classes("mod-tab-toolbar-actions"):
                 if mod_settings is not None and mod_settings.file_exists:
                     ui.button("Download", on_click=download_mod_settings).classes("mod-list-button secondary")
-                upload_control = (
-                    ui.upload(
-                        label="Upload",
-                        auto_upload=True,
-                        multiple=True,
-                        max_files=1,
-                        on_multi_upload=upload_mod_settings,
-                    )
-                    .props("accept=.dat")
-                    .classes("mod-file-upload-zone")
-                )
-                if not can_write:
-                    upload_control.disable()
+                ui.upload(
+                    label="Upload",
+                    auto_upload=True,
+                    multiple=True,
+                    max_files=1,
+                    on_multi_upload=upload_mod_settings,
+                ).props("accept=.dat").classes("mod-file-upload-zone")
                 delete_button: Button = ui.button("Delete", on_click=delete_mod_settings).classes(
                     "mod-list-button danger"
                 )
-                if not can_write or mod_settings is None or not mod_settings.file_exists:
+                if mod_settings is None or not mod_settings.file_exists:
                     delete_button.disable()
 
     @staticmethod
@@ -2557,67 +2550,35 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         )
 
     async def _read_config_content(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        config_id: str,
-        user: ModWebUser,
-    ) -> NodeConfigContent:
-        required_level: Power_Level = self._config_read_level_for_id(model=model, config_id=config_id)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(
-                f"{required_level.name.title()} access is required to read config files for {model.app_friendly}."
-            )
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        return await self._remote_config_content_async(node, model.app_name, config_id, user)
+        self, *, model: ModWebBasePageModel, config_id: str, user: ModWebUser,
+    ) -> ConfigDocument:
+        return await request_config(
+            self, self._remote_node_link(model.node_name), model.app_name, user, ConfigRead(id=config_id), ConfigDocument,
+        )
 
     async def _write_config_content(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        config_id: str,
-        content: str,
-        user: ModWebUser,
-    ) -> NodeConfigContent:
-        required_level: Power_Level = self._config_write_level_for_id(model=model, config_id=config_id)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(
-                f"{required_level.name.title()} access is required to write config files for {model.app_friendly}."
-            )
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        return await self._remote_config_write_async(node, model.app_name, config_id, content, user)
+        self, *, model: ModWebBasePageModel, config_id: str, content: str, revision: str, user: ModWebUser,
+    ) -> ConfigDocument:
+        return await request_config(
+            self, self._remote_node_link(model.node_name), model.app_name, user,
+            ConfigWrite(id=config_id, revision=revision, content=content), ConfigDocument,
+        )
 
     async def _create_config_file(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        root_id: str,
-        relative_path: str,
-        content: str,
-        user: ModWebUser,
-    ) -> NodeConfigContent:
-        required_level: Power_Level = self._config_write_level_for_root(model=model, root_id=root_id)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(
-                f"{required_level.name.title()} access is required to create config files for {model.app_friendly}."
-            )
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        return await self._remote_config_create_async(node, model.app_name, root_id, relative_path, content, user)
+        self, *, model: ModWebBasePageModel, root_id: str, relative_path: str, content: str, user: ModWebUser,
+    ) -> ConfigDocument:
+        return await request_config(
+            self, self._remote_node_link(model.node_name), model.app_name, user,
+            ConfigCreate(root_id=root_id, relative_path=relative_path, content=content), ConfigDocument,
+        )
 
     async def _delete_config_file(
-        self,
-        *,
-        model: ModWebBasePageModel,
-        config_id: str,
-        user: ModWebUser,
-    ) -> NodeConfigMutationResult:
-        required_level: Power_Level = self._config_write_level_for_id(model=model, config_id=config_id)
-        if not self._user_has_level(user, required_level):
-            raise PermissionError(
-                f"{required_level.name.title()} access is required to delete config files for {model.app_friendly}."
-            )
-        node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        return await self._remote_config_delete_async(node, model.app_name, config_id, user)
+        self, *, model: ModWebBasePageModel, config_id: str, revision: str, user: ModWebUser,
+    ) -> ConfigDeleted:
+        return await request_config(
+            self, self._remote_node_link(model.node_name), model.app_name, user,
+            ConfigSelection(id=config_id, revision=revision), ConfigDeleted,
+        )
 
     async def _download_save(
         self,
@@ -2758,9 +2719,9 @@ class ModWebEditorsMixin(ModWebServiceSupport):
     ) -> NodeFactorioModSettings:
         if model.app_scope != config.AppScopes.factorio.value:
             raise ValueError(f"{model.app_friendly} does not support Factorio mod settings.")
-        if not self._user_has_level(user, model.config_write_level):
+        if not self._user_has_level(user, Power_Level.sudo):
             raise PermissionError(
-                f"{model.config_write_level.name.title()} access is required to upload config files for {model.app_friendly}."
+                f"{Power_Level.sudo.name.title()} access is required to upload config files for {model.app_friendly}."
             )
         if upload_file.name != "mod-settings.dat":
             raise ValueError("The uploaded file must be named mod-settings.dat.")
@@ -2812,9 +2773,9 @@ class ModWebEditorsMixin(ModWebServiceSupport):
     ) -> NodeFactorioModSettings:
         if model.app_scope != config.AppScopes.factorio.value:
             raise ValueError(f"{model.app_friendly} does not support Factorio mod settings.")
-        if not self._user_has_level(user, model.config_write_level):
+        if not self._user_has_level(user, Power_Level.sudo):
             raise PermissionError(
-                f"{model.config_write_level.name.title()} access is required to delete config files for {model.app_friendly}."
+                f"{Power_Level.sudo.name.title()} access is required to delete config files for {model.app_friendly}."
             )
         node = self._remote_node_link(model.node_name)
         return await self._remote_factorio_mod_settings_delete_async(node, model.app_name, user)
@@ -3070,31 +3031,13 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         )
 
     @staticmethod
-    def _empty_config_list(*, app_name: str, app_friendly: str, node_name: str) -> NodeConfigList:
-        return NodeConfigList(
+    def _empty_config_list(*, app_name: str, app_friendly: str, node_name: str) -> ConfigCatalogue:
+        return ConfigCatalogue(
             app_name=app_name,
             app_friendly=app_friendly,
             node=node_name,
             configs=(),
         )
-
-    def _config_read_level_for_id(self, *, model: ModWebBasePageModel, config_id: str) -> Power_Level:
-        for config_entry in model.configs.configs:
-            if config_entry.id == config_id:
-                return config_entry.read_power_level
-        return model.config_read_level
-
-    def _config_write_level_for_id(self, *, model: ModWebBasePageModel, config_id: str) -> Power_Level:
-        for config_entry in model.configs.configs:
-            if config_entry.id == config_id:
-                return config_entry.write_power_level
-        return model.config_write_level
-
-    def _config_write_level_for_root(self, *, model: ModWebBasePageModel, root_id: str) -> Power_Level:
-        for root in model.configs.roots:
-            if root.id == root_id:
-                return root.write_power_level
-        return model.config_write_level
 
     @staticmethod
     def _hex_color_to_rgba(color_hex: str, *, alpha: float) -> str:
@@ -3182,11 +3125,11 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         return "grey"
 
     @staticmethod
-    def _config_option_label(entry: NodeConfigEntry) -> str:
+    def _config_option_label(entry: ConfigEntry) -> str:
         return f"{entry.root_label} / {entry.relative_path}"
 
     @staticmethod
-    def _config_editor_language(entry: NodeConfigEntry) -> SUPPORTED_LANGUAGES | None:
+    def _config_editor_language(entry: ConfigEntry) -> SUPPORTED_LANGUAGES | None:
         relative_path: PurePosixPath = PurePosixPath(entry.relative_path)
         file_name: str = relative_path.name.casefold()
         suffix: str = relative_path.suffix.casefold()
@@ -3197,15 +3140,15 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         return _CONFIG_EDITOR_LANGUAGE_BY_SUFFIX.get(suffix)
 
     @staticmethod
-    def _configs_by_root(configs: tuple[NodeConfigEntry, ...]) -> dict[str, tuple[NodeConfigEntry, ...]]:
-        grouped: dict[str, list[NodeConfigEntry]] = {}
+    def _configs_by_root(configs: tuple[ConfigEntry, ...]) -> dict[str, tuple[ConfigEntry, ...]]:
+        grouped: dict[str, list[ConfigEntry]] = {}
         for entry in configs:
             grouped.setdefault(entry.root_id, []).append(entry)
-        return {root_id: tuple[NodeConfigEntry, ...](entries) for root_id, entries in grouped.items()}
+        return {root_id: tuple[ConfigEntry, ...](entries) for root_id, entries in grouped.items()}
 
     @classmethod
     def _config_root_options(
-        cls, configs_by_root: Mapping[str, tuple[NodeConfigEntry, ...]]
+        cls, configs_by_root: Mapping[str, tuple[ConfigEntry, ...]]
     ) -> tuple[ModWebSearchOption, ...]:
         options: list[ModWebSearchOption] = []
         for root_id, entries in configs_by_root.items():
@@ -3222,10 +3165,10 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         return tuple(options)
 
     @classmethod
-    def _config_editor_layout(cls, configs: tuple[NodeConfigEntry, ...]) -> ModWebConfigEditorLayout:
+    def _config_editor_layout(cls, configs: tuple[ConfigEntry, ...]) -> ModWebConfigEditorLayout:
         if not configs:
             raise ValueError("Config layout requires at least one config entry.")
-        configs_by_root: dict[str, tuple[NodeConfigEntry, ...]] = cls._configs_by_root(configs)
+        configs_by_root: dict[str, tuple[ConfigEntry, ...]] = cls._configs_by_root(configs)
         if len(configs) == 1:
             shape = ModWebConfigEditorShape.SINGLE_FILE
         elif len(configs_by_root) == 1:
@@ -3242,13 +3185,13 @@ class ModWebEditorsMixin(ModWebServiceSupport):
 
     @classmethod
     def _config_single_file_root_options(
-        cls, configs_by_root: Mapping[str, tuple[NodeConfigEntry, ...]]
+        cls, configs_by_root: Mapping[str, tuple[ConfigEntry, ...]]
     ) -> tuple[ModWebSearchOption, ...]:
         options: list[ModWebSearchOption] = []
         for root_id, entries in configs_by_root.items():
             if len(entries) != 1:
                 raise ValueError(f"Config root {root_id!r} does not contain exactly one file.")
-            entry: NodeConfigEntry = entries[0]
+            entry: ConfigEntry = entries[0]
             options.append(
                 ModWebSearchOption(
                     option_id=entry.id,
@@ -3259,7 +3202,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         return tuple[ModWebSearchOption, ...](options)
 
     @classmethod
-    def _config_file_options(cls, configs: tuple[NodeConfigEntry, ...]) -> tuple[ModWebSearchOption, ...]:
+    def _config_file_options(cls, configs: tuple[ConfigEntry, ...]) -> tuple[ModWebSearchOption, ...]:
         return tuple[ModWebSearchOption, ...](
             ModWebSearchOption(
                 option_id=entry.id,
@@ -3270,7 +3213,7 @@ class ModWebEditorsMixin(ModWebServiceSupport):
         )
 
     @classmethod
-    def _config_options(cls, configs: tuple[NodeConfigEntry, ...]) -> tuple[ModWebSearchOption, ...]:
+    def _config_options(cls, configs: tuple[ConfigEntry, ...]) -> tuple[ModWebSearchOption, ...]:
         return tuple[ModWebSearchOption, ...](
             ModWebSearchOption(
                 option_id=entry.id,
@@ -3558,19 +3501,18 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             entries,
             key=lambda entry: (entry.label.casefold(), entry.relative_path.casefold()),
         )
-        if order is ModWebFileSortOrder.NAME_ASCENDING:
-            return tuple(alphabetic)
-        if order is ModWebFileSortOrder.NAME_DESCENDING:
-            return tuple(reversed(alphabetic))
-        if order is ModWebFileSortOrder.LATEST_MODIFIED:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.modified_at, reverse=True))
-        if order is ModWebFileSortOrder.OLDEST_MODIFIED:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.modified_at))
-        if order is ModWebFileSortOrder.SIZE_DESCENDING:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.size_bytes, reverse=True))
-        if order is ModWebFileSortOrder.SIZE_ASCENDING:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.size_bytes))
-        raise ValueError(f"Unsupported file sort order: {order!r}")
+        match order:
+            case ModWebFileSortOrder.NAME_ASCENDING:
+                return tuple(alphabetic)
+            case ModWebFileSortOrder.NAME_DESCENDING:
+                return tuple(reversed(alphabetic))
+            case ModWebFileSortOrder.LATEST_MODIFIED | ModWebFileSortOrder.OLDEST_MODIFIED:
+                alphabetic.sort(key=lambda entry: entry.modified_at, reverse=order is ModWebFileSortOrder.LATEST_MODIFIED)
+                return tuple(alphabetic)
+            case ModWebFileSortOrder.SIZE_DESCENDING | ModWebFileSortOrder.SIZE_ASCENDING:
+                alphabetic.sort(key=lambda entry: entry.size_bytes, reverse=order is ModWebFileSortOrder.SIZE_DESCENDING)
+                return tuple(alphabetic)
+        _unsupported_sort_order("file", order)
 
     @staticmethod
     def _render_file_sort_select(
@@ -3615,21 +3557,21 @@ class ModWebEditorsMixin(ModWebServiceSupport):
             mods,
             key=lambda entry: (entry.friendly.casefold(), entry.name.casefold(), entry.id),
         )
-        if order is ModWebModSortOrder.NAME_ASCENDING:
-            return tuple(alphabetic)
-        if order is ModWebModSortOrder.NAME_DESCENDING:
-            return tuple(reversed(alphabetic))
-        if order is ModWebModSortOrder.NEWEST:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.added_at, reverse=True))
-        if order is ModWebModSortOrder.OLDEST:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.added_at))
-        if order is ModWebModSortOrder.SIZE_DESCENDING:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.size_bytes, reverse=True))
-        if order is ModWebModSortOrder.SIZE_ASCENDING:
-            return tuple(sorted(alphabetic, key=lambda entry: entry.size_bytes))
-        if order is ModWebModSortOrder.TYPE:
-            return tuple(sorted(alphabetic, key=lambda entry: _MOD_TYPE_SORT_ORDER[entry.mod_type]))
-        raise ValueError(f"Unsupported mod sort order: {order!r}")
+        match order:
+            case ModWebModSortOrder.NAME_ASCENDING:
+                return tuple(alphabetic)
+            case ModWebModSortOrder.NAME_DESCENDING:
+                return tuple(reversed(alphabetic))
+            case ModWebModSortOrder.NEWEST | ModWebModSortOrder.OLDEST:
+                alphabetic.sort(key=lambda entry: entry.added_at, reverse=order is ModWebModSortOrder.NEWEST)
+                return tuple(alphabetic)
+            case ModWebModSortOrder.SIZE_DESCENDING | ModWebModSortOrder.SIZE_ASCENDING:
+                alphabetic.sort(key=lambda entry: entry.size_bytes, reverse=order is ModWebModSortOrder.SIZE_DESCENDING)
+                return tuple(alphabetic)
+            case ModWebModSortOrder.TYPE:
+                alphabetic.sort(key=lambda entry: _MOD_TYPE_SORT_ORDER[entry.mod_type])
+                return tuple(alphabetic)
+        _unsupported_sort_order("mod", order)
 
     @staticmethod
     def _setting_choice_options(setting: NodeSettingEntry, draft: str) -> list[str] | dict[str, str]:

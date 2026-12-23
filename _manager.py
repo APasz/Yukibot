@@ -15,7 +15,7 @@ import hikari
 import lightbulb
 
 import config
-from _async_utils import run_blocking, run_on_loop, wait_with_deferred_cancellation
+from _async_utils import run_blocking, run_blocking_owned, run_on_loop, wait_with_deferred_cancellation
 from _discord import App_Bound, DC_Bound, DC_Relay, Distils, RelayEmbedPayload
 from _file import atomic_write_bytes
 from _utils import format_player_capacity
@@ -549,10 +549,10 @@ class App_Manager(metaclass=config.Singleton):
         if blocker := self.start_blocker(app):
             raise RuntimeError(blocker.message)
         with self._instance_change(app.name):
-            if isinstance(app, App) and app.save_import_pending:
+            if app.save_import_pending:
                 await app.recover_saves()
             if app.settings:
-                app.settings.app.save()
+                await run_blocking_owned(app.settings.refresh_from_disk)
                 if blocker := self.start_blocker(app):
                     raise RuntimeError(blocker.message)
             pending_names = self._pending_start_name_keys()

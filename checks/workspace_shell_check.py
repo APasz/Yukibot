@@ -21,7 +21,7 @@ from node_api.app_state import (
     NodeAppTransitionState,
 )
 from node_api.console import NodeConsoleStdoutSnapshot
-from node_api.files import NodeConfigList
+from apps._config_models import ConfigCatalogue
 from node_auth import NodeApiScope
 from user_preferences import ModWebUserSettings
 from web_api.browser_contracts import BrowserIdentity
@@ -67,7 +67,7 @@ def model() -> ModWebOverviewPageModel:
         supports_configs=False,
         config_read_level=Power_Level.user,
         config_write_level=Power_Level.sudo,
-        configs=NodeConfigList(app_name="example", app_friendly="Example", node="erin", configs=()),
+        configs=ConfigCatalogue(app_name="example", app_friendly="Example", node="erin", configs=()),
         saves=None,
         app_stats=stats,
         app_start_blocked=False,

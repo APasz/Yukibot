@@ -1,6 +1,5 @@
 import enum
 import hashlib
-import importlib
 import importlib.util
 import logging
 import os
@@ -15,7 +14,6 @@ from logging import Logger
 from pathlib import Path
 from subprocess import CompletedProcess
 from threading import Event
-from types import ModuleType
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
@@ -26,17 +24,14 @@ import config
 from _async_utils import run_blocking, run_blocking_cancellable
 from archive_safety import extract_rar_entries, open_rar_archive, validated_archive_member_path, validated_rar_entries
 
-if os.name == "nt":
-    from contextlib import closing
+if TYPE_CHECKING:
+    from _windows_file import WindowsFilePermissions
 
-    import win32file
-    import win32security
-    import winerror
-    import winnt
-
-    if TYPE_CHECKING:
-        # These extension types exist only in the pywin32 stubs.
-        from _win32typing import PySECURITY_ATTRIBUTES, PySECURITY_DESCRIPTOR  # pyright: ignore[reportMissingModuleSource]
+_IS_WINDOWS = os.name == "nt"
+if _IS_WINDOWS:
+    import _windows_file as _windows
+else:
+    _windows = None
 
 log: Logger = logging.getLogger(__name__)
 MOD_UPLOAD_STAGING_PREFIX = ".yukibot-mod-upload-"
@@ -91,120 +86,40 @@ def read_log_tail(path: Path, *, max_lines: int, max_bytes: int | None = None) -
 
 
 def _atomic_io_path(path: Path, *, force_extended: bool = False) -> Path:
-    """Use the Windows extended namespace for long paths and batch identity checks."""
-    if os.name != "nt":
+    if _windows is None:
         return path
-    absolute = os.path.abspath(path)
-    if absolute.startswith(("\\\\?\\", "\\\\.\\")) or (not force_extended and len(absolute.encode("utf-16-le")) < 260 * 2):
-        return path
-    if absolute.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + absolute[2:])
-    return Path("\\\\?\\" + absolute)
+    return _windows.atomic_io_path(path, force_extended=force_extended)
 
 
-if os.name == "nt":
-    @dataclass(frozen=True, slots=True)
-    class _WindowsFilePermissions:
-        """Reuse one DACL snapshot for the replacement and any rollback copy."""
+def _file_permissions(pointer: Path, *, private: bool = False) -> int | WindowsFilePermissions | None:
+    if _windows is not None:
+        return _windows.file_permissions(pointer, private=private)
+    if private:
+        return None
+    try:
+        return stat.S_IMODE(pointer.stat().st_mode)
+    except FileNotFoundError:
+        return None
 
-        attributes: PySECURITY_ATTRIBUTES
-        expected_dacl: str
-        original: PySECURITY_DESCRIPTOR | None
 
-        def apply(self, temporary: Path, handle: int) -> None:
-            """Restore inheritance if needed and verify the open file before writing."""
-            info = win32security.DACL_SECURITY_INFORMATION
-            if self.original is not None:
-                win32security.SetFileSecurity(str(temporary), info, self.original)
-            staged = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT, info)
-            if _windows_dacl(staged) != self.expected_dacl:
-                raise PermissionError(f"Cannot preserve access rules for {temporary}")
-
-    def _windows_dacl(descriptor: PySECURITY_DESCRIPTOR) -> str:
-        return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
-            descriptor, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION
-        )
-
-    def _private_descriptor() -> PySECURITY_DESCRIPTOR:
-        # Match Python's private directory policy for the owner, SYSTEM and Administrators.
-        return win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-            "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", win32security.SDDL_REVISION_1
-        )
-
-    def _file_permissions(pointer: Path, *, private: bool = False) -> _WindowsFilePermissions | None:
-        if private:
-            descriptor = _private_descriptor()
-        else:
-            try:
-                descriptor = win32security.GetFileSecurity(str(pointer), win32security.DACL_SECURITY_INFORMATION)
-            except win32security.error as exc:
-                if exc.winerror == winerror.ERROR_FILE_NOT_FOUND:
-                    return None  # New ordinary files inherit from their parent.
-                raise OSError(None, exc.strerror, str(pointer), exc.winerror) from exc
-
-        attributes = win32security.SECURITY_ATTRIBUTES()
-        attributes.bInheritHandle = False
-        expected = _windows_dacl(descriptor)
-        control, _ = descriptor.GetSecurityDescriptorControl()
-        if control & winnt.SE_DACL_PROTECTED:
-            attributes.SECURITY_DESCRIPTOR = descriptor
-            return _WindowsFilePermissions(attributes, expected, None)
-
-        # CreateFile would merge current parent grants into an unprotected DACL.
-        # Start protected, then restore the original rules before writing any data.
-        attributes.SECURITY_DESCRIPTOR = _private_descriptor()
-        if control & winnt.SE_DACL_AUTO_INHERITED:
-            descriptor.SetSecurityDescriptorControl(winnt.SE_DACL_AUTO_INHERIT_REQ, winnt.SE_DACL_AUTO_INHERIT_REQ)
-        return _WindowsFilePermissions(attributes, expected, descriptor)
-
-    def _stage_file_bytes(pointer: Path, contents: bytes, permissions: _WindowsFilePermissions | None) -> Path:
-        # The destination name may already fill the filesystem's component limit.
-        temporary = _atomic_io_path(pointer.with_name(f".yukibot-{uuid4().hex}.tmp"))
-        try:
-            handle = win32file.CreateFile(
-                str(temporary),
-                win32file.GENERIC_WRITE,
-                0,
-                permissions.attributes if permissions is not None else None,
-                win32file.CREATE_NEW,
-                win32file.FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-            try:
-                with closing(handle):
-                    if permissions is not None:
-                        permissions.apply(temporary, int(handle))
-                    _, written = win32file.WriteFile(int(handle), contents)
-                    if written != len(contents):
-                        raise OSError(f"Incomplete write to {temporary}")
-            except BaseException:
-                temporary.unlink(missing_ok=True)
-                raise
-            return temporary
-        except win32security.error as exc:
-            raise OSError(None, exc.strerror, str(pointer), exc.winerror) from exc
-
-else:
-    def _file_permissions(pointer: Path, *, private: bool = False) -> int | None:
-        if private:
-            return None
-        try:
-            return stat.S_IMODE(pointer.stat().st_mode)
-        except FileNotFoundError:
-            return None
-
-    def _stage_file_bytes(pointer: Path, contents: bytes, permissions: int | None) -> Path:
-        handle = tempfile.NamedTemporaryFile(prefix=".yukibot-", suffix=".tmp", dir=pointer.parent, delete=False)
-        temporary = Path(handle.name)
-        try:
-            with handle:
-                handle.write(contents)
-                if permissions is not None:
-                    os.fchmod(handle.fileno(), permissions)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-        return temporary
+def _stage_file_bytes(pointer: Path, contents: bytes, permissions: int | WindowsFilePermissions | None) -> Path:
+    if _windows is not None:
+        if isinstance(permissions, int):
+            raise TypeError("Windows file staging requires Windows permissions.")
+        return _windows.stage_file_bytes(pointer, contents, permissions)
+    if permissions is not None and not isinstance(permissions, int):
+        raise TypeError("POSIX file staging requires numeric file permissions.")
+    handle = tempfile.NamedTemporaryFile(prefix=".yukibot-", suffix=".tmp", dir=pointer.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(contents)
+            if permissions is not None:
+                os.fchmod(handle.fileno(), permissions)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return temporary
 
 
 def artifact_state(
@@ -237,20 +152,46 @@ def artifact_state(
 
 def sync_directory(pointer: Path) -> None:
     """Flush a rename or unlink on platforms with directory descriptors."""
-    if os.name == "nt":
+    directory_flag: object = getattr(os, "O_DIRECTORY", None)
+    if not isinstance(directory_flag, int):
         return
-    descriptor = os.open(pointer, os.O_RDONLY | os.O_DIRECTORY)
+    descriptor = os.open(pointer, os.O_RDONLY | directory_flag)
     try:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
 
 
-def atomic_write_bytes(pointer: Path, contents: bytes, *, private: bool = False) -> None:
+def has_linked_component(root: Path, target: Path) -> bool:
+    """Check a descendant before resolution, including dangling links and Windows junctions."""
+    for part in target.relative_to(root).parts:
+        if part == "..":
+            raise ValueError("Path must stay under its root.")
+        root /= part
+        if root.is_symlink() or root.is_junction():
+            return True
+    return False
+
+
+def atomic_create_bytes(pointer: Path, contents: bytes) -> None:
+    """Publish a complete new file without replacing a competing writer's file."""
+    pointer = _atomic_io_path(pointer)
+    temporary = _stage_file_bytes(pointer, contents, None)
+    try:
+        pointer.hardlink_to(temporary)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def atomic_write_bytes(
+    pointer: Path, contents: bytes, *, private: bool = False, before_replace: Callable[[], None] | None = None,
+) -> None:
     """Preserve existing permissions unless the caller requests private access."""
     pointer = _atomic_io_path(pointer)
     temporary = _stage_file_bytes(pointer, contents, _file_permissions(pointer, private=private))
     try:
+        if before_replace is not None:
+            before_replace()
         temporary.replace(pointer)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -262,11 +203,13 @@ def _atomic_destination(pointer: Path) -> Path:
     return Path(os.path.realpath(_atomic_io_path(pointer), strict=os.path.ALLOW_MISSING))
 
 
-def atomic_write_files(contents: Mapping[Path, bytes]) -> None:
-    """Stage related small files and roll back replacements if a later replacement fails."""
+def atomic_write_files(
+    contents: Mapping[Path, bytes], *, before_replace: Callable[[], None] | None = None,
+) -> None:
+    """Stage a group, check the precondition once and roll back any failed replacement."""
     if len(contents) == 1:
         pointer, data = next(iter(contents.items()))
-        atomic_write_bytes(_atomic_destination(pointer), data)
+        atomic_write_bytes(_atomic_destination(pointer), data, before_replace=before_replace)
         return
 
     destinations: dict[Path, tuple[Path, bytes]] = {}
@@ -287,6 +230,8 @@ def atomic_write_files(contents: Mapping[Path, bytes]) -> None:
             if permissions is not None:
                 backups[pointer] = _stage_file_bytes(pointer, pointer.read_bytes(), permissions)
             staged[pointer] = _stage_file_bytes(pointer, data, permissions)
+        if before_replace is not None:
+            before_replace()
         try:
             for pointer, _ in destinations.values():
                 staged[pointer].replace(pointer)
@@ -364,9 +309,9 @@ class File_Utils:
     @staticmethod
     def _extract_7z_archive(archive_path: Path, staging_dir: Path) -> None:
         if importlib.util.find_spec("py7zr") is not None:
-            py7zr_module: ModuleType = importlib.import_module("py7zr")
-            seven_zip_file_cls = getattr(py7zr_module, "SevenZipFile")
-            with seven_zip_file_cls(archive_path, mode="r") as archive:
+            from py7zr import SevenZipFile
+
+            with SevenZipFile(archive_path, mode="r") as archive:
                 archive.extractall(path=staging_dir)
             return
 

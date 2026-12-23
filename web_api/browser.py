@@ -1,8 +1,9 @@
 """Shared contracts and page responses for standalone browser pages."""
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from pathlib import Path
 from posixpath import normpath
+from typing import cast
 from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
@@ -25,19 +26,25 @@ from .status_models import StatusPageConfiguration, StatusPageDocument, StatusPa
 from .status_pages import status_page_response
 
 BROWSER_NO_STORE_HEADERS = NO_STORE_HEADERS
+CONFIGS_PREFIX = "/api/workspace/{node_name}/{app_name}/configs"
+MOD_SETTINGS_UPLOAD = "/mod-settings/upload"
 MODS_PREFIX = "/api/workspace/{node_name}/{app_name}/mods"
 SAVES_PREFIX = "/api/workspace/{node_name}/{app_name}/saves"
 WORKSPACE_UPLOAD_SUFFIX = "/upload"
-MULTIPART_UPLOAD = {
-    "requestBody": {
-        "required": True,
-        "content": {"multipart/form-data": {"schema": {
-            "type": "object", "required": ["upload"],
-            "properties": {"upload": {"type": "array", "items": {"type": "string", "format": "binary"}}},
-        }}},
-    },
-}
-_UPLOAD_PATHS = tuple(compile_path(prefix + WORKSPACE_UPLOAD_SUFFIX)[0] for prefix in (MODS_PREFIX, SAVES_PREFIX))
+_BINARY_FILE = {"type": "string", "format": "binary"}
+
+
+def _upload_schema(*, multiple: bool) -> dict[str, object]:
+    upload = {"type": "array", "items": _BINARY_FILE} if multiple else _BINARY_FILE
+    schema = {"type": "object", "required": ["upload"], "properties": {"upload": upload}}
+    return {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": schema}}}}
+
+
+MULTIPART_UPLOAD = _upload_schema(multiple=True)
+SINGLE_FILE_UPLOAD = _upload_schema(multiple=False)
+_UPLOAD_PATHS = tuple(compile_path(path)[0] for path in (
+    MODS_PREFIX + WORKSPACE_UPLOAD_SUFFIX, SAVES_PREFIX + WORKSPACE_UPLOAD_SUFFIX, CONFIGS_PREFIX + MOD_SETTINGS_UPLOAD,
+))
 MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
 SIGN_IN_PATH = "/auth/signin"
 USER_SETTINGS_PATH = "/mod-web/settings"
@@ -60,7 +67,7 @@ class BrowserFormRoute(PrivateFormRoute):
     def validation_detail(self, error: RequestValidationError) -> object:
         return [
             {"loc": issue["loc"], "type": issue["type"], "msg": issue["msg"]}
-            for issue in error.errors()
+            for issue in cast(Sequence[Mapping[str, object]], error.errors())
         ]
 
 
@@ -107,19 +114,35 @@ class BrowserBodyLimitMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
+    @staticmethod
+    def _limits_json_body(scope: Mapping[str, object]) -> bool:
+        if scope.get("type") != "http":
+            return False
+        method = scope["method"]
+        path = scope["path"]
+        if not isinstance(path, str):
+            raise TypeError("ASGI request path must be a string.")
+        if method == "POST":
+            if path == "/api/network/reports" or path.startswith(("/api/app-installer/", "/api/chat/")):
+                return True
+            if any(pattern.fullmatch(path) for pattern in _UPLOAD_PATHS):
+                return False
+        elif method == "PUT":
+            if path == "/api/user-settings" or path.startswith("/api/aliases/users/"):
+                return True
+        else:
+            return False
+        return path != "/api/mirrors/upload" and path.startswith(("/api/monitor/", "/api/workspace/", "/api/mirrors/"))
+
+    @staticmethod
+    def _body_chunk(message: Mapping[str, object]) -> bytes:
+        chunk = message.get("body", b"")
+        if not isinstance(chunk, bytes):
+            raise TypeError("ASGI request body must be bytes.")
+        return chunk
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["method"] == "POST" and any(path.fullmatch(scope["path"]) for path in _UPLOAD_PATHS):
-            await self.app(scope, receive, send)
-            return
-        if scope["type"] != "http" or not (
-            (scope["method"] == "POST" and scope["path"] == "/api/network/reports")
-            or (scope["method"] == "PUT" and scope["path"].startswith("/api/aliases/users/"))
-            or (scope["method"] == "PUT" and scope["path"] == "/api/user-settings")
-            or (scope["method"] in {"PUT", "POST"} and scope["path"].startswith(("/api/monitor/", "/api/workspace/")))
-            or (scope["method"] == "POST" and scope["path"].startswith("/api/app-installer/"))
-            or (scope["method"] == "POST" and scope["path"].startswith("/api/chat/"))
-            or (scope["method"] in {"POST", "PUT"} and scope["path"].startswith("/api/mirrors/") and scope["path"] != "/api/mirrors/upload")
-        ):
+        if not self._limits_json_body(scope):
             await self.app(scope, receive, send)
             return
         chunks: list[bytes] = []
@@ -128,7 +151,7 @@ class BrowserBodyLimitMiddleware:
             message = await receive()
             if message["type"] == "http.disconnect":
                 return
-            chunk = message.get("body", b"")
+            chunk = self._body_chunk(message)
             size += len(chunk)
             if size > MAX_BROWSER_JSON_BYTES:
                 await JSONResponse(

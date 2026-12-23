@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import unittest
 from collections import deque
@@ -188,6 +189,32 @@ class DiscordRelayAttachmentNameTests(unittest.TestCase):
         self.assertEqual([variant.label for variant in variants], ["original", "mediumgif", "tinygif"])
         self.assertEqual(variants[0].size_bytes, 7847765)
         self.assertEqual((variants[2].width, variants[2].height), (220, 123))
+
+    def test_tenor_variants_skip_invalid_and_duplicate_formats(self) -> None:
+        formats = {
+            "zgif": {"url": "https://media.tenor.com/last.gif"},
+            "agif": {"url": "https://media.tenor.com/extra.gif"},
+            "tinygif": {"url": "https://media.tenor.com/original.gif"},
+            "mediumgif": False,
+            "gif": {
+                "url": "https://media.tenor.com/original.gif",
+                "dims": [True, 120],
+                "size": False,
+                "duration": True,
+            },
+        }
+        results = [None, {"media_formats": formats}]
+        payload = json.dumps({"gifs": {"byId": {"123": {"results": results}}}})
+        variants = Message._tenor_gif_variants_from_store_cache(
+            f'<script id="store-cache">{payload}</script>',
+            "https://tenor.com/view/example-123",
+        )
+
+        self.assertEqual([variant.key for variant in variants], ["gif", "agif", "zgif"])
+        original = variants[0]
+        self.assertEqual((original.width, original.height), (None, 120))
+        self.assertIsNone(original.size_bytes)
+        self.assertIsNone(original.duration_seconds)
 
 
 class DiscordRelayWebChatTests(unittest.IsolatedAsyncioTestCase):
@@ -1007,8 +1034,9 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         gate = asyncio.Event()
         delivery_order: list[str] = []
 
-        async def send_discord(event: ChatEvent, channel_id: hikari.Snowflakeish) -> None:
+        async def send_discord(event: ChatEvent, channel_id: hikari.Snowflakeish, *, source_app: object | None) -> None:
             del event, channel_id
+            self.assertIsNone(source_app)
             await asyncio.wait_for(gate.wait(), timeout=0.1)
             delivery_order.append("discord")
 
@@ -1044,9 +1072,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
         delivered_targets: list[str] = []
 
-        async def send_discord(event: ChatEvent, channel_id: hikari.Snowflakeish) -> None:
-            del event, channel_id
-            raise RuntimeError("discord send failed")
+        send_discord = AsyncMock(side_effect=RuntimeError("discord send failed"))
 
         async def send_app(event: ChatEvent, app: object) -> None:
             del event, app
@@ -1065,6 +1091,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         with patch("_discord.log.exception") as exception_mock:
             await relay._deliver_chat_event(event)
 
+        send_discord.assert_awaited_once_with(event, hikari.Snowflake(111), source_app=None)
         self.assertEqual(delivered_targets, ["app"])
         self.assertEqual(exception_mock.call_args.args[0], "Chat bridge delivery failed: room=%s event=%s target=%s")
         self.assertEqual(exception_mock.call_args.args[1], "minecraft_alpha")
@@ -1704,36 +1731,9 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         cast(Any, relay)._chat_apps = {}
         cast(Any, relay)._discord_text_for_event = AsyncMock(return_value=("hello", set()))
         cast(Any, relay).resolve_channel = AsyncMock()
-        rest = SimpleNamespace(
-            _request=AsyncMock(
-                return_value={
-                    "id": "903",
-                    "channel_id": "222",
-                    "guild_id": "10",
-                    "author": {
-                        "id": "999",
-                        "username": "Yuki",
-                        "discriminator": "0",
-                        "avatar": None,
-                    },
-                    "content": "",
-                    "timestamp": "2024-01-01T00:00:00.000000+00:00",
-                    "edited_timestamp": None,
-                    "tts": False,
-                    "mention_everyone": False,
-                    "mentions": [],
-                    "mention_roles": [],
-                    "attachments": [],
-                    "embeds": [],
-                    "pinned": False,
-                    "type": 0,
-                }
-            ),
-            _entity_factory=SimpleNamespace(
-                deserialize_message=Mock(return_value=SimpleNamespace(id=hikari.Snowflake(903)))
-            ),
-        )
-        relay.bot = cast(Any, SimpleNamespace(rest=rest))
+        rest = Mock(spec=hikari.api.RESTClient)
+        rest.forward_message.return_value = SimpleNamespace(id=hikari.Snowflake(903))
+        relay.bot = Mock(spec=hikari.GatewayBot, rest=rest)
         channel_id = hikari.Snowflake(222)
         channel = SimpleNamespace(
             id=channel_id,
@@ -1764,17 +1764,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         await relay._send_chat_event_to_discord(event, channel_id)
 
         channel.send.assert_awaited_once()
-        rest._request.assert_awaited_once()
-        self.assertEqual(
-            rest._request.await_args.kwargs["json"],
-            {
-                "message_reference": {
-                    "type": hikari_messages.MessageReferenceType.FORWARD.value,
-                    "message_id": "555",
-                    "channel_id": "111",
-                }
-            },
-        )
+        rest.forward_message.assert_awaited_once_with(channel_to=channel_id, message=555, channel_from=111)
         self.assertEqual(
             relay._discord_message_id_for_event_in_channel(event_id=event.id, channel_id=channel_id),
             903,
@@ -1787,8 +1777,8 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         cast(Any, relay)._chat_apps = {}
         cast(Any, relay)._discord_text_for_event = AsyncMock(return_value=("hello", set()))
         cast(Any, relay).resolve_channel = AsyncMock()
-        rest = SimpleNamespace(_request=AsyncMock(), _entity_factory=SimpleNamespace(deserialize_message=Mock()))
-        relay.bot = cast(Any, SimpleNamespace(rest=rest))
+        rest = Mock(spec=hikari.api.RESTClient)
+        relay.bot = Mock(spec=hikari.GatewayBot, rest=rest)
         channel_id = hikari.Snowflake(333)
         channel = SimpleNamespace(
             id=channel_id,
@@ -1816,7 +1806,7 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
         with patch("_discord.log.exception") as exception_mock:
             await relay._send_chat_event_to_discord(event, channel_id)
 
-        rest._request.assert_not_awaited()
+        rest.forward_message.assert_not_awaited()
         exception_mock.assert_called_once()
 
     async def test_chat_reference_from_discord_message_uses_tracked_relay_reference_for_relay_bot_message(self) -> None:
@@ -1899,6 +1889,17 @@ class DiscordRelayDiscordEndpointTests(unittest.IsolatedAsyncioTestCase):
                 discord_user_id=42,
             ),
         )
+
+    def test_partial_discord_reference_handles_undefined_fields(self) -> None:
+        relay = object.__new__(DC_Relay)
+        message = Mock(
+            spec=hikari.PartialMessage,
+            content=hikari.UNDEFINED,
+            stickers=hikari.UNDEFINED,
+            attachments=hikari.UNDEFINED,
+        )
+
+        self.assertEqual(relay._chat_reference_content_for_discord_message(message), "Sent a message")
 
     async def test_chat_reference_from_discord_message_fetches_missing_referenced_message(self) -> None:
         relay = object.__new__(DC_Relay)

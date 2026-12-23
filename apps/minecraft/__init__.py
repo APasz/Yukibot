@@ -37,7 +37,7 @@ from _discord import (
     URLVariant,
     render_plain_reference_prefix,
 )
-from _file import require_free_disk_space
+from _file import has_linked_component, require_free_disk_space
 from _json_data import decode_json
 from _minecraft_heads import minecraft_avatar_uri
 from _security import Power_Level
@@ -61,7 +61,9 @@ from apps._config import (
     known_mod_page_provider_for_url,
     normalise_app_version,
 )
-from apps._config_files import AppConfigFileKind, AppConfigFileRoot
+from apps._config_files import AppConfigFileRoot, read_config_bytes
+from apps._config_models import AppConfigFileKind, ConfigRootMode
+from apps._config_syntax import ConfigSyntax
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
@@ -86,17 +88,17 @@ from apps._settings import (
     Setting,
     Setting_Group,
     Setting_Label,
-    Settings_Manager,
     SettingsConflictError,
     SettingsSnapshot,
     StringSettingSpec,
     file_reference_source,
     reference_ids,
+    watch_settings_files,
 )
 from apps._structured_settings import SettingChange, StructuredField
 from apps._tailer import Tailer
 from apps.minecraft import computercraft
-from apps.minecraft.properties import parse_properties, replace_properties
+from apps._java_properties import parse_properties, replace_properties
 from config import Activity_Manager
 from relay_notices import (
     GameDeathKind,
@@ -1971,12 +1973,17 @@ class MinecraftServerPropertiesSnapshot:
     @classmethod
     def load(cls, pointer: Path) -> "MinecraftServerPropertiesSnapshot":
         properties = _load_server_properties_map(pointer)
+        try:
+            max_players = _parse_optional_server_int(properties.get("max-players"), key="max-players")
+        except ValueError:
+            # Player capacity is diagnostic only. Unsupported values must not block port reservations.
+            max_players = None
         return cls(
             server_port=_parse_optional_server_int(properties.get("server-port"), key="server-port"),
             enable_rcon=_parse_optional_server_bool(properties.get("enable-rcon"), key="enable-rcon"),
             rcon_port=_parse_optional_server_int(properties.get("rcon.port"), key="rcon.port"),
             rcon_password=properties.get("rcon.password"),
-            max_players=_parse_optional_server_int(properties.get("max-players"), key="max-players"),
+            max_players=max_players,
             enable_query=_parse_optional_server_bool(properties.get("enable-query"), key="enable-query"),
             query_port=_parse_optional_server_int(properties.get("query.port"), key="query.port"),
             management_server_enabled=_parse_optional_server_bool(
@@ -2885,9 +2892,9 @@ def _world_path(directory: Path, level: object, *children: str) -> Path:
         raise ValueError("Level Name must be a relative folder inside the instance.")
 
     def resolve_child(root: Path, name: str) -> Path:
-        path = (root / name).resolve()
-        if root not in path.parents:
-            raise ValueError("The world and its configuration must stay inside the instance.")
+        path = root / name
+        if not path.is_relative_to(root) or path == root or has_linked_component(root, path):
+            raise ValueError("The world and its configuration must stay inside the instance without links.")
         return path
 
     path = resolve_child(directory.resolve(), level)
@@ -3004,7 +3011,10 @@ def _computer_craft_settings() -> tuple[Setting[bool] | Setting[int] | Setting[s
 
 
 class Minecraft_Settings(App_Settings):
-    def __init__(self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None) -> None:
+    def __init__(
+        self, pointer: Path, *, version_getter: Callable[[], AppVersion | None] | None = None,
+        allow_incompatible: bool = False,
+    ) -> None:
         self._level_name = Setting[str](
             StringSettingSpec(raw_validator=_valid_world_name, hints=SettingHints.for_reference("worlds", strict=False)),
             "Level Name",
@@ -3125,7 +3135,7 @@ class Minecraft_Settings(App_Settings):
         ]
         self._server_setting_keys = frozenset(setting.key for setting in options)
         options.extend(self._computer_craft.values())
-        super().__init__(pointer, options, version_getter=version_getter)
+        super().__init__(pointer, options, version_getter=version_getter, allow_incompatible=allow_incompatible)
         self.register_reference_source("worlds", self._world_references)
 
     def _world_references(self) -> Mapping[str, str]:
@@ -3197,6 +3207,13 @@ class Minecraft_Settings(App_Settings):
             ),
         )
 
+    def uses_config_file(self, path: Path) -> bool:
+        if super().uses_config_file(path):
+            return True
+        return path.name == _COMPUTERCRAFT_CONFIG_FILE_NAME and (
+            self.config_warning is not None or self.files_changed() or path == self._computer_craft_target()[1]
+        )
+
     def _computer_craft_values(self) -> dict[str, computercraft.Scalar]:
         return {key: setting.require_value() for key, setting in self._computer_craft.items()}
 
@@ -3246,11 +3263,13 @@ class Minecraft_Settings(App_Settings):
         computer_craft_values = self._computer_craft_values()
         target = self._computer_craft_target()
         world_changed = self._computer_craft_source is not None and self._computer_craft_source != target
+        check = watch_settings_files(target[1]) if self._computer_craft_available else None
         contents = self._computer_craft_settings_contents(
             computer_craft_values, rules, rules_revision, world_changed=world_changed,
         )
-        contents[self.pointer] = string.encode(config.STR_ENCODE)
-        self._write_settings_files(contents)
+        self._write_settings_files(
+            {self.pointer: string.encode(config.STR_ENCODE), **contents}, check_merged=check if contents else None,
+        )
         if world_changed:
             self._clear_computer_craft()
             log.info("Minecraft world changed; reload required for ComputerCraft settings: file=%s", self.pointer)
@@ -3331,6 +3350,8 @@ class Minecraft(App[Minecraft_Config]):
         LogPattern("logs/kubejs/server.log", LogSource.MOD),
     )
     cfg_cls: type[Minecraft_Config] = Minecraft_Config
+    _rcon_host: str
+    _rcon_port: int
     _runtime: MinecraftRuntimeInfo | None = None
     chat_relay_outbound = True
     relay_advancement_terms = RelayAdvancementTerms("Advancement", "Advancements")
@@ -3345,7 +3366,7 @@ class Minecraft(App[Minecraft_Config]):
         file_settings: Path = cfg.directory.absolute() / "server.properties"
         self.cmd_start = ["bash", "run.sh"]
         self.process = None
-        settings = Minecraft_Settings(file_settings, version_getter=lambda: cfg.version)
+        settings = Minecraft_Settings(file_settings, allow_incompatible=True, version_getter=lambda: cfg.version)
         settings.register_reference_source("items", file_reference_source(
             self._existing_item_registry_path,
             lambda path: {item: item for item in MinecraftItemRegistrySnapshot.read(path).item_ids},
@@ -3356,18 +3377,8 @@ class Minecraft(App[Minecraft_Config]):
         self._server_properties: MinecraftServerPropertiesSnapshot | None = _load_server_properties_snapshot(
             file_settings
         )
-        self._rcon_host: str = cfg.api_host or "localhost"
-        self._rcon_port: int = cfg.api_port or (
-            self._server_properties.rcon_port
-            if self._server_properties and self._server_properties.rcon_port is not None
-            else DEFAULT_MINECRAFT_RCON_PORT
-        )
-        self._relay: RconClient = RconClient(
-            self.check_running,
-            self._rcon_port,
-            host=self._rcon_host,
-            label=f"minecraft:{cfg.name}",
-        )
+        self._rcon_host, self._rcon_port = self._rcon_endpoint()
+        self._relay = self._rcon_client()
         self._tail: Tailer | None = None
         self._tail_machers: set[Callable[[str], Awaitable[None]]] = set()
         self._minecraft_item_icon_archive_cache_lock = threading.Lock()
@@ -3441,15 +3452,16 @@ class Minecraft(App[Minecraft_Config]):
         return self.available_console_actions(_MINECRAFT_CONSOLE_ACTIONS)
 
     @property
-    def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
-        roots: list[AppConfigFileRoot] = [
+    def config_access_roots(self) -> tuple[AppConfigFileRoot, ...]:
+        return (
             AppConfigFileRoot(
                 id="server",
                 label="Server Properties",
                 path=self._file_settings,
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset[str]({".properties"}),
+                syntax=ConfigSyntax.TEXT,  # The world validator already parses Java properties.
                 content_validator=lambda source: _validate_world_properties(self.directory, source),
             ),
             AppConfigFileRoot(
@@ -3459,13 +3471,20 @@ class Minecraft(App[Minecraft_Config]):
                 kind=AppConfigFileKind.MOD,
                 read_power_level_override=Power_Level.visitor,
             ),
-            AppConfigFileRoot(
-                id="server-config",
-                label="Server Config",
-                path=self._world_directory_path("serverconfig"),
-                kind=AppConfigFileKind.GAME,
-            ),
-        ]
+        )
+
+    @property
+    def config_file_roots(self) -> tuple[AppConfigFileRoot, ...]:
+        roots = list(self.config_access_roots)
+        try:
+            world_configs = self._world_directory_path("serverconfig")
+        except (OSError, ValueError) as error:
+            # Keep server.properties accessible for repair even if the world cannot be resolved.
+            log.warning("World configs unavailable in %s (%s)", self.directory, type(error).__name__)
+        else:
+            roots.append(AppConfigFileRoot(
+                id="server-config", label="Server Config", path=world_configs, kind=AppConfigFileKind.GAME,
+            ))
         if self._has_enabled_kubejs_mod():
             roots.extend(
                 AppConfigFileRoot(
@@ -3534,13 +3553,13 @@ class Minecraft(App[Minecraft_Config]):
         return frozenset(entry.id for entry in entries if entry.path == configured)
 
     def _world_directory_path(self, *children: str) -> Path:
-        manager: Settings_Manager | None = getattr(self, "settings", None)
-        setting = manager.app.get_setting("level-name") if manager is not None else None
-        if setting is None:
-            pointer = self.directory / "server.properties"
-            level = _stored_world_name(pointer.read_text(config.STR_ENCODE)) if pointer.exists() else _DEFAULT_WORLD
+        # A game or external editor can change the destination independently of Settings.
+        try:
+            data = read_config_bytes(self.directory / "server.properties")
+        except FileNotFoundError:
+            level = _DEFAULT_WORLD
         else:
-            level = setting.require_value()
+            level = _stored_world_name(data.decode(config.STR_ENCODE))
         return _world_path(self.directory, level, *children)
 
     @property
@@ -4004,6 +4023,22 @@ class Minecraft(App[Minecraft_Config]):
             self.persist_instance_config_overrides()
         return True
 
+    def _rcon_endpoint(self) -> tuple[str, int]:
+        port = self._server_properties.rcon_port if self._server_properties else None
+        return self.cfg.api_host or "localhost", self.cfg.api_port or port or DEFAULT_MINECRAFT_RCON_PORT
+
+    def _rcon_client(self) -> RconClient:
+        return RconClient(self.check_running, self._rcon_port, host=self._rcon_host, label=f"minecraft:{self.name}")
+
+    async def _refresh_rcon(self) -> None:
+        """Keep a live relay on its original endpoint until the server restarts."""
+        self._server_properties = await run_blocking(_load_server_properties_for_port_claims, self._file_settings)
+        endpoint = self._rcon_endpoint()
+        if endpoint != (self._rcon_host, self._rcon_port):
+            await self._relay.teardown()
+            self._rcon_host, self._rcon_port = endpoint
+            self._relay = self._rcon_client()
+
     async def _stop_runtime_services(self) -> None:
         self._running = False
         await self._players.stop()
@@ -4029,6 +4064,7 @@ class Minecraft(App[Minecraft_Config]):
         self._sync_kubejs_yuki_log_script()
         self._sync_kubejs_recipe_script()
         self._sync_kubejs_item_registry_script()
+        await self._refresh_rcon()
         log.info(
             "Minecraft config for %s: server_properties=%s exists=%s rcon_host=%s rcon_port=%s file_enable_rcon=%s file_rcon_port=%s file_max_players=%s file_password_state=%s password_match=%s",
             self.name,

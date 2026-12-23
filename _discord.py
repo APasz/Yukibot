@@ -18,7 +18,7 @@ from logging import Logger
 from pathlib import Path
 from re import Pattern
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Literal, Protocol, SupportsInt, cast, runtime_checkable
+from typing import TYPE_CHECKING, Final, Protocol, SupportsInt, cast, runtime_checkable
 from urllib.parse import urlparse
 
 import aiohttp
@@ -27,9 +27,9 @@ import hikari
 import lightbulb
 from hikari import messages as hikari_messages
 from hikari.guilds import Member, Role
-from hikari.internal import routes
 from hikari.users import OwnUser
 from pathvalidate import sanitize_filename
+from pydantic import JsonValue
 from TenorGrabber import tenorgrabber
 
 import authority_service
@@ -38,6 +38,7 @@ from _async_utils import run_blocking
 from _audit import tenor_log
 from _authority import AuthorityResource, read_json_object
 from _file import File_Utils
+from _json_data import decode_json
 from _minecraft_heads import minecraft_avatar_uri, minecraft_dev_bypass_head_data_uri
 from _resolator import Resolutator
 from _security import Access_Control
@@ -69,8 +70,33 @@ from relay_notices import (
     render_notice_text,
 )
 
+
+class AM_Receiver(Protocol):
+    async def send(self, payload: App_Bound) -> None: ...
+
+
 if TYPE_CHECKING:
-    from apps._app import App
+    class App(Protocol):
+        """The app interface used by the Discord relay."""
+
+        name: str
+        friendly: str
+        scope: str
+        chat_channel: hikari.Snowflake | None
+        manage_embed_color: int
+        _running: bool
+
+        @property
+        def am_receiver(self) -> AM_Receiver | None: ...
+
+        @cached_property
+        def name_cache(self) -> Name_Cache: ...
+
+        @property
+        def supports_chat_relay(self) -> bool: ...
+
+        @property
+        def supports_inbound_chat_relay(self) -> bool: ...
 
 
 @runtime_checkable
@@ -116,12 +142,7 @@ _TENOR_VIEW_POST_ID_RE: Pattern[str] = re.compile(r"-(?P<post_id>\d+)$")
 _TENOR_STORE_CACHE_RE: Pattern[str] = re.compile(
     r'<script id="store-cache"[^>]*>(?P<payload>.*?)</script>', re.IGNORECASE | re.DOTALL
 )
-_TENOR_GIF_VARIANT_ORDER: tuple[Literal["gif"], Literal["mediumgif"], Literal["tinygif"], Literal["nanogif"]] = (
-    "gif",
-    "mediumgif",
-    "tinygif",
-    "nanogif",
-)
+_TENOR_GIF_VARIANT_ORDER: Final = ("gif", "mediumgif", "tinygif", "nanogif")
 _ATTACHMENT_EXTENSION_RE: Pattern[str] = re.compile(r"\.[A-Za-z0-9]{1,16}$")
 _ATTACHMENT_UNSAFE_NAME_CHARS_RE: Pattern[str] = re.compile(r"[\r\n\t,\[\]]+")
 _ATTACHMENT_MULTI_SPACE_RE: Pattern[str] = re.compile(r"\s+")
@@ -284,10 +305,6 @@ def normalise_attachment_relay_name(attachment: hikari.Attachment) -> str:
     if extension is None:
         return stem
     return f"{stem}{extension}"
-
-
-class AM_Receiver(Protocol):
-    async def send(self, payload: App_Bound): ...
 
 
 class Distils:
@@ -703,74 +720,42 @@ class Message:
         return match.group("post_id")
 
     @staticmethod
-    def _tenor_store_cache_payload(raw_html: str) -> Mapping[str, object] | None:
+    def _tenor_media_formats(raw_html: str, post_id: str) -> Mapping[str, JsonValue] | None:
         match = _TENOR_STORE_CACHE_RE.search(raw_html)
         if match is None:
             return None
         try:
-            payload = json.loads(html.unescape(match.group("payload")))
+            payload = decode_json(html.unescape(match.group("payload")))
         except json.JSONDecodeError:
             return None
-        if not isinstance(payload, Mapping):
+
+        for key in ("gifs", "byId", post_id, "results"):
+            if not isinstance(payload, dict):
+                return None
+            payload = payload.get(key)
+        if not isinstance(payload, list):
             return None
-        return payload
-
-    @staticmethod
-    def _is_tenor_gif_variant_key(key: str) -> bool:
-        return key == "gif" or (key.endswith("gif") and key != "gifpreview")
-
-    @classmethod
-    def _ordered_tenor_gif_variant_keys(cls, media_formats: Mapping[str, object]) -> tuple[str, ...]:
-        preferred_keys = tuple(key for key in _TENOR_GIF_VARIANT_ORDER if isinstance(media_formats.get(key), Mapping))
-        extra_keys = tuple(
-            sorted(
-                key
-                for key, value in media_formats.items()
-                if isinstance(key, str)
-                and cls._is_tenor_gif_variant_key(key)
-                and key not in _TENOR_GIF_VARIANT_ORDER
-                and isinstance(value, Mapping)
-            )
-        )
-        return preferred_keys + extra_keys
+        result = next((item for item in payload if isinstance(item, dict)), None)
+        formats = result.get("media_formats") if result is not None else None
+        return formats if isinstance(formats, dict) else None
 
     @classmethod
     def _tenor_gif_variants_from_store_cache(cls, raw_html: str, url: str) -> tuple[URLVariant, ...]:
         post_id = cls._tenor_view_post_id(url)
         if post_id is None:
             return ()
-        store_cache = cls._tenor_store_cache_payload(raw_html)
-        if store_cache is None:
-            return ()
-        raw_gifs = store_cache.get("gifs")
-        if not isinstance(raw_gifs, Mapping):
-            return ()
-        raw_by_id = raw_gifs.get("byId")
-        if not isinstance(raw_by_id, Mapping):
-            return ()
-        raw_entry = raw_by_id.get(post_id)
-        if not isinstance(raw_entry, Mapping):
-            return ()
-        raw_results = raw_entry.get("results")
-        if not isinstance(raw_results, list):
-            return ()
-        raw_result = next((item for item in raw_results if isinstance(item, Mapping)), None)
-        if raw_result is None:
-            return ()
-        raw_media_formats = raw_result.get("media_formats")
-        if not isinstance(raw_media_formats, Mapping):
+        media_formats = cls._tenor_media_formats(raw_html, post_id)
+        if not media_formats:
             return ()
 
-        media_formats: dict[str, Mapping[str, object]] = {
-            key: value
-            for key, value in raw_media_formats.items()
-            if isinstance(key, str) and isinstance(value, Mapping)
-        }
+        extra_keys = sorted(
+            key for key in media_formats if key.endswith("gif") and key not in _TENOR_GIF_VARIANT_ORDER
+        )
         variants: list[URLVariant] = []
         seen_urls: set[str] = set()
-        for key in cls._ordered_tenor_gif_variant_keys(media_formats):
+        for key in (*_TENOR_GIF_VARIANT_ORDER, *extra_keys):
             raw_variant = media_formats.get(key)
-            if raw_variant is None:
+            if not isinstance(raw_variant, dict):
                 continue
             variant_url = raw_variant.get("url")
             if not isinstance(variant_url, str) or not variant_url:
@@ -781,14 +766,12 @@ class Message:
             width: int | None = None
             height: int | None = None
             if isinstance(raw_dims, list) and len(raw_dims) >= 2:
-                raw_width = raw_dims[0]
-                raw_height = raw_dims[1]
-                if isinstance(raw_width, int) and not isinstance(raw_width, bool):
-                    width = raw_width
-                if isinstance(raw_height, int) and not isinstance(raw_height, bool):
-                    height = raw_height
+                if type(raw_dims[0]) is int:
+                    width = raw_dims[0]
+                if type(raw_dims[1]) is int:
+                    height = raw_dims[1]
             raw_size_bytes = raw_variant.get("size")
-            size_bytes = raw_size_bytes if isinstance(raw_size_bytes, int) and not isinstance(raw_size_bytes, bool) else None
+            size_bytes = raw_size_bytes if type(raw_size_bytes) is int else None
             raw_duration = raw_variant.get("duration")
             duration_seconds = (
                 float(raw_duration)
@@ -1400,7 +1383,7 @@ class DC_Relay(metaclass=Singleton):
     def set_event_loop(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
         self._relay_loop = loop or asyncio.get_running_loop()
 
-    async def setup(self):
+    async def setup(self) -> None:
         self.set_event_loop()
         self._queue_worker_should_run = True
         self._start_queue_worker()
@@ -1408,22 +1391,15 @@ class DC_Relay(metaclass=Singleton):
     async def close(self) -> None:
         self._queue_worker_should_run = False
 
-        restart_task = getattr(self, "_queue_worker_restart_task", None)
-        if restart_task is not None and not restart_task.done():
-            restart_task.cancel()
+        for task in (self._queue_worker_restart_task, self._read_task):
+            if task is None or task.done():
+                continue
+            task.cancel()
             try:
-                await restart_task
+                await task
             except asyncio.CancelledError:
                 pass
         self._queue_worker_restart_task = None
-
-        read_task = getattr(self, "_read_task", None)
-        if read_task is not None and not read_task.done():
-            read_task.cancel()
-            try:
-                await read_task
-            except asyncio.CancelledError:
-                pass
         self._read_task = None
         self._queue_worker_status = RelayWorkerStatus.STOPPED
 
@@ -1431,7 +1407,7 @@ class DC_Relay(metaclass=Singleton):
         self._voice_tts = voice_tts
 
     def _start_queue_worker(self) -> None:
-        existing_task = getattr(self, "_read_task", None)
+        existing_task = self._read_task
         if existing_task is not None and not existing_task.done():
             self._queue_worker_status = RelayWorkerStatus.RUNNING
             return
@@ -1471,7 +1447,7 @@ class DC_Relay(metaclass=Singleton):
             self._queue_worker_status = RelayWorkerStatus.STOPPED
             return
 
-        restart_task = getattr(self, "_queue_worker_restart_task", None)
+        restart_task = self._queue_worker_restart_task
         if restart_task is not None and not restart_task.done():
             return
 
@@ -1488,7 +1464,7 @@ class DC_Relay(metaclass=Singleton):
         )
 
     def _handle_queue_worker_done(self, task: asyncio.Task[None]) -> None:
-        if task is not getattr(self, "_read_task", None):
+        if task is not self._read_task:
             return
 
         self._read_task = None
@@ -1637,17 +1613,12 @@ class DC_Relay(metaclass=Singleton):
     def _discord_guild_name(self, guild_id: hikari.Snowflakeish | None) -> str | None:
         if guild_id is None:
             return None
-        manager = getattr(self, "manager", None)
-        bot = getattr(manager, "bot", None) if manager is not None else None
-        if bot is None:
-            bot = getattr(self, "bot", None)
-        cache = getattr(bot, "cache", None) if bot is not None else None
-        get_guild = getattr(cache, "get_guild", None) if cache is not None else None
-        guild = get_guild(int(hikari.Snowflake(guild_id))) if callable(get_guild) else None
-        guild_name = getattr(guild, "name", None)
-        if isinstance(guild_name, str) and guild_name.strip():
-            return guild_name
-        return None
+        bot: hikari.GatewayBot | None = getattr(self, "bot", None)
+        cache: hikari.api.Cache | None = getattr(bot, "cache", None)
+        if cache is None:
+            return None
+        guild = cache.get_guild(hikari.Snowflake(guild_id))
+        return guild.name if guild is not None and guild.name.strip() else None
 
     async def _is_active_app_chat_channel(self, app: "App", channel_id: hikari.Snowflakeish) -> bool:
         channel_snowflake = hikari.Snowflake(channel_id)
@@ -2343,7 +2314,7 @@ class DC_Relay(metaclass=Singleton):
 
     def _discord_message_author_display_name(
         self,
-        message: hikari.Message,
+        message: hikari.PartialMessage,
         *,
         guild_id: hikari.Snowflakeish | None,
     ) -> str:
@@ -2365,19 +2336,18 @@ class DC_Relay(metaclass=Singleton):
             return fallback
         return "Unknown"
 
-    def _chat_reference_content_for_discord_message(self, message: hikari.Message) -> str:
+    def _chat_reference_content_for_discord_message(self, message: hikari.PartialMessage) -> str:
         raw_content = str(message.content or "").strip()
         if raw_content:
             parsed_content, _ = self.names.parse_mentions(raw_content)
             content = Message.demojise_discord(parsed_content).strip()
             if content:
                 return content
-        sticker_count = len(message.stickers)
-        if sticker_count > 0:
+        if message.stickers:
             content = self._compose_relay_message_body(
                 "",
                 attachment_count=0,
-                sticker_count=sticker_count,
+                sticker_count=len(message.stickers),
                 sticker_names=self._sticker_display_names(message.stickers),
             )
             if content:
@@ -2478,40 +2448,24 @@ class DC_Relay(metaclass=Singleton):
                 rendered_snapshots.append(rendered)
         return " ... ".join(rendered_snapshots)
 
-    async def _resolve_referenced_discord_message(self, message: hikari.Message) -> hikari.Message | None:
-        referenced_message = getattr(message, "referenced_message", None)
+    async def _resolve_referenced_discord_message(self, message: hikari.Message) -> hikari.PartialMessage | None:
+        referenced_message: hikari.PartialMessage | None = getattr(message, "referenced_message", None)
         if referenced_message is not None and referenced_message is not hikari.UNDEFINED:
-            return cast(hikari.Message, referenced_message)
+            return referenced_message
 
-        reference = getattr(message, "message_reference", None)
-        if reference is None or reference is hikari.UNDEFINED:
+        reference = message.message_reference
+        if reference is None:
             return None
 
-        reference_message_id = getattr(reference, "id", None)
-        if reference_message_id is None:
-            reference_message_id = getattr(reference, "message_id", None)
-        if not isinstance(reference_message_id, int | str | hikari.Snowflake):
+        message_id: object = getattr(reference, "id", None)
+        if message_id is None:
+            message_id = getattr(reference, "message_id", None)
+        if not isinstance(message_id, int | str):
             return None
-        reference_message_snowflake = hikari.Snowflake(reference_message_id)
-
-        reference_channel_id = getattr(reference, "channel_id", None)
-        if not isinstance(reference_channel_id, int | str | hikari.Snowflake):
-            reference_channel_id = getattr(message, "channel_id", None)
-        if not isinstance(reference_channel_id, int | str | hikari.Snowflake):
-            return None
-        reference_channel_snowflake = hikari.Snowflake(reference_channel_id)
-
-        resolver = getattr(self, "reso", None)
-        if resolver is None:
-            return None
-
-        resolved_message = await cast(Resolutator, resolver).message(
-            reference_message_snowflake,
-            reference_channel_snowflake,
-        )
-        if resolved_message is None:
-            return None
-        return cast(hikari.Message, resolved_message)
+        channel_id: object = getattr(reference, "channel_id", None)
+        if not isinstance(channel_id, int | str):
+            channel_id = message.channel_id
+        return await self.reso.message(hikari.Snowflake(message_id), hikari.Snowflake(channel_id))
 
     def _chat_event_for_discord_source_message(
         self,
@@ -2531,13 +2485,12 @@ class DC_Relay(metaclass=Singleton):
     def _chat_reference_from_resolved_discord_message(
         self,
         message: hikari.Message,
-        referenced_message: hikari.Message,
+        referenced_message: hikari.PartialMessage,
         *,
         room_id: str | None = None,
         guild_id: hikari.Snowflakeish | None,
     ) -> ChatMessageReference | None:
-        resolved_referenced_message = referenced_message
-        reference_channel_id = getattr(resolved_referenced_message, "channel_id", None)
+        reference_channel_id = getattr(referenced_message, "channel_id", None)
         if not isinstance(reference_channel_id, int | str | hikari.Snowflake):
             reference_channel_id = getattr(message, "channel_id", None)
         if not isinstance(reference_channel_id, int | str | hikari.Snowflake):
@@ -2546,7 +2499,7 @@ class DC_Relay(metaclass=Singleton):
             reference_channel_snowflake = hikari.Snowflake(reference_channel_id)
         tracked_reference = self._discord_relay_reference_for_message(
             channel_id=reference_channel_snowflake,
-            message_id=resolved_referenced_message.id,
+            message_id=referenced_message.id,
         )
         if tracked_reference is not None:
             return tracked_reference
@@ -2554,20 +2507,20 @@ class DC_Relay(metaclass=Singleton):
             room_event = self._chat_event_for_discord_source_message(
                 room_id=room_id,
                 channel_id=reference_channel_snowflake,
-                message_id=resolved_referenced_message.id,
+                message_id=referenced_message.id,
             )
             if room_event is not None:
                 return self._chat_reference_from_event(room_event)
-        referenced_author = getattr(resolved_referenced_message, "author", None)
+        referenced_author = getattr(referenced_message, "author", None)
         referenced_author_id = getattr(referenced_author, "id", None)
         discord_user_id = (
             int(hikari.Snowflake(referenced_author_id))
             if isinstance(referenced_author_id, int | str | hikari.Snowflake)
             else None
         )
-        author_display_name = self._discord_message_author_display_name(resolved_referenced_message, guild_id=guild_id)
-        content = self._chat_reference_content_for_discord_message(resolved_referenced_message)
-        event_id = str(resolved_referenced_message.id)
+        author_display_name = self._discord_message_author_display_name(referenced_message, guild_id=guild_id)
+        content = self._chat_reference_content_for_discord_message(referenced_message)
+        event_id = str(referenced_message.id)
         return ChatMessageReference(
             author_display_name=author_display_name,
             content=content,
@@ -2743,7 +2696,7 @@ class DC_Relay(metaclass=Singleton):
                 return minecraft_avatar_uri(alias)
         return minecraft_dev_bypass_head_data_uri(discord_user_id)
 
-    def _discord_author_fallback_name(self, event: ChatEvent, app: "App | None") -> str:
+    def _discord_author_fallback_name(self, event: ChatEvent) -> str:
         if event.author.discord_user_id is not None:
             return self.names.discord_fallback_name(
                 event.author.discord_user_id,
@@ -2799,14 +2752,13 @@ class DC_Relay(metaclass=Singleton):
         event: ChatEvent,
         *,
         guild_id: hikari.Snowflakeish | None,
-        app: "App | None",
     ) -> str:
         if event.author.kind is ChatAuthorKind.SYSTEM:
             return "<<SYSTEM>>"
         discord_user_id = event.author.discord_user_id
         if discord_user_id is not None and await self._chat_author_is_member_of_guild(discord_user_id, guild_id):
             return f"<<@{discord_user_id}>>"
-        return f"<{self._discord_author_fallback_name(event, app)}>"
+        return f"<{self._discord_author_fallback_name(event)}>"
 
     async def _discord_text_for_event(
         self,
@@ -2818,11 +2770,11 @@ class DC_Relay(metaclass=Singleton):
     ) -> tuple[str, set[int]]:
         app = app or self._chat_apps.get(event.room_id)
         app_friendly = getattr(app, "friendly", event.room_id) if app is not None else event.room_id
-        player_plate = await self._playerplate_for_event(event, guild_id=guild_id, app=app)
+        player_plate = await self._playerplate_for_event(event, guild_id=guild_id)
         notice = event.resolved_notice()
         relay_embed = self._relay_embed_payload_for_event(event, app=app)
         reference_prefix = (
-            await self._discord_reference_prefix(event, guild_id=guild_id, app=app) if include_reference_prefix else None
+            await self._discord_reference_prefix(event, guild_id=guild_id) if include_reference_prefix else None
         )
         if notice is not None:
             if relay_embed is not None:
@@ -2870,7 +2822,6 @@ class DC_Relay(metaclass=Singleton):
         event: ChatEvent,
         *,
         guild_id: hikari.Snowflakeish | None,
-        app: "App | None",
     ) -> str | None:
         if event.reference_kind is ChatReferenceKind.REPLY:
             if event.reference is not None:
@@ -2931,39 +2882,6 @@ class DC_Relay(metaclass=Singleton):
         if isinstance(error, hikari.BadRequestError) and error.code == 40005:
             return True
         return int(error.status) == 413
-
-    @staticmethod
-    def _can_forward_source_discord_message(event: ChatEvent) -> bool:
-        return (
-            event.source.kind is ChatEndpointKind.DISCORD_CHANNEL
-            and event.source_channel_id is not None
-            and event.source_message_id is not None
-        )
-
-    async def _forward_chat_event_to_discord(
-        self,
-        event: ChatEvent,
-        *,
-        channel_id: hikari.Snowflakeish,
-    ) -> hikari.Message:
-        if not self._can_forward_source_discord_message(event):
-            raise ValueError("Chat event cannot be forwarded without a source Discord message.")
-
-        channel_snowflake = hikari.Snowflake(channel_id)
-        rest = cast(Any, self.bot.rest)
-        response_payload = await rest._request(
-            routes.POST_CHANNEL_MESSAGES.compile(channel=channel_snowflake),
-            json={
-                "message_reference": {
-                    "type": hikari_messages.MessageReferenceType.FORWARD.value,
-                    "message_id": str(event.source_message_id),
-                    "channel_id": str(event.source_channel_id),
-                }
-            },
-        )
-        if not isinstance(response_payload, Mapping):
-            raise TypeError("Discord forward response payload is invalid.")
-        return cast(hikari.Message, rest._entity_factory.deserialize_message(response_payload))
 
     @classmethod
     def _relay_embed_payload_for_event(
@@ -3060,9 +2978,18 @@ class DC_Relay(metaclass=Singleton):
                 sent_message,
             )
         except hikari.HTTPResponseError as xcp:
-            if self._is_discord_attachment_too_large_error(xcp) and self._can_forward_source_discord_message(event):
+            if (
+                self._is_discord_attachment_too_large_error(xcp)
+                and event.source.kind is ChatEndpointKind.DISCORD_CHANNEL
+                and event.source_channel_id is not None
+                and event.source_message_id is not None
+            ):
                 try:
-                    sent_message = await self._forward_chat_event_to_discord(event, channel_id=channel_snowflake)
+                    sent_message = await self.bot.rest.forward_message(
+                        channel_to=channel_snowflake,
+                        message=event.source_message_id,
+                        channel_from=event.source_channel_id,
+                    )
                 except Exception:
                     log.exception(
                         "DC.Send forward fallback failed: room=%s channel=%s event=%s",
@@ -3180,7 +3107,8 @@ class DC_Relay(metaclass=Singleton):
         fallback_app: "App | None" = None,
     ) -> None:
         targets = self._chat_hub(self).publish(event)
-        app = self._chat_apps.get(event.room_id) or getattr(source_message, "app", None)
+        source_app = source_message.app if source_message is not None else None
+        app = self._chat_apps.get(event.room_id) or source_app
         if not targets and event.source.kind is ChatEndpointKind.APP:
             if app is not None:
                 targets = tuple(
@@ -3209,27 +3137,13 @@ class DC_Relay(metaclass=Singleton):
             if target.id.kind is ChatEndpointKind.DISCORD_CHANNEL:
                 channel_id = hikari.Snowflake(target.id.value)
                 if channel_id in active_text_channel_ids:
-                    source_app = getattr(source_message, "app", None)
-                    if source_app is None:
-                        deliveries.append(
-                            self._run_isolated_delivery(
-                                self._send_chat_event_to_discord(event, channel_id),
-                                event=event,
-                                target=target.id,
-                            )
+                    deliveries.append(
+                        self._run_isolated_delivery(
+                            self._send_chat_event_to_discord(event, channel_id, source_app=source_app),
+                            event=event,
+                            target=target.id,
                         )
-                    else:
-                        deliveries.append(
-                            self._run_isolated_delivery(
-                                self._send_chat_event_to_discord(
-                                    event,
-                                    channel_id,
-                                    source_app=source_app,
-                                ),
-                                event=event,
-                                target=target.id,
-                            )
-                        )
+                    )
             elif target.id.kind is ChatEndpointKind.DISCORD_TTS:
                 deliveries.append(
                     self._run_isolated_delivery(
@@ -3377,15 +3291,15 @@ class DC_Relay(metaclass=Singleton):
         if isinstance(ctx, hikari.GuildMessageCreateEvent):
             chan = ctx.get_channel()
         if not chan:
-            chan = await self.resolve_channel((ctx.channel_id))
+            chan = await self.resolve_channel(ctx.channel_id)
         if chan is not None:
             self._channel_objects[hikari.Snowflake(ctx.channel_id)] = cast(hikari.TextableChannel, chan)
 
         source_member = ctx.member if isinstance(ctx, hikari.GuildMessageCreateEvent) else None
         if source_member is not None:
             self.names.set_names(source_member)
-        elif isinstance(ctx.author, hikari.User):
-            self.names.set_names(ctx.author)
+        elif isinstance(author := getattr(ctx, "author", None), hikari.User):
+            self.names.set_names(author)
 
         raw_member_mentions = ctx.message.get_member_mentions()
         member_mentions: Mapping[hikari.Snowflake, hikari.Member]
@@ -3419,19 +3333,17 @@ class DC_Relay(metaclass=Singleton):
             )
 
         source_guild_id = ctx.guild_id if isinstance(ctx, hikari.GuildMessageCreateEvent) else None
-        source_member = ctx.member if isinstance(ctx, hikari.GuildMessageCreateEvent) else None
         author_color_hex = await self._chat_author_color(
             discord_user_id=int(ctx.author_id),
             guild_id=source_guild_id,
             member=source_member,
         )
 
-        shushPylance = hikari.TextableChannel(app=self.bot, id=hikari.Snowflake(0), name="UNKNOWN", type=1)
         remote_attachment_files = [_discord_attachment_fileish(attachment) for attachment in ctx.message.attachments]
         sticker_files = self._sticker_files(ctx.message.stickers)
         remote_files = [*remote_attachment_files, *sticker_files]
         downloaded_attachments: DiscordAttachmentDownloadBatch | None = None
-        resolved_reference_message: hikari.Message | None = None
+        resolved_reference_message: hikari.PartialMessage | None = None
         reference_was_resolved = False
 
         def delivery_files() -> set[Fileish]:
@@ -3439,7 +3351,7 @@ class DC_Relay(metaclass=Singleton):
                 return set(remote_files)
             return set((*downloaded_attachments.files, *downloaded_attachments.failed_files, *sticker_files))
 
-        async def referenced_discord_message() -> hikari.Message | None:
+        async def referenced_discord_message() -> hikari.PartialMessage | None:
             nonlocal resolved_reference_message, reference_was_resolved
             if not reference_was_resolved:
                 resolved_reference_message = await self._resolve_referenced_discord_message(ctx.message)
@@ -3457,7 +3369,7 @@ class DC_Relay(metaclass=Singleton):
             )
 
         message = App_Bound(
-            chan or shushPylance,
+            chan or hikari.TextableChannel(app=self.bot, id=hikari.Snowflake(0), name="UNKNOWN", type=1),
             content or "<NO.MSG>",
             ctx.author_id,
             files=remote_files,

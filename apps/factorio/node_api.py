@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -15,25 +16,30 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, JsonValue, field_validator
 from pydantic.config import ConfigDict
 
-from _async_utils import run_blocking
-from _file import File_Utils
+from _file import has_linked_component
+from _json_data import decode_json
 from _mod_ops import RunningAppModMutationError, require_app_stopped_for_mod_mutation
+from _security import Power_Level
 from _utils import Utilities
 from apps._app import App, ConfigT
+from apps._config_files import ConfigChangedError
+from apps._config_models import ConfigModel, ConfigWrite, FactorioGenerationRevision, NodeFactorioModSettings
+from apps._config_syntax import settings_json_object
 from apps._config import AppVersion, KnownModPageProvider, ModPlacement, known_mod_page_provider_for_url
 from apps._mod import Mod, Mod_Manager, ModUploadRollbackError
-from apps._node_api import JsonValue, NodeModUploadSource, optional_int, optional_string, required_bool, required_string
+from apps._setting_metadata import SettingsConflictError
+from apps._node_api import NodeModUploadSource, optional_string, required_bool, required_string
 from apps.factorio import (
+    FACTORIO_GENERATION_ACCESS_LEVEL,
     Factorio,
     FactorioModPortalCandidate,
     FactorioModPortalCredentials,
     FactorioModPortalDownload,
     FactorioVanillaMod,
     download_factorio_mods_from_portal,
-    factorio_config_path,
     factorio_mod_portal_credentials_from_server_settings,
     factorio_mod_settings_path,
     factorio_server_settings_path,
@@ -43,22 +49,15 @@ from apps.factorio import (
     parse_factorio_mod_portal_url,
     resolve_factorio_mod_portal_candidates,
 )
+from node_api.transport import parse_records
 from node_api.upload import persist_upload_to_temp, validated_upload_filename
 
 log: Logger = logging.getLogger(__name__)
 _FACTORIO_SCOPE: Final[str] = "factorio"
+FACTORIO_MOD_SETTINGS_ACCESS_LEVEL = Power_Level.sudo
+_MAP_SETTINGS_ID = "map-settings/map-settings.json"
+_MAP_GEN_SETTINGS_ID = "map-gen-settings/map-gen-settings.json"
 _UploadBatchResult = TypeVar("_UploadBatchResult", covariant=True)
-
-
-def _json_mapping(value: object, *, label: str) -> dict[str, JsonValue]:
-    try:
-        encoded = json.dumps(value, allow_nan=False)
-        decoded: object = json.loads(encoded)
-    except (TypeError, ValueError) as xcp:
-        raise ValueError(f"{label} must contain only JSON values.") from xcp
-    if not isinstance(decoded, dict):
-        raise ValueError(f"{label} must be a JSON object.")
-    return dict[str, JsonValue](decoded)
 
 
 class FactorioModUploader(Protocol[_UploadBatchResult]):
@@ -130,26 +129,16 @@ class NodeModUpdateRequest(BaseModel):
         return normalise_factorio_mod_portal_version(raw)
 
 
-class NodeFactorioGenerationUpdateRequest(BaseModel):
-    map_gen_settings: dict[str, object]
-    map_settings: dict[str, object]
-
-    model_config = ConfigDict(extra="forbid")
-
-    @field_validator("map_gen_settings")
-    @classmethod
-    def validate_map_gen_settings(cls, raw: dict[str, object]) -> dict[str, object]:
-        _json_mapping(raw, label="Factorio map generation settings")
-        return raw
-
-    @field_validator("map_settings")
-    @classmethod
-    def validate_map_settings(cls, raw: dict[str, object]) -> dict[str, object]:
-        _json_mapping(raw, label="Factorio map settings")
-        return raw
+class NodeFactorioGenerationEdit(ConfigModel):
+    revision: FactorioGenerationRevision
 
 
-class NodeFactorioMapExchangeImportRequest(BaseModel):
+class NodeFactorioGenerationUpdateRequest(NodeFactorioGenerationEdit):
+    map_gen_settings: dict[str, JsonValue]
+    map_settings: dict[str, JsonValue]
+
+
+class NodeFactorioMapExchangeImportRequest(NodeFactorioGenerationEdit):
     map_exchange_string: str
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -248,14 +237,9 @@ class NodeModDependencyResolutionResult:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeModDependencyResolutionResult":
-        raw_dependencies: object | None = payload.get("dependencies")
-        if isinstance(raw_dependencies, str) or not isinstance(raw_dependencies, Sequence):
-            raise ValueError("Node mod portal resolve dependencies are invalid.")
-        dependencies: list[NodeModDependencyEntry] = []
-        for raw_dependency in raw_dependencies:
-            if not isinstance(raw_dependency, Mapping):
-                raise ValueError("Node mod portal resolve dependencies are invalid.")
-            dependencies.append(NodeModDependencyEntry.from_mapping(raw_dependency))
+        dependencies = parse_records(
+            NodeModDependencyEntry, payload.get("dependencies"), error="Node mod portal resolve dependencies are invalid."
+        )
         root_mod_id: str = (
             required_string(payload, "root_mod_id")
             if "root_mod_id" in payload
@@ -267,7 +251,7 @@ class NodeModDependencyResolutionResult:
             node=required_string(payload, "node"),
             url=required_string(payload, "url"),
             root_mod_id=root_mod_id,
-            dependencies=tuple[NodeModDependencyEntry, ...](dependencies),
+            dependencies=dependencies,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -325,21 +309,16 @@ class NodeModPortalVersionList:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeModPortalVersionList":
-        raw_versions: object | None = payload.get("versions")
-        if isinstance(raw_versions, str) or not isinstance(raw_versions, Sequence):
-            raise ValueError("Node mod portal versions are invalid.")
-        versions: list[NodeModPortalVersionEntry] = []
-        for raw_version in raw_versions:
-            if not isinstance(raw_version, Mapping):
-                raise ValueError("Node mod portal versions are invalid.")
-            versions.append(NodeModPortalVersionEntry.from_mapping(raw_version))
+        versions = parse_records(
+            NodeModPortalVersionEntry, payload.get("versions"), error="Node mod portal versions are invalid."
+        )
         return cls(
             app_name=required_string(payload, "app_name"),
             app_friendly=required_string(payload, "app_friendly"),
             node=required_string(payload, "node"),
             url=required_string(payload, "url"),
             game_version=optional_string(payload, "game_version"),
-            versions=tuple(versions),
+            versions=versions,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -420,14 +399,9 @@ class NodeModUpdateCheckResult:
             status_value: NodeModUpdateStatus = NodeModUpdateStatus(raw_status)
         except ValueError as xcp:
             raise ValueError("Node mod update status is invalid.") from xcp
-        raw_dependencies: object = payload.get("dependencies", ())
-        if isinstance(raw_dependencies, str) or not isinstance(raw_dependencies, Sequence):
-            raise ValueError("Node mod update dependencies are invalid.")
-        dependencies: list[NodeModUpdateDependency] = []
-        for raw_dependency in raw_dependencies:
-            if not isinstance(raw_dependency, Mapping):
-                raise ValueError("Node mod update dependencies are invalid.")
-            dependencies.append(NodeModUpdateDependency.from_mapping(raw_dependency))
+        dependencies = parse_records(
+            NodeModUpdateDependency, payload.get("dependencies", ()), error="Node mod update dependencies are invalid."
+        )
         return cls(
             app_name=required_string(payload, "app_name"),
             app_friendly=required_string(payload, "app_friendly"),
@@ -440,7 +414,7 @@ class NodeModUpdateCheckResult:
             latest_file_name=required_string(payload, "latest_file_name"),
             page_url=required_string(payload, "page_url"),
             message=required_string(payload, "message"),
-            dependencies=tuple(dependencies),
+            dependencies=dependencies,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -460,45 +434,17 @@ class NodeModUpdateCheckResult:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class NodeFactorioModSettings:
-    app_name: str
-    app_friendly: str
-    node: str
-    file_exists: bool
-    size_bytes: int | None = None
-    size_text: str | None = None
-    modified_at: str | None = None
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> "NodeFactorioModSettings":
-        raw_file_exists: object | None = payload.get("file_exists")
-        if not isinstance(raw_file_exists, bool):
-            raise ValueError("Factorio mod settings file_exists is invalid.")
-        return cls(
-            app_name=required_string(payload, "app_name"),
-            app_friendly=required_string(payload, "app_friendly"),
-            node=required_string(payload, "node"),
-            file_exists=raw_file_exists,
-            size_bytes=optional_int(payload, "size_bytes"),
-            size_text=optional_string(payload, "size_text"),
-            modified_at=optional_string(payload, "modified_at"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "app_friendly": self.app_friendly,
-            "node": self.node,
-            "file_exists": self.file_exists,
-            "size_bytes": self.size_bytes,
-            "size_text": self.size_text,
-            "modified_at": self.modified_at,
-        }
+def _mod_settings_target(app: App) -> Path:
+    target = factorio_mod_settings_path(app.directory)
+    if has_linked_component(app.directory.absolute(), target):
+        raise ValueError("Factorio mod settings cannot contain links.")
+    if target.exists() and not target.is_file():
+        raise ValueError("Factorio mod settings path is not a file.")
+    return target
 
 
 def build_factorio_mod_settings_state(*, app: App, node_name: str) -> NodeFactorioModSettings:
-    pointer: Path = factorio_mod_settings_path(app.directory)
+    pointer = _mod_settings_target(app)
     if not pointer.exists():
         return NodeFactorioModSettings(
             app_name=app.name,
@@ -506,8 +452,6 @@ def build_factorio_mod_settings_state(*, app: App, node_name: str) -> NodeFactor
             node=node_name,
             file_exists=False,
         )
-    if not pointer.is_file():
-        raise ValueError(f"Factorio mod settings path is not a file: {pointer}")
     stat: stat_result = pointer.stat()
     return NodeFactorioModSettings(
         app_name=app.name,
@@ -521,11 +465,9 @@ def build_factorio_mod_settings_state(*, app: App, node_name: str) -> NodeFactor
 
 
 def build_factorio_mod_settings_download_response(*, app: App) -> FileResponse:
-    pointer: Path = factorio_mod_settings_path(app.directory)
+    pointer = _mod_settings_target(app)
     if not pointer.exists():
         raise FileNotFoundError("Factorio mod settings file does not exist.")
-    if not pointer.is_file():
-        raise ValueError(f"Factorio mod settings path is not a file: {pointer}")
     return FileResponse(
         path=pointer,
         filename=pointer.name,
@@ -553,6 +495,17 @@ class FactorioNodeApiService:
         factorio_app = self._require_factorio_generation_app(app)
         return build_factorio_generation_state(app=factorio_app, node_name=self._node_name())
 
+    @contextmanager
+    def _generation_errors(self) -> Generator[None]:
+        try:
+            yield
+        except ConfigChangedError:
+            raise self._http_exception(412, "Map files changed. Reload Generation before saving.") from None
+        except SettingsConflictError as error:
+            raise self._http_exception(409, str(error)) from None
+        except (OSError, ValueError, RuntimeError) as error:
+            raise self._http_exception(400, str(error)) from error
+
     def update_generation(
         self,
         *,
@@ -560,14 +513,12 @@ class FactorioNodeApiService:
         update: NodeFactorioGenerationUpdateRequest,
     ) -> NodeFactorioGenerationState:
         factorio_app = self._require_factorio_generation_app(app)
-        try:
+        with self._generation_errors():
             write_factorio_generation_settings(
-                app=factorio_app,
+                app=factorio_app, revision=update.revision,
                 map_gen_settings=update.map_gen_settings,
                 map_settings=update.map_settings,
             )
-        except (OSError, ValueError) as xcp:
-            raise self._http_exception(400, str(xcp)) from xcp
         self._traffic_log.info(
             "Node API updated Factorio generation settings: node=%s app=%s",
             self._node_name(),
@@ -583,13 +534,11 @@ class FactorioNodeApiService:
         import_request: NodeFactorioMapExchangeImportRequest,
     ) -> NodeFactorioGenerationState:
         factorio_app = self._require_factorio_generation_app(app)
-        try:
+        with self._generation_errors():
             await import_factorio_map_exchange_string(
-                app=factorio_app,
+                app=factorio_app, revision=import_request.revision,
                 map_exchange_string=import_request.map_exchange_string,
             )
-        except (OSError, ValueError, RuntimeError) as xcp:
-            raise self._http_exception(400, str(xcp)) from xcp
         self._traffic_log.info(
             "Node API imported Factorio map exchange string: node=%s app=%s",
             self._node_name(),
@@ -598,16 +547,16 @@ class FactorioNodeApiService:
         self._invalidate_app_state(app.name)
         return self.generation_state(app=app)
 
-    async def sync_generation_from_running_world(self, *, app: App) -> NodeFactorioGenerationState:
+    async def sync_generation_from_running_world(
+        self, *, app: App, revision: FactorioGenerationRevision,
+    ) -> NodeFactorioGenerationState:
         factorio_app = self._require_factorio_generation_app(app)
-        try:
+        with self._generation_errors():
             map_exchange_string = await factorio_app.running_map_exchange_string()
             await import_factorio_map_exchange_string(
-                app=factorio_app,
+                app=factorio_app, revision=revision,
                 map_exchange_string=map_exchange_string,
             )
-        except (OSError, ValueError, RuntimeError) as xcp:
-            raise self._http_exception(400, str(xcp)) from xcp
         self._traffic_log.info(
             "Node API synchronized Factorio generation settings from running world: node=%s app=%s",
             self._node_name(),
@@ -649,36 +598,37 @@ class FactorioNodeApiService:
     ) -> NodeFactorioModSettings:
         self._require_factorio_mod_settings_app(app)
         try:
-            resolved_upload_name = validated_upload_filename(upload_name, kind="Factorio mod settings")
-        except ValueError as xcp:
-            raise self._http_exception(400, str(xcp)) from xcp
-        if resolved_upload_name != "mod-settings.dat":
-            raise self._http_exception(400, "Factorio mod settings upload must be named mod-settings.dat.")
-        temp_path = await persist_upload_to_temp(upload)
-        try:
-            target = factorio_mod_settings_path(app.directory)
+            target = _mod_settings_target(app)
+            if validated_upload_filename(upload_name, kind="Factorio mod settings") != target.name:
+                raise ValueError(f"Factorio mod settings upload must be named {target.name}.")
             target.parent.mkdir(parents=True, exist_ok=True)
-            await run_blocking(File_Utils.copy, temp_path, target, True)
+            staged = await persist_upload_to_temp(upload, directory=target.parent)
+        except ValueError as error:
+            raise self._http_exception(400, str(error)) from error
+        try:
+            return self._commit_mod_settings(app, staged)
         finally:
-            temp_path.unlink(missing_ok=True)
-        self._traffic_log.info(
-            "Node API uploaded Factorio mod settings: node=%s app=%s",
-            self._node_name(),
-            app.name,
-        )
-        self._invalidate_app_state(app.name)
-        return self.mod_settings_state(app=app)
+            staged.unlink(missing_ok=True)
 
     def delete_mod_settings(self, *, app: App) -> NodeFactorioModSettings:
         self._require_factorio_mod_settings_app(app)
-        pointer = factorio_mod_settings_path(app.directory)
-        if pointer.exists() and not pointer.is_file():
-            raise self._http_exception(400, f"Factorio mod settings path is not a file: {pointer}")
-        File_Utils.remove(pointer, silent=True, resolve=False)
+        return self._commit_mod_settings(app, None)
+
+    def _commit_mod_settings(self, app: App, staged: Path | None) -> NodeFactorioModSettings:
+        try:
+            with app.reserve_save_settings():
+                target = _mod_settings_target(app)
+                if staged is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    staged.replace(target)
+        except (SettingsConflictError, RuntimeError) as error:
+            raise self._http_exception(409, str(error)) from error
+        except ValueError as error:
+            raise self._http_exception(400, str(error)) from error
         self._traffic_log.info(
-            "Node API deleted Factorio mod settings: node=%s app=%s",
-            self._node_name(),
-            app.name,
+            "Node API %s Factorio mod settings: node=%s app=%s",
+            "deleted" if staged is None else "uploaded", self._node_name(), app.name,
         )
         self._invalidate_app_state(app.name)
         return self.mod_settings_state(app=app)
@@ -693,8 +643,9 @@ class FactorioNodeApiService:
         return app
 
 
-@dataclass(frozen=True, slots=True)
-class NodeFactorioGenerationState:
+class NodeFactorioGenerationState(ConfigModel):
+    model_config = ConfigDict(strict=True)
+
     app_name: str
     app_friendly: str
     node: str
@@ -702,52 +653,9 @@ class NodeFactorioGenerationState:
     map_settings: dict[str, JsonValue] | None
     space_age_enabled: bool
     map_exchange_available: bool
+    revision: FactorioGenerationRevision | None
     running_world_mapgen_available: bool = False
     load_error: str | None = None
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> "NodeFactorioGenerationState":
-        raw_settings: object | None = payload.get("map_gen_settings")
-        raw_map_settings: object | None = payload.get("map_settings")
-        if raw_settings is not None and not isinstance(raw_settings, Mapping):
-            raise ValueError("Factorio map generation settings are invalid.")
-        if raw_map_settings is not None and not isinstance(raw_map_settings, Mapping):
-            raise ValueError("Factorio map settings are invalid.")
-        raw_running_world_mapgen_available: object | None = payload.get("running_world_mapgen_available")
-        if raw_running_world_mapgen_available is not None and not isinstance(raw_running_world_mapgen_available, bool):
-            raise ValueError("Factorio running-world map generation availability is invalid.")
-        return cls(
-            app_name=required_string(payload, "app_name"),
-            app_friendly=required_string(payload, "app_friendly"),
-            node=required_string(payload, "node"),
-            map_gen_settings=(
-                None
-                if raw_settings is None
-                else _json_mapping(raw_settings, label="Factorio map generation settings")
-            ),
-            map_settings=(
-                None
-                if raw_map_settings is None
-                else _json_mapping(raw_map_settings, label="Factorio map settings")
-            ),
-            space_age_enabled=required_bool(payload, "space_age_enabled"),
-            map_exchange_available=required_bool(payload, "map_exchange_available"),
-            running_world_mapgen_available=raw_running_world_mapgen_available is True,
-            load_error=optional_string(payload, "load_error"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "app_friendly": self.app_friendly,
-            "node": self.node,
-            "map_gen_settings": self.map_gen_settings,
-            "map_settings": self.map_settings,
-            "space_age_enabled": self.space_age_enabled,
-            "map_exchange_available": self.map_exchange_available,
-            "running_world_mapgen_available": self.running_world_mapgen_available,
-            "load_error": self.load_error,
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -772,18 +680,18 @@ def factorio_space_age_enabled(app: Factorio) -> bool:
     if not mod_list_path.is_file():
         return True
     try:
-        raw_payload: object = json.loads(mod_list_path.read_text(encoding="utf-8"))
+        raw_payload = decode_json(mod_list_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return True
-    if not isinstance(raw_payload, Mapping):
+    if not isinstance(raw_payload, dict):
         return True
-    raw_mods: object | None = raw_payload.get("mods")
-    if not isinstance(raw_mods, Sequence):
+    raw_mods = raw_payload.get("mods")
+    if not isinstance(raw_mods, list):
         return True
     for raw_mod in raw_mods:
-        if not isinstance(raw_mod, Mapping):
+        if not isinstance(raw_mod, dict):
             continue
-        raw_name: object | None = raw_mod.get("name")
+        raw_name = raw_mod.get("name")
         if not isinstance(raw_name, str) or raw_name.casefold() != "space-age":
             continue
         return raw_mod.get("enabled") is True
@@ -791,80 +699,49 @@ def factorio_space_age_enabled(app: Factorio) -> bool:
 
 
 def build_factorio_generation_state(*, app: Factorio, node_name: str) -> NodeFactorioGenerationState:
-    space_age_enabled = factorio_space_age_enabled(app)
+    error: str | None = None
+    revision: FactorioGenerationRevision | None = None
     try:
-        map_gen_settings = _read_factorio_json_settings(
-            app=app,
-            filename="map-gen-settings.json",
-            label="Factorio map-gen-settings.json",
-        )
-        map_settings = _read_factorio_json_settings(
-            app=app,
-            filename="map-settings.json",
-            label="Factorio map-settings.json",
-        )
-    except (OSError, ValueError) as xcp:
-        return NodeFactorioGenerationState(
-            app_name=app.name,
-            app_friendly=app.friendly,
-            node=node_name,
-            map_gen_settings=None,
-            map_settings=None,
-            space_age_enabled=space_age_enabled,
-            map_exchange_available=app.check_running(),
-            running_world_mapgen_available=app.check_running() and app.running_map_exchange_available,
-            load_error=str(xcp) or type(xcp).__name__,
-        )
+        with app.reserve_config_files(FACTORIO_GENERATION_ACCESS_LEVEL) as files:
+            generation = files.read(_MAP_GEN_SETTINGS_ID)
+            world = files.read(_MAP_SETTINGS_ID)
+        map_gen_settings = settings_json_object(generation.content)
+        map_settings = settings_json_object(world.content)
+        revision = FactorioGenerationRevision(map_gen_settings=generation.revision, map_settings=world.revision)
+    except (OSError, ValueError, RuntimeError) as exc:
+        map_gen_settings = map_settings = None
+        error = str(exc) if isinstance(exc, SettingsConflictError) else "Check both map settings files in Configs."
+        log.warning("Factorio generation unavailable: app=%s error=%s", app.name, type(exc).__name__)
+    running = app.check_running()
     return NodeFactorioGenerationState(
-        app_name=app.name,
-        app_friendly=app.friendly,
-        node=node_name,
-        map_gen_settings=map_gen_settings,
-        map_settings=map_settings,
-        space_age_enabled=space_age_enabled,
-        map_exchange_available=app.check_running(),
-        running_world_mapgen_available=app.check_running() and app.running_map_exchange_available,
+        app_name=app.name, app_friendly=app.friendly, node=node_name, revision=revision,
+        map_gen_settings=map_gen_settings, map_settings=map_settings, load_error=error,
+        space_age_enabled=factorio_space_age_enabled(app), map_exchange_available=running,
+        running_world_mapgen_available=running and app.running_map_exchange_available,
     )
-
-
-def _read_factorio_json_settings(
-    *,
-    app: Factorio,
-    filename: str,
-    label: str,
-) -> dict[str, JsonValue]:
-    raw_payload: object = json.loads(factorio_config_path(app.directory, filename).read_text(encoding="utf-8"))
-    return _json_mapping(raw_payload, label=label)
 
 
 def write_factorio_generation_settings(
-    *,
-    app: Factorio,
-    map_gen_settings: Mapping[str, object],
-    map_settings: Mapping[str, object],
+    *, app: Factorio, revision: FactorioGenerationRevision,
+    map_gen_settings: Mapping[str, object], map_settings: Mapping[str, object],
 ) -> None:
-    generation_settings = _json_mapping(map_gen_settings, label="Factorio map generation settings")
-    world_settings = _json_mapping(map_settings, label="Factorio map settings")
-    generation_content = (
-        json.dumps(generation_settings, indent=4, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
+    def encode(settings: Mapping[str, object]) -> str:
+        return json.dumps(dict(settings), indent=4, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
+
+    updates = (
+        ConfigWrite(id=_MAP_SETTINGS_ID, revision=revision.map_settings, content=encode(map_settings)),
+        ConfigWrite(id=_MAP_GEN_SETTINGS_ID, revision=revision.map_gen_settings, content=encode(map_gen_settings)),
     )
-    world_content = json.dumps(world_settings, indent=4, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
-    app.write_config_file("map-settings/map-settings.json", world_content)
-    app.write_config_file("map-gen-settings/map-gen-settings.json", generation_content)
+    with app.reserve_config_files(FACTORIO_GENERATION_ACCESS_LEVEL) as files:
+        files.write_batch(updates)
 
 
 async def import_factorio_map_exchange_string(
-    *,
-    app: Factorio,
-    map_exchange_string: str,
+    *, app: Factorio, revision: FactorioGenerationRevision, map_exchange_string: str,
 ) -> None:
     imported = await app.import_map_exchange_string(map_exchange_string)
-    map_settings = _json_mapping(imported.map_settings, label="Factorio imported map settings")
-    map_gen_settings = _json_mapping(imported.map_gen_settings, label="Factorio imported map generation settings")
     write_factorio_generation_settings(
-        app=app,
-        map_gen_settings=map_gen_settings,
-        map_settings=map_settings,
+        app=app, revision=revision, map_gen_settings=imported.map_gen_settings, map_settings=imported.map_settings,
     )
 
 

@@ -12,7 +12,7 @@ import pytest
 from apps._app import App
 from apps._config import AppVersion, App_Config, SteamUpdateConfig
 from apps._installation_models import AppInstanceCreateRequest
-from apps._config_files import MAX_CONFIG_FILE_BYTES
+from apps._config_models import MAX_CONFIG_FILE_BYTES
 from apps.sevendays import APP_REGISTRATION, Matchers, SevenDays
 from apps.sevendays.client_pack import build_sevendays_client_pack_entries
 from apps.sevendays.platform_config import (
@@ -91,6 +91,7 @@ def test_invalid_platform_config_is_rejected_without_changing_the_file(tmp_path:
 def test_configs_exposes_profile_notice_and_prevents_reenabling_retired_eos(tmp_path: Path) -> None:
     app = object.__new__(SevenDays)
     app._profile_storage_lock = Lock()
+    app._maintenance_lock = asyncio.Lock()
     app.directory = tmp_path
     app.settings = None
     app.cfg = App_Config(name="sevendays_test", instance_key="test", scope="sevendays", directory=tmp_path, apps_dir=tmp_path, version=AppVersion(main="2.6"))

@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from apps._app import AppPortClaim, NetworkProtocol
 from apps.ats import ATS, ats_server_config_path
-from apps.beammp import BeamMP, BeamMPNetworkPorts, _beammp_network_ports, _beammp_server_port
+from apps.beammp import BeamMP, BeamMPNetworkPorts, _beammp_network_ports
 from apps.factorio import Factorio
 from apps.minecraft import Minecraft, MinecraftServerPropertiesSnapshot
 from apps.satisfactory import Satisfactory
@@ -84,7 +84,10 @@ class AppPortClaimTests(unittest.TestCase):
             app.directory = directory
             app.cfg = SimpleNamespace(join_port=30814)
 
-            self.assertEqual(_beammp_server_port(config_path, fallback=30814), 30815)
+            self.assertEqual(
+                _beammp_network_ports(config_path, fallback=30814),
+                BeamMPNetworkPorts(game_port=30815, http_port=18080),
+            )
             self.assertEqual(
                 app.launch_environment(),
                 {

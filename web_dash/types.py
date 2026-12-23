@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from _errors import require_type
 from mod_web_theme import BadgeTone
 from node_api.route_contracts import DiscordServiceState
 from web_api.mod_models import ModWebModlistFormat as ModWebModlistFormat
@@ -40,7 +41,7 @@ from .runtime_imports import (
     NodeAppTransitionState,
     NodeBlueprintList,
     NodeChatRoomSnapshot,
-    NodeConfigList,
+    ConfigCatalogue,
     NodeConsoleActionList,
     NodeConsoleStdoutSnapshot,
     NodeFactorioGenerationState,
@@ -287,8 +288,9 @@ class ModWebMinecraftItemRegistrySummary:
         if not data_path:
             raise ValueError("Minecraft item registry summaries require a data path.")
         object.__setattr__(self, "data_path", data_path)
-        if not isinstance(self.item_types_classified, bool):
-            raise TypeError("Minecraft item registry summary item_types_classified must be a boolean.")
+        require_type(
+            self.item_types_classified, bool, "Minecraft item registry summary item_types_classified must be a boolean."
+        )
         if self.generated_at_epoch_ms is not None:
             if self.generated_at_epoch_ms < 0:
                 raise ValueError("Minecraft item registry summary timestamps must not be negative.")
@@ -316,7 +318,7 @@ class ModWebSevenDaysSandboxOptionEntry:
 
     def __post_init__(self) -> None:
         for field_name in ("section", "key", "value_label", "default_label"):
-            value = getattr(self, field_name)
+            value: object = getattr(self, field_name, None)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"7D2D sandbox option {field_name} must be a non-empty string.")
             object.__setattr__(self, field_name, value.strip())
@@ -689,7 +691,7 @@ class ModWebBasePageModel:
     supports_configs: bool
     config_read_level: Power_Level
     config_write_level: Power_Level
-    configs: NodeConfigList
+    configs: ConfigCatalogue
     saves: NodeSaveList | None
     app_stats: NodeAppRuntimeSummary | None
     app_start_blocked: bool

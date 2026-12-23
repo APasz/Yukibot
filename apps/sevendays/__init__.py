@@ -8,7 +8,7 @@ import math
 import re
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -56,7 +56,9 @@ from apps._config import (
     SteamUpdatePreset,
     known_mod_page_provider_for_url,
 )
-from apps._config_files import AppConfigFileContent, AppConfigFileKind, AppConfigFileRoot
+from apps._config_files import AppConfigFileRoot, ConfigFiles
+from apps._config_models import AppConfigFileKind, ConfigRootMode
+from apps._config_syntax import ConfigSyntax, parse_config_xml
 from apps import _console_hints as console_hints
 from apps._console import ConsoleAction, ConsoleActionParameter, ConsoleActionResult, ConsoleResponseSource
 from apps._installation_models import AppInstanceTemplate
@@ -88,6 +90,7 @@ from apps._settings import (
     StringSettingSpec,
     file_reference_source,
     reference_ids,
+    watch_settings_files,
 )
 from apps._tailer import Tailer
 from apps._telnet import TelnetClient
@@ -269,6 +272,7 @@ _SEVENDAYS_GAME_VERSION_RE = re.compile(
 )
 _SEVENDAYS_GAME_WORLD_SETTING_KEY = "GameWorld"
 _SEVENDAYS_GAME_NAME_SETTING_KEY = "GameName"
+_SEVENDAYS_USERDATA_KEY = "UserDataFolder"
 _SEVENDAYS_GAME_NAME_CHARACTERS: Final[str] = "A-Z, a-z, 0-9, spaces, dot (.), underscore (_), and dash (-)"
 _SEVENDAYS_NEW_RWG_WORLD_SELECTION = "new-rwg"
 _SEVENDAYS_EXISTING_SAVE_SELECTION_PREFIX = "save:"
@@ -838,46 +842,40 @@ def _set_serverconfig_property(
 
     insert_index = len(root)
     if insert_after is not None:
-        for index, node in enumerate(root.findall("property")):
-            if node.attrib.get("name") == insert_after:
+        for index, node in enumerate(root):
+            if node.tag == "property" and node.attrib.get("name") == insert_after:
                 insert_index = index + 1
 
     root.insert(insert_index, ET.Element("property", {"name": property_name, "value": value}))
     return True
 
 
-def _ensure_serverconfig_property(
-    pointer: Path,
-    *,
-    property_name: str,
-    value: str,
-    insert_after: str | None = None,
-) -> None:
-    tree = ET.parse(pointer)
-    if _set_serverconfig_property(
-        tree.getroot(), property_name=property_name, value=value, insert_after=insert_after
-    ):
-        tree.write(pointer, encoding=config.STR_ENCODE)
+def _managed_userdata_path(directory: Path) -> Path:
+    return (directory / _SEVENDAYS_MANAGED_USERDATA_FOLDER).resolve()
 
 
-def _managed_userdata_path(pointer: Path) -> Path:
-    return (pointer.parent / _SEVENDAYS_MANAGED_USERDATA_FOLDER).resolve()
-
-
-def _ensure_serverconfig_userdata_redirect(pointer: Path) -> None:
-    _ensure_serverconfig_property(
-        pointer,
-        property_name="UserDataFolder",
-        value=str(_managed_userdata_path(pointer)),
-        insert_after="AdminFileName",
+def _set_managed_userdata(root: ET.Element[str], directory: Path) -> bool:
+    return _set_serverconfig_property(
+        root, property_name=_SEVENDAYS_USERDATA_KEY, value=str(_managed_userdata_path(directory)), insert_after="AdminFileName",
     )
 
 
-def _ensure_serverconfig_join_port(pointer: Path, port: int | None) -> None:
-    if port is None:
-        return
-    _sevendays_game_port_claims(port)
-    _ensure_serverconfig_property(pointer, property_name="ServerPort", value=str(port))
+def _ensure_managed_serverconfig(
+    pointer: Path, *, join_port: int | None = None, disable_eac: bool = False,
+) -> bool:
+    """Apply managed fields together and leave an already correct file byte-for-byte intact."""
+    check = watch_settings_files(pointer)
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    root = ET.parse(pointer, parser=parser).getroot()
+    changed = _set_managed_userdata(root, pointer.parent)
+    if join_port is not None:
+        _sevendays_game_port_claims(join_port)
+        changed |= _set_serverconfig_property(root, property_name="ServerPort", value=str(join_port))
+    if disable_eac:
+        changed |= _set_serverconfig_property(root, property_name="EACEnabled", value="false")
+    if changed:
+        atomic_write_files({pointer: ET.tostring(root, encoding=config.STR_ENCODE)}, before_replace=check)
+    return changed
 
 
 def parse_gamestat_value(raw_value: str) -> GameStatValue:
@@ -948,15 +946,14 @@ def _normalise_sevendays_game_name(raw_value: str) -> str:
     return value
 
 
-def _validate_sevendays_serverconfig_content(content: str) -> None:
-    try:
-        root = ET.fromstring(content)
-    except ET.ParseError as xcp:
-        raise ValueError(f"Invalid 7D2D server config XML: {xcp}") from xcp
-    game_names = root.findall(f"./property[@name='{_SEVENDAYS_GAME_NAME_SETTING_KEY}']")
-    if root.tag != "ServerSettings" or len(game_names) != 1:
-        raise ValueError("7D2D server config must contain exactly one GameName property under ServerSettings.")
-    _normalise_sevendays_game_name(game_names[0].attrib.get("value", ""))
+def _edited_serverconfig_value(root: ET.Element[str], name: str) -> str | None:
+    """Reject nested or repeated fields that would shadow a direct property in the runtime snapshot."""
+    matches = root.findall(f".//property[@name='{name}']")
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0] not in root:
+        raise ValueError(f"7D2D {name} must appear once directly under ServerSettings.")
+    return matches[0].attrib.get("value", "")
 
 
 def _sevendays_existing_save_selection(*, game_world: str, game_name: str) -> str:
@@ -2001,10 +1998,11 @@ class SevenDays_Settings(App_Settings):
         *,
         rwgmixer_pointer: Path | None = None,
         version_getter: Callable[[], AppVersion | None] | None = None,
+        allow_incompatible: bool = False,
         maintenance_lock: asyncio.Lock | None = None,
     ) -> None:
         if not pending_import(pointer.parent):
-            _ensure_serverconfig_userdata_redirect(pointer)
+            _ensure_managed_serverconfig(pointer)
         self._undead_legacy = load_undead_legacy_installation(pointer.parent) is not None
         self._maintenance_lock = maintenance_lock
         self._loaded_timers: dict[BagTimerKey, int] = {}
@@ -2635,7 +2633,7 @@ class SevenDays_Settings(App_Settings):
             options.extend(undead_legacy_settings())
             options.extend(spawn_abundance_settings())
         options.extend(bag_timer_settings())
-        super().__init__(pointer, options, version_getter=version_getter)
+        super().__init__(pointer, options, version_getter=version_getter, allow_incompatible=allow_incompatible)
         config_dir = pointer.parent / "Data" / "Config"
         self.register_reference_source("factions", file_reference_source(
             lambda: config_dir / "npc.xml", lambda path: _game_definitions(path, "npc/factions/faction"),
@@ -2733,7 +2731,7 @@ class SevenDays_Settings(App_Settings):
     def _settings_userdata_root_path(self) -> Path:
         # Discovery must use the same managed location that saving writes to serverconfig.xml.
         return sevendays_content_userdata_root(
-            directory=self.pointer.parent, userdata_root=_managed_userdata_path(self.pointer),
+            directory=self.pointer.parent, userdata_root=_managed_userdata_path(self.pointer.parent),
         )
 
     def _rwgmixer_tree(self) -> ET.ElementTree[ET.Element[str]]:
@@ -2826,8 +2824,11 @@ class SevenDays_Settings(App_Settings):
         if self._maintenance_lock is not None and self._maintenance_lock.locked():
             raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
 
-    def _load(self) -> None:
+    def load(self) -> set[str]:
         self._require_no_maintenance()
+        return super().load()
+
+    def _load(self) -> None:
         data = ET.parse(self.pointer).getroot().findall("property")
         settings_by_key = {
             setting.key: setting for setting in self.available_options if setting.key not in _SEVENDAYS_MANAGED_SETTING_KEYS
@@ -2991,12 +2992,7 @@ class SevenDays_Settings(App_Settings):
                 setting.value = setting.default
             if setting.value != setting.default:
                 _set_serverconfig_property(root, property_name=setting.key, value=setting.serialise_value())
-        _set_serverconfig_property(
-            root,
-            property_name="UserDataFolder",
-            value=str(_managed_userdata_path(self.pointer)),
-            insert_after="AdminFileName",
-        )
+        _set_managed_userdata(root, self.pointer.parent)
 
         rwg_tree = self._rwgmixer_tree()
         rwg_root = rwg_tree.getroot()
@@ -3009,6 +3005,10 @@ class SevenDays_Settings(App_Settings):
             if element is None:
                 raise ValueError(f"rwgmixer.xml is missing prefab_spawn_adjust for {definition.partial_name}")
             element.attrib["biomeTags"] = setting.value
+        check = watch_settings_files(
+            self.pointer.parent / BAG_TIMER_MOD.configuration_path,
+            self.pointer.parent / SPAWN_ABUNDANCE_MOD.configuration_path,
+        )
         saved_timers = load_bag_timers(self.pointer.parent)
         abundance = load_spawn_abundance(self.pointer.parent)
         if saved_timers != self._loaded_timers or abundance.abundance != self._loaded_abundance:
@@ -3037,7 +3037,7 @@ class SevenDays_Settings(App_Settings):
             self.pointer: ET.tostring(root, encoding=config.STR_ENCODE),
             self.rwgmixer_pointer: ET.tostring(rwg_root, encoding=config.STR_ENCODE),
             **mod_files,
-        })
+        }, check_merged=check)
         name_setting.value = game_name
         self._loaded_timers = timers
         self._loaded_abundance = percentages
@@ -3114,7 +3114,7 @@ class SevenDays(App[App_Config]):
         if overhaul is not None:
             self.cmd_start = ["sh", UNDEAD_LEGACY_LAUNCHER]
         settings = SevenDays_Settings(
-            file_settings, version_getter=lambda: cfg.version, maintenance_lock=self._maintenance_lock,
+            file_settings, allow_incompatible=True, version_getter=lambda: cfg.version, maintenance_lock=self._maintenance_lock,
         )
         super().__init__(bot, am, cfg, settings, Mod_7D2D)
         self.act_err_threshold = 100
@@ -3251,16 +3251,17 @@ class SevenDays(App[App_Config]):
                 label="Server Config",
                 path=self.directory / "serverconfig.xml",
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset({".xml"}),
-                content_validator=_validate_sevendays_serverconfig_content,
+                syntax=ConfigSyntax.TEXT,  # The server config validator parses the entire XML document.
+                content_validator=self._validate_serverconfig_content,
             ),
             AppConfigFileRoot(
                 id="platform",
                 label="Platform Config",
                 path=self.directory / PLATFORM_CONFIG_NAME,
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset({".cfg"}),
                 write_notice=PLATFORM_PROFILE_NOTICE,
                 content_validator=self._validate_platform_config_content,
@@ -3270,18 +3271,37 @@ class SevenDays(App[App_Config]):
                 label="RWG Mixer",
                 path=self.directory / "Data" / "Config" / "rwgmixer.xml",
                 kind=AppConfigFileKind.GAME,
-                recursive=False,
+                mode=ConfigRootMode.FILE,
                 suffixes=frozenset({".xml"}),
             ),
         )
+
+    def _validate_serverconfig_content(self, content: str) -> None:
+        try:
+            root = parse_config_xml(content)
+        except (ET.ParseError, ValueError, LookupError):
+            raise ValueError("Invalid 7D2D server config XML.") from None
+        game_name = _edited_serverconfig_value(root, _SEVENDAYS_GAME_NAME_SETTING_KEY)
+        if root.tag != "ServerSettings" or game_name is None:
+            raise ValueError("7D2D server config must contain exactly one GameName property under ServerSettings.")
+        _normalise_sevendays_game_name(game_name)
+
+        folder = _edited_serverconfig_value(root, _SEVENDAYS_USERDATA_KEY)
+        if folder is not None:
+            candidate = Path(folder.strip())
+            if candidate != Path(_SEVENDAYS_MANAGED_USERDATA_FOLDER) and candidate != _managed_userdata_path(self.directory):
+                raise ValueError("UserDataFolder must point to the managed userdata folder or be omitted.")
 
     def _validate_platform_config_content(self, content: str) -> None:
         self._require_profile_migration_idle()
         self._validate_platform_config(SevenDaysPlatformConfig.parse(content))
 
-    def write_config_file(self, file_id: str, content: str) -> AppConfigFileContent:
+    @contextlib.contextmanager
+    def reserve_config_files(self, level: Power_Level) -> Generator[ConfigFiles]:
         self._require_profile_migration_idle()
-        return self._with_profile_storage(super().write_config_file, file_id, content)
+        self._require_maintenance_idle()
+        with self._reserve_profile_storage(), super().reserve_config_files(level) as files:
+            yield files
 
     def _validate_platform_config(self, parsed: SevenDaysPlatformConfig) -> None:
         version = self.cfg.version
@@ -3305,11 +3325,16 @@ class SevenDays(App[App_Config]):
             raise RuntimeError("Player profile migration is in progress.")
 
     def _with_profile_storage[T, **P](self, operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+        with self._reserve_profile_storage():
+            return operation(*args, **kwargs)
+
+    @contextlib.contextmanager
+    def _reserve_profile_storage(self) -> Generator[None]:
         """Exclude config/save writes across the web, runtime and worker threads."""
         if not self._profile_storage_lock.acquire(blocking=False):
             raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
         try:
-            return operation(*args, **kwargs)
+            yield
         finally:
             self._profile_storage_lock.release()
 
@@ -3426,8 +3451,8 @@ class SevenDays(App[App_Config]):
 
     def configured_save_ids(self, entries: Sequence[AppSaveEntry]) -> frozenset[str]:
         # A fresh-character selection still depends on the generated terrain.
-        settings = getattr(self, "settings", None)
-        if settings is not None:
+        settings = self.settings
+        if settings is not None and not settings.app.config_warning:
             choice = settings.app.get_setting(_SEVENDAYS_GAME_WORLD_SETTING_KEY)
             name = settings.app.get_setting(_SEVENDAYS_GAME_NAME_SETTING_KEY)
             if choice is None or not isinstance(choice.value, str):
@@ -3448,12 +3473,8 @@ class SevenDays(App[App_Config]):
         self._require_profile_migration_idle()
         self._require_maintenance_idle()
         async with super().save_mutation_guard(), self._maintenance_lock:
-            if not self._profile_storage_lock.acquire(blocking=False):
-                raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
-            try:
+            with self._reserve_profile_storage():
                 yield
-            finally:
-                self._profile_storage_lock.release()
 
     def prepare_save_archive(self, archive: Path | BinaryIO, *, directory: Path, name: str) -> PreparedSave:
         save = directory / "save"
@@ -3506,11 +3527,9 @@ class SevenDays(App[App_Config]):
 
             def redirect() -> None:
                 pointer = self.directory / "serverconfig.xml"
-                if _read_serverconfig_value(pointer, "UserDataFolder") is None:
-                    tree = ET.parse(pointer)
-                    _set_serverconfig_property(tree.getroot(), property_name="UserDataFolder",
-                                               value=str(_managed_userdata_path(pointer)), insert_after="AdminFileName")
-                    atomic_write_files({pointer: ET.tostring(tree.getroot(), encoding=config.STR_ENCODE)})
+                if _read_serverconfig_value(pointer, _SEVENDAYS_USERDATA_KEY) is None and _ensure_managed_serverconfig(pointer):
+                    if self.settings is not None:
+                        self.settings.refresh_from_config((pointer.resolve(),))
 
             commit_saves(targets, root=userdata, directory=self.directory, replacements=replacements, finish=redirect)
 
@@ -3600,7 +3619,7 @@ class SevenDays(App[App_Config]):
 
     def _userdata_root_path(self, *, serverconfig: _SevenDaysServerConfigSnapshot | None = None) -> Path | None:
         serverconfig = serverconfig or self._load_serverconfig_snapshot()
-        raw_value = serverconfig.value("UserDataFolder")
+        raw_value = serverconfig.value(_SEVENDAYS_USERDATA_KEY)
         candidate = Path(raw_value or _SEVENDAYS_MANAGED_USERDATA_FOLDER).expanduser()
         if not candidate.is_absolute():
             candidate = (self.directory / candidate).resolve()
@@ -3650,9 +3669,20 @@ class SevenDays(App[App_Config]):
         async with self._maintenance_lock:
             return await self._start()
 
+    def _prepare_serverconfig(self, pointer: Path) -> None:
+        with self.reserve_save_settings():
+            changed = _ensure_managed_serverconfig(
+                pointer, join_port=self.cfg.join_port,
+                disable_eac=load_undead_legacy_installation(self.directory) is not None,
+            )
+            if changed and self.settings:
+                self.settings.refresh_from_config((pointer.resolve(),))
+
     async def _start(self) -> bool:
         log.info(f"{__name__}.start")
-        if (self.directory / "serverconfig.xml").is_file():
+        serverconfig_path = self.directory / "serverconfig.xml"
+        if serverconfig_path.is_file():
+            await run_blocking_owned(self._prepare_serverconfig, serverconfig_path)
             saves_root = self._save_container_path()
             if saves_root is not None:
                 self._profile_migration_active = True
@@ -3663,12 +3693,6 @@ class SevenDays(App[App_Config]):
         await self._prepare_startup_platform_config()
         await run_blocking_cancellable(Event(), sync_bag_timer_mod, self.directory)
         await run_blocking_cancellable(Event(), sync_spawn_abundance_mod, self.directory)
-        serverconfig_path = self.directory / "serverconfig.xml"
-        if serverconfig_path.is_file():
-            _ensure_serverconfig_userdata_redirect(serverconfig_path)
-            _ensure_serverconfig_join_port(serverconfig_path, self.cfg.join_port)
-            if load_undead_legacy_installation(self.directory) is not None:
-                _ensure_serverconfig_property(serverconfig_path, property_name="EACEnabled", value="false")
         if self._overhaul_installation is not None:
             issues = await run_blocking(inspect_undead_legacy_installation, self.directory, game_version=self.cfg.version)
             if issues:

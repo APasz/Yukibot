@@ -1,245 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from pydantic import BaseModel
-from pydantic.config import ConfigDict
-
-from _security import Power_Level
-from apps._node_api import (
-    power_level as _power_level,
-    required_bool as _required_bool,
-    required_int as _required_int,
-    required_string as _required_string,
-)
-
-_DEFAULT_REMOTE_CONFIG_READ_LEVEL = Power_Level.sudo
-_DEFAULT_REMOTE_CONFIG_WRITE_LEVEL = Power_Level.root
-
-
-@dataclass(frozen=True, slots=True)
-class NodeConfigEntry:
-    id: str
-    label: str
-    relative_path: str
-    root_id: str
-    root_label: str
-    kind: str
-    read_power_level: Power_Level
-    size_bytes: int
-    size_text: str
-    modified_at: str
-    write_power_level: Power_Level = _DEFAULT_REMOTE_CONFIG_WRITE_LEVEL
-    can_write: bool = True
-    can_delete: bool = False
-    write_notice: str | None = None
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeConfigEntry:
-        raw_can_write = payload.get("can_write", True)
-        raw_can_delete = payload.get("can_delete", False)
-        if not isinstance(raw_can_write, bool):
-            raise ValueError("Node config entry can_write is invalid.")
-        if not isinstance(raw_can_delete, bool):
-            raise ValueError("Node config entry can_delete is invalid.")
-        write_notice = payload.get("write_notice")
-        if write_notice is not None and not isinstance(write_notice, str):
-            raise ValueError("Node config entry write_notice is invalid.")
-        return cls(
-            id=_required_string(payload, "id"),
-            label=_required_string(payload, "label"),
-            relative_path=_required_string(payload, "relative_path"),
-            root_id=_required_string(payload, "root_id"),
-            root_label=_required_string(payload, "root_label"),
-            kind=_required_string(payload, "kind"),
-            read_power_level=_power_level(payload, "read_power_level", default=_DEFAULT_REMOTE_CONFIG_READ_LEVEL),
-            write_power_level=_power_level(payload, "write_power_level", default=_DEFAULT_REMOTE_CONFIG_WRITE_LEVEL),
-            size_bytes=_required_int(payload, "size_bytes"),
-            size_text=_required_string(payload, "size_text"),
-            modified_at=_required_string(payload, "modified_at"),
-            can_write=raw_can_write,
-            can_delete=raw_can_delete,
-            write_notice=write_notice,
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "id": self.id,
-            "label": self.label,
-            "relative_path": self.relative_path,
-            "root_id": self.root_id,
-            "root_label": self.root_label,
-            "kind": self.kind,
-            "read_power_level": self.read_power_level.name,
-            "write_power_level": self.write_power_level.name,
-            "size_bytes": self.size_bytes,
-            "size_text": self.size_text,
-            "modified_at": self.modified_at,
-            "can_write": self.can_write,
-            "can_delete": self.can_delete,
-            "write_notice": self.write_notice,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class NodeConfigRootEntry:
-    id: str
-    label: str
-    kind: str
-    read_power_level: Power_Level
-    write_power_level: Power_Level
-    can_create: bool
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeConfigRootEntry:
-        return cls(
-            id=_required_string(payload, "id"),
-            label=_required_string(payload, "label"),
-            kind=_required_string(payload, "kind"),
-            read_power_level=_power_level(payload, "read_power_level", default=_DEFAULT_REMOTE_CONFIG_READ_LEVEL),
-            write_power_level=_power_level(payload, "write_power_level", default=_DEFAULT_REMOTE_CONFIG_WRITE_LEVEL),
-            can_create=_required_bool(payload, "can_create"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "id": self.id,
-            "label": self.label,
-            "kind": self.kind,
-            "read_power_level": self.read_power_level.name,
-            "write_power_level": self.write_power_level.name,
-            "can_create": self.can_create,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class NodeConfigList:
-    app_name: str
-    app_friendly: str
-    node: str
-    configs: tuple[NodeConfigEntry, ...]
-    roots: tuple[NodeConfigRootEntry, ...] = ()
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeConfigList:
-        app_name = _required_string(payload, "app_name")
-        app_friendly = _required_string(payload, "app_friendly")
-        node = _required_string(payload, "node")
-        raw_configs = payload.get("configs")
-        if not isinstance(raw_configs, Sequence) or isinstance(raw_configs, (str, bytes)):
-            raise ValueError("Node config list configs are invalid.")
-        configs: list[NodeConfigEntry] = []
-        for raw_config in raw_configs:
-            if not isinstance(raw_config, Mapping):
-                raise ValueError("Node config list contains an invalid config entry.")
-            configs.append(NodeConfigEntry.from_mapping(raw_config))
-        raw_roots = payload.get("roots", ())
-        if not isinstance(raw_roots, Sequence) or isinstance(raw_roots, (str, bytes)):
-            raise ValueError("Node config list roots are invalid.")
-        roots: list[NodeConfigRootEntry] = []
-        for raw_root in raw_roots:
-            if not isinstance(raw_root, Mapping):
-                raise ValueError("Node config list contains an invalid root entry.")
-            roots.append(NodeConfigRootEntry.from_mapping(raw_root))
-        return cls(
-            app_name=app_name,
-            app_friendly=app_friendly,
-            node=node,
-            configs=tuple(configs),
-            roots=tuple(roots),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "app_friendly": self.app_friendly,
-            "node": self.node,
-            "configs": [entry.to_mapping() for entry in self.configs],
-            "roots": [entry.to_mapping() for entry in self.roots],
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class NodeConfigContent:
-    app_name: str
-    app_friendly: str
-    node: str
-    config: NodeConfigEntry
-    content: str
-    warning: str | None = None
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeConfigContent:
-        raw_config = payload.get("config")
-        if not isinstance(raw_config, Mapping):
-            raise ValueError("Node config content metadata is invalid.")
-        content = payload.get("content")
-        if not isinstance(content, str):
-            raise ValueError("Node config content is invalid.")
-        warning = payload.get("warning")
-        if warning is not None and not isinstance(warning, str):
-            raise ValueError("Node config content warning is invalid.")
-        return cls(
-            app_name=_required_string(payload, "app_name"),
-            app_friendly=_required_string(payload, "app_friendly"),
-            node=_required_string(payload, "node"),
-            config=NodeConfigEntry.from_mapping(raw_config),
-            content=content,
-            warning=warning,
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "app_friendly": self.app_friendly,
-            "node": self.node,
-            "config": self.config.to_mapping(),
-            "content": self.content,
-            "warning": self.warning,
-        }
-
-
-class NodeConfigWriteRequest(BaseModel):
-    content: str
-
-    model_config = ConfigDict(str_strip_whitespace=False)
-
-
-class NodeConfigCreateRequest(BaseModel):
-    root_id: str
-    relative_path: str
-    content: str = ""
-
-    model_config = ConfigDict(str_strip_whitespace=False)
-
-
-@dataclass(frozen=True, slots=True)
-class NodeConfigMutationResult:
-    app_name: str
-    app_friendly: str
-    node: str
-    config_id: str
-    message: str
-
-    @classmethod
-    def from_mapping(cls, payload: Mapping[str, object]) -> NodeConfigMutationResult:
-        return cls(
-            app_name=_required_string(payload, "app_name"),
-            app_friendly=_required_string(payload, "app_friendly"),
-            node=_required_string(payload, "node"),
-            config_id=_required_string(payload, "config_id"),
-            message=_required_string(payload, "message"),
-        )
-
-    def to_mapping(self) -> dict[str, object]:
-        return {
-            "app_name": self.app_name,
-            "app_friendly": self.app_friendly,
-            "node": self.node,
-            "config_id": self.config_id,
-            "message": self.message,
-        }
+from apps._node_api import required_int, required_string
+from .transport import parse_records
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,8 +15,8 @@ class NodeSaveRootEntry:
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeSaveRootEntry":
         return cls(
-            id=_required_string(payload, "id"),
-            label=_required_string(payload, "label"),
+            id=required_string(payload, "id"),
+            label=required_string(payload, "label"),
         )
 
     def to_mapping(self) -> dict[str, str]:
@@ -276,15 +41,15 @@ class NodeSaveEntry:
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSaveEntry:
         return cls(
-            id=_required_string(payload, "id"),
-            label=_required_string(payload, "label"),
-            relative_path=_required_string(payload, "relative_path"),
-            root_id=_required_string(payload, "root_id"),
-            root_label=_required_string(payload, "root_label"),
-            kind=_required_string(payload, "kind"),
-            size_bytes=_required_int(payload, "size_bytes"),
-            size_text=_required_string(payload, "size_text"),
-            modified_at=_required_string(payload, "modified_at"),
+            id=required_string(payload, "id"),
+            label=required_string(payload, "label"),
+            relative_path=required_string(payload, "relative_path"),
+            root_id=required_string(payload, "root_id"),
+            root_label=required_string(payload, "root_label"),
+            kind=required_string(payload, "kind"),
+            size_bytes=required_int(payload, "size_bytes"),
+            size_text=required_string(payload, "size_text"),
+            modified_at=required_string(payload, "modified_at"),
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -311,26 +76,21 @@ class NodeSaveList:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeSaveList:
-        app_name = _required_string(payload, "app_name")
-        app_friendly = _required_string(payload, "app_friendly")
-        node = _required_string(payload, "node")
-        raw_roots = payload.get("roots", ())
-        if not isinstance(raw_roots, Sequence) or isinstance(raw_roots, (str, bytes)):
-            raise ValueError("Node save list roots are invalid.")
-        roots: list[NodeSaveRootEntry] = []
-        for raw_root in raw_roots:
-            if not isinstance(raw_root, Mapping):
-                raise ValueError("Node save list contains an invalid root entry.")
-            roots.append(NodeSaveRootEntry.from_mapping(raw_root))
-        raw_saves = payload.get("saves")
-        if not isinstance(raw_saves, Sequence) or isinstance(raw_saves, (str, bytes)):
-            raise ValueError("Node save list saves are invalid.")
-        saves: list[NodeSaveEntry] = []
-        for raw_save in raw_saves:
-            if not isinstance(raw_save, Mapping):
-                raise ValueError("Node save list contains an invalid save entry.")
-            saves.append(NodeSaveEntry.from_mapping(raw_save))
-        return cls(app_name=app_name, app_friendly=app_friendly, node=node, roots=tuple(roots), saves=tuple(saves))
+        return cls(
+            app_name=required_string(payload, "app_name"),
+            app_friendly=required_string(payload, "app_friendly"),
+            node=required_string(payload, "node"),
+            roots=parse_records(
+                NodeSaveRootEntry, payload.get("roots", ()),
+                error="Node save list roots are invalid.",
+                item_error="Node save list contains an invalid root entry.",
+            ),
+            saves=parse_records(
+                NodeSaveEntry, payload.get("saves"),
+                error="Node save list saves are invalid.",
+                item_error="Node save list contains an invalid save entry.",
+            ),
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {

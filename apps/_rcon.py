@@ -3,6 +3,7 @@ import logging
 import traceback
 from collections.abc import Awaitable, Callable
 from typing import TypeVar, overload
+from weakref import WeakValueDictionary
 
 from factorio_rcon import AsyncRCONClient, RCONConnectError, RCONSendError
 
@@ -14,7 +15,8 @@ _T = TypeVar("_T")
 
 
 class RconClient:
-    _instances: dict[tuple[int, str, int], "RconClient"] = {}
+    _instances: WeakValueDictionary[tuple[int, str, int], "RconClient"] = WeakValueDictionary()
+    _owner_loop: asyncio.AbstractEventLoop | None = None
 
     def __new__(
         cls,
@@ -27,8 +29,8 @@ class RconClient:
         label: str | None = None,
     ):
         key = id(app_alive), host, port
-        if key in cls._instances:
-            return cls._instances[key]
+        if (current := cls._instances.get(key)) is not None:
+            return current
         instance = super().__new__(cls)
         cls._instances[key] = instance
         return instance
@@ -61,7 +63,7 @@ class RconClient:
         self._running = False
         self._connected = False
         self._command_lock = asyncio.Lock()
-        self._owner_loop: asyncio.AbstractEventLoop | None = self._current_running_loop()
+        self._owner_loop = self._current_running_loop()
         log.info(
             "RCON client configured: label=%s host=%s port=%s password_env=%s password_state=%s max_attempts=%s",
             self._label,
@@ -85,7 +87,7 @@ class RconClient:
             return None
 
     def _resolve_owner_loop(self) -> asyncio.AbstractEventLoop:
-        owner_loop = getattr(self, "_owner_loop", None)
+        owner_loop = self._owner_loop
         if owner_loop is None or owner_loop.is_closed():
             owner_loop = asyncio.get_running_loop()
             self._owner_loop = owner_loop

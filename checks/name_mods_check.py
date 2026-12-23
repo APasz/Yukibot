@@ -30,6 +30,7 @@ from apps._name_files import build_name_list_archive, load_name_groups, save_nam
 from apps._names import NameGroup, name_groups_from_mapping
 from apps.sevendays import Mod_7D2D
 from checks.mod_page_helpers import native_ui_client, page_context
+from checks.storage_helpers import concurrent_edit
 from node_api.app_state import NodeAppEntry
 from node_api.app_routes import register_app_routes
 from node_api.names import NodeNameGroupUpdate
@@ -285,6 +286,18 @@ def test_eko_rejects_comment_names_and_stale_saves(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="changed on disk"):
         save_name_group(app, group.group_id, ("Alice",), expected_revision=group.revision)
     assert path.read_text() == "Changed externally\n"
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_names_keep_external_changes_during_publication(tmp_path: Path, existing: bool) -> None:
+    app = _app(tmp_path, "minecraft", "villagernames")
+    pointer = tmp_path / "config/villagernames/customnames.txt"
+    if existing:
+        pointer.parent.mkdir(parents=True)
+        pointer.write_text("Original\n")
+    group = _first_group(app)
+    with concurrent_edit(pointer, b"Other names\n"), pytest.raises(RuntimeError, match="changed on disk"):
+        save_name_group(app, group.group_id, ("New",), expected_revision=group.revision)
 
 
 @pytest.mark.parametrize("prefix", ["", "serilum/"])

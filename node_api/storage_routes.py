@@ -1,4 +1,4 @@
-"""HTTP registration for configs, Factorio files, saves, and blueprints."""
+"""HTTP registration for Factorio files, saves, and blueprints."""
 
 from __future__ import annotations
 
@@ -6,31 +6,27 @@ import logging
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from _audit import audit_log
-from _security import Power_Level
+from _api_forms import PrivateFormRoute
+from apps.factorio import FACTORIO_GENERATION_ACCESS_LEVEL
 from apps._app import App
 from apps.factorio.node_api import (
+    FACTORIO_MOD_SETTINGS_ACCESS_LEVEL,
     FactorioNodeApiService,
+    NodeFactorioGenerationEdit,
+    NodeFactorioGenerationState,
     NodeFactorioGenerationUpdateRequest,
     NodeFactorioMapExchangeImportRequest,
 )
 from apps.satisfactory.node_api import NodeBlueprintMutationResult, SatisfactoryBlueprintService
-from .files import (
-    NodeConfigCreateRequest,
-    NodeConfigWriteRequest,
-)
 from .saves import require_download
 from .storage_service import NodeStorageService
 from .downloads import NodeDownloadStore
-from .route_contracts import HttpExceptionFactory, NodeAuthenticatedRouteService
+from .route_contracts import NodeAuthenticatedRouteService
 from node_auth import NodeApiScope
-
-
-FACTORIO_MOD_SETTINGS_ACCESS_LEVEL = Power_Level.sudo
-FACTORIO_GENERATION_ACCESS_LEVEL = Power_Level.sudo
 
 
 def register_storage_routes(
@@ -42,65 +38,11 @@ def register_storage_routes(
     factorio: FactorioNodeApiService,
     blueprints: SatisfactoryBlueprintService,
     api_prefix: str,
-    http_exception: HttpExceptionFactory,
     traffic_log: logging.Logger,
     downloads: NodeDownloadStore | None = None,
 ) -> None:
     """Register all app-scoped storage and file-management endpoints."""
     download_store = downloads if downloads is not None else NodeDownloadStore()
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/configs")
-    async def _list_configs(app_name: str, request: Request, access_token: str | None = None) -> dict[str, object]:
-        traffic_log.info("Node API config list request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_READ,),
-        )
-        app = resolve_app(app_name)
-        actor_user_id = auth.resolve_actor_if_available(context).actor_user_id
-        return storage.build_config_list(app=app, actor_user_id=actor_user_id).to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/configs")
-    async def _create_config(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API config create request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-        )
-        create_request = NodeConfigCreateRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        try:
-            required_level = app.config_file_write_level_for_root(create_request.root_id)
-        except ValueError as xcp:
-            raise http_exception(400, str(xcp)) from xcp
-        context = await auth.require_actor_level(
-            context,
-            required_level,
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = storage.create_config_file(
-            app=app,
-            root_id=create_request.root_id,
-            relative_path=create_request.relative_path,
-            content=create_request.content,
-        )
-        audit_log(
-            "config.file_created",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            config_id=result.config.id,
-            required_level=required_level.name,
-        )
-        return result.to_mapping()
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings")
     async def _factorio_mod_settings_state(
@@ -117,14 +59,16 @@ def register_storage_routes(
         )
         app = resolve_app(app_name)
         await auth.require_actor_level(context, FACTORIO_MOD_SETTINGS_ACCESS_LEVEL)
-        return factorio.mod_settings_state(app=app).to_mapping()
+        return factorio.mod_settings_state(app=app).model_dump(mode="json")
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/factorio/generation")
+    generation = APIRouter(prefix=f"{api_prefix}/apps/{{app_name}}/factorio/generation", route_class=PrivateFormRoute)
+
+    @generation.get("")
     async def _factorio_generation_state(
         app_name: str,
         request: Request,
         access_token: str | None = None,
-    ) -> dict[str, object]:
+    ) -> NodeFactorioGenerationState:
         traffic_log.info("Node API Factorio generation state request: node=%s app=%s", auth.node_name, app_name)
         context = auth.require_access(
             request,
@@ -134,15 +78,15 @@ def register_storage_routes(
         )
         app = resolve_app(app_name)
         await auth.require_actor_level(context, FACTORIO_GENERATION_ACCESS_LEVEL)
-        return factorio.generation_state(app=app).to_mapping()
+        return factorio.generation_state(app=app)
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/factorio/generation")
+    @generation.post("")
     async def _update_factorio_generation(
         app_name: str,
-        payload: dict[str, object],
+        payload: NodeFactorioGenerationUpdateRequest,
         request: Request,
         access_token: str | None = None,
-    ) -> dict[str, object]:
+    ) -> NodeFactorioGenerationState:
         traffic_log.info("Node API Factorio generation update request: node=%s app=%s", auth.node_name, app_name)
         context = auth.require_access(
             request,
@@ -158,7 +102,7 @@ def register_storage_routes(
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         result = factorio.update_generation(
             app=app,
-            update=NodeFactorioGenerationUpdateRequest.model_validate(payload),
+            update=payload,
         )
         audit_log(
             "factorio.generation_updated",
@@ -167,15 +111,15 @@ def register_storage_routes(
             app_name=app.name,
             required_level=FACTORIO_GENERATION_ACCESS_LEVEL.name,
         )
-        return result.to_mapping()
+        return result
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/factorio/generation/map-exchange-string")
+    @generation.post("/map-exchange-string")
     async def _import_factorio_map_exchange_string(
         app_name: str,
-        payload: dict[str, object],
+        payload: NodeFactorioMapExchangeImportRequest,
         request: Request,
         access_token: str | None = None,
-    ) -> dict[str, object]:
+    ) -> NodeFactorioGenerationState:
         traffic_log.info("Node API Factorio map exchange import request: node=%s app=%s", auth.node_name, app_name)
         context = auth.require_access(
             request,
@@ -191,7 +135,7 @@ def register_storage_routes(
         actor_user_id = auth.require_actor(context).require_actor_user_id()
         result = await factorio.import_map_exchange_string(
             app=app,
-            import_request=NodeFactorioMapExchangeImportRequest.model_validate(payload),
+            import_request=payload,
         )
         audit_log(
             "factorio.map_exchange_imported",
@@ -200,9 +144,9 @@ def register_storage_routes(
             app_name=app.name,
             required_level=FACTORIO_GENERATION_ACCESS_LEVEL.name,
         )
-        return result.to_mapping()
+        return result
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/factorio/generation/map-exchange-string")
+    @generation.get("/map-exchange-string")
     async def _export_factorio_map_exchange_string(
         app_name: str,
         request: Request,
@@ -219,12 +163,13 @@ def register_storage_routes(
         await auth.require_actor_level(context, FACTORIO_GENERATION_ACCESS_LEVEL)
         return (await factorio.export_map_exchange_string(app=app)).to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/factorio/generation/running-world")
+    @generation.post("/running-world")
     async def _sync_factorio_generation_from_running_world(
         app_name: str,
+        payload: NodeFactorioGenerationEdit,
         request: Request,
         access_token: str | None = None,
-    ) -> dict[str, object]:
+    ) -> NodeFactorioGenerationState:
         traffic_log.info(
             "Node API Factorio running-world generation sync request: node=%s app=%s",
             auth.node_name,
@@ -242,7 +187,7 @@ def register_storage_routes(
             FACTORIO_GENERATION_ACCESS_LEVEL,
         )
         actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await factorio.sync_generation_from_running_world(app=app)
+        result = await factorio.sync_generation_from_running_world(app=app, revision=payload.revision)
         audit_log(
             "factorio.running_world_generation_synced",
             actor_user_id=actor_user_id,
@@ -250,7 +195,9 @@ def register_storage_routes(
             app_name=app.name,
             required_level=FACTORIO_GENERATION_ACCESS_LEVEL.name,
         )
-        return result.to_mapping()
+        return result
+
+    nicegui_app.include_router(generation)
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings/download")
     async def _download_factorio_mod_settings(
@@ -302,7 +249,7 @@ def register_storage_routes(
             app_name=app.name,
             required_level=FACTORIO_MOD_SETTINGS_ACCESS_LEVEL.name,
         )
-        return result.to_mapping()
+        return result.model_dump(mode="json")
 
     @nicegui_app.delete(f"{api_prefix}/apps/{{app_name}}/factorio/mod-settings")
     async def _delete_factorio_mod_settings(
@@ -331,141 +278,7 @@ def register_storage_routes(
             app_name=app.name,
             required_level=FACTORIO_MOD_SETTINGS_ACCESS_LEVEL.name,
         )
-        return result.to_mapping()
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/configs/roots/{{root_id}}/download")
-    async def _download_config_root(
-        app_name: str,
-        root_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> Response:
-        traffic_log.info(
-            "Node API config root download request: node=%s app=%s root=%s",
-            auth.node_name,
-            app_name,
-            root_id,
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_READ,),
-        )
-        app = resolve_app(app_name)
-        try:
-            required_level = app.config_file_read_level_for_root(root_id)
-        except ValueError as xcp:
-            raise http_exception(400, str(xcp)) from xcp
-        context = await auth.require_actor_level(
-            context,
-            required_level,
-        )
-        actor_user_id = auth.resolve_actor_if_available(context).actor_user_id
-        return await download_store.response(
-            request=request, context=context,
-            build=lambda: storage.build_config_root_download_response(
-                app=app, root_id=root_id, actor_user_id=actor_user_id,
-            ),
-        )
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/configs/{{config_id:path}}")
-    async def _read_config(
-        app_name: str,
-        config_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API config read request: node=%s app=%s config=%s", auth.node_name, app_name, config_id
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_READ,),
-        )
-        app = resolve_app(app_name)
-        try:
-            required_level = app.config_file_read_level_for_id(config_id)
-        except ValueError as xcp:
-            raise http_exception(400, str(xcp)) from xcp
-        await auth.require_actor_level(context, required_level)
-        return storage.read_config_file(app=app, config_id=config_id).to_mapping()
-
-    @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/configs/{{config_id:path}}")
-    async def _write_config(
-        app_name: str,
-        config_id: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API config write request: node=%s app=%s config=%s", auth.node_name, app_name, config_id
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-        )
-        write_request = NodeConfigWriteRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        try:
-            required_level = app.config_file_write_level_for_id(config_id)
-        except ValueError as xcp:
-            raise http_exception(400, str(xcp)) from xcp
-        context = await auth.require_actor_level(context, required_level)
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = storage.write_config_file(
-            app=app,
-            config_id=config_id,
-            content=write_request.content,
-        )
-        audit_log(
-            "config.file_written",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            config_id=config_id,
-            required_level=required_level.name,
-        )
-        return result.to_mapping()
-
-    @nicegui_app.delete(f"{api_prefix}/apps/{{app_name}}/configs/{{config_id:path}}")
-    async def _delete_config(
-        app_name: str,
-        config_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API config delete request: node=%s app=%s config=%s", auth.node_name, app_name, config_id
-        )
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.CONFIGS_WRITE,),
-        )
-        app = resolve_app(app_name)
-        try:
-            required_level = app.config_file_write_level_for_id(config_id)
-        except ValueError as xcp:
-            raise http_exception(400, str(xcp)) from xcp
-        context = await auth.require_actor_level(context, required_level)
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = storage.delete_config_file(app=app, config_id=config_id)
-        audit_log(
-            "config.file_deleted",
-            actor_user_id=actor_user_id,
-            node_name=auth.node_name,
-            app_name=app.name,
-            config_id=result.config_id,
-            required_level=required_level.name,
-        )
-        return result.to_mapping()
+        return result.model_dump(mode="json")
 
     @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/saves")
     async def _list_saves(app_name: str, request: Request, access_token: str | None = None) -> dict[str, object]:

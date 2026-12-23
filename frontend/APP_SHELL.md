@@ -30,6 +30,24 @@ Live connections retry automatically. One dismissible [notification](src/lib/not
 
 To migrate another section, add its ID to `WorkspaceSection`, register its availability in `workspace_tabs` and render its panel in `WorkspaceShell.svelte`. Use [livePanel](src/lib/live-panel.svelte.ts) for panel streams. Run `pnpm build` in `frontend` to regenerate the API types and check the build.
 
+## Configs API
+
+The [Portal routes](../web_api/config_routes.py) under `/api/workspace/{node_name}/{app_name}/configs` are ready for the Configs tab. The [node](../node_api/configs.py) checks access on every request. Editing is available while the game runs.
+
+1. Load `GET /catalogue`. Use each root's creation and download flags and each file's `actions` and `disabled` reasons. Treat IDs and revisions as opaque.
+2. Open `GET /file?file_id=…`. Retain the returned `revision` with the draft and show any `warning` or `write_notice`.
+3. Send `id`, `revision` and `content` to `POST /write`. Use the returned revision for the next edit. `POST /delete` takes only `id` and `revision`. A 412 means the contents or destination changed. Keep the draft and ask the user to review the latest file. `POST /create` takes `root_id`, `relative_path` and optional `content` and never replaces an existing file.
+4. Refresh the catalogue after a change. A new Minecraft world can change the destination of a file with the same ID. Invalidate any cached Settings view while preserving unsaved edits. A 409 can indicate a storage operation in progress or an unresolved Settings conflict.
+5. Use `GET /download?root_id=…` for a single-file root or directory ZIP. Include `relative_path` to download one file from a directory. Factorio's binary file has separate `/mod-settings` routes for state, download, upload and reset. Check `can_manage_mod_settings` first.
+
+A successful raw save can include `settings_warning`. The node keeps the file and blocks structured edits for that app if Settings cannot load it, including values outside the editor's limits. Correct the file in Configs or add support for the new values to restore Settings.
+
+Factorio's Generation form shares both map files with Configs. The node returns their revisions together in `revision`. Send that object unchanged on save, map exchange import and running-world sync. If either file has changed, the node rejects the pair with a 412. Reload Generation before trying again.
+
+Launch refreshes changed values from disk without writing Settings back or applying drafts. Game-specific checks and required updates still run. For example, 7 Days to Die updates its managed paths, port and anti-cheat settings only when needed.
+
+[Game adapters](../apps/_config_files.py) declare file, directory or recursive roots. Syntax defaults to the [extension mapping](../apps/_config_syntax.py). Set `syntax` to a `ConfigSyntax` value or a path-based resolver for exceptions. Use `ConfigSyntax.TEXT` for custom formats and `content_validator` for game rules. The validator runs after syntax checks on both create and write. Settings adapters declare additional dependencies through `uses_config_file`. An adapter can use `config_access_roots` to skip dynamic discovery in app listings when its fixed roots determine availability and minimum access.
+
 ## Saves
 
 The [Saves panel](src/lib/workspace/saves/Saves.svelte) loads on first use at `?tab=saves`. Saves appear newest first within each world, session or file group. The [catalogue view](src/lib/workspace/saves/catalogue.ts) uses the game’s save format and row kinds. Factorio identifies numbered autosaves and temporary archives on the node. Generated terrain appears in its world header and counts once towards storage. Live saves omit unknown sizes.

@@ -15,15 +15,17 @@ from unittest.mock import AsyncMock, Mock, patch
 import psutil
 from pydantic import ValidationError
 from satisfactory_api_client.data.response import Response as SatisfactoryAPIResponse
+from satisfactory_api_client.exceptions import APIError
 
 from apps._app import App
 from apps._config import AppVersion
 from apps._console import ConsoleResponseSource, execute_console_action
 from apps._setting_metadata import ApplyTiming
-from apps._settings import Setting
+from apps._settings import Setting, SettingsConflictError
 from apps.satisfactory import (
     Satisfactory,
     SatisfactoryAdvancedGameSettingsSnapshot,
+    SatisfactoryAPIClient,
     Satisfactory_Config,
     SatisfactoryBlueprintOwnershipStore,
     SatisfactoryNetworkQuality,
@@ -45,6 +47,7 @@ from apps.satisfactory import (
     _satisfactory_start_command,
     detect_satisfactory_version,
 )
+from checks.storage_helpers import concurrent_edit
 from relay_notices import PlayerSessionAction
 
 
@@ -194,6 +197,23 @@ class _DummyApp(App):
 
 
 class SatisfactoryBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_upload_checks_json_errors_even_on_http_success(self) -> None:
+        client = SatisfactoryAPIClient(host="localhost", port=7777)
+        with TemporaryDirectory() as temp_dir, patch("apps.satisfactory.aiohttp.ClientSession.post") as post:
+            source = Path(temp_dir) / "test.sav"
+            source.write_bytes(b"save")
+            response = post.return_value.__aenter__.return_value
+            response.content_type = "application/json"
+            response.status = 201
+            response.read = AsyncMock(return_value=b'{"data":{"name":"test.sav"}}')
+            saved = await client.upload_save_game_file(save_name=source.name, source_path=source)
+            self.assertEqual(saved.data, {"name": source.name})
+            response.read.return_value = b'{"errorCode":"rejected","errorMessage":"Invalid save"}'
+            for status in (200, 400):
+                response.status = status
+                with self.subTest(status=status), self.assertRaisesRegex(APIError, "rejected: Invalid save"):
+                    await client.upload_save_game_file(save_name=source.name, source_path=source)
+
     async def test_server_options_only_acquire_a_client_when_needed(self) -> None:
         bridge = SatisfactoryBridge(SatisfactoryBridgeConfig(host="localhost", port=7777))
         response = SatisfactoryAPIResponse(success=True, data={})
@@ -824,6 +844,15 @@ class SatisfactoryTests(unittest.IsolatedAsyncioTestCase):
         for secret in ("my-edit", "changed-externally", "secret"):
             self.assertNotIn(secret, str(failure.exception))
         self.assertEqual((self.cache_path.read_bytes(), self.instances_path.read_bytes()), before)
+
+    def test_password_save_preserves_concurrent_instance_edits(self) -> None:
+        self._setting("admin_password").update("new-secret")
+        original_cache = self.cache_path.read_bytes()
+        changed = self.instances_path.read_bytes().replace(b"ALPHA", b"RENAMED")
+        with concurrent_edit(self.instances_path, changed), self.assertRaises(SettingsConflictError):
+            self.settings.save()
+        self.assertEqual(self.cfg.admin_password, "secret")
+        self.assertEqual(self.cache_path.read_bytes(), original_cache)
 
     def test_failed_password_save_preserves_config_cache_and_credentials(self) -> None:
         self._setting("admin_password").update("new-secret")
