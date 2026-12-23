@@ -42,7 +42,7 @@ describe('Monitoring', () => {
       'node A',
     );
     expect(requestedTab('?tab=system')).toBe('restarts');
-    expect(requestedTab('?tab=operations&operation_id=job')).toBe('operations');
+    expect(requestedTab('?tab=operations&operation_id=job')).toBe('overview');
     expect(requestedTab('?tab=invalid')).toBe('overview');
   });
   it('keeps the latest reading per interval, expires old samples and handles clock resets', () => {

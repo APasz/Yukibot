@@ -4,11 +4,9 @@ import asyncio
 import logging
 import unittest
 from collections.abc import Callable
-from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI, HTTPException, Request
@@ -43,15 +41,9 @@ from node_api.app_installer import (
     NodeAppInstallState,
     NodeAppInstallStatus,
 )
-from node_api.app_install_models import NodeFactorioCredentialSources
+from node_api.app_install_models import InstallAvailability, NodeFactorioCredentialSources
 from node_api.app_installer_routes import register_app_installer_routes
 from node_api.node_routes import register_node_management_routes
-from node_api.operations import (
-    NodeOperationKind,
-    NodeOperationProgress,
-    NodeOperationService,
-    NodeOperationState,
-)
 from node_api.request_auth import NodeRequestContext
 from node_auth import NodeApiScope
 
@@ -156,11 +148,13 @@ class _RouteService:
         )
 
     async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources:
+        del actor_user_id
         return NodeFactorioCredentialSources(node=self.node_name, sources=())
 
     async def factorio_credentials(
         self, *, actor_user_id: int, app_name: str, kind: FactorioCredentialKind,
     ) -> FactorioInstallCredentials:
+        del actor_user_id, app_name, kind
         raise AssertionError("These installs must not request saved Factorio credentials.")
 
     async def preflight_install(
@@ -187,6 +181,9 @@ class _RouteService:
             state=NodeAppInstallState.QUEUED,
             summary="Queued.",
         )
+
+    def availability(self) -> InstallAvailability:
+        return InstallAvailability(node=self.node_name, blocked=True, job_id="job-1")
 
     def install_status(self, *, job_id: str) -> NodeAppInstallStatus:
         if job_id != "job-1":
@@ -262,85 +259,20 @@ class _NodeSettingsRouteService(_RouteService):
         )
 
 
+async def _finished_install(service: NodeAppInstallerService, job_id: str) -> NodeAppInstallStatus:
+    async with asyncio.timeout(3):
+        while (status := service.install_status(job_id=job_id)).running:
+            await asyncio.sleep(0.005)
+        return status
+
+
 class AppInstallerCheck(unittest.TestCase):
-    def test_overhaul_progress_retains_cancellation_and_writes_each_log_once(self) -> None:
-        operations = NodeOperationService()
-        service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock(), operations=operations)
-        operation = operations.create(
-            kind=NodeOperationKind.APP_INSTALL, node_name="node-a", subject="sevendays", requested_by_user_id=42,
-            progress=NodeOperationProgress(summary="Queued."),
-        )
-        operations.begin(operation_id=operation.operation_id, progress=NodeOperationProgress(summary="Installing."))
-        before_revision = operations.get(operation.operation_id).detail_revision
-        service._record_preparation_progress(operation.operation_id, "Downloading Undead Legacy.")
-        running = operations.get(operation.operation_id)
-        legacy = NodeAppInstallStatus.from_operation(running)
-        self.assertIs(legacy.profile, AppInstallProfile.STANDARD)
-        payload = legacy.to_mapping()
-        del payload["profile"]
-        self.assertEqual(NodeAppInstallStatus.from_mapping(payload), legacy)
-        self.assertEqual(running.summary, "Downloading Undead Legacy.")
-        self.assertEqual(running.log_lines, ("Downloading Undead Legacy.",))
-        self.assertEqual(running.detail_revision, before_revision + 1)
-        cancelled = operations.request_cancellation(operation_id=operation.operation_id)
-        service._record_preparation_progress(operation.operation_id, "Reusing a cached Undead Legacy archive.")
-        after = operations.get(operation.operation_id)
-        self.assertEqual(after.state, NodeOperationState.CANCEL_REQUESTED)
-        self.assertEqual((after.summary, after.detail, after.phase), (cancelled.summary, cancelled.detail, cancelled.phase))
-        self.assertEqual(after.log_lines[-1], "Reusing a cached Undead Legacy archive.")
-
-    def test_install_progress_is_readable_in_status_and_persisted_logs(self) -> None:
-        with TemporaryDirectory() as temporary, ExitStack() as stack:
-            database_path = Path(temporary) / "operations.sqlite3"
-            operations = NodeOperationService(database_path=database_path)
-            stack.callback(operations.close)
-            service = NodeAppInstallerService(
-                node_name=lambda: "node-a", invalidate_state_caches=Mock(), operations=operations
-            )
-            operation = operations.create(
-                kind=NodeOperationKind.APP_INSTALL,
-                node_name="node-a",
-                subject="Demo app",
-                requested_by_user_id=42,
-                progress=NodeOperationProgress(summary="Queued."),
-            )
-            operations.begin(
-                operation_id=operation.operation_id,
-                progress=NodeOperationProgress(summary="Installing.", phase="installing"),
-            )
-            steam_update = SteamUpdateConfig(app_id=123)
-            service._record_output(
-                operation_id=operation.operation_id,
-                source="stdout",
-                line="\x1b[0mUpdate state (0x61) downloading, progress: 16.83 (2847540397 / 16916605506)",
-                steam_update=steam_update,
-                secret_values=("admin-secret",),
-            )
-            status = service.install_status(job_id=operation.operation_id)
-            self.assertEqual(status.summary, "Downloading game files — 16.8% (2.65 GiB of 15.75 GiB)")
-            self.assertEqual(status.detail, status.summary)
-            self.assertEqual(status.progress_percent, 16.83)
-            self.assertEqual(status.log_lines[-1], f"stdout: {status.summary}")
-            operations.request_cancellation(operation_id=operation.operation_id)
-            service._record_output(
-                operation_id=operation.operation_id,
-                source="stderr",
-                line="\x1b[31mWarning: retrying admin-\x1b[0msecret\x07",
-                steam_update=steam_update,
-                secret_values=("admin-secret",),
-            )
-            self.assertEqual(operations.get(operation.operation_id).state, NodeOperationState.CANCEL_REQUESTED)
-            with closing(NodeOperationService(database_path=database_path)) as reopened:
-                persisted = reopened.get(operation.operation_id)
-            self.assertEqual(persisted.log_lines[-1], "stderr: Warning: retrying ******")
-            self.assertEqual(persisted.log_lines[-2], f"stdout: {status.summary}")
-
     def test_download_cache_cleanup_runs_immediately_then_hourly(self) -> None:
         async def run() -> None:
             service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
             cleanup = AsyncMock()
             with (
-                patch("node_api.app_installer.time", new=Mock(monotonic=Mock(side_effect=(0.0, 1.0, 3600.0)))),
+                patch("node_api.app_installer.time", monotonic=Mock(side_effect=iter((0.0, 1.0, 3600.0)))),
                 patch("node_api.app_installer.run_blocking", new=cleanup),
             ):
                 await service.cleanup_download_cache()
@@ -400,8 +332,7 @@ class AppInstallerCheck(unittest.TestCase):
                 manager.plan = replace(manager.plan, scope="sevendays", steam_branch=UNDEAD_LEGACY_RELEASE.steam_branch)
                 acl = Mock(perm_check=AsyncMock())
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
-                started = asyncio.Event()
-                cached: Path | None = None
+                cache_ready = asyncio.Future[Path]()
 
                 async def steamcmd(*, command: list[str], cwd: Path, on_output: object = None) -> bool:
                     del on_output
@@ -410,7 +341,6 @@ class AppInstallerCheck(unittest.TestCase):
                     return True
 
                 async def overhaul(directory: Path, *, cache_directory: Path, archive_source: Path | None, report: Callable[[str], None]) -> None:
-                    nonlocal cached
                     self.assertEqual(manager.create_requests, [])
                     self.assertIsNone(archive_source)
                     self.assertTrue((directory / "game.bin").exists())
@@ -418,7 +348,7 @@ class AppInstallerCheck(unittest.TestCase):
                     cached = cache_directory / "reusable.zip"
                     cached.write_bytes(b"archive")
                     report("Preparing overhaul.")
-                    started.set()
+                    cache_ready.set_result(cached)
                     if expected is NodeAppInstallState.CANCELLED:
                         await asyncio.Event().wait()
                     elif expected is NodeAppInstallState.FAILED:
@@ -442,22 +372,14 @@ class AppInstallerCheck(unittest.TestCase):
                     patch("node_api.app_installer.prepare_undead_legacy_install", new=overhaul),
                 ):
                     queued = await service.start_install(manager=manager, acl=acl, actor_user_id=42, request=request)
-                    await asyncio.wait_for(started.wait(), timeout=2)
+                    cached = await asyncio.wait_for(cache_ready, timeout=2)
                     if expected is NodeAppInstallState.CANCELLED:
                         await service.cancel_install(job_id=queued.job_id, actor_user_id=42, acl=acl)
-                    for _ in range(200):
-                        status = service.install_status(job_id=queued.job_id)
-                        if not status.running and not tuple(root.glob(".*.install-*")):
-                            break
-                        await asyncio.sleep(0.01)
-                    else:
-                        self.fail("Overhaul installation did not finish cleanup.")
+                    status = await _finished_install(service, queued.job_id)
                 self.assertEqual(status.state, expected)
                 self.assertEqual(status.scope, "sevendays")
                 self.assertIs(status.profile, AppInstallProfile.UNDEAD_LEGACY)
                 self.assertEqual(NodeAppInstallStatus.from_mapping(status.to_mapping()), status)
-                self.assertIsNotNone(cached)
-                assert cached is not None
                 self.assertTrue(cached.exists())
                 self.assertEqual(manager.plan.directory.exists(), expected is NodeAppInstallState.READY)
                 self.assertEqual(len(manager.create_requests), int(expected is NodeAppInstallState.READY))
@@ -465,38 +387,6 @@ class AppInstallerCheck(unittest.TestCase):
         for expected in (NodeAppInstallState.READY, NodeAppInstallState.FAILED, NodeAppInstallState.CANCELLED):
             with self.subTest(expected=expected):
                 asyncio.run(run(expected))
-
-    def test_completed_install_operations_have_bounded_history(self) -> None:
-        next_timestamp = 1
-
-        def _now() -> int:
-            nonlocal next_timestamp
-            current_timestamp = next_timestamp
-            next_timestamp += 1
-            return current_timestamp
-
-        operations = NodeOperationService(completed_history_limit=2, now_unix_ms=_now)
-        operation_ids: list[str] = []
-        for index in range(3):
-            operation = operations.create(
-                kind=NodeOperationKind.APP_INSTALL,
-                node_name="node-a",
-                subject="demo",
-                requested_by_user_id=42,
-                progress=NodeOperationProgress(summary="Queued."),
-                resource_keys=(f"install-{index}",),
-            )
-            operation_ids.append(operation.operation_id)
-            operations.finish(
-                operation_id=operation.operation_id,
-                state=NodeOperationState.FAILED,
-                summary="Install failed.",
-            )
-
-        self.assertEqual(
-            tuple(record.operation_id for record in operations.list_records(kind=NodeOperationKind.APP_INSTALL)),
-            tuple(reversed(operation_ids[1:])),
-        )
 
     def test_catalog_exposes_recipe_fields_without_steam_credentials(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -622,8 +512,7 @@ class AppInstallerCheck(unittest.TestCase):
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
                 manager = _InstallerManager(root=Path(temp_dir))
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                acl = Mock(perm_check=AsyncMock())
                 service = NodeAppInstallerService(
                     node_name=lambda: "node-a",
                     invalidate_state_caches=Mock(),
@@ -653,8 +542,8 @@ class AppInstallerCheck(unittest.TestCase):
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
                 manager = _InstallerManager(root=Path(temp_dir))
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                perm_check = AsyncMock()
+                acl = Mock(perm_check=perm_check)
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
                 request = NodeAppInstallRequest(
                     scope="demo",
@@ -676,11 +565,8 @@ class AppInstallerCheck(unittest.TestCase):
                 self.assertEqual(result.scope, "demo")
                 self.assertEqual(result.message, "Server setup is ready to install.")
                 self.assertEqual(manager.create_requests, [])
-                self.assertEqual(
-                    service._operations.list_records(kind=NodeOperationKind.APP_INSTALL),
-                    (),
-                )
-                acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+                self.assertIsNone(service.current_install())
+                perm_check.assert_awaited_once_with(42, Power_Level.sudo)
 
         asyncio.run(_run())
 
@@ -689,8 +575,8 @@ class AppInstallerCheck(unittest.TestCase):
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
                 manager = _InstallerManager(root=root)
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                perm_check = AsyncMock()
+                acl = Mock(perm_check=perm_check)
                 invalidated = Mock()
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=invalidated)
                 prepared_requests: list[AppInstanceCreateRequest] = []
@@ -727,15 +613,8 @@ class AppInstallerCheck(unittest.TestCase):
                         actor_user_id=42,
                         request=request,
                     )
-                    for _ in range(20):
-                        status = service.install_status(job_id=queued.job_id)
-                        if not status.running:
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Install task did not finish.")
+                    status = await _finished_install(service, queued.job_id)
 
-                status = service.install_status(job_id=queued.job_id)
                 self.assertEqual(status.state, NodeAppInstallState.READY)
                 self.assertEqual(status.app_name, "demo_alpha")
                 self.assertTrue((root / "demo-alpha" / "installed.txt").is_file())
@@ -746,7 +625,7 @@ class AppInstallerCheck(unittest.TestCase):
                 self.assertEqual(manager.create_requests[0].steam_branch, "public")
                 self.assertIsNone(manager.create_requests[0].initial_version)
                 self.assertTrue(manager.create_requests[0].clear_template_version)
-                acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+                perm_check.assert_awaited_once_with(42, Power_Level.sudo)
                 invalidated.assert_called_once_with()
 
         asyncio.run(_run())
@@ -755,8 +634,7 @@ class AppInstallerCheck(unittest.TestCase):
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
                 manager = _InstallerManager(root=Path(temp_dir))
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                acl = Mock(perm_check=AsyncMock())
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
                 request = NodeAppInstallRequest(
                     scope="demo",
@@ -778,68 +656,9 @@ class AppInstallerCheck(unittest.TestCase):
 
         asyncio.run(_run())
 
-    def test_task_tracking_failure_does_not_start_an_install(self) -> None:
-        async def _run() -> None:
-            with TemporaryDirectory() as temp_dir:
-                manager = _InstallerManager(root=Path(temp_dir))
-                acl = Mock()
-                acl.perm_check = AsyncMock()
-                operations = NodeOperationService()
-                service = NodeAppInstallerService(
-                    node_name=lambda: "node-a",
-                    invalidate_state_caches=Mock(),
-                    operations=operations,
-                )
-                request = NodeAppInstallRequest(
-                    scope="demo",
-                    instance_key="alpha",
-                    friendly_name="Demo Alpha",
-                    subfolder="demo-alpha",
-                    branch_id="public",
-                    inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
-                )
-                steamcmd_started = False
-
-                async def _fake_steamcmd(
-                    *, command: list[str], cwd: Path, on_output: object = None
-                ) -> bool:
-                    nonlocal steamcmd_started
-                    del command, cwd, on_output
-                    steamcmd_started = True
-                    return True
-
-                with (
-                    patch.object(
-                        operations,
-                        "track_task",
-                        side_effect=RuntimeError("tracking failed"),
-                    ),
-                    patch(
-                        "node_api.app_installer.run_steamcmd_command",
-                        new=_fake_steamcmd,
-                    ),
-                    self.assertRaisesRegex(RuntimeError, "tracking failed"),
-                ):
-                    await service.start_install(
-                        manager=manager,
-                        acl=acl,
-                        actor_user_id=42,
-                        request=request,
-                    )
-
-                await asyncio.sleep(0)
-                records = operations.list_records(kind=NodeOperationKind.APP_INSTALL)
-                self.assertEqual(len(records), 1)
-                self.assertEqual(records[0].state, NodeOperationState.FAILED)
-                self.assertFalse(steamcmd_started)
-                self.assertEqual(manager.create_requests, [])
-                self.assertFalse(manager.plan.directory.exists())
-
-        asyncio.run(_run())
-
     def test_failed_install_redacts_steam_and_recipe_secrets(self) -> None:
         async def _run() -> None:
-            with TemporaryDirectory() as temp_dir, ExitStack() as stack:
+            with TemporaryDirectory() as temp_dir:
                 manager = _InstallerManager(root=Path(temp_dir))
                 manager.recipe = replace(
                     manager.recipe,
@@ -856,15 +675,10 @@ class AppInstallerCheck(unittest.TestCase):
                         selected_branch="public",
                     ),
                 )
-                acl = Mock()
-                acl.perm_check = AsyncMock()
-                database_path = Path(temp_dir) / "operations.sqlite3"
-                operations = NodeOperationService(database_path=database_path)
-                stack.callback(operations.close)
+                acl = Mock(perm_check=AsyncMock())
                 service = NodeAppInstallerService(
                     node_name=lambda: "node-a",
                     invalidate_state_caches=Mock(),
-                    operations=operations,
                 )
                 request = NodeAppInstallRequest(
                     scope="demo",
@@ -878,6 +692,8 @@ class AppInstallerCheck(unittest.TestCase):
                 async def _failed_steamcmd(*, command: list[str], cwd: Path, on_output: object = None) -> bool:
                     del command, cwd
                     if callable(on_output):
+                        for index in range(110):
+                            on_output("stdout", f"progress {index}")
                         on_output("stdout", "steam-secret beta-secret admin-secret")
                     raise RuntimeError("steam-secret beta-secret admin-secret")
 
@@ -888,24 +704,15 @@ class AppInstallerCheck(unittest.TestCase):
                         actor_user_id=42,
                         request=request,
                     )
-                    for _ in range(20):
-                        status = service.install_status(job_id=queued.job_id)
-                        if not status.running:
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Install task did not finish.")
+                    status = await _finished_install(service, queued.job_id)
 
-                status = service.install_status(job_id=queued.job_id)
                 self.assertEqual(status.state, NodeAppInstallState.FAILED)
                 self.assertEqual(status.detail, "****** ****** ******")
-                with closing(NodeOperationService(database_path=database_path)) as reopened:
-                    persisted = reopened.get(queued.job_id)
-                persisted_text = "\n".join(
-                    (persisted.detail or "", *persisted.log_lines)
-                )
+                self.assertEqual(len(status.log_lines), 100)
+                self.assertEqual(status.log_lines[-1], "stdout: ****** ****** ******")
+                logged = "\n".join(status.log_lines)
                 for secret in ("steam-secret", "beta-secret", "admin-secret"):
-                    self.assertNotIn(secret, persisted_text)
+                    self.assertNotIn(secret, logged)
 
         asyncio.run(_run())
 
@@ -913,8 +720,7 @@ class AppInstallerCheck(unittest.TestCase):
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
                 manager = _InstallerManager(root=Path(temp_dir))
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                acl = Mock(perm_check=AsyncMock())
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
                 request = NodeAppInstallRequest(
                     scope="demo",
@@ -942,12 +748,12 @@ class AppInstallerCheck(unittest.TestCase):
                         actor_user_id=42,
                         request=request,
                     )
-                    for _ in range(20):
-                        if not service.install_status(job_id=first.job_id).running:
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Install task did not finish.")
+                    failed = await _finished_install(service, first.job_id)
+                    self.assertEqual(failed.state, NodeAppInstallState.FAILED)
+                    self.assertEqual(failed.summary, "Install cleanup failed.")
+                    self.assertIn("staging directory", failed.detail or "")
+                    self.assertFalse(service.availability().blocked)
+                    self.assertEqual(service.availability().job_id, first.job_id)
 
                     second = await service.start_install(
                         manager=manager,
@@ -955,12 +761,10 @@ class AppInstallerCheck(unittest.TestCase):
                         actor_user_id=42,
                         request=request,
                     )
-                    for _ in range(20):
-                        if not service.install_status(job_id=second.job_id).running:
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Second install task did not finish.")
+                    await _finished_install(service, second.job_id)
+                    self.assertEqual(service.availability().job_id, second.job_id)
+                    with self.assertRaises(LookupError):
+                        service.install_status(job_id=first.job_id)
 
         asyncio.run(_run())
 
@@ -969,8 +773,7 @@ class AppInstallerCheck(unittest.TestCase):
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
                 manager = _InstallerManager(root=root)
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                acl = Mock(perm_check=AsyncMock())
                 invalidated = Mock()
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=invalidated)
                 request = NodeAppInstallRequest(
@@ -1003,15 +806,8 @@ class AppInstallerCheck(unittest.TestCase):
                     )
                     await loading_started.wait()
                     service.cancel_pending()
-                    for _ in range(20):
-                        status = service.install_status(job_id=queued.job_id)
-                        if not status.running:
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Cancelled install task did not finish.")
+                    status = await _finished_install(service, queued.job_id)
 
-                status = service.install_status(job_id=queued.job_id)
                 self.assertEqual(status.state, NodeAppInstallState.READY)
                 self.assertEqual(status.summary, "Installed. Restart to load it.")
                 invalidated.assert_called_once_with()
@@ -1023,14 +819,11 @@ class AppInstallerCheck(unittest.TestCase):
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
                 manager = _InstallerManager(root=root)
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                acl = Mock(perm_check=AsyncMock())
                 invalidated = Mock()
-                operations = NodeOperationService()
                 service = NodeAppInstallerService(
                     node_name=lambda: "node-a",
                     invalidate_state_caches=invalidated,
-                    operations=operations,
                 )
                 request = NodeAppInstallRequest(
                     scope="demo",
@@ -1042,14 +835,12 @@ class AppInstallerCheck(unittest.TestCase):
                 )
                 steamcmd_started = asyncio.Event()
                 allow_steamcmd_to_finish = asyncio.Event()
-                operation_id: str | None = None
 
                 def _request_hard_cancellation(
                     create_request: AppInstanceCreateRequest,
                 ) -> None:
                     del create_request
-                    assert operation_id is not None
-                    operations.hard_cancel(operation_id=operation_id)
+                    service.cancel_pending()
 
                 async def _fake_steamcmd(
                     *, command: list[str], cwd: Path, on_output: object = None
@@ -1068,18 +859,10 @@ class AppInstallerCheck(unittest.TestCase):
                         actor_user_id=42,
                         request=request,
                     )
-                    operation_id = queued.job_id
                     await steamcmd_started.wait()
                     allow_steamcmd_to_finish.set()
-                    for _ in range(20):
-                        status = service.install_status(job_id=queued.job_id)
-                        if not status.running:
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Cancelled install task did not finish.")
+                    status = await _finished_install(service, queued.job_id)
 
-                status = service.install_status(job_id=queued.job_id)
                 self.assertEqual(status.state, NodeAppInstallState.READY)
                 self.assertEqual(status.summary, "Installed. Restart to load it.")
                 self.assertTrue((root / "demo-alpha" / "installed.txt").is_file())
@@ -1088,13 +871,13 @@ class AppInstallerCheck(unittest.TestCase):
 
         asyncio.run(_run())
 
-    def test_cancel_install_records_a_cancellable_operation(self) -> None:
+    def test_cancel_install_cleans_staging_before_releasing_the_node(self) -> None:
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
                 manager = _InstallerManager(root=root)
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                perm_check = AsyncMock()
+                acl = Mock(perm_check=perm_check)
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
                 request = NodeAppInstallRequest(
                     scope="demo",
@@ -1105,7 +888,8 @@ class AppInstallerCheck(unittest.TestCase):
                     inputs={AppInstallInput.ADMIN_PASSWORD: "secret"},
                 )
                 steamcmd_started = asyncio.Event()
-                staging_cleanup_finished = asyncio.Event()
+                cleanup_started = asyncio.Event()
+                allow_cleanup = asyncio.Event()
 
                 async def _blocked_steamcmd(
                     *, command: list[str], cwd: Path, on_output: object = None
@@ -1120,10 +904,9 @@ class AppInstallerCheck(unittest.TestCase):
                     *args: object,
                     **kwargs: object,
                 ) -> object:
-                    try:
-                        return function(*args, **kwargs)
-                    finally:
-                        staging_cleanup_finished.set()
+                    cleanup_started.set()
+                    await allow_cleanup.wait()
+                    return function(*args, **kwargs)
 
                 with (
                     patch("node_api.app_installer.run_steamcmd_command", new=_blocked_steamcmd),
@@ -1145,79 +928,23 @@ class AppInstallerCheck(unittest.TestCase):
                         acl=acl,
                     )
                     self.assertEqual(cancelling.state, NodeAppInstallState.CANCEL_REQUESTED)
-                    for _ in range(20):
-                        status = service.install_status(job_id=queued.job_id)
-                        if not status.running:
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Cancelled install task did not finish.")
-                    await asyncio.wait_for(staging_cleanup_finished.wait(), timeout=1)
+                    await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+                    assert service._job is not None
+                    service._job.task.cancel()
+                    await asyncio.sleep(0)
+                    self.assertTrue(service.availability().blocked)
+                    allow_cleanup.set()
+                    status = await _finished_install(service, queued.job_id)
 
-                status = service.install_status(job_id=queued.job_id)
                 self.assertEqual(status.state, NodeAppInstallState.CANCELLED)
                 self.assertFalse(
                     (root / f".demo-alpha.install-{queued.job_id}").exists()
                 )
-                self.assertEqual(acl.perm_check.await_count, 2)
+                self.assertEqual(perm_check.await_count, 2)
 
         asyncio.run(_run())
 
-    def test_durable_operation_recovery_is_exposed_as_an_interrupted_install(self) -> None:
-        with TemporaryDirectory() as temp_dir, ExitStack() as stack:
-            database_path = Path(temp_dir) / "operations.sqlite3"
-            first_operations = NodeOperationService(database_path=database_path)
-            stack.callback(first_operations.close)
-            operation = first_operations.create(
-                kind=NodeOperationKind.APP_INSTALL,
-                node_name="node-a",
-                subject="demo",
-                requested_by_user_id=42,
-                progress=NodeOperationProgress(summary="Queued."),
-                resource_keys=("app-install-directory:/apps/demo",),
-            )
-            first_operations.begin(
-                operation_id=operation.operation_id,
-                progress=NodeOperationProgress(summary="Installing.", phase="installing"),
-            )
-            recovered_operations = NodeOperationService(database_path=database_path)
-            stack.callback(recovered_operations.close)
-            service = NodeAppInstallerService(
-                node_name=lambda: "node-a",
-                invalidate_state_caches=Mock(),
-                operations=recovered_operations,
-            )
-
-            status = service.install_status(job_id=operation.operation_id)
-
-        self.assertEqual(status.state, NodeAppInstallState.INTERRUPTED)
-        self.assertEqual(status.summary, "Interrupted by a node restart.")
-
-    def test_install_status_uses_the_operation_start_time(self) -> None:
-        timestamps = iter((1_000, 2_000))
-        operations = NodeOperationService(now_unix_ms=lambda: next(timestamps))
-        operation = operations.create(
-            kind=NodeOperationKind.APP_INSTALL,
-            node_name="node-a",
-            subject="demo",
-            requested_by_user_id=42,
-            progress=NodeOperationProgress(summary="Queued."),
-        )
-        operations.begin(
-            operation_id=operation.operation_id,
-            progress=NodeOperationProgress(summary="Installing."),
-        )
-        service = NodeAppInstallerService(
-            node_name=lambda: "node-a",
-            invalidate_state_caches=Mock(),
-            operations=operations,
-        )
-
-        status = service.install_status(job_id=operation.operation_id)
-
-        self.assertEqual(status.started_at_unix_ms, 2_000)
-
-    def test_concurrent_installs_allow_the_same_default_port(self) -> None:
+    def test_concurrent_installs_are_exclusive_per_node(self) -> None:
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
@@ -1230,8 +957,7 @@ class AppInstallerCheck(unittest.TestCase):
                     subfolder=Path("demo-beta"),
                     directory=root / "demo-beta",
                 )
-                acl = Mock()
-                acl.perm_check = AsyncMock()
+                acl = Mock(perm_check=AsyncMock())
                 service = NodeAppInstallerService(node_name=lambda: "node-a", invalidate_state_caches=Mock())
                 first_request = NodeAppInstallRequest(
                     scope="demo",
@@ -1262,31 +988,44 @@ class AppInstallerCheck(unittest.TestCase):
                     (cwd / "installed.txt").write_text("ok", encoding="utf-8")
                     return True
 
+                validation_started = asyncio.Event()
+                finish_validation = asyncio.Event()
+
+                async def delayed_validation(recipe: AppSteamInstallRecipe) -> AppSteamInstallRecipe:
+                    validation_started.set()
+                    await finish_validation.wait()
+                    return recipe
+
                 with patch("node_api.app_installer.run_steamcmd_command", new=_blocked_steamcmd):
+                    with patch.object(service, "_with_discovered_branches", side_effect=delayed_validation):
+                        competing = asyncio.create_task(service.start_install(
+                            manager=second_manager, acl=acl, actor_user_id=42, request=second_request
+                        ))
+                        await asyncio.wait_for(validation_started.wait(), timeout=3)
                     queued = await service.start_install(
-                        manager=first_manager,
-                        acl=acl,
-                        actor_user_id=42,
-                        request=first_request,
+                        manager=first_manager, acl=acl, actor_user_id=42, request=first_request
                     )
-                    second_queued = await service.start_install(
+                    finish_validation.set()
+                    with self.assertRaisesRegex(RuntimeError, "already running on this node"):
+                        await competing
+                    with self.assertRaisesRegex(RuntimeError, "already running on this node"):
+                        await service.start_install(manager=second_manager, acl=acl, actor_user_id=42, request=second_request)
+                    self.assertTrue(service.availability().blocked)
+                    other = NodeAppInstallerService(node_name=lambda: "node-b", invalidate_state_caches=Mock())
+                    self.assertFalse(other.availability().blocked)
+                    second_queued = await other.start_install(
                         manager=second_manager,
                         acl=acl,
                         actor_user_id=42,
                         request=second_request,
                     )
-                    await both_steamcmd_started.wait()
+                    await asyncio.wait_for(both_steamcmd_started.wait(), timeout=3)
                     allow_steamcmd_finish.set()
-                    for _ in range(20):
-                        statuses = (
-                            service.install_status(job_id=queued.job_id),
-                            service.install_status(job_id=second_queued.job_id),
-                        )
-                        if not any(status.running for status in statuses):
-                            break
-                        await asyncio.sleep(0)
-                    else:
-                        self.fail("Install task did not finish.")
+                    first, second = await asyncio.gather(
+                        _finished_install(service, queued.job_id), _finished_install(other, second_queued.job_id)
+                    )
+                    self.assertEqual(first.state, NodeAppInstallState.READY)
+                    self.assertEqual(second.state, NodeAppInstallState.READY)
 
                 self.assertEqual(len(first_manager.create_requests), 1)
                 self.assertEqual(len(second_manager.create_requests), 1)
@@ -1306,11 +1045,12 @@ class AppInstallerCheck(unittest.TestCase):
             traffic_log=logging.getLogger(__name__),
         )
 
-        async def _request_routes() -> tuple[Response, Response, Response, Response, Response, Response]:
+        async def _request_routes() -> tuple[Response, ...]:
             transport = ASGITransport(app=app)
             async with AsyncClient(transport=transport, base_url="http://testserver") as client:
                 return (
                     await client.get("/api/app-installer"),
+                    await client.get("/api/app-installer/availability"),
                     await client.get("/api/app-installer/apps/demo"),
                     await client.get("/api/app-installer/apps/unknown"),
                     await client.post(
@@ -1341,6 +1081,7 @@ class AppInstallerCheck(unittest.TestCase):
         with patch("node_api.app_installer_routes.audit_log") as audit:
             (
                 catalog_response,
+                availability_response,
                 recipe_response,
                 missing_recipe_response,
                 preflight_response,
@@ -1349,6 +1090,7 @@ class AppInstallerCheck(unittest.TestCase):
             ) = asyncio.run(_request_routes())
 
         self.assertEqual(catalog_response.status_code, 200)
+        self.assertEqual(availability_response.json(), service.availability().model_dump())
         self.assertEqual(recipe_response.status_code, 200)
         self.assertEqual(recipe_response.json()["scope"], "demo")
         self.assertEqual(missing_recipe_response.status_code, 404)
@@ -1356,7 +1098,7 @@ class AppInstallerCheck(unittest.TestCase):
         self.assertEqual(preflight_response.json()["message"], "Server setup is ready to install.")
         self.assertEqual(start_response.status_code, 200)
         self.assertEqual(status_response.status_code, 200)
-        self.assertEqual(auth.access_requests, [(None, (NodeApiScope.APP_MANAGE,))] * 6)
+        self.assertEqual(auth.access_requests, [(None, (NodeApiScope.APP_MANAGE,))] * 7)
         self.assertEqual(service.preflight_requests[0][1], 42)
         self.assertEqual(
             service.preflight_requests[0][0].inputs,
@@ -1535,8 +1277,8 @@ class AppInstallerCheck(unittest.TestCase):
         auth = _RouteAuth()
         register_node_management_routes(
             app,
-            auth=cast(Any, auth),
-            management=cast(Any, service),
+            auth=Mock(wraps=auth),
+            management=Mock(wraps=service),
             api_prefix="/api",
             http_exception=lambda status_code, detail: HTTPException(status_code=status_code, detail=detail),
             traffic_log=logging.getLogger(__name__),

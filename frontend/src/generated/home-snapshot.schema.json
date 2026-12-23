@@ -11,6 +11,17 @@
     "HomeApp": {
       "additionalProperties": false,
       "properties": {
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "name": {
           "title": "Name",
           "type": "string"
@@ -477,6 +488,34 @@
       "maximum": 100,
       "minimum": 0,
       "type": "integer"
+    },
+    "UpdateProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Percent"
+        }
+      },
+      "required": [
+        "label",
+        "percent"
+      ],
+      "title": "UpdateProgress",
+      "type": "object"
     }
   },
   "additionalProperties": false,

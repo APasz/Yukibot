@@ -193,7 +193,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/app-installer/availability": {
+    "/api/app-installer/nodes/{node_name}/availability": {
         parameters: {
             query?: never;
             header?: never;
@@ -1142,57 +1142,6 @@ export interface paths {
         };
         /** Log */
         get: operations["monitor_log"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/monitor/{node_name}/operations/{operation_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Detail */
-        get: operations["monitor_detail"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/monitor/{node_name}/operations/{operation_id}/cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Cancel */
-        post: operations["monitor_cancel"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/contracts/monitor/operations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Contract Only */
-        get: operations["contract_only_contracts_monitor_operations_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2858,6 +2807,7 @@ export interface components {
         };
         /** HomeApp */
         HomeApp: {
+            update?: components["schemas"]["UpdateProgress"] | null;
             /** Name */
             name: string;
             /** Title */
@@ -3001,14 +2951,17 @@ export interface components {
              */
             kind: "indeterminate";
         };
-        /** InstallAvailability */
+        /**
+         * InstallAvailability
+         * @description Locate the active or latest job without transferring installer logs.
+         */
         InstallAvailability: {
+            /** Node */
+            node: string;
+            /** Job Id */
+            job_id?: string | null;
             /** Blocked */
             blocked: boolean;
-            /** Recovering */
-            recovering: boolean;
-            /** Operation Url */
-            operation_url?: string | null;
         };
         /** InstallEdit */
         InstallEdit: {
@@ -3027,8 +2980,6 @@ export interface components {
             status: components["schemas"]["NodeAppInstallStatus"];
             /** Running */
             running: boolean;
-            /** Operation Url */
-            operation_url: string;
             /** App Url */
             app_url?: string | null;
         };
@@ -3067,7 +3018,6 @@ export interface components {
             deployment?: components["schemas"]["BrowserDeployment"] | null;
             /** Nodes */
             nodes: components["schemas"]["InstallerNode"][];
-            availability: components["schemas"]["InstallAvailability"];
         };
         /** InstallerNode */
         InstallerNode: {
@@ -4093,45 +4043,6 @@ export interface components {
             /** Modified */
             modified: number;
         };
-        /** MonitorOperation */
-        MonitorOperation: {
-            /** Node */
-            node: string;
-            /** Operation Id */
-            operation_id: string;
-            /** Kind */
-            kind: string;
-            /** App */
-            app: string | null;
-            /** Subject */
-            subject: string;
-            state: components["schemas"]["NodeOperationState"];
-            /** Active */
-            active: boolean;
-            /** Summary */
-            summary: string;
-            /** Phase */
-            phase: string | null;
-            /** Percent */
-            percent: number | null;
-            /** Created */
-            created: number;
-            /** Started */
-            started: number | null;
-            /** Finished */
-            finished: number | null;
-            /** Revision */
-            revision: number;
-            /** Cancellable */
-            cancellable: boolean;
-        };
-        /** MonitorOperations */
-        MonitorOperations: {
-            /** Sources */
-            sources: components["schemas"]["OperationSource"][];
-            /** Rows */
-            rows: components["schemas"]["MonitorOperation"][];
-        };
         /** MonitorRestarts */
         MonitorRestarts: {
             state: components["schemas"]["NodeRestartState"];
@@ -4562,7 +4473,7 @@ export interface components {
          * NodeAppInstallState
          * @enum {string}
          */
-        NodeAppInstallState: "queued" | "installing" | "registering" | "cancel_requested" | "ready" | "failed" | "cancelled" | "interrupted";
+        NodeAppInstallState: "queued" | "installing" | "registering" | "cancel_requested" | "ready" | "failed" | "cancelled";
         /** NodeAppInstallStatus */
         NodeAppInstallStatus: {
             /** Job Id */
@@ -4699,12 +4610,6 @@ export interface components {
              */
             replace_names: string[];
         };
-        /**
-         * NodeOperationState
-         * @description The lifecycle states shared by durable node operations.
-         * @enum {string}
-         */
-        NodeOperationState: "queued" | "running" | "cancel_requested" | "succeeded" | "failed" | "cancelled" | "interrupted";
         /** NodeRestartRecord */
         NodeRestartRecord: {
             /** Timestamp */
@@ -5128,18 +5033,6 @@ export interface components {
              */
             resurface: boolean;
         };
-        /** OperationDetail */
-        OperationDetail: {
-            operation: components["schemas"]["MonitorOperation"];
-            /** Detail */
-            detail: string | null;
-            /** Lines */
-            lines: string[];
-            /** Requested By */
-            requested_by: string | null;
-            /** Result */
-            result: string | null;
-        };
         /** OperationNotification */
         OperationNotification: {
             /** Title */
@@ -5180,16 +5073,6 @@ export interface components {
         };
         /** @enum {string} */
         OperationPhase: "running" | "succeeded" | "failed" | "cancelled";
-        /** OperationSource */
-        OperationSource: {
-            /** Name */
-            name: string;
-            /** Label */
-            label: string;
-            availability: components["schemas"]["HomeAvailability"];
-            /** Received */
-            received: boolean;
-        };
         /** OutdoorPool */
         OutdoorPool: {
             biome: components["schemas"]["SpawnBiome"];
@@ -6152,6 +6035,13 @@ export interface components {
             label?: string | null;
             shape: components["schemas"]["SettingShape"];
         };
+        /** UpdateProgress */
+        UpdateProgress: {
+            /** Label */
+            label: string;
+            /** Percent */
+            percent: number | null;
+        };
         /** UploadArchiveSource */
         UploadArchiveSource: {
             /** Archive Sha256 */
@@ -6288,15 +6178,6 @@ export interface components {
          * @enum {string}
          */
         WorkspaceMode: "auto" | "library" | "compact";
-        /** WorkspaceOperation */
-        WorkspaceOperation: {
-            /** Label */
-            label: string;
-            /** Summary */
-            summary: string;
-            /** Href */
-            href: string;
-        };
         /** WorkspacePoints */
         WorkspacePoints: {
             /** Running */
@@ -6391,8 +6272,7 @@ export interface components {
             runtime: components["schemas"]["WorkspaceRuntime"];
             /** Node Down */
             node_down: boolean;
-            /** Operations */
-            operations: components["schemas"]["WorkspaceOperation"][];
+            update?: components["schemas"]["UpdateProgress"] | null;
         };
         /** WorkspaceTab */
         WorkspaceTab: {
@@ -6760,7 +6640,9 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                node_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -6772,6 +6654,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstallAvailability"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -8446,90 +8337,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    monitor_detail: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                node_name: string;
-                operation_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationDetail"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    monitor_cancel: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                node_name: string;
-                operation_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationDetail"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    contract_only_contracts_monitor_operations_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MonitorOperations"];
                 };
             };
         };

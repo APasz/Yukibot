@@ -22,8 +22,6 @@ from node_api.app_install_models import (
     NodeAppInstallStatus,
     NodeFactorioCredentialSources,
 )
-from node_api.operation_service import NodeOperationView
-from node_api.operations import NodeOperationKind
 from node_auth import NodeApiScope
 from web_api.app_installer_routes import (
     InstallAvailability,
@@ -37,9 +35,7 @@ from web_api.app_installer_routes import (
 
 from .browser import browser_deployment
 from .links import mod_web_node_app_path
-from .operations_ui import operation_detail_path
 from .node_transport import NodeHttpError
-from .portal_app_installer import PortalAppInstallCoordinator, PortalAppInstallOperation
 from .service_base import ModWebServiceSupport
 from .types import ModWebNodeLink
 
@@ -102,11 +98,7 @@ def _validate_preflight_result(
 
 
 class ModWebAppInstallerMixin(ModWebServiceSupport):
-    """Broker browser installs through the existing Portal coordinator."""
-
-    _portal_app_install_coordinator: PortalAppInstallCoordinator = cast(
-        PortalAppInstallCoordinator, cast(object, None)
-    )
+    """Send each install and status read directly to its owning node."""
 
     def _installer_user(self, request: Request) -> ModWebUser:
         return self._require_http_user(request=request, required_level=Power_Level.sudo)
@@ -124,25 +116,20 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
                 return node
         raise HTTPException(404, "App node is unavailable.")
 
-    def _installer_availability(self) -> InstallAvailability:
-        lease = self._portal_app_install_coordinator.current()
-        return InstallAvailability(
-            blocked=lease is not None,
-            recovering=lease is not None and lease.unresolved_recovery_conflict,
-            operation_url=(
-                operation_detail_path(
-                    node_name=lease.node_name, operation_id=lease.operation_id
-                )
-                if lease is not None
-                and lease.node_name is not None
-                and lease.operation_id is not None
-                else None
-            ),
-        )
-
-    def installer_availability(self, request: Request) -> InstallAvailability:
-        self._installer_user(request)
-        return self._installer_availability()
+    async def installer_availability(self, request: Request, node_name: str) -> InstallAvailability:
+        user = self._installer_user(request)
+        node = self._installer_node(node_name)
+        async with self._installer_errors():
+            if node.is_current:
+                return self._node_api.app_installer.availability()
+            payload = await self._remote_json_async(
+                node=node, app_name=None, path="/app-installer/availability",
+                scopes=(NodeApiScope.APP_MANAGE,), user=user,
+            )
+            result = InstallAvailability.model_validate(payload)
+            if result.node.casefold() != node.node_name.casefold():
+                raise RuntimeError("The selected node returned availability for a different node.")
+            return result
 
     def installer_configuration(self, request: Request) -> InstallerConfiguration:
         user = self._installer_user(request)
@@ -159,7 +146,6 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
                 for node in self._node_links()
                 if not self._node_is_portal(node)
             ),
-            availability=self._installer_availability(),
         )
 
     @staticmethod
@@ -244,9 +230,6 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
         return InstallJob(
             status=status,
             running=status.running,
-            operation_url=operation_detail_path(
-                node_name=node.node_name, operation_id=status.job_id
-            ),
             app_url=mod_web_node_app_path(node.node_name, status.app_name)
             if status.app_name is not None
             else None,
@@ -348,14 +331,25 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
         user = self._installer_user(request)
         node = self._installer_node(node_name)
         async with self._installer_errors():
-            status = await (
-                self._cancel_app_install(node=node, job_id=job_id, user=user)
-                if cancel
-                else self._app_install_status(node=node, job_id=job_id, user=user)
-            )
+            if job_id in {".", ".."}:
+                raise LookupError("Install job was not found.")
+            if node.is_current:
+                installer = self._node_api.app_installer
+                status = (
+                    await installer.cancel_install(job_id=job_id, actor_user_id=user.discord_id)
+                    if cancel else installer.install_status(job_id=job_id)
+                )
+            else:
+                path = f"/app-installer/jobs/{quote(job_id, safe='')}"
+                result = await self._remote_json_async(
+                    node=node, app_name=None, path=path + ("/cancel" if cancel else ""),
+                    scopes=(NodeApiScope.APP_MANAGE,), user=user,
+                    method="POST" if cancel else "GET", json_payload={} if cancel else None,
+                )
+                status = NodeAppInstallStatus.from_mapping(result)
             if status.job_id != job_id:
                 raise RuntimeError(
-                    "The selected node returned a different install operation."
+                    "The selected node returned a different install job."
                 )
             return self._installer_job_view(node, status)
 
@@ -432,29 +426,7 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
         node: ModWebNodeLink,
         request: NodeAppInstallRequest,
         user: ModWebUser,
-        owner_token: str | None = None,
     ) -> NodeAppInstallStatus:
-        """Start through the Portal coordinator before contacting the selected node."""
-
-        return await self._start_portal_app_install(
-            node=node,
-            owner_token=owner_token,
-            start_install=lambda: self._start_node_app_install(
-                node=node,
-                request=request,
-                user=user,
-            ),
-        )
-
-    async def _start_node_app_install(
-        self,
-        *,
-        node: ModWebNodeLink,
-        request: NodeAppInstallRequest,
-        user: ModWebUser,
-    ) -> NodeAppInstallStatus:
-        """Call the lower-level node-local installer endpoint after Portal approval."""
-
         if node.is_current:
             return await self._node_api.app_installer.start_install(
                 request=request,
@@ -474,76 +446,5 @@ class ModWebAppInstallerMixin(ModWebServiceSupport):
             ),
         )
         return NodeAppInstallStatus.from_mapping(payload)
-
-    async def _app_install_status(
-        self,
-        *,
-        node: ModWebNodeLink,
-        job_id: str,
-        user: ModWebUser,
-    ) -> NodeAppInstallStatus:
-        if node.is_current:
-            operation = self._node_api.operation_api.get_operation(
-                operation_id=job_id,
-                kind=NodeOperationKind.APP_INSTALL,
-            )
-        else:
-            payload = await self._remote_json_async(
-                node=node,
-                app_name=None,
-                path=f"/operations/{quote(job_id, safe='')}?kind={NodeOperationKind.APP_INSTALL.value}",
-                scopes=(NodeApiScope.APP_MANAGE,),
-                user=user,
-            )
-            operation = NodeOperationView.from_mapping(payload)
-        record = operation.record
-        if record.node_name.casefold() != node.node_name.casefold():
-            raise ValueError(
-                "The selected node returned an install operation for a different node."
-            )
-        if (
-            record.operation_id != job_id
-            or record.kind is not NodeOperationKind.APP_INSTALL
-        ):
-            raise ValueError(
-                "The selected node returned a different install operation."
-            )
-        self._observe_portal_app_install_operation(
-            PortalAppInstallOperation(
-                node_name=record.node_name,
-                operation_id=record.operation_id,
-                state=record.state,
-            )
-        )
-        return NodeAppInstallStatus.from_operation(record)
-
-    async def _cancel_app_install(
-        self,
-        *,
-        node: ModWebNodeLink,
-        job_id: str,
-        user: ModWebUser,
-    ) -> NodeAppInstallStatus:
-        if node.is_current:
-            await self._node_api.operation_api.cancel_operation(
-                operation_id=job_id,
-                actor_user_id=user.discord_id,
-                kind=NodeOperationKind.APP_INSTALL,
-            )
-        else:
-            await self._remote_json_async(
-                node=node,
-                app_name=None,
-                path=(
-                    f"/operations/{quote(job_id, safe='')}/cancel?"
-                    f"kind={NodeOperationKind.APP_INSTALL.value}"
-                ),
-                scopes=(NodeApiScope.APP_MANAGE,),
-                user=user,
-                method="POST",
-                json_payload={},
-            )
-        return await self._app_install_status(node=node, job_id=job_id, user=user)
-
 
 __all__: tuple[str, ...] = ("ModWebAppInstallerMixin",)

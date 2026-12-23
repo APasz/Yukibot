@@ -13,7 +13,7 @@ export type History = Schema['NodeSystemHistory'];
 export type Capabilities = Schema['NodeSystemCapabilities'];
 export type Draft = Schema['MonitorEdit'];
 export type Section = Draft['section'];
-export type Tab = 'overview' | 'restarts' | 'operations' | 'properties' | 'discord' | 'logs';
+export type Tab = 'overview' | 'restarts' | 'properties' | 'discord' | 'logs';
 
 /** App permissions are unordered. Discord activity order is part of the saved value. */
 export function serializeDraft(draft: Draft) {
@@ -35,7 +35,6 @@ export function requestedTab(search: string): Tab {
     case 'system':
       return 'restarts';
     case 'restarts':
-    case 'operations':
     case 'discord':
     case 'properties':
     case 'logs':
@@ -71,12 +70,11 @@ export function result<T>(response: { data?: T; error?: unknown; response: Respo
 }
 
 export const path = (node_name: string) => ({ path: { node_name } });
-export function eventsUrl(name: string, operations = false) {
+export function eventsUrl(name: string) {
   const url = new URL(
     '/api/monitor/' + encodeURIComponent(name) + '/events',
     window.location.origin,
   );
-  if (operations) url.searchParams.set('operations', 'true');
   return url;
 }
 export const metrics = [

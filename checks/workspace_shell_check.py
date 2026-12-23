@@ -1,7 +1,8 @@
 """The Svelte app shell projects the existing permission and runtime rules."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from _security import Power_Level
 from apps._app import ChatRelaySupport
+from apps._updater import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
@@ -32,6 +34,7 @@ from web_api.workspace_shell import (
     WorkspaceClock,
     WorkspaceRelay,
     WorkspaceShell,
+    WorkspaceSnapshot,
 )
 from web_dash.node_transport import NodeHttpError
 from web_dash.service import ModWebService
@@ -167,6 +170,60 @@ def test_runtime_refresh_picks_up_reenabled_activity_providers() -> None:
         last_system_summary=None,
     )
     assert updated.activity_providers == stats.activity_providers
+
+
+def test_workspace_replays_update_progress_to_a_second_viewer_and_clears_it_on_completion() -> None:
+    service = ModWebService()
+    app = model()
+    stats = app.app_stats
+    assert stats is not None
+    running = AppUpdateStatus(
+        state=AppUpdateState.RUNNING, operation_kind=AppUpdateOperationKind.UPDATE,
+        summary="Downloading", progress_percent=32.5, log_lines=("private output",),
+    )
+
+    async def exercise() -> None:
+        sent = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def listen(*, on_update: Callable[[NodeAppStateStreamEvent], None], **_: object) -> None:
+            on_update(NodeAppStateStreamEvent.initial(app_name=app.app_name, app_stats=stats, update_status=running))
+            on_update(NodeAppStateStreamEvent.runtime(app_name=app.app_name, app_stats=stats))
+            sent.set()
+            await finish.wait()
+            on_update(NodeAppStateStreamEvent.update(
+                app_name=app.app_name, update_info=None, update_status=replace(running, state=AppUpdateState.SUCCEEDED)
+            ))
+            await asyncio.Future[None]()
+
+        request = Request({"type": "http", "method": "GET", "headers": []})
+        with (
+            patch.object(service, "_remote_app_state_stream_listener", side_effect=listen) as listener,
+            patch.object(service, "_subscribe_remote_node_monitor", return_value=Mock()),
+            patch.object(service, "_remote_app_runtime_summary_async", return_value=stats),
+            patch.object(service, "_remote_node_system_summary_or_none_async", return_value=None),
+            patch.object(service, "_require_http_user", return_value=USER),
+            patch.object(service, "_user_level", return_value=Power_Level.user),
+        ):
+            unsubscribe = service._create_remote_app_state_subscription(
+                node=NODE, user=USER, app_name=app.app_name, on_update=Mock()
+            )
+            try:
+                await sent.wait()
+                async with aclosing(service.workspace_events(request, USER, NODE, app.app_name)) as events:
+                    initial = await anext(events)
+                    assert "private output" not in initial
+                    snapshot = WorkspaceSnapshot.model_validate_json(initial.split("data: ", 1)[1])
+                    assert snapshot.update and snapshot.update.percent == 32.5
+                    finish.set()
+                    completed = await anext(events)
+                    assert WorkspaceSnapshot.model_validate_json(completed.split("data: ", 1)[1]).update is None
+                listener.assert_awaited_once()
+            finally:
+                unsubscribe()
+                await service._remote_app_state_broker.close()
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
 
 
 def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:

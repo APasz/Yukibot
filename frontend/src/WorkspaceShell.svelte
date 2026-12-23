@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import UpdateProgress from './lib/UpdateProgress.svelte';
   import Chat from './Chat.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
@@ -142,7 +143,12 @@
         <button
           class="power"
           class:stop={control.tone === 'danger'}
-          disabled={unavailable || !!pending || killing || control.disabled || !control.action}
+          disabled={!!snapshot.update ||
+            unavailable ||
+            !!pending ||
+            killing ||
+            control.disabled ||
+            !control.action}
           onclick={() => run(control.action)}
         >
           <Icon name={control.tone === 'danger' ? 'stop' : 'power'} />
@@ -166,13 +172,7 @@
     </div>
   {/if}
   {#if feedback}<div class="notice" class:error={failed} role="status">{feedback}</div>{/if}
-  {#each snapshot.operations as operation (operation.href)}
-    <div class="operation panel">
-      <strong>{operation.label}</strong>
-      {operation.summary}
-      <a href={operation.href}>View operation</a>
-    </div>
-  {/each}
+  {#if snapshot.update && !unavailable}<UpdateProgress update={snapshot.update} />{/if}
 
   {#if active}
     <div class="sections">
@@ -368,15 +368,6 @@
     z-index: 4;
     background: var(--mod-card);
     margin-bottom: var(--layout-gap);
-  }
-  .operation {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    overflow-wrap: anywhere;
-  }
-  .operation a {
-    margin-left: auto;
   }
   @media (max-width: 700px) {
     .app-workspace {

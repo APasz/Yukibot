@@ -22,6 +22,8 @@ from apps._updater import (
     AppUpdateBranchState,
     AppUpdateInfo,
     AppUpdateOperationKind,
+    AppUpdateTarget,
+    UpdateBranchConflict,
     AppUpdateProviderKind,
     AppUpdateState,
     SteamAppManifestState,
@@ -82,6 +84,9 @@ class _FakeApp:
         return None
 
 
+_PUBLIC_TARGET = AppUpdateTarget(expected_branch_id="public", update_branch_id="public")
+
+
 class UpdaterTests(unittest.TestCase):
     def test_save_reservation_excludes_steam_updates_and_verification(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -96,7 +101,6 @@ class UpdaterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "update"):
                 with updater.reserve_save_storage():
                     self.fail("An active verification must exclude save mutations.")
-
 
     def test_steam_manifest_prefers_mounted_branch_and_accepts_real_key_casing(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -464,7 +468,7 @@ class UpdaterTests(unittest.TestCase):
         async def run() -> None:
             process = FakeProcess()
 
-            def reject_output(_: str, __: str) -> None:
+            def reject_output(*_: str) -> None:
                 raise RuntimeError("status sink failed")
 
             with patch(
@@ -539,7 +543,8 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(next_config.selected_branch_config.display_label, "alpha_21")
 
     def test_steam_update_preset_defines_only_app_metadata(self) -> None:
-        from apps.sevendays import STEAM_APP_ID, STEAM_UPDATE_PRESET
+        from apps.sevendays import STEAM_UPDATE_PRESET
+        from apps.sevendays.platform_config import STEAM_APP_ID
 
         preset = steam_update_preset_for_scope("sevendays")
         self.assertIsNotNone(preset)
@@ -894,6 +899,89 @@ Steam> quit
 
         self.assertEqual(updater._steamcmd_command_prefix, ("bash", "./steamcmd.sh"))
 
+    def test_branch_change_and_update_share_a_reservation(self) -> None:
+        with TemporaryDirectory() as directory:
+            app = _FakeApp(Path(directory))
+            updater = SteamCmd_Update_Manager(app)
+            target = AppUpdateTarget(expected_branch_id="public", update_branch_id="latest_experimental")
+            with patch.object(app, "persist_instance_config_overrides", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    updater.start_operation(AppUpdateOperationKind.UPDATE, target)
+            self.assertFalse(updater.status().running)
+            assert app.cfg.steam_update is not None
+            self.assertEqual(app.cfg.steam_update.selected_branch, "public")
+            branch = updater._begin_selected_operation(AppUpdateOperationKind.VERIFY, target)
+            self.assertEqual(branch.branch_id, target.update_branch_id)
+            self.assertEqual(app.cfg.steam_update.selected_branch, branch.branch_id)
+            updater._release_operation()
+            for kind in AppUpdateOperationKind:
+                with self.assertRaises(UpdateBranchConflict):
+                    updater.start_operation(kind, _PUBLIC_TARGET)
+            self.assertFalse(updater.status().running)
+            self.assertEqual(app.persisted, 1)
+            self.assertEqual(app.cfg.steam_update.selected_branch, branch.branch_id)
+
+    def test_background_verify_releases_provider_after_log_setup_failure(self) -> None:
+        async def exercise(updater: SteamCmd_Update_Manager) -> None:
+            finished = asyncio.Event()
+            with (
+                patch.object(updater, "_reset_command_log", side_effect=OSError("log unavailable")),
+                patch.object(updater, "_run_steamcmd", new_callable=AsyncMock) as command,
+            ):
+                updater.start_operation(AppUpdateOperationKind.VERIFY, _PUBLIC_TARGET)
+                updater.on_completion(finished.set)
+                with self.assertRaisesRegex(RuntimeError, "already has an update"):
+                    updater.start_operation(AppUpdateOperationKind.UPDATE, _PUBLIC_TARGET)
+                with self.assertRaisesRegex(RuntimeError, "already has an update"):
+                    updater.select_branch("latest_experimental")
+                await asyncio.wait_for(finished.wait(), timeout=2)
+                command.assert_not_awaited()
+            self.assertEqual(updater.status().state, AppUpdateState.FAILED)
+            self.assertEqual(updater.status().detail, "log unavailable")
+            with updater.reserve_save_storage():
+                self.assertFalse(updater.status().running)
+
+        with TemporaryDirectory() as directory:
+            asyncio.run(exercise(SteamCmd_Update_Manager(_FakeApp(Path(directory)))))
+
+    def test_shutdown_from_another_thread_stops_the_update_and_releases_storage(self) -> None:
+        async def exercise(updater: SteamCmd_Update_Manager) -> None:
+            started = asyncio.Event()
+            finished = asyncio.Event()
+
+            async def command(**_kwargs: object) -> bool:
+                started.set()
+                await asyncio.Event().wait()
+                return True
+
+            with patch.object(updater, "_run_steamcmd", new=command):
+                updater.start_operation(AppUpdateOperationKind.VERIFY, _PUBLIC_TARGET)
+                updater.on_completion(finished.set)
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await asyncio.to_thread(updater.cancel_pending)
+                await asyncio.wait_for(finished.wait(), timeout=2)
+            self.assertEqual(updater.status().state, AppUpdateState.FAILED)
+            with updater.reserve_save_storage():
+                self.assertFalse(updater.status().running)
+
+        with TemporaryDirectory() as directory:
+            asyncio.run(exercise(SteamCmd_Update_Manager(_FakeApp(Path(directory)))))
+
+    def test_cancellation_before_background_update_starts_releases_provider(self) -> None:
+        async def exercise(updater: SteamCmd_Update_Manager) -> None:
+            updater.start_operation(AppUpdateOperationKind.UPDATE, _PUBLIC_TARGET)
+            task = updater._active_task
+            assert task is not None
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(updater.status().state, AppUpdateState.FAILED)
+            with updater.reserve_save_storage():
+                self.assertFalse(updater.status().running)
+
+        with TemporaryDirectory() as directory:
+            asyncio.run(exercise(SteamCmd_Update_Manager(_FakeApp(Path(directory)))))
+
     def test_start_selected_update_sets_running_status_immediately(self) -> None:
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
@@ -908,7 +996,7 @@ Steam> quit
                     return object()
 
                 with patch.object(updater, "_run_started_operation", new=AsyncMock(side_effect=_pending_run)):
-                    result = await updater.start_selected_update()
+                    result = updater.start_operation(AppUpdateOperationKind.UPDATE, _PUBLIC_TARGET)
                     status = updater.status()
                     self.assertEqual(result.kind, AppUpdateOperationKind.UPDATE)
                     self.assertTrue(status.running)

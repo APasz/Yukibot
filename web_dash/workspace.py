@@ -29,7 +29,7 @@ from node_api.app_state import (
 from node_api.realtime_service import NodeRealtimeService
 from node_api.settings import NodeSettingList
 from node_api.system import NodeSystemSummary
-from web_api.home_models import HomeAvailability
+from web_api.home_models import HomeAvailability, UpdateProgress
 from web_api.workspace_shell import (
     AppSetting,
     AppSettings,
@@ -39,7 +39,6 @@ from web_api.workspace_shell import (
     ConsoleOutput,
     ConsoleResult,
     SettingReveal,
-    WorkspaceOperation,
     WorkspacePoints,
     WorkspaceSection,
     WorkspaceShell,
@@ -52,8 +51,6 @@ from .app_properties import node_request, title_font_style
 from .constants import CONSOLE_MAX_LINES, _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT
 from .links import mod_web_node_app_path, mod_web_node_chat_path
 from .node_transport import NodeHttpError
-from .operation_stream import ModWebNodeOperationSnapshot
-from .operations_ui import operation_detail_path
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .service_base import ModWebServiceSupport
 from .types import ModWebConsoleStdoutUpdate, ModWebNodeLink
@@ -273,12 +270,16 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         stats: NodeAppRuntimeSummary | None = None
         system: NodeSystemSummary | None = None
         offline = False
-        operations: tuple[WorkspaceOperation, ...] = ()
+        progress: UpdateProgress | None = None
         previous: WorkspaceSnapshot | None = None
-        app_key = app_name.casefold()
 
         def app_changed(event: NodeAppStateStreamEvent) -> None:
-            nonlocal stats, system
+            nonlocal stats, system, progress
+            if event.is_initial or event.update_changed:
+                current = UpdateProgress.current(event.update_status)
+                if current != progress:
+                    progress = current
+                    changed.set()
             if event.app_stats is not None and event.app_stats != stats:
                 stats = event.app_stats
                 changed.set()
@@ -296,24 +297,6 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                 offline = down
                 changed.set()
 
-        def operations_changed(snapshot: ModWebNodeOperationSnapshot) -> None:
-            nonlocal operations
-            active = tuple(
-                WorkspaceOperation(
-                    label=item.kind_label,
-                    summary=item.record.summary,
-                    href=operation_detail_path(
-                        node_name=node.node_name, operation_id=item.record.operation_id
-                    ),
-                )
-                for item in snapshot.operations
-                if item.record.state.active
-                and (item.record.app_name or "").casefold() == app_key
-            )
-            if active != operations:
-                operations = active
-                changed.set()
-
         def render() -> WorkspaceSnapshot | None:
             nonlocal previous
             if stats is None:
@@ -326,7 +309,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             value = WorkspaceSnapshot(
                 runtime=self._workspace_runtime(model=RuntimeState(stats, blocked), user=user),
                 node_down=offline,
-                operations=operations,
+                update=progress,
             )
             if value == previous:
                 return None
@@ -348,14 +331,6 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
                     on_update=_on_loop(node_changed),
                 )
             )
-            if level >= Power_Level.sudo:
-                subscriptions.callback(
-                    self._create_remote_operation_subscription(
-                        node=node,
-                        user=user,
-                        on_update=_on_loop(operations_changed),
-                    )
-                )
             # A shared app stream may already be running. Subscribe before the initial reads.
             initial_stats, initial_system = await asyncio.gather(
                 self._remote_app_runtime_summary_async(node, app_name, user),

@@ -80,7 +80,7 @@ def test_nested_world_import_and_reviewed_delete(tmp_path: Path) -> None:
         preview = inspect(client, "New.zip", archive({"New/level.dat": "imported", "New/region/r": "x" * 3000}))
         assert preview.suggested == WorldImport(folder="New")
         assert not (tmp_path / "New").exists()
-        with manager.save_change(manager.apps[app.name]):
+        with manager.instance_maintenance(manager.apps[app.name]):
             assert apply(client, preview).status_code == 409
         manager._pending_start_names.add(app.name)
         assert apply(client, preview).status_code == 409

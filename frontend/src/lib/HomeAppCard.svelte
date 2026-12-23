@@ -23,6 +23,7 @@
 </script>
 
 <script lang="ts">
+  import UpdateProgress from './UpdateProgress.svelte';
   import AppIcon from './AppIcon.svelte';
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
@@ -101,6 +102,7 @@
     </div>
     {@render shortcuts(groups.featured, 'features')}
   </div>
+  {#if app.update && !stale}<UpdateProgress update={app.update} />{/if}
   {#if app.fault}<p class="home-app-fault">{app.fault}</p>{/if}
   {#if app.api_links.length}
     <nav class="home-api-links" aria-label={`${app.title} developer API`}>

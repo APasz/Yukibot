@@ -8,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir, closing, nullcontext
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path, WindowsPath
 from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import Mock, call, patch
@@ -20,6 +20,7 @@ from modmux.models import Provider
 import authority_service
 import config
 import logging_support
+from _json_data import decode_json
 from _authority import AuthorityResource
 from apps._config import (
     App_Config,
@@ -33,8 +34,12 @@ from apps._config import (
     mod_capabilities_for_scope,
     next_client_pack_version,
 )
-from dev_cluster import ClusterMember, build_process_environment, load_dotenv_values, settings_from_environment
+from bot_profiles import BotProfileName as ClusterMember
+from dev_cluster import build_process_environment, settings_from_environment
+from env_files import load_dotenv_values
+from file_locking import exclusive_file_lock
 from restart_targets import RestartTarget
+from runtime_startup import require_supported_runtime
 
 
 class ConfigEnvFlagTests(unittest.TestCase):
@@ -294,21 +299,6 @@ class AppModCapabilitiesTests(unittest.TestCase):
                 self.assertFalse(mod_capabilities_for_scope(scope).supports_client_pack)
 
 
-class ConfigNodeStateTests(unittest.TestCase):
-    def test_node_operation_database_path_uses_a_safe_node_component(self) -> None:
-        with patch.object(config, "NODE_OPERATION_STATE_DIRECTORY", Path("state")):
-            self.assertEqual(
-                config.node_operation_database_path("portal"),
-                Path("state") / "operations-portal.sqlite3",
-            )
-            for node_name in ("", " portal", "portal ", "../portal", "a/b", "a\\b"):
-                with self.subTest(node_name=node_name), self.assertRaisesRegex(
-                    ValueError,
-                    "single path component",
-                ):
-                    config.node_operation_database_path(node_name)
-
-
 class ConfigLoggingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -316,13 +306,18 @@ class ConfigLoggingTests(unittest.TestCase):
 
         initialise_process()
 
+    def test_windows_runtime_is_rejected(self) -> None:
+        with self.assertRaises(SystemExit) as raised:
+            require_supported_runtime("nt")
+        self.assertEqual(raised.exception.code, 2)
+
     def test_log_file_name_prefixes_development_logs_with_node_name(self) -> None:
         with patch.object(config, "INDEV", True), patch.object(config, "NODE_NAME", "portal"):
-            self.assertEqual(config._log_file_name("Modules.log"), "portal-Modules.log")
+            self.assertEqual(config.log_file_name("Modules.log"), "portal-Modules.log")
 
     def test_log_file_name_preserves_production_log_names(self) -> None:
         with patch.object(config, "INDEV", False), patch.object(config, "NODE_NAME", "portal"):
-            self.assertEqual(config._log_file_name("Modules.log"), "Modules.log")
+            self.assertEqual(config.log_file_name("Modules.log"), "Modules.log")
 
     @staticmethod
     def _record(*, name: str, level: int, pathname: str, message: str) -> logging.LogRecord:
@@ -392,7 +387,7 @@ class ConfigLoggingTests(unittest.TestCase):
 
     @staticmethod
     def _link_log(link: Path, current: Path) -> None:
-        if os.name == "nt":
+        if isinstance(link, WindowsPath):
             link.hardlink_to(current)
         else:
             link.symlink_to(current)
@@ -411,10 +406,9 @@ class ConfigLoggingTests(unittest.TestCase):
             link = Path(directory) / "System.log"
             current = link.parent / "user" / link.name
             link.write_text("legacy")
-            lock = logging_support.exclusive_file_lock
 
             def finish_migration(_lock: Path) -> nullcontext[None]:
-                with patch.object(logging_support, "exclusive_file_lock", lock):
+                with patch.object(logging_support, "exclusive_file_lock", exclusive_file_lock):
                     self._write_session(current, link, "first")
                 return nullcontext()
 
@@ -526,6 +520,7 @@ class ConfigLoggingTests(unittest.TestCase):
             current = link.parent / "user" / link.name
 
             def create_unrelated_log(path: Path, *, session_count: int) -> None:
+                del path, session_count
                 link.write_text("unrelated")
 
             with (
@@ -570,9 +565,12 @@ class ConfigLoggingTests(unittest.TestCase):
         )
         record.created = 1_784_401_200.123
 
-        event = json.loads(formatter.format(record))
+        event = decode_json(formatter.format(record))
+        assert isinstance(event, dict)
 
-        self.assertTrue(event["timestamp"].endswith("Z"))
+        timestamp = event["timestamp"]
+        assert isinstance(timestamp, str)
+        self.assertTrue(timestamp.endswith("Z"))
         self.assertEqual("Machine-readable message", event["message"])
         self.assertEqual("yuki", event["node_name"])
         self.assertEqual("yuki", event["bot_profile"])
@@ -588,7 +586,8 @@ class ConfigLoggingTests(unittest.TestCase):
         )
         setattr(record, "exc_info", True)
 
-        event = json.loads(formatter.format(record))
+        event = decode_json(formatter.format(record))
+        assert isinstance(event, dict)
 
         self.assertNotIn("exception", event)
 
@@ -679,9 +678,9 @@ class ConfigLoggingTests(unittest.TestCase):
             if isinstance(handler, logging.FileHandler)
         }
 
-        self.assertIn(config._log_file_name("Modules.log"), file_names)
-        self.assertIn(config._log_file_name("Modules.jsonl"), file_names)
-        self.assertNotIn(config._log_file_name("System.log"), file_names)
+        self.assertIn(config.log_file_name("Modules.log"), file_names)
+        self.assertIn(config.log_file_name("Modules.jsonl"), file_names)
+        self.assertNotIn(config.log_file_name("System.log"), file_names)
 
     def test_noisy_loggers_use_dedicated_non_propagating_files(self) -> None:
         expected_files = {
@@ -699,7 +698,7 @@ class ConfigLoggingTests(unittest.TestCase):
                     for handler in logger.handlers
                     if isinstance(handler, logging.FileHandler)
                 }
-                expected_file_names = {config._log_file_name(filename) for filename in filenames}
+                expected_file_names = {config.log_file_name(filename) for filename in filenames}
                 self.assertTrue(expected_file_names.issubset(file_names))
                 self.assertFalse(logger.propagate)
 
@@ -749,8 +748,11 @@ class ConfigLoggingTests(unittest.TestCase):
             "hikari.errors.GatewayConnectionError",
             config.HumanLogFormatter("%(message)s").format(expected_record),
         )
-        machine_event = json.loads(config.MachineJsonFormatter().format(expected_record))
-        self.assertEqual("hikari.errors.GatewayConnectionError", machine_event["exception"]["type"])
+        machine_event = decode_json(config.MachineJsonFormatter().format(expected_record))
+        assert isinstance(machine_event, dict)
+        exception = machine_event["exception"]
+        assert isinstance(exception, dict)
+        self.assertEqual("hikari.errors.GatewayConnectionError", exception["type"])
 
     def test_expected_gateway_filter_ignores_non_tuple_exception_metadata(self) -> None:
         gateway_filter = config.SuppressExpectedGatewayTracebackFilter()
@@ -1568,13 +1570,13 @@ class BotConfigurationTests(unittest.TestCase):
             bot_profile=config.BotProfileName.ERIN,
             oauth=config.PersistedOAuthLinks(guild=None, user=None),
         )
-        client = Mock()
-        client.post_json.return_value = {"data": snapshot.model_dump(mode="json")}
+        post_json = Mock(return_value={"data": snapshot.model_dump(mode="json")})
+        client = Mock(post_json=post_json)
 
         with patch.object(authority_service, "authority_client", return_value=client):
             synced = authority_service.sync_remote_bot_metadata(snapshot)
 
-        client.post_json.assert_called_once_with(
+        post_json.assert_called_once_with(
             "/authority/bots/sync",
             {"data": snapshot.model_dump(mode="json")},
         )

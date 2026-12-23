@@ -6,10 +6,12 @@ import asyncio
 import logging
 import shutil
 import time
+import uuid
+from threading import Lock
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Final, Protocol, cast
+from typing import Final, Protocol
 
 import config
 from .app_install_models import (
@@ -23,6 +25,7 @@ from .app_install_models import (
     NodeAppInstallStatus as NodeAppInstallStatus,
     NodeAppInstallPreflight as NodeAppInstallPreflight,
     NodeAppInstallRequest as NodeAppInstallRequest,
+    InstallAvailability,
     NodeFactorioCredentialSource,
     NodeFactorioCredentialSources,
     STANDARD_INSTALL_PROFILES,
@@ -38,7 +41,7 @@ from _manager import (
     AppSteamInstallRecipe,
     AppInstallRecipe,
 )
-from _async_utils import run_blocking
+from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Access_Control, Power_Level
 from apps._config import AppInstallProfile, FactorioUpdateBranch, FactorioUpdateConfig, SteamUpdateConfig
 from apps._installation_models import AppFactorioInstallRecipe
@@ -60,15 +63,11 @@ from apps._updater import (
     resolve_steamcmd_command_prefix,
     run_steamcmd_command,
 )
-from .operations import (
-    NodeOperationKind,
-    NodeOperationProgress,
-    NodeOperationRecord,
-    NodeOperationResourceConflict,
-    NodeOperationService,
-    NodeOperationState,
-)
+from .background import BackgroundJob
 
+type _InstallJob = BackgroundJob[NodeAppInstallStatus]
+
+_INSTALL_LOG_LINES = 100
 log = logging.getLogger(__name__)
 
 _INSTALL_LOG_LINE_MAX_LENGTH = 1_000
@@ -212,7 +211,7 @@ class NodeAppInstallScopePolicy(Protocol):
 
 
 class NodeAppInstallerService:
-    """Executes app-install operations and safely registers their app instances."""
+    """Run one installation at a time on this node and retain its latest status."""
 
     def __init__(
         self,
@@ -223,7 +222,6 @@ class NodeAppInstallerService:
         require_manager: Callable[[], NodeAppInstallerManager] | None = None,
         require_acl: Callable[[], Access_Control] | None = None,
         require_available: Callable[[], None] | None = None,
-        operations: NodeOperationService | None = None,
     ) -> None:
         self._node_name = node_name
         self._invalidate_state_caches = invalidate_state_caches
@@ -231,7 +229,8 @@ class NodeAppInstallerService:
         self._require_manager = require_manager
         self._require_acl = require_acl
         self._require_available = require_available
-        self._operations = operations or NodeOperationService()
+        self._install_lock = Lock()
+        self._job: _InstallJob | None = None
         self._last_download_cleanup: float | None = None
 
     @property
@@ -307,6 +306,10 @@ class NodeAppInstallerService:
             message="Server setup is ready to install.",
         )
 
+    def _require_install_idle(self) -> None:
+        if self._job is not None and not self._job.task.done():
+            raise RuntimeError("Another install is already running on this node.")
+
     async def start_install(
         self,
         *,
@@ -319,97 +322,62 @@ class NodeAppInstallerService:
         resolved_manager = self._resolve_manager(manager)
         resolved_acl = self._resolve_acl(acl)
         await resolved_acl.perm_check(actor_user_id, Power_Level.sudo)
+        self._require_install_idle()
         validated = await self._validated_install_request(
             manager=resolved_manager,
             request=request,
         )
-        secret_values = tuple(
-            value
-            for input_key, value in validated.request.inputs.items()
-            if input_key.is_secret
+        job_id = uuid.uuid4().hex
+        queued = NodeAppInstallStatus(
+            job_id=job_id, node=self._node_name(), scope=validated.plan.scope,
+            profile=validated.request.profile, state=NodeAppInstallState.QUEUED, summary="Queued.",
         )
-
-        directory_resource_key, instance_resource_key = self._install_resource_keys(validated.plan)
-        try:
-            operation = self._operations.create(
-                kind=NodeOperationKind.APP_INSTALL,
-                node_name=self._node_name(),
-                subject=NodeAppInstallStatus.operation_subject(validated.plan.scope, validated.request.profile),
-                requested_by_user_id=actor_user_id,
-                progress=NodeOperationProgress(summary="Queued."),
-                resource_keys=(directory_resource_key, instance_resource_key),
-            )
-        except NodeOperationResourceConflict as xcp:
-            if xcp.resource_key == directory_resource_key:
-                raise RuntimeError("An install is already using that folder.") from xcp
-            if xcp.resource_key == instance_resource_key:
-                raise RuntimeError("An install is already using that instance key.") from xcp
-            raise RuntimeError("An install resource is already in use.") from xcp
-
-        job_id = operation.operation_id
-        staging_directory = validated.plan.directory.with_name(
-            f".{validated.plan.directory.name}.install-{job_id}"
-        )
-        task: asyncio.Task[None] | None = None
-        try:
-            task = asyncio.create_task(
-                self._run_install(
-                    operation_id=job_id,
-                    staging_directory=staging_directory,
-                    manager=resolved_manager,
-                    plan=validated.plan,
-                    create_request=validated.create_request,
-                    recipe=validated.recipe,
-                    branch_id=validated.request.branch_id,
-                    factorio_credentials=validated.factorio_credentials,
-                    secret_values=secret_values,
-                    profile=validated.request.profile,
-                    archive_source=validated.archive_source,
-                ),
+        with self._install_lock:
+            # Validation can yield while another request takes the slot.
+            self._require_install_idle()
+            self._job = BackgroundJob(
+                queued,
+                lambda job: self._run_install(job, resolved_manager, validated),
                 name=f"app-install-{job_id}",
             )
-            self._operations.track_task(
-                operation_id=job_id,
-                task=cast(asyncio.Task[object], task),
-            )
-        except Exception as xcp:
-            if task is not None:
-                task.cancel()
-            self._operations.finish(
-                operation_id=job_id,
-                state=NodeOperationState.FAILED,
-                summary="Install could not be started.",
-                detail=type(xcp).__name__,
-            )
-            raise
-        return self._status_from_operation(operation)
+        return queued
+
+    def availability(self) -> InstallAvailability:
+        status = self.current_install()
+        return InstallAvailability(
+            node=self._node_name(), job_id=status.job_id if status else None,
+            blocked=status is not None and status.running,
+        )
+
+    def current_install(self) -> NodeAppInstallStatus | None:
+        """Return the active or most recently completed install on this node."""
+        self._ensure_available()
+        job = self._job
+        return job.status if job is not None else None
 
     def install_status(self, *, job_id: str) -> NodeAppInstallStatus:
-        self._ensure_available()
-        try:
-            operation = self._operations.get(job_id)
-        except LookupError as xcp:
-            raise LookupError("Install job was not found.") from xcp
-        return self._status_from_operation(operation)
+        status = self.current_install()
+        if status is None or status.job_id != job_id:
+            raise LookupError("Install job was not found.")
+        return status
 
     async def cancel_install(
-        self,
-        *,
-        job_id: str,
-        actor_user_id: int,
-        acl: Access_Control | None = None,
+        self, *, job_id: str, actor_user_id: int, acl: Access_Control | None = None,
     ) -> NodeAppInstallStatus:
-        """Cancel an active install using its cancellation-safe executor path."""
         self._ensure_available()
         await self._resolve_acl(acl).perm_check(actor_user_id, Power_Level.sudo)
-        try:
-            operation = self._operations.get(job_id)
-        except LookupError as xcp:
-            raise LookupError("Install job was not found.") from xcp
-        self._require_install_operation(operation)
-        return self._status_from_operation(
-            self._operations.hard_cancel(operation_id=operation.operation_id)
-        )
+        with self._install_lock:
+            job = self._job
+            if job is None or job.status.job_id != job_id:
+                raise LookupError("Install job was not found.")
+            self._cancel(job)
+            return job.status
+
+    @staticmethod
+    def _cancel(job: _InstallJob) -> None:
+        if job.status.running and job.status.state is not NodeAppInstallState.CANCEL_REQUESTED:
+            job.status = replace(job.status, state=NodeAppInstallState.CANCEL_REQUESTED, summary="Cancellation requested.")
+            job.interrupt()
 
     async def factorio_credential_sources(self, *, actor_user_id: int) -> NodeFactorioCredentialSources:
         """Describe saved authentication without disclosing either secret."""
@@ -495,161 +463,127 @@ class NodeAppInstallerService:
         return self._require_acl()
 
     def cancel_pending(self) -> None:
-        self._operations.hard_cancel_pending(kind=NodeOperationKind.APP_INSTALL)
+        with self._install_lock:
+            if self._job is not None:
+                self._cancel(self._job)
 
     async def _run_install(
         self,
-        *,
-        operation_id: str,
-        staging_directory: Path,
+        job: _InstallJob,
         manager: NodeAppInstallerManager,
-        plan: AppInstanceCreationPlan,
-        create_request: AppInstanceCreateRequest,
-        recipe: AppInstallRecipe,
-        branch_id: str,
-        factorio_credentials: FactorioInstallCredentials | None,
-        secret_values: tuple[str, ...],
-        profile: AppInstallProfile = AppInstallProfile.STANDARD,
-        archive_source: Path | None = None,
+        install: _ValidatedInstallRequest,
     ) -> None:
+        plan = install.plan
+        staging_directory = plan.directory.with_name(f".{plan.directory.name}.install-{job.status.job_id}")
+        recipe = install.recipe
+        request = install.request
+        create_request = install.create_request
+        secret_values = tuple(value for key, value in request.inputs.items() if key.is_secret)
+        steam_update: SteamUpdateConfig | None = None
         app_name: str | None = None
-        instance_created = False
+        staged = False
         promoted = False
-        steam_update = (
-            recipe.steam_update.with_selected_branch(branch_id, add_if_missing=True)
-            if isinstance(recipe, AppSteamInstallRecipe) else None
-        )
+        detail: str | None = None
         try:
-            operation = self._operations.begin(
-                operation_id=operation_id,
-                progress=NodeOperationProgress(
-                    summary="Installing.",
-                    phase=NodeAppInstallState.INSTALLING.value,
-                    progress_percent=0.0,
-                ),
+            self._check_cancelled(job)
+            job.status = replace(
+                job.status, state=NodeAppInstallState.INSTALLING, summary="Installing.",
+                started_at_unix_ms=time.time_ns() // 1_000_000, progress_percent=0.0,
             )
-            self._raise_if_install_cancellation_requested(operation_id=operation_id)
-            if operation.state is not NodeOperationState.RUNNING:
-                return
             staging_directory.parent.mkdir(parents=True, exist_ok=True)
             staging_directory.mkdir()
-            if isinstance(recipe, AppSteamInstallRecipe) and steam_update is not None:
+            staged = True
+            if isinstance(recipe, AppSteamInstallRecipe):
+                steam_update = recipe.steam_update.with_selected_branch(request.branch_id, add_if_missing=True)
                 await self._install_steam_app(
-                    operation_id=operation_id, staging_directory=staging_directory,
+                    job=job, staging_directory=staging_directory,
                     recipe=recipe, steam_update=steam_update, create_request=create_request,
                     secret_values=secret_values,
                 )
-                if profile is AppInstallProfile.UNDEAD_LEGACY:
+                if request.profile is AppInstallProfile.UNDEAD_LEGACY:
                     await prepare_undead_legacy_install(
                         staging_directory,
                         cache_directory=self.download_cache_directory,
-                        archive_source=archive_source,
-                        report=lambda message: self._record_preparation_progress(operation_id, message),
+                        archive_source=install.archive_source,
+                        report=lambda message: self._record_progress(job, message, summary=message),
                     )
             elif isinstance(recipe, AppFactorioInstallRecipe):
                 version = await prepare_factorio_install(
-                    staging_directory, branch=FactorioUpdateBranch(branch_id),
-                    friendly_name=plan.friendly_name, credentials=factorio_credentials,
-                    report=lambda message: self._record_preparation_progress(operation_id, message),
+                    staging_directory, branch=FactorioUpdateBranch(request.branch_id),
+                    friendly_name=plan.friendly_name, credentials=install.factorio_credentials,
+                    report=lambda message: self._record_progress(job, message, summary=message),
                 )
                 create_request = replace(create_request, initial_version=version, clear_template_version=False)
             else:
                 raise TypeError("Unsupported app installation recipe.")
 
-            self._raise_if_install_cancellation_requested(operation_id=operation_id)
-            self._operations.update_active(
-                operation_id=operation_id,
-                progress=NodeOperationProgress(
-                    summary="Registering app.",
-                    phase=NodeAppInstallState.REGISTERING.value,
-                    progress_percent=100.0,
-                ),
+            self._check_cancelled(job)
+            job.status = replace(
+                job.status, state=NodeAppInstallState.REGISTERING,
+                summary="Registering app.", detail=None, progress_percent=100.0,
             )
-            self._raise_if_install_cancellation_requested(operation_id=operation_id)
             # This registration-and-rename sequence has no await point, so a
             # hard cancellation can only be observed before or after promotion.
             if plan.directory.exists():
                 raise RuntimeError("Install folder was created while the job was running.")
             app_name = manager.create_instance(create_request)
-            instance_created = True
             staging_directory.replace(plan.directory)
             promoted = True
-            if self._operations.cancellation_requested(operation_id=operation_id):
-                self._finish_promoted_install(
-                    operation_id=operation_id,
-                    app_name=app_name,
-                    detail="The installer stopped before the app could be loaded.",
-                )
-                return
-            try:
-                await manager.load_instance(scope=plan.scope, instance_key=plan.instance_key)
-            except Exception as xcp:
-                detail = self._redact_install_detail(
-                    detail=str(xcp),
-                    steam_update=steam_update,
-                    secret_values=secret_values,
-                )
-                log.warning("Installed app could not be loaded immediately: app=%s error=%s", app_name, detail)
-                self._finish_promoted_install(
-                    operation_id=operation_id,
-                    app_name=app_name,
-                    detail=detail,
-                )
-            else:
-                self._finish_promoted_install(
-                    operation_id=operation_id,
-                    app_name=app_name,
-                    detail=None,
-                )
-        except _InstallCancellationRequested:
-            self._finish_cancelled_install(
-                operation_id=operation_id,
-                app_name=app_name,
-                instance_created=instance_created,
-                manager=manager,
-                plan=plan,
-                promoted=promoted,
-            )
-        except asyncio.CancelledError:
-            self._finish_cancelled_install(
-                operation_id=operation_id,
-                app_name=app_name,
-                instance_created=instance_created,
-                manager=manager,
-                plan=plan,
-                promoted=promoted,
-            )
-            raise
-        except Exception as xcp:
-            if instance_created and not promoted:
-                self._discard_incomplete_instance(manager=manager, plan=plan)
-            detail = self._redact_install_detail(
-                detail=str(xcp),
-                steam_update=steam_update,
-                secret_values=secret_values,
-            )
-            log.warning("App install failed: node=%s job=%s error=%s", self._node_name(), operation_id, detail)
-            self._operations.finish(
-                operation_id=operation_id,
-                state=NodeOperationState.FAILED,
-                summary="Install failed.",
-                detail=detail,
-            )
-        finally:
+            self._check_cancelled(job)
+            await manager.load_instance(scope=plan.scope, instance_key=plan.instance_key)
+        except (asyncio.CancelledError, _InstallCancellationRequested):
+            state = NodeAppInstallState.CANCELLED
+            summary = "Install stopped."
             if promoted:
-                self._invalidate_install_state_caches()
-            try:
-                if staging_directory.exists():
-                    await run_blocking(shutil.rmtree, staging_directory, ignore_errors=True)
-            except Exception:
-                log.exception(
-                    "Failed to remove app install staging directory: job=%s path=%s",
-                    operation_id,
-                    staging_directory,
-                )
+                detail = "The installer stopped before the app could be loaded."
+        except Exception as xcp:
+            state = NodeAppInstallState.FAILED
+            summary = "Install failed."
+            detail = self._redact_install_detail(
+                detail=str(xcp), steam_update=steam_update, secret_values=secret_values,
+            )
+            log.warning("App install failed: node=%s job=%s error=%s", job.status.node, job.status.job_id, detail)
+        else:
+            state = NodeAppInstallState.READY
+            summary = "Installed."
+
+        # After promotion the app belongs to the manager, even if loading failed.
+        if promoted:
+            self._invalidate_install_state_caches()
+            state = NodeAppInstallState.READY
+            if detail is not None:
+                summary = "Installed. Restart to load it."
+        else:
+            if app_name is not None and not self._discard_incomplete_instance(manager=manager, plan=plan):
+                state = NodeAppInstallState.FAILED
+                summary = "Install cleanup failed."
+                detail = "The incomplete app instance could not be discarded."
+            app_name = None
+            if staged:
+                try:
+                    # A second cancellation must not skip even a still-queued cleanup.
+                    cleanup = asyncio.create_task(run_blocking(shutil.rmtree, staging_directory))
+                    await wait_with_deferred_cancellation(cleanup)
+                except (asyncio.CancelledError, Exception):
+                    log.exception(
+                        "Failed to remove app install staging directory: job=%s path=%s",
+                        job.status.job_id,
+                        staging_directory,
+                    )
+                    state = NodeAppInstallState.FAILED
+                    summary = "Install cleanup failed."
+                    reason = "The staging directory could not be removed."
+                    detail = f"{detail} {reason}" if detail else reason
+
+        job.status = replace(
+            job.status, state=state, summary=summary, detail=detail, app_name=app_name,
+            finished_at_unix_ms=time.time_ns() // 1_000_000,
+            progress_percent=100.0 if state is NodeAppInstallState.READY else None,
+        )
+        log.info("Install finished: node=%s job=%s state=%s", job.status.node, job.status.job_id, state)
 
     async def _install_steam_app(
-        self, *, operation_id: str, staging_directory: Path,
+        self, *, job: _InstallJob, staging_directory: Path,
         recipe: AppSteamInstallRecipe, steam_update: SteamUpdateConfig,
         create_request: AppInstanceCreateRequest, secret_values: tuple[str, ...],
     ) -> None:
@@ -663,7 +597,7 @@ class NodeAppInstallerService:
         log.info(
             "Starting app install: node=%s job=%s scope=%s branch=%s",
             self._node_name(),
-            operation_id,
+            job.status.job_id,
             recipe.scope,
             branch.branch_id,
         )
@@ -671,27 +605,20 @@ class NodeAppInstallerService:
             command=command,
             cwd=staging_directory,
             on_output=lambda source, line: self._record_output(
-                operation_id=operation_id,
+                job=job,
                 source=source,
                 line=line,
                 steam_update=steam_update,
                 secret_values=secret_values,
             ),
         )
-        self._raise_if_install_cancellation_requested(operation_id=operation_id)
+        self._check_cancelled(job)
         if not completed:
             raise RuntimeError("SteamCMD did not confirm the install.")
         if not any(staging_directory.iterdir()):
             raise RuntimeError("SteamCMD completed without installing files.")
         if recipe.post_steam_install is not None:
-            self._operations.update_active(
-                operation_id=operation_id,
-                progress=NodeOperationProgress(
-                    summary="Preparing app.",
-                    phase=NodeAppInstallState.INSTALLING.value,
-                    progress_percent=99.0,
-                ),
-            )
+            job.status = replace(job.status, summary="Preparing app.", progress_percent=99.0, detail=None)
             await recipe.post_steam_install(staging_directory, create_request)
 
     @staticmethod
@@ -747,26 +674,18 @@ class NodeAppInstallerService:
             ),
         )
 
-    def _record_preparation_progress(self, operation_id: str, message: str) -> None:
-        self._record_install_progress(
-            operation=self._operations.get(operation_id),
-            progress=NodeOperationProgress(summary=message, phase=NodeAppInstallState.INSTALLING.value),
-            log_line=message,
-        )
-
-    def _record_install_progress(
-        self,
-        *,
-        operation: NodeOperationRecord,
-        progress: NodeOperationProgress,
-        log_line: str,
+    @staticmethod
+    def _record_progress(
+        job: _InstallJob, message: str, *, summary: str, detail: str | None = None, percent: float | None = None,
     ) -> None:
-        if not operation.active:
+        status = job.status
+        if not status.running:
             return
-        if operation.state is NodeOperationState.CANCEL_REQUESTED:
-            self._operations.append_log(operation_id=operation.operation_id, log_line=log_line)
-            return
-        self._operations.update_active(operation_id=operation.operation_id, progress=progress, log_line=log_line)
+        lines = (*status.log_lines, message[:_INSTALL_LOG_LINE_MAX_LENGTH])[-_INSTALL_LOG_LINES:]
+        if status.state is NodeAppInstallState.CANCEL_REQUESTED:
+            job.status = replace(status, log_lines=lines)
+        else:
+            job.status = replace(status, summary=summary, detail=detail, progress_percent=percent, log_lines=lines)
 
     def _available_recipes(self, *, manager: NodeAppInstallerManager) -> tuple[AppInstallRecipe, ...]:
         """Return recipes allowed by the node policy without SteamCMD discovery."""
@@ -900,7 +819,7 @@ class NodeAppInstallerService:
     def _record_output(
         self,
         *,
-        operation_id: str,
+        job: _InstallJob,
         source: str,
         line: str,
         steam_update: SteamUpdateConfig,
@@ -915,25 +834,10 @@ class NodeAppInstallerService:
         )
         if not output.text:
             return
-        log_line = f"{source}: {output.text[:_INSTALL_LOG_LINE_MAX_LENGTH]}"
-        try:
-            operation = self._operations.get(operation_id)
-        except LookupError:
-            return
-        summary = operation.summary
-        progress_percent = operation.progress_percent
-        if output.phase is not None:
-            progress_percent = output.progress_percent
-            summary = output.text
-        self._record_install_progress(
-            operation=operation,
-            progress=NodeOperationProgress(
-                summary=summary,
-                phase=operation.phase,
-                detail=output.text,
-                progress_percent=progress_percent,
-            ),
-            log_line=log_line,
+        self._record_progress(
+            job, f"{source}: {output.text}", detail=output.text,
+            summary=output.text if output.phase is not None else job.status.summary,
+            percent=output.progress_percent if output.phase is not None else job.status.progress_percent,
         )
 
     @staticmethod
@@ -950,79 +854,8 @@ class NodeAppInstallerService:
         )
 
     @staticmethod
-    def _install_resource_keys(plan: AppInstanceCreationPlan) -> tuple[str, str]:
-        directory = plan.directory.resolve(strict=False)
-        directory_resource_key = f"app-install-directory:{directory}"
-        instance_resource_key = (
-            f"app-install-instance:{plan.scope.casefold()}:{plan.instance_key.casefold()}"
-        )
-        return directory_resource_key, instance_resource_key
-
-    @staticmethod
-    def _require_install_operation(operation: NodeOperationRecord) -> None:
-        if operation.kind is not NodeOperationKind.APP_INSTALL:
-            raise LookupError("Install job was not found.")
-
-    @classmethod
-    def _status_from_operation(cls, operation: NodeOperationRecord) -> NodeAppInstallStatus:
-        return NodeAppInstallStatus.from_operation(operation)
-
-    def _finish_promoted_install(
-        self,
-        *,
-        operation_id: str,
-        app_name: str | None,
-        detail: str | None,
-    ) -> None:
-        self._operations.finish(
-            operation_id=operation_id,
-            state=NodeOperationState.SUCCEEDED,
-            summary=(
-                "Installed."
-                if detail is None
-                else "Installed. Restart to load it."
-            ),
-            detail=detail,
-            result_reference=app_name,
-            progress_percent=100.0,
-        )
-
-    def _finish_cancelled_install(
-        self,
-        *,
-        operation_id: str,
-        app_name: str | None,
-        instance_created: bool,
-        manager: NodeAppInstallerManager,
-        plan: AppInstanceCreationPlan,
-        promoted: bool,
-    ) -> None:
-        if promoted:
-            self._finish_promoted_install(
-                operation_id=operation_id,
-                app_name=app_name,
-                detail="The installer stopped before the app could be loaded.",
-            )
-            return
-        if instance_created and not self._discard_incomplete_instance(
-            manager=manager, plan=plan
-        ):
-            self._operations.finish(
-                operation_id=operation_id,
-                state=NodeOperationState.FAILED,
-                summary="Install cleanup failed.",
-                detail="The incomplete app instance could not be discarded.",
-            )
-            return
-        self._operations.finish(
-            operation_id=operation_id,
-            state=NodeOperationState.CANCELLED,
-            summary="Install stopped.",
-            detail=None,
-        )
-
-    def _raise_if_install_cancellation_requested(self, *, operation_id: str) -> None:
-        if self._operations.cancellation_requested(operation_id=operation_id):
+    def _check_cancelled(job: _InstallJob) -> None:
+        if job.status.state is NodeAppInstallState.CANCEL_REQUESTED:
             raise _InstallCancellationRequested
 
     @staticmethod

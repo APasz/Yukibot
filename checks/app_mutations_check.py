@@ -38,10 +38,14 @@ def test_every_mutation_action_round_trips_its_transport_payload(
             payload = _details_payload()
         case NodeAppMutationAction.RENAME:
             payload["friendly_name"] = "Alpha"
+        case NodeAppMutationAction.UPDATE | NodeAppMutationAction.VERIFY:
+            payload.update(expected_branch_id="public", update_branch_id="beta")
         case NodeAppMutationAction.SELECT_UPDATE_BRANCH:
             payload["update_branch_id"] = "public"
         case NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN:
             payload["steam_game_server_login_token"] = "token-value"
+        case _:
+            pass
     request = NODE_APP_MUTATION_ADAPTER.validate_python(payload)
     assert request.action is action
     assert NODE_APP_MUTATION_ADAPTER.validate_python(request.to_request_payload()) == request
@@ -106,6 +110,17 @@ def test_details_report_malformed_activity_providers_as_validation_errors(value:
     payload["disabled_activity_provider_ids"] = value
     with pytest.raises(ValidationError):
         NODE_APP_MUTATION_ADAPTER.validate_python(payload)
+
+
+@pytest.mark.parametrize("action", ("update", "verify"))
+@pytest.mark.parametrize("field", ("expected_branch_id", "update_branch_id"))
+def test_update_requires_saved_and_target_branches(action: str, field: str) -> None:
+    payload = {"action": action, "expected_branch_id": "public", "update_branch_id": "beta"}
+    del payload[field]
+    with pytest.raises(ValidationError):
+        NODE_APP_MUTATION_ADAPTER.validate_python(payload)
+    with pytest.raises(ValidationError):
+        NODE_APP_MUTATION_ADAPTER.validate_python({**payload, field: " "})
 
 
 def test_token_validation_errors_do_not_disclose_submitted_secrets() -> None:

@@ -1,10 +1,4 @@
-"""Lower-level HTTP routes for node-local app installation jobs.
-
-The normal Portal workflow adds a Portal-wide single-install lease before it
-calls these endpoints. Direct calls remain supported for internal use and can
-bypass that orchestration; node-local operation resource locks still protect
-folders and instance identities.
-"""
+"""HTTP routes for the node’s exclusive installation job."""
 
 from __future__ import annotations
 
@@ -19,6 +13,7 @@ from _security import Power_Level
 from apps._install_types import AppInstallInput, FactorioCredentialKind
 from apps.factorio.installation import FactorioInstallCredentials
 from .app_install_models import (
+    InstallAvailability,
     NodeAppInstallCatalog,
     NodeAppInstallPreflight,
     NodeAppInstallRecipe,
@@ -57,6 +52,8 @@ class NodeAppInstallerRouteService(Protocol):
         request: NodeAppInstallRequest,
         actor_user_id: int,
     ) -> NodeAppInstallStatus: ...
+
+    def availability(self) -> InstallAvailability: ...
 
     def install_status(self, *, job_id: str) -> NodeAppInstallStatus: ...
 
@@ -210,6 +207,11 @@ def register_app_installer_routes(
         except ValueError as xcp:
             raise http_exception(400, str(xcp)) from xcp
         return result.to_mapping()
+
+    @nicegui_app.get(f"{api_prefix}/app-installer/availability")
+    async def _availability(request: Request, access_token: str | None = None) -> InstallAvailability:
+        auth.require_access(request, access_token, app_name=None, scopes=(NodeApiScope.APP_MANAGE,))
+        return installer.availability()
 
     @nicegui_app.get(f"{api_prefix}/app-installer/jobs/{{job_id}}")
     async def _job_status(

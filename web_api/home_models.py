@@ -1,13 +1,16 @@
 """Presentation contracts for the standalone dashboard overview."""
 
 from enum import Enum
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 from apps._install_types import AppInstallProfile
 
 from .browser_contracts import BrowserIdentity, Percent
+
+if TYPE_CHECKING:
+    from apps._updater import AppUpdateStatus
 
 HOME_HEARTBEAT_SECONDS = 15.0
 
@@ -35,7 +38,20 @@ class HomeCapability(HomeModel):
     feature_order: int | None = Field(default=None, ge=0)
 
 
+class UpdateProgress(HomeModel):
+    label: str
+    percent: float | None = Field(ge=0, le=100)
+
+    @classmethod
+    def current(cls, status: AppUpdateStatus | None) -> "UpdateProgress | None":
+        if status is None or not status.running:
+            return None
+        label = status.operation_kind.display_label if status.operation_kind else "Update"
+        return cls(label=label, percent=status.progress_percent)
+
+
 class HomeApp(HomeModel):
+    update: UpdateProgress | None = None
     name: str
     title: str
     href: str

@@ -13,9 +13,10 @@ import tempfile
 import time
 from threading import Event
 from uuid import uuid4
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from weakref import WeakKeyDictionary, ref
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol
 
 from fastapi import HTTPException, UploadFile
 
@@ -68,14 +69,8 @@ from apps.factorio.node_api import (
 from .app_state import NodeAppRuntimeSummary
 from .client_pack import NodeClientPackService
 from .mod_files import artifact_state, installation_state, reviewed_mod
-from .operations import (
-    NodeOperationKind,
-    NodeOperationProgress,
-    NodeOperationRecord,
-    NodeOperationResourceConflict,
-    NodeOperationService,
-    NodeOperationState,
-)
+from .background import BackgroundJob
+from .mod import MetadataJobStatus, MetadataKind, MetadataState
 from .upload import persist_upload_to_temp, validated_upload_filename
 
 _MOD_INVENTORY_CACHE_TTL_SECONDS = 5.0
@@ -188,8 +183,14 @@ def _needs_launcher_metadata(mod: Mod) -> bool:
     )
 
 
-class _BulkMetadataCancellationRequested(Exception):
-    """Raised when a bulk metadata operation reaches a safe stop boundary."""
+type _MetadataJob = BackgroundJob[MetadataJobStatus]
+type _MetadataResult = BulkLauncherMetadataDiscovery | mod_contracts.NodeBulkLauncherMetadataApplyResult
+
+
+@dataclass(frozen=True, slots=True)
+class _MetadataOutcome:
+    status: MetadataJobStatus
+    result: _MetadataResult | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,7 +230,6 @@ class NodeModService:
         invalidate_client_pack_content: Callable[[App], None],
         invalidate_mod_inventory: Callable[[str], None],
         upload_mod_paths: ModUploadPaths,
-        operations: NodeOperationService,
     ) -> None:
         self._node_name = node_name
         self._require_acl = require_acl
@@ -237,7 +237,9 @@ class NodeModService:
         self._invalidate_client_pack_content = invalidate_client_pack_content
         self._invalidate_mod_inventory = invalidate_mod_inventory
         self._upload_mod_paths_callback = upload_mod_paths
-        self._operations = operations
+        # Recreating an instance with the same name must not restore its old review data.
+        self._metadata_jobs: WeakKeyDictionary[App, _MetadataJob] = WeakKeyDictionary()
+        self._metadata_results: dict[tuple[ref[App], str], _MetadataOutcome] = {}
         self._inventory_cache: dict[str, mod_contracts.TimedModInventory] = {}
         self._scope_locks: dict[str, asyncio.Lock] = {}
         self._inventory_cache_locks: dict[str, asyncio.Lock] = {}
@@ -399,47 +401,72 @@ class NodeModService:
             mod=None,
         )
 
+    def _start_metadata_job(
+        self,
+        app: App,
+        kind: MetadataKind,
+        summary: str,
+        run: Callable[[_MetadataJob], Coroutine[object, object, _MetadataResult]],
+    ) -> MetadataJobStatus:
+        current = self._metadata_jobs.get(app)
+        if current is not None and not current.task.done():
+            raise _http_exception(409, "Another metadata job is already running for this app.")
+        status = MetadataJobStatus(job_id=uuid4().hex, kind=kind, summary=summary)
+
+        async def execute(job: _MetadataJob) -> None:
+            result: _MetadataResult | None = None
+            try:
+                result = await run(job)
+            except asyncio.CancelledError:
+                job.status = job.status.model_copy(update={
+                    "state": MetadataState.CANCELLED, "summary": "Cancelled.", "detail": job.status.summary,
+                })
+            except Exception as xcp:
+                if isinstance(xcp, HTTPException):
+                    detail = str(xcp.detail)
+                elif isinstance(xcp, (OSError, ValueError)):
+                    detail = str(xcp)
+                else:
+                    log.exception("Metadata %s failed for %s", kind, app.name)
+                    detail = type(xcp).__name__
+                job.status = job.status.model_copy(update={
+                    "state": MetadataState.FAILED, "summary": "Metadata job failed.", "detail": detail,
+                })
+            else:
+                job.status = job.status.model_copy(update={
+                    "state": MetadataState.SUCCEEDED,
+                    "summary": "Ready for review." if kind is MetadataKind.DISCOVERY else job.status.summary,
+                })
+
+            result_key = (ref(app), status.job_id)
+            self._metadata_results[result_key] = _MetadataOutcome(job.status, result)
+            asyncio.get_running_loop().call_later(
+                _BULK_METADATA_RESULT_TTL_SECONDS, self._metadata_results.pop, result_key, None
+            )
+
+        self._metadata_jobs[app] = BackgroundJob(status, execute, name=f"metadata-{kind}-{app.name}")
+        return status
+
     async def start_bulk_metadata_discovery(
         self,
         *,
         app: App,
         discovery_request: mod_contracts.NodeBulkLauncherMetadataRequest,
         actor_user_id: int,
-    ) -> NodeOperationRecord:
-        """Queue a durable discovery operation for the selected app's mods."""
-
+    ) -> MetadataJobStatus:
         await self._require_bulk_metadata_permission(actor_user_id)
-        operation = self._create_bulk_metadata_operation(
-            app=app,
-            actor_user_id=actor_user_id,
-            kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-            summary="Queued to scan mod metadata.",
-        )
-        task: asyncio.Task[None] | None = None
-        try:
-            task = asyncio.create_task(
-                self._run_bulk_metadata_discovery(
-                    operation_id=operation.operation_id,
-                    app=app,
-                    discovery_request=discovery_request,
-                ),
-                name=f"mod-metadata-discovery-{operation.operation_id}",
-            )
-            self._operations.track_task(
-                operation_id=operation.operation_id,
-                task=cast(asyncio.Task[object], task),
-            )
-        except Exception as xcp:
-            if task is not None:
-                task.cancel()
-            self._operations.finish(
-                operation_id=operation.operation_id,
-                state=NodeOperationState.FAILED,
-                summary="Metadata discovery could not be started.",
-                detail=type(xcp).__name__,
-            )
-            raise
-        return operation
+
+        async def discover(job: _MetadataJob) -> BulkLauncherMetadataDiscovery:
+            async with self.scope_lock(app):
+                manager: Mod_Manager = app.has_mod_manager
+                await manager.reload_mods()
+                targets = self._bulk_launcher_metadata_targets(manager=manager, discovery_request=discovery_request)
+            result = await discover_bulk_launcher_metadata(scope=app.scope, targets=targets)
+            if job.status.state is MetadataState.CANCEL_REQUESTED:
+                raise asyncio.CancelledError
+            return result
+
+        return self._start_metadata_job(app, MetadataKind.DISCOVERY, "Scanning mod metadata.", discover)
 
     async def start_bulk_metadata_apply(
         self,
@@ -447,125 +474,93 @@ class NodeModService:
         app: App,
         apply_request: mod_contracts.NodeBulkLauncherMetadataApplyRequest,
         actor_user_id: int,
-    ) -> NodeOperationRecord:
-        """Queue a durable apply operation from a retained discovery artifact."""
+    ) -> MetadataJobStatus:
+        discovery = await self.bulk_metadata_discovery_result(
+            app=app, job_id=apply_request.discovery_id, actor_user_id=actor_user_id
+        )
+        entries = self._selected_bulk_metadata_entries(discovery=discovery, apply_request=apply_request)
+        type_names = frozenset(apply_request.apply_suggested_type_mod_names)
 
-        await self._require_bulk_metadata_permission(actor_user_id)
-        discovery = self._bulk_metadata_discovery_for_operation(
-            app=app,
-            operation_id=apply_request.discovery_operation_id,
-        )
-        selected_entries = self._selected_bulk_metadata_entries(
-            discovery=discovery,
-            apply_request=apply_request,
-        )
-        operation = self._create_bulk_metadata_operation(
-            app=app,
-            actor_user_id=actor_user_id,
-            kind=NodeOperationKind.MOD_METADATA_APPLY,
-            summary="Queued to apply mod metadata.",
-        )
-        task: asyncio.Task[None] | None = None
-        try:
-            task = asyncio.create_task(
-                self._run_bulk_metadata_apply(
-                    operation_id=operation.operation_id,
-                    app=app,
-                    apply_request=apply_request,
-                    discovery=discovery,
-                    selected_entries=selected_entries,
-                ),
-                name=f"mod-metadata-apply-{operation.operation_id}",
+        async def apply(job: _MetadataJob) -> mod_contracts.NodeBulkLauncherMetadataApplyResult:
+            applied: list[str] = []
+            updated_types: list[str] = []
+            try:
+                async with self.scope_lock(app):
+                    manager: Mod_Manager = app.has_mod_manager
+                    await manager.reload_mods()
+                    for entry in entries:
+                        if job.status.state is MetadataState.CANCEL_REQUESTED:
+                            raise asyncio.CancelledError
+                        update_type = entry.mod_name in type_names
+                        await manager.apply_discovered_launcher_metadata(
+                            entry.mod_name, entry, apply_suggested_mod_type=update_type
+                        )
+                        applied.append(entry.mod_name)
+                        if update_type:
+                            updated_types.append(entry.mod_name)
+                        job.status = job.status.model_copy(
+                            update={"summary": f"Applied metadata to {len(applied)} of {len(entries)} mods."}
+                        )
+            finally:
+                if applied:
+                    self.invalidate_mod_content(app)
+            return mod_contracts.NodeBulkLauncherMetadataApplyResult(
+                discovery=discovery, applied_mod_names=tuple(applied), applied_type_mod_names=tuple(updated_types)
             )
-            self._operations.track_task(
-                operation_id=operation.operation_id,
-                task=cast(asyncio.Task[object], task),
-            )
-        except Exception as xcp:
-            if task is not None:
-                task.cancel()
-            self._operations.finish(
-                operation_id=operation.operation_id,
-                state=NodeOperationState.FAILED,
-                summary="Metadata apply could not be started.",
-                detail=type(xcp).__name__,
-            )
-            raise
-        return operation
+
+        return self._start_metadata_job(app, MetadataKind.APPLY, "Applying mod metadata.", apply)
 
     async def bulk_metadata_discovery_result(
-        self,
-        *,
-        app: App,
-        operation_id: str,
-        actor_user_id: int,
+        self, *, app: App, job_id: str, actor_user_id: int
     ) -> BulkLauncherMetadataDiscovery:
-        """Return the app-owned discovery result after authorisation."""
-
         await self._require_bulk_metadata_permission(actor_user_id)
-        return self._bulk_metadata_discovery_for_operation(
-            app=app,
-            operation_id=operation_id,
-        )
+        outcome = self._metadata_results.get((ref(app), job_id))
+        result = outcome.result if outcome is not None else None
+        if not isinstance(result, BulkLauncherMetadataDiscovery):
+            raise _http_exception(404, "Metadata discovery is unavailable. Run discovery again.")
+        return result
 
     async def bulk_metadata_apply_result(
-        self,
-        *,
-        app: App,
-        operation_id: str,
-        actor_user_id: int,
+        self, *, app: App, job_id: str, actor_user_id: int
     ) -> mod_contracts.NodeBulkLauncherMetadataApplyResult:
-        """Return the app-owned apply result after authorisation."""
-
         await self._require_bulk_metadata_permission(actor_user_id)
-        operation = self._bulk_metadata_operation_for_app(
-            app=app,
-            operation_id=operation_id,
-            kind=NodeOperationKind.MOD_METADATA_APPLY,
-        )
-        if operation.state is not NodeOperationState.SUCCEEDED:
-            raise _http_exception(409, "Bulk metadata apply has not completed successfully.")
-        try:
-            result = self._operations.get_result(operation_id=operation.operation_id)
-        except LookupError as xcp:
-            raise _http_exception(
-                409,
-                "Bulk metadata apply result is unavailable; run the apply again.",
-            ) from xcp
-        try:
-            return mod_contracts.NodeBulkLauncherMetadataApplyResult.model_validate_json(
-                result.payload_json
-            )
-        except ValueError as xcp:
-            raise RuntimeError("Retained bulk metadata apply result is invalid.") from xcp
+        outcome = self._metadata_results.get((ref(app), job_id))
+        result = outcome.result if outcome is not None else None
+        if not isinstance(result, mod_contracts.NodeBulkLauncherMetadataApplyResult):
+            raise _http_exception(404, "Metadata apply result is unavailable.")
+        return result
 
-    async def cancel_bulk_metadata_operation(
-        self,
-        *,
-        operation_id: str,
-        actor_user_id: int,
-    ) -> None:
-        """Request cancellation through the operation's safe executor path."""
-
+    async def metadata_job(
+        self, *, app: App, actor_user_id: int, job_id: str | None = None,
+    ) -> MetadataJobStatus | None:
         await self._require_bulk_metadata_permission(actor_user_id)
-        try:
-            operation = self._operations.get(operation_id)
-        except LookupError as xcp:
-            raise LookupError("Bulk metadata operation was not found.") from xcp
-        if operation.kind is NodeOperationKind.MOD_METADATA_DISCOVERY:
-            self._operations.hard_cancel(operation_id=operation.operation_id)
-        elif operation.kind is NodeOperationKind.MOD_METADATA_APPLY:
-            self._operations.request_cancellation(operation_id=operation.operation_id)
-        else:
-            raise LookupError("Bulk metadata operation was not found.")
+        job = self._metadata_jobs.get(app)
+        if job is not None and (job_id is None or job.status.job_id == job_id):
+            return job.status
+        # Another admin can start the next job between completion and the observer's poll.
+        if job_id is not None and (outcome := self._metadata_results.get((ref(app), job_id))) is not None:
+            return outcome.status
+        return None
+
+    async def cancel_metadata_job(self, *, app: App, job_id: str, actor_user_id: int) -> MetadataJobStatus:
+        await self._require_bulk_metadata_permission(actor_user_id)
+        job = self._metadata_jobs.get(app)
+        if job is None or job.status.job_id != job_id:
+            raise _http_exception(404, "Metadata job was not found.")
+        self._request_metadata_stop(job)
+        return job.status
+
+    @staticmethod
+    def _request_metadata_stop(job: _MetadataJob) -> None:
+        if job.status.state is MetadataState.RUNNING:
+            job.status = job.status.model_copy(update={"state": MetadataState.CANCEL_REQUESTED})
+            # Apply finishes the current mod before stopping to avoid partial writes.
+            if job.status.kind is MetadataKind.DISCOVERY:
+                job.interrupt()
 
     def cancel_pending(self) -> None:
-        """Stop local metadata work while preserving partial apply state safely."""
-
-        self._operations.hard_cancel_pending(
-            kind=NodeOperationKind.MOD_METADATA_DISCOVERY
-        )
-        self._operations.cancel_pending(kind=NodeOperationKind.MOD_METADATA_APPLY)
+        for job in self._metadata_jobs.values():
+            self._request_metadata_stop(job)
 
     async def build_mod_list(self, app: App) -> mod_contracts.NodeModList:
         async with self.scope_lock(app):
@@ -1578,238 +1573,6 @@ class NodeModService:
             if _needs_launcher_metadata(mod)
         )
 
-    async def _run_bulk_metadata_discovery(
-        self,
-        *,
-        operation_id: str,
-        app: App,
-        discovery_request: mod_contracts.NodeBulkLauncherMetadataRequest,
-    ) -> None:
-        started_at = time.monotonic()
-        try:
-            self._operations.begin(
-                operation_id=operation_id,
-                progress=NodeOperationProgress(
-                    summary="Scanning mod metadata.",
-                    phase="discovering",
-                ),
-            )
-            self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            async with self.scope_lock(app):
-                manager: Mod_Manager = app.has_mod_manager
-                await manager.reload_mods()
-                self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-                targets = self._bulk_launcher_metadata_targets(
-                    manager=manager,
-                    discovery_request=discovery_request,
-                )
-            self._operations.update_active(
-                operation_id=operation_id,
-                progress=NodeOperationProgress(
-                    summary="Scanning mod metadata.",
-                    phase="discovering",
-                    detail=f"Looking up {len(targets)} mod candidates.",
-                    progress_percent=0.0,
-                ),
-            )
-            discovery = await discover_bulk_launcher_metadata(
-                scope=app.scope,
-                targets=targets,
-            )
-            self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            exact_count = len(discovery.exact_entries)
-            self._operations.finish(
-                operation_id=operation_id,
-                state=NodeOperationState.SUCCEEDED,
-                summary="Metadata discovery is ready for review.",
-                detail=(
-                    f"Found {exact_count} exact matches from {len(discovery.entries)} candidates."
-                ),
-                progress_percent=100.0,
-                result_payload_json=discovery.model_dump_json(),
-                result_ttl_seconds=_BULK_METADATA_RESULT_TTL_SECONDS,
-            )
-            log.info(
-                "Bulk mod metadata discovery completed: node=%s app=%s operation=%s exact=%s "
-                "unmatched=%s provider_errors=%s elapsed=%.2fs",
-                self._node_name(),
-                app.name,
-                operation_id,
-                exact_count,
-                len(discovery.entries) - exact_count,
-                len(discovery.provider_errors),
-                time.monotonic() - started_at,
-            )
-        except _BulkMetadataCancellationRequested:
-            self._finish_bulk_metadata_discovery_cancelled(operation_id=operation_id)
-            log.info(
-                "Bulk mod metadata discovery cancelled: node=%s app=%s operation=%s elapsed=%.2fs",
-                self._node_name(),
-                app.name,
-                operation_id,
-                time.monotonic() - started_at,
-            )
-        except asyncio.CancelledError:
-            self._finish_bulk_metadata_discovery_cancelled(operation_id=operation_id)
-            raise
-        except HTTPException as xcp:
-            self._finish_bulk_metadata_failure(
-                operation_id=operation_id,
-                summary="Metadata discovery failed.",
-                detail=str(xcp.detail),
-            )
-        except (OSError, ValueError) as xcp:
-            self._finish_bulk_metadata_failure(
-                operation_id=operation_id,
-                summary="Metadata discovery failed.",
-                detail=str(xcp),
-            )
-        except Exception as xcp:
-            log.exception(
-                "Bulk mod metadata discovery failed unexpectedly: node=%s app=%s operation=%s",
-                self._node_name(),
-                app.name,
-                operation_id,
-            )
-            self._finish_bulk_metadata_failure(
-                operation_id=operation_id,
-                summary="Metadata discovery failed.",
-                detail=type(xcp).__name__,
-            )
-
-    async def _run_bulk_metadata_apply(
-        self,
-        *,
-        operation_id: str,
-        app: App,
-        apply_request: mod_contracts.NodeBulkLauncherMetadataApplyRequest,
-        discovery: BulkLauncherMetadataDiscovery,
-        selected_entries: tuple[BulkLauncherMetadataEntry, ...],
-    ) -> None:
-        applied_mod_names: list[str] = []
-        applied_type_mod_names: list[str] = []
-        started_at = time.monotonic()
-        try:
-            self._operations.begin(
-                operation_id=operation_id,
-                progress=NodeOperationProgress(
-                    summary="Applying mod metadata.",
-                    phase="applying",
-                    progress_percent=0.0,
-                ),
-            )
-            self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            async with self.scope_lock(app):
-                manager: Mod_Manager = app.has_mod_manager
-                await manager.reload_mods()
-                self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-                type_selection_names = frozenset(
-                    apply_request.apply_suggested_type_mod_names
-                )
-                selected_count = len(selected_entries)
-                for position, entry in enumerate(selected_entries, start=1):
-                    self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-                    apply_suggested_mod_type = entry.mod_name in type_selection_names
-                    await manager.apply_discovered_launcher_metadata(
-                        entry.mod_name,
-                        entry,
-                        apply_suggested_mod_type=apply_suggested_mod_type,
-                    )
-                    applied_mod_names.append(entry.mod_name)
-                    if apply_suggested_mod_type:
-                        applied_type_mod_names.append(entry.mod_name)
-                    self._operations.update_active(
-                        operation_id=operation_id,
-                        progress=NodeOperationProgress(
-                            summary=f"Applied metadata for {entry.friendly_name}.",
-                            phase="applying",
-                            detail=f"Applied {position} of {selected_count} selected mods.",
-                            progress_percent=(position * 100.0) / selected_count,
-                        ),
-                        log_line=f"Applied metadata for {entry.friendly_name}.",
-                    )
-                    self._raise_if_bulk_metadata_cancellation_requested(operation_id)
-            result = mod_contracts.NodeBulkLauncherMetadataApplyResult(
-                discovery=discovery,
-                applied_mod_names=tuple(applied_mod_names),
-                applied_type_mod_names=tuple(applied_type_mod_names),
-            )
-            self._operations.finish(
-                operation_id=operation_id,
-                state=NodeOperationState.SUCCEEDED,
-                summary="Metadata changes applied.",
-                detail=f"Applied metadata to {len(applied_mod_names)} selected mods.",
-                result_reference=apply_request.discovery_operation_id,
-                progress_percent=100.0,
-                result_payload_json=result.model_dump_json(),
-                result_ttl_seconds=_BULK_METADATA_RESULT_TTL_SECONDS,
-            )
-            traffic_log.info(
-                "Node API bulk mod metadata applied: node=%s app=%s count=%s",
-                self._node_name(),
-                app.name,
-                len(applied_mod_names),
-            )
-            log.info(
-                "Bulk mod metadata apply completed: node=%s app=%s operation=%s applied=%s "
-                "types_updated=%s elapsed=%.2fs",
-                self._node_name(),
-                app.name,
-                operation_id,
-                len(applied_mod_names),
-                len(applied_type_mod_names),
-                time.monotonic() - started_at,
-            )
-        except _BulkMetadataCancellationRequested:
-            self._finish_bulk_metadata_apply_cancelled(
-                operation_id=operation_id,
-                applied_count=len(applied_mod_names),
-                selected_count=len(selected_entries),
-            )
-            log.info(
-                "Bulk mod metadata apply cancelled: node=%s app=%s operation=%s "
-                "applied_before_cancel=%s elapsed=%.2fs",
-                self._node_name(),
-                app.name,
-                operation_id,
-                len(applied_mod_names),
-                time.monotonic() - started_at,
-            )
-        except asyncio.CancelledError:
-            self._finish_bulk_metadata_apply_cancelled(
-                operation_id=operation_id,
-                applied_count=len(applied_mod_names),
-                selected_count=len(selected_entries),
-            )
-            raise
-        except HTTPException as xcp:
-            self._finish_bulk_metadata_failure(
-                operation_id=operation_id,
-                summary="Metadata apply failed.",
-                detail=str(xcp.detail),
-            )
-        except (OSError, ValueError) as xcp:
-            self._finish_bulk_metadata_failure(
-                operation_id=operation_id,
-                summary="Metadata apply failed.",
-                detail=str(xcp),
-            )
-        except Exception as xcp:
-            log.exception(
-                "Bulk mod metadata apply failed unexpectedly: node=%s app=%s operation=%s",
-                self._node_name(),
-                app.name,
-                operation_id,
-            )
-            self._finish_bulk_metadata_failure(
-                operation_id=operation_id,
-                summary="Metadata apply failed.",
-                detail=type(xcp).__name__,
-            )
-        finally:
-            if applied_mod_names:
-                self.invalidate_mod_content(app)
-
     async def _require_bulk_metadata_permission(self, actor_user_id: int) -> None:
         await mod_contracts.require_mod_permission(
             self._require_acl(), actor_user_id,
@@ -1817,79 +1580,6 @@ class NodeModService:
                 mod_contracts.NodeModMutationAction.UPDATE_PROPERTIES
             ),
         )
-
-    def _create_bulk_metadata_operation(
-        self,
-        *,
-        app: App,
-        actor_user_id: int,
-        kind: NodeOperationKind,
-        summary: str,
-    ) -> NodeOperationRecord:
-        try:
-            return self._operations.create(
-                kind=kind,
-                node_name=self._node_name(),
-                subject=app.friendly,
-                requested_by_user_id=actor_user_id,
-                app_name=app.name,
-                progress=NodeOperationProgress(summary=summary),
-                resource_keys=(f"mod-metadata:{app.name.casefold()}",),
-            )
-        except NodeOperationResourceConflict as xcp:
-            raise _http_exception(
-                409,
-                "Another bulk metadata operation is already running for this app.",
-            ) from xcp
-
-    def _bulk_metadata_operation_for_app(
-        self,
-        *,
-        app: App,
-        operation_id: str,
-        kind: NodeOperationKind,
-    ) -> NodeOperationRecord:
-        try:
-            operation = self._operations.get(operation_id)
-        except LookupError as xcp:
-            raise _http_exception(404, "Bulk metadata operation was not found.") from xcp
-        if (
-            operation.kind is not kind
-            or operation.app_name is None
-            or operation.app_name.casefold() != app.name.casefold()
-        ):
-            raise _http_exception(404, "Bulk metadata operation was not found.")
-        return operation
-
-    def _bulk_metadata_discovery_for_operation(
-        self,
-        *,
-        app: App,
-        operation_id: str,
-    ) -> BulkLauncherMetadataDiscovery:
-        operation = self._bulk_metadata_operation_for_app(
-            app=app,
-            operation_id=operation_id,
-            kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-        )
-        if operation.state is not NodeOperationState.SUCCEEDED:
-            raise _http_exception(
-                409,
-                "Bulk metadata discovery has not completed successfully.",
-            )
-        try:
-            result = self._operations.get_result(operation_id=operation.operation_id)
-        except LookupError as xcp:
-            raise _http_exception(
-                409,
-                "Bulk metadata discovery is unavailable; run discovery again.",
-            ) from xcp
-        try:
-            return BulkLauncherMetadataDiscovery.model_validate_json(result.payload_json)
-        except ValueError as xcp:
-            raise RuntimeError(
-                "Retained bulk metadata discovery result is invalid."
-            ) from xcp
 
     @staticmethod
     def _selected_bulk_metadata_entries(
@@ -1926,51 +1616,6 @@ class NodeModService:
                 + ", ".join(invalid_type_selection_names),
             )
         return tuple(selected_entries)
-
-    def _raise_if_bulk_metadata_cancellation_requested(
-        self,
-        operation_id: str,
-    ) -> None:
-        if self._operations.cancellation_requested(operation_id=operation_id):
-            raise _BulkMetadataCancellationRequested
-
-    def _finish_bulk_metadata_discovery_cancelled(self, *, operation_id: str) -> None:
-        self._operations.finish(
-            operation_id=operation_id,
-            state=NodeOperationState.CANCELLED,
-            summary="Metadata discovery cancelled.",
-        )
-
-    def _finish_bulk_metadata_apply_cancelled(
-        self,
-        *,
-        operation_id: str,
-        applied_count: int,
-        selected_count: int,
-    ) -> None:
-        self._operations.finish(
-            operation_id=operation_id,
-            state=NodeOperationState.CANCELLED,
-            summary="Metadata apply cancelled.",
-            detail=(
-                f"Applied {applied_count} of {selected_count} selected metadata entries "
-                "before cancellation."
-            ),
-        )
-
-    def _finish_bulk_metadata_failure(
-        self,
-        *,
-        operation_id: str,
-        summary: str,
-        detail: str,
-    ) -> None:
-        self._operations.finish(
-            operation_id=operation_id,
-            state=NodeOperationState.FAILED,
-            summary=summary,
-            detail=detail,
-        )
 
     async def resolve_mod_launcher_metadata(
         self,

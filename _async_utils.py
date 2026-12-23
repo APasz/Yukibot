@@ -19,6 +19,31 @@ _BLOCKING_EXECUTOR = ThreadPoolExecutor(
 )
 
 
+def create_deferred_task(worker: Coroutine[object, object, _T], *, name: str) -> asyncio.Task[_T]:
+    """Give the owner time to record the task before its worker can run."""
+    try:
+        return asyncio.create_task(worker, name=name, eager_start=False)
+    except BaseException:
+        worker.close()
+        raise
+
+
+def cancel_task_threadsafe(task: asyncio.Task[object]) -> None:
+    """Request cancellation once, on the task's loop and after its first scheduled step."""
+    def cancel() -> None:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+
+    loop = task.get_loop()
+    if task.done() or loop.is_closed():
+        return
+    try:
+        loop.call_soon_threadsafe(cancel)
+    except RuntimeError:
+        if not loop.is_closed():
+            raise
+
+
 def _submit_blocking(func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Future[_T]:
     context = contextvars.copy_context()
     call = functools.partial(context.run, func, *args, **kwargs)

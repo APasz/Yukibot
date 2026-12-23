@@ -210,7 +210,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
             return fallback
 
     def _on_startup(self) -> None:
-        self._start_portal_app_install_recovery()
         self._backend.start_background_tasks()
         self._startup_signal.set()
         log.info("Mod web startup event received")
@@ -218,14 +217,12 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
     async def _on_shutdown(self) -> None:
         try:
             self.begin_shutdown()
-            await self._stop_portal_app_install_recovery()
         finally:
             monitors = self._take_remote_node_monitors()
             try:
                 results = await asyncio.gather(
                     *(monitor.close() for monitor in monitors),
                     self._remote_app_state_broker.close(),
-                    self._remote_operation_stream_broker.close(),
                     self._remote_chat_broker.close(),
                     self._console_stdout_broker.close(),
                     return_exceptions=True,

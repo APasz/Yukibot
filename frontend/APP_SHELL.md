@@ -2,7 +2,7 @@
 
 ## Current behaviour
 
-[Workspace](src/Workspace.svelte) loads as a standalone page in the shared Svelte shell. The [Portal routes](../web_api/workspace_routes.py) redirect legacy app addresses to the node-scoped URL and preserve the query string. The workspace loads the app’s settings and capabilities once per connection. Runtime changes, node availability and authorised active operations arrive over a shared event stream. The Portal rechecks the session and access level before sending updates.
+[Workspace](src/Workspace.svelte) loads as a standalone page in the shared Svelte shell. The [Portal routes](../web_api/workspace_routes.py) redirect legacy app addresses to the node-scoped URL and preserve the query string. The workspace loads the app’s settings and capabilities once per connection. Runtime changes, node availability and live app update progress arrive over a shared event stream. The Portal rechecks the session and access level before sending updates.
 
 Choose **App header** under **Settings → Appearance**. The preference applies to the whole account and does not require permission to edit an instance.
 

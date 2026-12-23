@@ -80,7 +80,7 @@ def harness(tmp_path: Path) -> tuple[NodeModService, App, Mod_Manager]:
     service = NodeModService(
         node_name=lambda: "test", require_acl=Mock(), build_runtime_summary=AsyncMock(),
         invalidate_client_pack_content=Mock(), invalidate_mod_inventory=Mock(),
-        upload_mod_paths=AsyncMock(), operations=Mock(),
+        upload_mod_paths=AsyncMock(),
     )
     return service, app, manager
 
@@ -89,7 +89,7 @@ def _mod_api(service: NodeModService, app_model: App, *, require_access: Callabl
     auth = Mock(node_name="test", require_access=require_access or Mock(), require_actor_level=AsyncMock())
     auth.require_actor.return_value.require_actor_user_id.return_value = 42
     api = FastAPI()
-    register_mod_routes(api, auth=auth, resolve_app=lambda _: app_model, mod_service=service, operation_api=Mock(), client_packs=Mock(), api_prefix="/api/node", traffic_log=Mock())
+    register_mod_routes(api, auth=auth, resolve_app=lambda _: app_model, mod_service=service, client_packs=Mock(), api_prefix="/api/node", traffic_log=Mock())
     return api
 
 

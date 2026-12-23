@@ -26,7 +26,7 @@ import authority_service
 import identity
 from chat_contracts import CHAT_HISTORY_LIMIT
 import config
-from _async_utils import run_blocking
+from _async_utils import cancel_task_threadsafe, run_blocking
 from apps._name_files import supports_name_groups
 from _file import File_Utils
 from _manager import App_Manager, app_scope_from_name
@@ -35,14 +35,12 @@ from _sys import Stats_System
 from apps._app import App, AppActivityProviderEntry, ConfigT
 from apps._config import (
     AppTitleFont,
-    BulkLauncherMetadataDiscovery,
     LauncherMetadataDiscovery,
     LauncherMetadataResolution,
     ModPageDiscovery,
     ModPlacement,
 )
 from apps._steam import SteamGameServerLoginTokenStatus
-from apps._updater import AppUpdateOperationKind
 from apps._config_models import FactorioGenerationRevision, NodeFactorioModSettings
 from apps.factorio.node_api import (
     NodeFactorioGenerationState,
@@ -63,14 +61,11 @@ from . import (
     app_installer,
     app_operations,
     app_state,
-    app_update_service,
     chat_service,
     client_pack,
     map_service,
     mod_service,
     node_service,
-    operation_service,
-    operations,
     relay,
     storage_service,
     system,
@@ -107,7 +102,6 @@ from .downloads import NodeDownloadStore
 from .map_routes import register_map_routes
 from .mod_routes import register_mod_routes
 from .node_routes import register_node_management_routes
-from .operations_routes import register_operation_routes
 from .realtime_service import NodeRealtimeService
 from .request_auth import NodeRequestAuth
 from .route_contracts import (
@@ -264,20 +258,6 @@ class NodeApiService:
             restart_delay_seconds=_NODE_RESTART_DELAY_SECONDS,
         )
         self._system_history_task: asyncio.Task[None] | None = None
-        self.operations = operations.NodeOperationService(
-            database_path=config.node_operation_database_path(
-                config.MOD_WEB_SERVER.node_name
-            )
-        )
-        self._app_update_operations = app_update_service.NodeAppUpdateOperationService(
-            node_name=lambda: self.node_name,
-            require_acl=self._require_acl,
-            http_exception=_http_exception,
-            invalidate_state_caches=lambda app_name: self._invalidate_state_caches(
-                app_name=app_name
-            ),
-            operations=self.operations,
-        )
         self._app_mutations = app_state.NodeAppMutationService(
             node_name=lambda: self.node_name,
             require_manager=self._require_manager,
@@ -293,7 +273,6 @@ class NodeApiService:
                 app
             ),
             transition_ttl_seconds=_APP_TRANSITION_TTL_SECONDS,
-            app_update_operations=self._app_update_operations,
         )
         self._app_state_subscriptions = app_state.NodeAppStateSubscriptionService(
             node_name=lambda: self.node_name,
@@ -363,7 +342,6 @@ class NodeApiService:
             require_manager=self._require_manager,
             require_acl=self._require_acl,
             require_available=self.node_management.require_app_installer_available,
-            operations=self.operations,
         )
         self.app_games = app_game_service.NodeAppGameService(
             node_name=lambda: self.node_name,
@@ -431,64 +409,7 @@ class NodeApiService:
             invalidate_client_pack_content=self._invalidate_client_pack_content,
             invalidate_mod_inventory=self._invalidate_mod_inventory,
             upload_mod_paths=self._upload_mod_paths_for_mod_service,
-            operations=self.operations,
         )
-        self.operation_api = operation_service.NodeOperationApiService(
-            operations=self.operations,
-            policies=(
-                operation_service.NodeOperationKindPolicy(
-                    kind=operations.NodeOperationKind.APP_INSTALL,
-                    kind_label="App install",
-                    read_scope=NodeApiScope.APP_MANAGE,
-                    cancel_scope=NodeApiScope.APP_MANAGE,
-                    required_level=Power_Level.sudo,
-                    cancellation_handler=self._cancel_app_install_operation,
-                ),
-                operation_service.NodeOperationKindPolicy(
-                    kind=operations.NodeOperationKind.APP_UPDATE,
-                    kind_label="App update",
-                    read_scope=NodeApiScope.APP_MANAGE,
-                    cancel_scope=NodeApiScope.APP_MANAGE,
-                    required_level=Power_Level.sudo,
-                    target_scope=operation_service.NodeOperationTargetScope.APP,
-                    cancellable_states=frozenset(
-                        {operations.NodeOperationState.QUEUED}
-                    ),
-                    cancellation_handler=self._cancel_app_update_operation,
-                ),
-                operation_service.NodeOperationKindPolicy(
-                    kind=operations.NodeOperationKind.APP_VERIFY,
-                    kind_label=AppUpdateOperationKind.VERIFY.display_label,
-                    read_scope=NodeApiScope.APP_MANAGE,
-                    cancel_scope=NodeApiScope.APP_MANAGE,
-                    required_level=Power_Level.sudo,
-                    target_scope=operation_service.NodeOperationTargetScope.APP,
-                    cancellable_states=frozenset(
-                        {operations.NodeOperationState.QUEUED}
-                    ),
-                    cancellation_handler=self._cancel_app_update_operation,
-                ),
-                operation_service.NodeOperationKindPolicy(
-                    kind=operations.NodeOperationKind.MOD_METADATA_DISCOVERY,
-                    kind_label="Mod metadata discovery",
-                    read_scope=NodeApiScope.MODS_WRITE,
-                    cancel_scope=NodeApiScope.MODS_WRITE,
-                    required_level=Power_Level.sudo,
-                    target_scope=operation_service.NodeOperationTargetScope.APP,
-                    cancellation_handler=self._cancel_bulk_metadata_operation,
-                ),
-                operation_service.NodeOperationKindPolicy(
-                    kind=operations.NodeOperationKind.MOD_METADATA_APPLY,
-                    kind_label="Mod metadata apply",
-                    read_scope=NodeApiScope.MODS_WRITE,
-                    cancel_scope=NodeApiScope.MODS_WRITE,
-                    required_level=Power_Level.sudo,
-                    target_scope=operation_service.NodeOperationTargetScope.APP,
-                    cancellation_handler=self._cancel_bulk_metadata_operation,
-                ),
-            ),
-        )
-        self.realtime.set_operation_stream(self.operation_api)
         self._routes_registered = False
         self._shutting_down = False
 
@@ -505,42 +426,6 @@ class NodeApiService:
         """The node-local app installation domain service."""
 
         return self._app_installer
-
-    async def _cancel_app_install_operation(
-        self,
-        operation_id: str,
-        actor_user_id: int,
-    ) -> None:
-        """Delegate generic operation cancellation to the installer service."""
-
-        await self._app_installer.cancel_install(
-            job_id=operation_id,
-            actor_user_id=actor_user_id,
-        )
-
-    async def _cancel_app_update_operation(
-        self,
-        operation_id: str,
-        actor_user_id: int,
-    ) -> None:
-        """Request safe, cooperative cancellation of app updater work."""
-
-        await self._app_update_operations.cancel(
-            operation_id=operation_id,
-            actor_user_id=actor_user_id,
-        )
-
-    async def _cancel_bulk_metadata_operation(
-        self,
-        operation_id: str,
-        actor_user_id: int,
-    ) -> None:
-        """Delegate generic cancellation to the mod metadata executor."""
-
-        await self._mod_service.cancel_bulk_metadata_operation(
-            operation_id=operation_id,
-            actor_user_id=actor_user_id,
-        )
 
     def set_manager(self, manager: App_Manager) -> None:
         self._manager = manager
@@ -610,20 +495,17 @@ class NodeApiService:
             latency_tasks = tuple(self._portal_node_latency_tasks)
             self._portal_node_latency_tasks.clear()
         for task in latency_tasks:
-            loop = task.get_loop()
-            if not task.done() and not loop.is_closed():
-                try:
-                    loop.call_soon_threadsafe(task.cancel)
-                except RuntimeError:
-                    if not loop.is_closed():
-                        raise
+            cancel_task_threadsafe(task)
+        if self._manager is not None:
+            for app in tuple(self._manager.apps.values()):
+                if app.updater is not None:
+                    app.updater.cancel_pending()
         self.maps.close()
         self._downloads.close()
         self.saves.close()
         history_task = self._system_history_task
         self._system_history_task = None
         self._app_mutations.cancel_pending()
-        self._app_update_operations.cancel_pending()
         self._app_installer.cancel_pending()
         self._mod_service.cancel_pending()
         self._app_state_subscriptions.close()
@@ -765,16 +647,6 @@ class NodeApiService:
             traffic_log=traffic_log,
         )
 
-        register_operation_routes(
-            nicegui_app,
-            auth=self.request_auth,
-            operation_api=self.operation_api,
-            realtime=self.realtime,
-            api_prefix=_NODE_API_PREFIX,
-            http_exception=_http_exception,
-            traffic_log=traffic_log,
-        )
-
         register_map_routes(
             nicegui_app,
             auth=self.request_auth,
@@ -791,7 +663,6 @@ class NodeApiService:
             auth=self.request_auth,
             resolve_app=self._resolve_app,
             mod_service=self._mod_service,
-            operation_api=self.operation_api,
             client_packs=self._client_packs,
             api_prefix=_NODE_API_PREFIX,
             traffic_log=traffic_log,
@@ -1479,58 +1350,6 @@ class NodeApiService:
         return await self._client_packs.build_mod_download_response(
             app=app,
             request=request,
-        )
-
-    async def start_bulk_metadata_discovery(
-        self,
-        *,
-        app: App,
-        discovery_request: mod_contracts.NodeBulkLauncherMetadataRequest,
-        actor_user_id: int,
-    ) -> operations.NodeOperationRecord:
-        return await self._mod_service.start_bulk_metadata_discovery(
-            app=app,
-            discovery_request=discovery_request,
-            actor_user_id=actor_user_id,
-        )
-
-    async def start_bulk_metadata_apply(
-        self,
-        *,
-        app: App,
-        apply_request: mod_contracts.NodeBulkLauncherMetadataApplyRequest,
-        actor_user_id: int,
-    ) -> operations.NodeOperationRecord:
-        return await self._mod_service.start_bulk_metadata_apply(
-            app=app,
-            apply_request=apply_request,
-            actor_user_id=actor_user_id,
-        )
-
-    async def bulk_metadata_discovery_result(
-        self,
-        *,
-        app: App,
-        operation_id: str,
-        actor_user_id: int,
-    ) -> BulkLauncherMetadataDiscovery:
-        return await self._mod_service.bulk_metadata_discovery_result(
-            app=app,
-            operation_id=operation_id,
-            actor_user_id=actor_user_id,
-        )
-
-    async def bulk_metadata_apply_result(
-        self,
-        *,
-        app: App,
-        operation_id: str,
-        actor_user_id: int,
-    ) -> mod_contracts.NodeBulkLauncherMetadataApplyResult:
-        return await self._mod_service.bulk_metadata_apply_result(
-            app=app,
-            operation_id=operation_id,
-            actor_user_id=actor_user_id,
         )
 
     async def build_mod_list(self, app: App) -> mod_contracts.NodeModList:

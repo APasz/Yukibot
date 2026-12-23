@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from apps._install_types import FactorioCredentialKind
 
 from node_api.app_install_models import (
+    InstallAvailability as InstallAvailability,
     NodeAppInstallCatalog,
     NodeAppInstallPreflight,
     NodeAppInstallRecipe,
@@ -40,23 +41,15 @@ class InstallerNode(InstallerModel):
     color_hex: str | None = None
 
 
-class InstallAvailability(InstallerModel):
-    blocked: bool
-    recovering: bool
-    operation_url: str | None = None
-
-
 class InstallerConfiguration(InstallerModel):
     identity: BrowserIdentity
     deployment: BrowserDeployment | None = None
     nodes: tuple[InstallerNode, ...]
-    availability: InstallAvailability
 
 
 class InstallJob(InstallerModel):
     status: NodeAppInstallStatus
     running: bool
-    operation_url: str
     app_url: str | None = None
 
 
@@ -89,7 +82,7 @@ class InstallRequest(NodeAppInstallRequest):
 class AppInstallerBackend(Protocol):
     def authorize_installer(self, request: Request) -> None: ...
     def installer_configuration(self, request: Request) -> InstallerConfiguration: ...
-    def installer_availability(self, request: Request) -> InstallAvailability: ...
+    async def installer_availability(self, request: Request, node_name: str) -> InstallAvailability: ...
     async def installer_catalog(
         self, request: Request, node_name: str
     ) -> NodeAppInstallCatalog: ...
@@ -144,10 +137,10 @@ def create_app_installer_router(
         return service().installer_configuration(request)
 
     @router.get(
-        "/api/app-installer/availability", operation_id="installer_availability"
+        "/api/app-installer/nodes/{node_name}/availability", operation_id="installer_availability"
     )
-    async def availability(request: Request) -> InstallAvailability:
-        return service().installer_availability(request)
+    async def availability(request: Request, node_name: str) -> InstallAvailability:
+        return await service().installer_availability(request, node_name)
 
     @router.get(
         "/api/app-installer/nodes/{node_name}/catalog", operation_id="installer_catalog"

@@ -42,7 +42,7 @@ def _sequence(value: object, *, error: str = "Value must be a list or tuple.") -
     return cast(list[object] | tuple[object, ...], value)
 
 
-def _mapping_object(value: object, *, error: str = "Value must be an object.") -> Mapping[str, object]:
+def mapping_object(value: object, *, error: str = "Value must be an object.") -> Mapping[str, object]:
     if not isinstance(value, Mapping):
         raise ValueError(error)
     return cast(Mapping[str, object], value)
@@ -51,7 +51,7 @@ def _mapping_object(value: object, *, error: str = "Value must be an object.") -
 def optional_record[T: MappingContract](model: type[T], value: object, *, error: str) -> T | None:
     if value is None:
         return None
-    return model.from_mapping(_mapping_object(value, error=error))
+    return model.from_mapping(mapping_object(value, error=error))
 
 
 def parse_records[T: MappingContract](
@@ -59,7 +59,7 @@ def parse_records[T: MappingContract](
 ) -> tuple[T, ...]:
     records = _sequence(value, error=error)
     entry_error = item_error or error
-    return tuple(model.from_mapping(_mapping_object(item, error=entry_error)) for item in records)
+    return tuple(model.from_mapping(mapping_object(item, error=entry_error)) for item in records)
 
 
 def _mapping_schema(
@@ -68,7 +68,7 @@ def _mapping_schema(
     """Reuse a nested contract's parser and serializer without revalidating it."""
 
     def decode(value: object) -> MappingContract:
-        return source.from_mapping(_mapping_object(value))
+        return source.from_mapping(mapping_object(value))
 
     def encode(value: MappingContract) -> Mapping[str, object]:
         return value.to_mapping()
@@ -103,7 +103,7 @@ type NodeTuple[T] = Annotated[tuple[T, ...], BeforeValidator(_sequence)]
 type NodeRecords[T] = Annotated[NodeTuple[T], WrapSerializer(_record_list)]
 type NodeMapping[T: MappingContract] = Annotated[T, GetPydanticSchema(_mapping_schema)]
 type NodeJsonModel[T: BaseModel] = Annotated[
-    T, BeforeValidator(_mapping_object), PlainSerializer(_json_model)
+    T, BeforeValidator(mapping_object), PlainSerializer(_json_model)
 ]
 type NodePowerLevel = Annotated[
     Power_Level, PlainValidator(_power_level), PlainSerializer(_power_level_name)

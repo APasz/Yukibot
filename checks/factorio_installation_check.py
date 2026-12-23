@@ -7,17 +7,16 @@ import shutil
 import sys
 import tarfile
 import tracemalloc
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from threading import Event, get_ident
-from typing import cast
 from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
 import pytest
 
 import config
 from _security import Access_Control
-from apps._config import App_Config, FactorioUpdateBranch
+from apps._config import FactorioUpdateBranch
 from apps._install_types import AppInstallInput, FACTORIO_DEFAULT_SAVE_FILE
 from apps._installation import AppInstanceInstaller
 from apps._installation_models import AppFactorioInstallRecipe
@@ -33,6 +32,7 @@ from apps.factorio.installation import (
     verify_factorio_installation,
 )
 from apps.factorio.releases import download_factorio_release, extract_factorio_release, run_factorio_command
+from checks.factorio_helpers import factorio_app
 from node_api.app_install_models import NodeAppInstallRequest, NodeAppInstallState
 from node_api.app_installer import NodeAppInstallerManager, NodeAppInstallerService
 from web_dash.app_installer import (
@@ -71,7 +71,8 @@ def test_native_factorio_recipe_discovery(instance_installer: AppInstanceInstall
     assert isinstance(recipe, AppFactorioInstallRecipe)
     assert recipe.default_port == 34197
     service = NodeAppInstallerService(node_name=lambda: "node", invalidate_state_caches=Mock())
-    catalog = asyncio.run(service.build_catalog(manager=cast(NodeAppInstallerManager, instance_installer)))
+    manager = Mock(spec=NodeAppInstallerManager, wraps=instance_installer)
+    catalog = asyncio.run(service.build_catalog(manager=manager))
     assert [branch.branch_id for branch in catalog.recipes[0].branches] == [
         "stable",
         "experimental",
@@ -301,23 +302,18 @@ def test_factorio_operation_registers_only_verified_installations(
 ) -> None:
     verification = AsyncMock(side_effect=RuntimeError("verification failed") if outcome == "failure" else None)
     _mock_release(monkeypatch, _archive(tmp_path), verification=verification)
-    manager = Mock(spec=NodeAppInstallerManager)
-    for name in (
-        "list_install_recipes",
-        "suggest_instance_install_defaults",
-        "prepare_instance_creation",
-        "create_instance",
-    ):
-        getattr(manager, name).side_effect = getattr(instance_installer, name)
-    manager.load_instance = AsyncMock()
-    manager.discard_unloaded_instance = Mock()
+    load_instance = AsyncMock()
+    manager = Mock(
+        spec=NodeAppInstallerManager, wraps=instance_installer,
+        load_instance=load_instance, discard_unloaded_instance=Mock(),
+    )
     acl = Mock(spec=Access_Control)
     acl.perm_check = AsyncMock()
     service = NodeAppInstallerService(node_name=lambda: "node", invalidate_state_caches=Mock())
 
     async def install() -> None:
+        entered = asyncio.Event()
         if outcome == "cancel":
-            entered = asyncio.Event()
 
             async def verify(_directory: Path) -> None:
                 entered.set()
@@ -344,8 +340,6 @@ def test_factorio_operation_registers_only_verified_installations(
                 "cancel": NodeAppInstallState.CANCELLED,
             }[outcome]
             assert service.install_status(job_id=queued.job_id).state is expected
-            # Terminal state can precede staging cleanup; retain task ownership until it finishes.
-            await asyncio.gather(*service._operations._tasks.values(), return_exceptions=True)
 
     asyncio.run(install())
     instances = read_json_object(tmp_path / "apps/factorio/instances.json")
@@ -363,7 +357,7 @@ def test_factorio_operation_registers_only_verified_installations(
     else:
         assert instances == {}
         assert not (tmp_path / "servers/factorio-alpha").exists()
-        manager.load_instance.assert_not_awaited()
+        load_instance.assert_not_awaited()
     assert not tuple((tmp_path / "servers").glob(".*.install-*"))
 
 
@@ -380,15 +374,7 @@ def test_factorio_operation_registers_only_verified_installations(
     ),
 )
 def test_first_start_resolves_saves_explicitly(tmp_path: Path, state: str) -> None:
-    app = cast(Factorio, object.__new__(Factorio))
-    app.directory = tmp_path
-    app.cfg = App_Config(
-        name="factorio_alpha",
-        scope="factorio",
-        instance_key="alpha",
-        directory=tmp_path,
-        apps_dir=tmp_path,
-    )
+    app = factorio_app(tmp_path)
     saved = Mock()
     app.persist_instance_config_overrides = saved
     if state != "missing_directory":
@@ -442,22 +428,30 @@ def test_first_start_resolves_saves_explicitly(tmp_path: Path, state: str) -> No
                 assert not app.cfg.factorio_create_fresh_world
 
 
+def _track_spawn[**P](
+    spawn: Callable[P, Awaitable[asyncio.subprocess.Process]],
+    processes: list[asyncio.subprocess.Process],
+    spawned: asyncio.Event,
+    *,
+    release: asyncio.Event | None = None,
+) -> Callable[P, Awaitable[asyncio.subprocess.Process]]:
+    async def create(*args: P.args, **kwargs: P.kwargs) -> asyncio.subprocess.Process:
+        process = await spawn(*args, **kwargs)
+        processes.append(process)
+        spawned.set()
+        if release is not None:
+            await release.wait()
+        return process
+
+    return create
+
+
 @pytest.mark.parametrize("stop", ("cancel", "timeout"))
-def test_verification_stops_its_child_before_returning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
-) -> None:
-    processes: list[asyncio.subprocess.Process] = []
-    create_subprocess = asyncio.create_subprocess_exec
-
+def test_verification_stops_its_child_before_returning(tmp_path: Path, stop: str) -> None:
     async def run() -> None:
+        processes: list[asyncio.subprocess.Process] = []
         entered = asyncio.Event()
-
-        async def create(*args: str, **kwargs: object) -> asyncio.subprocess.Process:
-            process = await create_subprocess(*args, **kwargs)
-            processes.append(process)
-            entered.set()
-            return process
-
+        create = _track_spawn(asyncio.create_subprocess_exec, processes, entered)
         with patch("apps.factorio.releases.asyncio.create_subprocess_exec", new=create):
             task = asyncio.create_task(
                 run_factorio_command(
@@ -482,12 +476,12 @@ def test_download_writes_leave_the_event_loop_and_finish_before_cleanup(
     tmp_path: Path, cancel_count: int
 ) -> None:
     archive = tmp_path / "release.tar.xz"
-    response = MagicMock(status=200, content_length=7)
-    response.__aenter__.return_value = response
-    response.content.iter_chunked.return_value.__aiter__.return_value = [b"release"]
-    session = MagicMock()
-    session.__aenter__.return_value = session
-    session.get.return_value = response
+    async def chunks(_size: int) -> AsyncIterator[bytes]:
+        yield b"release"
+
+    response = Mock(status=200, content_length=7, content=Mock(iter_chunked=chunks))
+    request = MagicMock(__aenter__=AsyncMock(return_value=response))
+    session = MagicMock(__aenter__=AsyncMock(return_value=Mock(get=Mock(return_value=request))))
     entered = Event()
     release = Event()
     progress = Mock()
@@ -502,9 +496,7 @@ def test_download_writes_leave_the_event_loop_and_finish_before_cleanup(
                     raise RuntimeError("Download writer was not released.")
                 return output.write(chunk)
 
-            writer = MagicMock()
-            writer.__enter__.return_value = writer
-            writer.write.side_effect = write
+            writer = MagicMock(__enter__=Mock(return_value=Mock(write=write)))
             with (
                 patch("apps.factorio.releases.aiohttp.ClientSession", return_value=session),
                 patch.object(Path, "open", return_value=writer),
@@ -581,7 +573,7 @@ def test_install_request_accepts_legacy_branch_input_but_serializes_the_generic_
 
 @pytest.mark.parametrize("outcome", ("failure", "cancel", "conflict"))
 def test_failed_world_creation_never_publishes_or_overwrites_a_save(tmp_path: Path, outcome: str) -> None:
-    app = cast(Factorio, object.__new__(Factorio))
+    app = object.__new__(Factorio)
     app.directory = tmp_path
     app.friendly = "Factory"
     destination = tmp_path / "saves/Factory.zip"
@@ -626,20 +618,11 @@ def test_factorio_subprocess_output_memory_is_bounded(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("cancel_count", (1, 2))
 def test_cancellation_during_process_creation_retains_child_ownership(tmp_path: Path, cancel_count: int) -> None:
-    create_subprocess = asyncio.create_subprocess_exec
-
     async def run() -> None:
         spawned = asyncio.Event()
         release_spawn = asyncio.Event()
         processes: list[asyncio.subprocess.Process] = []
-
-        async def create(*args: str, **kwargs: object) -> asyncio.subprocess.Process:
-            process = await create_subprocess(*args, **kwargs)
-            processes.append(process)
-            spawned.set()
-            await release_spawn.wait()
-            return process
-
+        create = _track_spawn(asyncio.create_subprocess_exec, processes, spawned, release=release_spawn)
         with patch("apps.factorio.releases.asyncio.create_subprocess_exec", new=create):
             task = asyncio.create_task(run_factorio_command(
                 [sys.executable, "-c", "import time; time.sleep(60)"], directory=tmp_path,
@@ -689,13 +672,9 @@ def test_server_settings_write_is_private_and_atomic_on_failure(tmp_path: Path) 
 
 
 def test_startup_leaves_temporary_saves_and_symlink_targets_untouched(tmp_path: Path) -> None:
-    app = cast(Factorio, object.__new__(Factorio))
-    app.directory = tmp_path
+    app = factorio_app(tmp_path)
     app._lock = tmp_path / ".lock"
-    app.cfg = App_Config(
-        name="factorio_alpha", scope="factorio", instance_key="alpha", directory=tmp_path, apps_dir=tmp_path,
-        factorio_save_file=" chosen.tmp.zip ",
-    )
+    app.cfg.factorio_save_file = " chosen.tmp.zip "
     saves = tmp_path / "saves"
     saves.mkdir()
     selected = saves / "chosen.tmp.zip"

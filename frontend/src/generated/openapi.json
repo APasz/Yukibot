@@ -451,13 +451,24 @@
         }
       }
     },
-    "/api/app-installer/availability": {
+    "/api/app-installer/nodes/{node_name}/availability": {
       "get": {
         "tags": [
           "app-installer"
         ],
         "summary": "Availability",
         "operationId": "installer_availability",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -465,6 +476,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/InstallAvailability"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2879,126 +2900,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/monitor/{node_name}/operations/{operation_id}": {
-      "get": {
-        "tags": [
-          "monitor"
-        ],
-        "summary": "Detail",
-        "operationId": "monitor_detail",
-        "parameters": [
-          {
-            "name": "node_name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Node Name"
-            }
-          },
-          {
-            "name": "operation_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Operation Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OperationDetail"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/monitor/{node_name}/operations/{operation_id}/cancel": {
-      "post": {
-        "tags": [
-          "monitor"
-        ],
-        "summary": "Cancel",
-        "operationId": "monitor_cancel",
-        "parameters": [
-          {
-            "name": "node_name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Node Name"
-            }
-          },
-          {
-            "name": "operation_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Operation Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OperationDetail"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/contracts/monitor/operations": {
-      "get": {
-        "summary": "Contract Only",
-        "operationId": "contract_only_contracts_monitor_operations_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MonitorOperations"
                 }
               }
             }
@@ -8237,6 +8138,16 @@
       },
       "HomeApp": {
         "properties": {
+          "update": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": "string",
             "title": "Name"
@@ -8759,33 +8670,36 @@
       },
       "InstallAvailability": {
         "properties": {
-          "blocked": {
-            "type": "boolean",
-            "title": "Blocked"
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Node"
           },
-          "recovering": {
-            "type": "boolean",
-            "title": "Recovering"
-          },
-          "operation_url": {
+          "job_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Operation Url"
+            "title": "Job Id"
+          },
+          "blocked": {
+            "type": "boolean",
+            "title": "Blocked"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "blocked",
-          "recovering"
+          "node",
+          "blocked"
         ],
-        "title": "InstallAvailability"
+        "title": "InstallAvailability",
+        "description": "Locate the active or latest job without transferring installer logs."
       },
       "InstallEdit": {
         "properties": {
@@ -8824,10 +8738,6 @@
             "type": "boolean",
             "title": "Running"
           },
-          "operation_url": {
-            "type": "string",
-            "title": "Operation Url"
-          },
           "app_url": {
             "anyOf": [
               {
@@ -8844,8 +8754,7 @@
         "type": "object",
         "required": [
           "status",
-          "running",
-          "operation_url"
+          "running"
         ],
         "title": "InstallJob"
       },
@@ -8955,17 +8864,13 @@
             },
             "type": "array",
             "title": "Nodes"
-          },
-          "availability": {
-            "$ref": "#/components/schemas/InstallAvailability"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "identity",
-          "nodes",
-          "availability"
+          "nodes"
         ],
         "title": "InstallerConfiguration"
       },
@@ -11888,149 +11793,6 @@
         ],
         "title": "MonitorLog"
       },
-      "MonitorOperation": {
-        "properties": {
-          "node": {
-            "type": "string",
-            "title": "Node"
-          },
-          "operation_id": {
-            "type": "string",
-            "title": "Operation Id"
-          },
-          "kind": {
-            "type": "string",
-            "title": "Kind"
-          },
-          "app": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "App"
-          },
-          "subject": {
-            "type": "string",
-            "title": "Subject"
-          },
-          "state": {
-            "$ref": "#/components/schemas/NodeOperationState"
-          },
-          "active": {
-            "type": "boolean",
-            "title": "Active"
-          },
-          "summary": {
-            "type": "string",
-            "title": "Summary"
-          },
-          "phase": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Phase"
-          },
-          "percent": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Percent"
-          },
-          "created": {
-            "type": "integer",
-            "title": "Created"
-          },
-          "started": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started"
-          },
-          "finished": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Finished"
-          },
-          "revision": {
-            "type": "integer",
-            "title": "Revision"
-          },
-          "cancellable": {
-            "type": "boolean",
-            "title": "Cancellable"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "node",
-          "operation_id",
-          "kind",
-          "app",
-          "subject",
-          "state",
-          "active",
-          "summary",
-          "phase",
-          "percent",
-          "created",
-          "started",
-          "finished",
-          "revision",
-          "cancellable"
-        ],
-        "title": "MonitorOperation"
-      },
-      "MonitorOperations": {
-        "properties": {
-          "sources": {
-            "items": {
-              "$ref": "#/components/schemas/OperationSource"
-            },
-            "type": "array",
-            "title": "Sources"
-          },
-          "rows": {
-            "items": {
-              "$ref": "#/components/schemas/MonitorOperation"
-            },
-            "type": "array",
-            "title": "Rows"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "sources",
-          "rows"
-        ],
-        "title": "MonitorOperations"
-      },
       "MonitorRestarts": {
         "properties": {
           "state": {
@@ -13337,8 +13099,7 @@
           "cancel_requested",
           "ready",
           "failed",
-          "cancelled",
-          "interrupted"
+          "cancelled"
         ],
         "title": "NodeAppInstallState"
       },
@@ -13815,20 +13576,6 @@
           "names"
         ],
         "title": "NodeModUploadSelection"
-      },
-      "NodeOperationState": {
-        "type": "string",
-        "enum": [
-          "queued",
-          "running",
-          "cancel_requested",
-          "succeeded",
-          "failed",
-          "cancelled",
-          "interrupted"
-        ],
-        "title": "NodeOperationState",
-        "description": "The lifecycle states shared by durable node operations."
       },
       "NodeRestartRecord": {
         "properties": {
@@ -15056,63 +14803,6 @@
         ],
         "title": "NotificationUpsertEvent"
       },
-      "OperationDetail": {
-        "properties": {
-          "operation": {
-            "$ref": "#/components/schemas/MonitorOperation"
-          },
-          "detail": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Detail"
-          },
-          "lines": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Lines"
-          },
-          "requested_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Requested By"
-          },
-          "result": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Result"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "operation",
-          "detail",
-          "lines",
-          "requested_by",
-          "result"
-        ],
-        "title": "OperationDetail"
-      },
       "OperationNotification": {
         "properties": {
           "title": {
@@ -15237,34 +14927,6 @@
           "failed",
           "cancelled"
         ]
-      },
-      "OperationSource": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "availability": {
-            "$ref": "#/components/schemas/HomeAvailability"
-          },
-          "received": {
-            "type": "boolean",
-            "title": "Received"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "name",
-          "label",
-          "availability",
-          "received"
-        ],
-        "title": "OperationSource"
       },
       "OutdoorPool": {
         "properties": {
@@ -18103,6 +17765,34 @@
         "title": "TuplePosition",
         "description": "Position is the identity. Labels may repeat or be omitted."
       },
+      "UpdateProgress": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "percent"
+        ],
+        "title": "UpdateProgress"
+      },
       "UploadArchiveSource": {
         "properties": {
           "archive_sha256": {
@@ -18519,30 +18209,6 @@
         ],
         "title": "WorkspaceMode"
       },
-      "WorkspaceOperation": {
-        "properties": {
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "summary": {
-            "type": "string",
-            "title": "Summary"
-          },
-          "href": {
-            "type": "string",
-            "title": "Href"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "label",
-          "summary",
-          "href"
-        ],
-        "title": "WorkspaceOperation"
-      },
       "WorkspacePoints": {
         "properties": {
           "running": {
@@ -18916,20 +18582,22 @@
             "type": "boolean",
             "title": "Node Down"
           },
-          "operations": {
-            "items": {
-              "$ref": "#/components/schemas/WorkspaceOperation"
-            },
-            "type": "array",
-            "title": "Operations"
+          "update": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "runtime",
-          "node_down",
-          "operations"
+          "node_down"
         ],
         "title": "WorkspaceSnapshot"
       },

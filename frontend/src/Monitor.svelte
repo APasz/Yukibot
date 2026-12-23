@@ -28,7 +28,6 @@
   import Overview from './lib/monitor/Overview.svelte';
   import Restarts from './lib/monitor/Restarts.svelte';
   import Editor from './lib/monitor/Editor.svelte';
-  import Operations from './lib/monitor/Operations.svelte';
   import Logs from './lib/monitor/Logs.svelte';
   import './monitor.css';
 
@@ -41,7 +40,6 @@
   let connected = $state(false);
   let stopReason = $state<string | null>(null);
   let requested = $state(requestedTab(location.search));
-  let operationId = $state(new URLSearchParams(location.search).get('operation_id'));
   const online = $derived(connected && snapshot?.availability === 'online');
   const capabilities = resource(
     'node capabilities',
@@ -58,7 +56,6 @@
     if (config?.operator) {
       items.push(
         { id: 'restarts', label: 'Restarts', icon: 'power' },
-        { id: 'operations', label: 'Operations', icon: 'history' },
         { id: 'properties', label: 'Properties', icon: 'settings' },
       );
       if (capabilities.data?.supports_discord_settings)
@@ -92,16 +89,13 @@
   function select(tab: Tab) {
     if (tab === active) return;
     requested = tab;
-    operationId = null;
     const url = new URL(location.href);
-    url.searchParams.delete('operation_id');
     if (tab === 'overview') url.searchParams.delete('tab');
     else url.searchParams.set('tab', tab);
     history.pushState(null, '', url);
   }
   function restore() {
     requested = requestedTab(location.search);
-    operationId = new URLSearchParams(location.search).get('operation_id');
   }
   onMount(() => {
     const live = watchLive({
@@ -220,8 +214,6 @@
         >
           {#if tab.id === 'overview' && visited.overview}
             <Overview active={active === 'overview'} {snapshot} {config} {online} {clock} />
-          {:else if active === 'operations' && tab.id === 'operations'}
-            <Operations {config} {clock} {online} {operationId} />
           {:else if active === 'logs' && tab.id === 'logs'}
             <Logs {name} {online} {clock} />
           {:else if tab.id === 'restarts' && visited.restarts}

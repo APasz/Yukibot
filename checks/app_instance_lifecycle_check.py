@@ -8,9 +8,11 @@ import pytest
 import config
 from _discord import DC_Relay
 from _manager import App_Manager
+from apps._admission import AppStartBlockerKind
 from apps._config import App_Config
 from apps._installation_models import AppInstanceCreateRequest
 from apps._instances import AppInstanceStore
+from apps._updater import AppUpdateState, AppUpdateStatus
 from checks.app_manage_check import _build_dummy_app, _DummyApp
 
 
@@ -127,6 +129,23 @@ def test_dashboard_restart_keeps_pollers_on_the_bot_runtime_loop(
             await shutdown(app.name)
 
     asyncio.run(exercise())
+
+
+def test_running_update_excludes_launch_and_removal(instance: tuple[App_Manager, _DummyApp]) -> None:
+    manager, app = instance
+    manager.apps[app.name] = app
+    status = AppUpdateStatus(state=AppUpdateState.RUNNING, summary="Updating")
+    app.updater = Mock(status=Mock(return_value=status))
+    blocker = manager.start_blocker(app)
+    assert blocker is not None and blocker.kind is AppStartBlockerKind.UPDATING
+    with pytest.raises(RuntimeError, match="updating"):
+        asyncio.run(manager.launch(app))
+    with pytest.raises(RuntimeError, match="updating"):
+        asyncio.run(manager.delete_instance(app))
+    with pytest.raises(RuntimeError, match="updating"), manager.instance_maintenance(app):
+        pytest.fail("An updating instance cannot be reserved for maintenance.")
+    assert manager.apps[app.name] is app
+    assert app.directory.exists()
 
 
 def test_dashboard_launch_propagates_runtime_errors_and_cancellation(

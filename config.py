@@ -12,7 +12,7 @@ from logging import Logger
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Callable, Literal, Protocol, TypeGuard, cast
+from typing import TYPE_CHECKING, Callable, Literal, Protocol, TypeGuard, TypedDict, cast
 from urllib.parse import SplitResult, parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import hikari
@@ -1316,12 +1316,8 @@ def supported_oauth_install_types(application: object) -> frozenset[OAuthInstall
         supported: set[OAuthInstallType] = set()
         for raw_key in raw_config:
             key_text = str(raw_key)
-            if isinstance(raw_key, int):
-                key_number = str(raw_key)
-            elif isinstance(raw_key, enum.Enum) and isinstance(raw_key.value, int):
-                key_number = str(raw_key.value)
-            else:
-                key_number = None
+            value = cast(object, raw_key.value) if isinstance(raw_key, enum.Enum) else raw_key
+            key_number = str(value) if isinstance(value, int) else None
             if key_text in {"GUILD_INSTALL", OAuthInstallType.GUILD.integration_type} or (
                 key_number == OAuthInstallType.GUILD.integration_type
             ):
@@ -2270,169 +2266,219 @@ def resolve_data_authority_server_binding(
 
 
 
-RAW_PUBLIC_BASE_URL: str | None
-PUBLIC_IP: str
-PUBLIC_ADDR: str
-PUBLIC_BASE_URL: str
-PUBLIC_UPLOADS_BASE_URL: str
 NODE_NAME: str = _env_settings.node_name or ACTIVE_BOT_PROFILE.name.value
-NODE_API_TOKEN_SECRET: str | None
-NODE_API_UPLOAD_MAX_BYTES: int
-NODE_API_ARCHIVE_LIMITS: ZipArchiveLimits
-NODE_API_SAVE_UPLOAD_MAX_BYTES: int
-NODE_API_SAVE_ARCHIVE_LIMITS: ZipArchiveLimits
-NODE_API_MOD_UPLOAD_MAX_BYTES: int
-NODE_API_MOD_ARCHIVE_LIMITS: ZipArchiveLimits
-NODE_API_BIND_HOST: str | None
-NODE_API_PORT: int | None
-MOD_WEB_BIND_HOST: str
-MOD_WEB_PORT: int
-MIRROR_STORAGE_ROOT: Path
-MOD_WEB_PUBLIC_BASE_URL: str
-NODE_API_PUBLIC_BASE_URL: str
-PUBLISHED_NODE_API_BASE_URL: str
-LOCAL_NODE_API_BASE_URL: str
-MOD_WEB_SERVER: ModWebServerConfig
-NODE_API_SERVER: NodeApiServerConfig | None
-MOD_WEB_AUTH: ModWebAuthConfig
-MOD_WEB_DEPLOYMENT_METADATA: DeploymentMetadata | None
-MOD_WEB_BUILD_SHA: str | None
-DATA_AUTHORITY_ENDPOINT: AuthorityEndpoint | None
-DATA_AUTHORITY_SERVER_BINDING: AuthorityServerBinding | None
-DATA_AUTHORITY_SERVER_ENABLED: bool
-
-_RUNTIME_CONFIG_NAMES = frozenset(('RAW_PUBLIC_BASE_URL', 'PUBLIC_IP', 'PUBLIC_ADDR', 'PUBLIC_BASE_URL', 'PUBLIC_UPLOADS_BASE_URL', 'NODE_API_TOKEN_SECRET', 'NODE_API_UPLOAD_MAX_BYTES', 'NODE_API_ARCHIVE_LIMITS', 'NODE_API_SAVE_UPLOAD_MAX_BYTES', 'NODE_API_SAVE_ARCHIVE_LIMITS', 'NODE_API_MOD_UPLOAD_MAX_BYTES', 'NODE_API_MOD_ARCHIVE_LIMITS', 'NODE_API_BIND_HOST', 'NODE_API_PORT', 'MOD_WEB_BIND_HOST', 'MOD_WEB_PORT', 'MIRROR_STORAGE_ROOT', 'MOD_WEB_PUBLIC_BASE_URL', 'NODE_API_PUBLIC_BASE_URL', 'PUBLISHED_NODE_API_BASE_URL', 'LOCAL_NODE_API_BASE_URL', 'MOD_WEB_SERVER', 'NODE_API_SERVER', 'MOD_WEB_AUTH', 'MOD_WEB_DEPLOYMENT_METADATA', 'MOD_WEB_BUILD_SHA', 'DATA_AUTHORITY_ENDPOINT', 'DATA_AUTHORITY_SERVER_BINDING', 'DATA_AUTHORITY_SERVER_ENABLED'))
 
 
+class _RuntimeConfig(TypedDict):
+    RAW_PUBLIC_BASE_URL: str | None
+    PUBLIC_IP: str
+    PUBLIC_ADDR: str
+    PUBLIC_BASE_URL: str
+    PUBLIC_UPLOADS_BASE_URL: str
+    NODE_API_TOKEN_SECRET: str | None
+    NODE_API_UPLOAD_MAX_BYTES: int
+    NODE_API_ARCHIVE_LIMITS: ZipArchiveLimits
+    NODE_API_SAVE_UPLOAD_MAX_BYTES: int
+    NODE_API_SAVE_ARCHIVE_LIMITS: ZipArchiveLimits
+    NODE_API_MOD_UPLOAD_MAX_BYTES: int
+    NODE_API_MOD_ARCHIVE_LIMITS: ZipArchiveLimits
+    NODE_API_BIND_HOST: str | None
+    NODE_API_PORT: int | None
+    MOD_WEB_BIND_HOST: str
+    MOD_WEB_PORT: int
+    MIRROR_STORAGE_ROOT: Path
+    MOD_WEB_PUBLIC_BASE_URL: str
+    NODE_API_PUBLIC_BASE_URL: str
+    PUBLISHED_NODE_API_BASE_URL: str
+    LOCAL_NODE_API_BASE_URL: str
+    MOD_WEB_SERVER: ModWebServerConfig
+    NODE_API_SERVER: NodeApiServerConfig | None
+    MOD_WEB_AUTH: ModWebAuthConfig
+    MOD_WEB_DEPLOYMENT_METADATA: DeploymentMetadata | None
+    MOD_WEB_BUILD_SHA: str | None
+    DATA_AUTHORITY_ENDPOINT: AuthorityEndpoint | None
+    DATA_AUTHORITY_SERVER_BINDING: AuthorityServerBinding | None
+    DATA_AUTHORITY_SERVER_ENABLED: bool
+
+
+_RUNTIME_CONFIG_NAMES = _RuntimeConfig.__required_keys__
 _runtime_config_lock = Lock()
 
 
-def _resolve_runtime_config() -> dict[str, object]:
+def _resolve_runtime_config() -> _RuntimeConfig:
     """Build a complete snapshot before publishing any runtime values."""
-    RAW_PUBLIC_BASE_URL = _env_settings.public_base_url
-    PUBLIC_IP = public_ip()
-    PUBLIC_ADDR = resolve_public_addr(RAW_PUBLIC_BASE_URL, public_ip=PUBLIC_IP)
-    PUBLIC_BASE_URL = resolve_public_base_url(RAW_PUBLIC_BASE_URL)
-    PUBLIC_UPLOADS_BASE_URL = resolve_public_uploads_base_url(PUBLIC_BASE_URL)
-    NODE_API_TOKEN_SECRET = _resolve_node_api_token_secret(
+    raw_public_base_url = _env_settings.public_base_url
+    resolved_ip = public_ip()
+    public_base_url = resolve_public_base_url(raw_public_base_url)
+    node_api_token_secret = _resolve_node_api_token_secret(
         _env_settings.node_api_token_secret,
         DATA_AUTHORITY_TOKEN,
-    )
-    NODE_API_UPLOAD_MAX_BYTES = _parse_positive_int(
-        _env_settings.node_api_upload_max_bytes,
-        var_name="NODE_API_UPLOAD_MAX_BYTES",
-        default=1 * 1024 * 1024 * 1024,
-    )
-    NODE_API_ARCHIVE_LIMITS = ZipArchiveLimits()
-    NODE_API_SAVE_UPLOAD_MAX_BYTES = _parse_positive_int(
-        _env_settings.node_api_save_upload_max_bytes, var_name="NODE_API_SAVE_UPLOAD_MAX_BYTES", default=8 * 1024**3,
     )
     save_extracted_bytes = _parse_positive_int(
         _env_settings.node_api_save_extracted_max_bytes, var_name="NODE_API_SAVE_EXTRACTED_MAX_BYTES", default=32 * 1024**3,
     )
-    NODE_API_SAVE_ARCHIVE_LIMITS = ZipArchiveLimits(
-        member_count=200_000, file_count=150_000, file_bytes=save_extracted_bytes,
-        extracted_bytes=save_extracted_bytes, compression_ratio=1000,
-    )
-    NODE_API_MOD_UPLOAD_MAX_BYTES = _parse_positive_int(
-        _env_settings.node_api_mod_upload_max_bytes,
-        var_name="NODE_API_MOD_UPLOAD_MAX_BYTES",
-        default=8 * 1024**3,
-    )
-    NODE_API_MOD_ARCHIVE_LIMITS = ZipArchiveLimits(
-        file_bytes=4 * 1024**3,
-        # Sparse 7D2D prefab data legitimately exceeds the general-purpose 100:1 limit.
-        compression_ratio=1000,
-        extracted_bytes=_parse_positive_int(
-            _env_settings.node_api_mod_extracted_max_bytes,
-            var_name="NODE_API_MOD_EXTRACTED_MAX_BYTES",
-            default=16 * 1024**3,
-        ),
-    )
-    NODE_API_BIND_HOST = _parse_bind_host(_env_settings.node_api_bind_host)
-    NODE_API_PORT = _parse_optional_port(_env_settings.node_api_port, var_name="NODE_API_PORT")
-    MOD_WEB_BIND_HOST = _parse_bind_host(_env_settings.mod_web_bind_host) or "0.0.0.0"
-    MOD_WEB_PORT = _parse_optional_port(_env_settings.mod_web_port, var_name="MOD_WEB_PORT") or 3180
-    MIRROR_STORAGE_ROOT = Path(_env_settings.mirror_storage_dir or "mirror_data")
-    MOD_WEB_PUBLIC_BASE_URL = resolve_mod_web_public_base_url(
+    node_api_bind_host = _parse_bind_host(_env_settings.node_api_bind_host)
+    node_api_port = _parse_optional_port(_env_settings.node_api_port, var_name="NODE_API_PORT")
+    mod_web_bind_host = _parse_bind_host(_env_settings.mod_web_bind_host) or "0.0.0.0"
+    mod_web_port = _parse_optional_port(_env_settings.mod_web_port, var_name="MOD_WEB_PORT") or 3180
+    mod_web_public_base_url = resolve_mod_web_public_base_url(
         _env_settings.mod_web_public_base_url,
-        public_base_url=PUBLIC_BASE_URL,
+        public_base_url=public_base_url,
     )
-    NODE_API_PUBLIC_BASE_URL = resolve_node_api_public_base_url(
+    node_api_public_base_url = resolve_node_api_public_base_url(
         _env_settings.node_api_public_base_url,
-        mod_web_public_base_url=MOD_WEB_PUBLIC_BASE_URL,
+        mod_web_public_base_url=mod_web_public_base_url,
     )
-    PUBLISHED_NODE_API_BASE_URL = (
-        resolve_node_api_base_url(NODE_API_PUBLIC_BASE_URL, source_name="NODE_API_PUBLIC_BASE_URL")
-        if NODE_API_PORT is not None
-        else resolve_node_api_base_url(MOD_WEB_PUBLIC_BASE_URL)
+    published_node_api_base_url = (
+        resolve_node_api_base_url(node_api_public_base_url, source_name="NODE_API_PUBLIC_BASE_URL")
+        if node_api_port is not None
+        else resolve_node_api_base_url(mod_web_public_base_url)
     )
-    LOCAL_NODE_API_BASE_URL = resolve_local_node_api_base_url(
-        node_api_port=NODE_API_PORT,
-        mod_web_port=MOD_WEB_PORT,
-    )
-    MOD_WEB_SERVER = ModWebServerConfig(
-        node_name=NODE_NAME,
-        host=MOD_WEB_BIND_HOST,
-        port=MOD_WEB_PORT,
-        public_base_url=MOD_WEB_PUBLIC_BASE_URL,
-        node_api_base_url=PUBLISHED_NODE_API_BASE_URL,
-        token_secret=NODE_API_TOKEN_SECRET,
-        reconnect_timeout_seconds=_parse_positive_int(
-            _env_settings.mod_web_reconnect_timeout_seconds, var_name="MOD_WEB_RECONNECT_TIMEOUT_SECONDS",
-            default=_DEFAULT_MOD_WEB_RECONNECT_TIMEOUT_SECONDS,
-        ),
-    )
-    NODE_API_SERVER = (
+    node_api_server = (
         NodeApiServerConfig(
-            host=NODE_API_BIND_HOST or MOD_WEB_BIND_HOST,
-            port=NODE_API_PORT,
-            public_base_url=NODE_API_PUBLIC_BASE_URL,
-            node_api_base_url=PUBLISHED_NODE_API_BASE_URL,
+            host=node_api_bind_host or mod_web_bind_host,
+            port=node_api_port,
+            public_base_url=node_api_public_base_url,
+            node_api_base_url=published_node_api_base_url,
         )
-        if NODE_API_PORT is not None
+        if node_api_port is not None
         else None
     )
     if (
-        NODE_API_SERVER is not None
-        and NODE_API_SERVER.port == MOD_WEB_PORT
-        and _binding_hosts_overlap(NODE_API_SERVER.host, MOD_WEB_BIND_HOST)
+        node_api_server is not None
+        and node_api_server.port == mod_web_port
+        and _binding_hosts_overlap(node_api_server.host, mod_web_bind_host)
     ):
         raise ValueError("NODE_API_PORT must differ from MOD_WEB_PORT when using a dedicated node API server.")
-    MOD_WEB_AUTH = ModWebAuthConfig(
-        discord_client_id=_env_settings.mod_web_discord_client_id,
-        discord_client_secret=_env_settings.mod_web_discord_client_secret,
-        redirect_url=resolve_mod_web_auth_redirect_url(
-            _env_settings.mod_web_auth_redirect_url,
-            mod_web_public_base_url=MOD_WEB_PUBLIC_BASE_URL,
-        ),
-        bypass_enabled=BYPASS_WEB_AUTH,
-        session_cache_directory=Path(_env_settings.mod_web_session_cache_dir or ".cache/mod_web_sessions"),
-    )
-    MOD_WEB_DEPLOYMENT_METADATA = load_deployment_metadata(project_root=_PROJECT_SOURCE_DIRECTORY)
-    MOD_WEB_BUILD_SHA = (
-        MOD_WEB_DEPLOYMENT_METADATA.revision
-        if MOD_WEB_DEPLOYMENT_METADATA is not None
-        else parse_mod_web_build_sha(_env_settings.mod_web_build_sha)
-    )
-    DATA_AUTHORITY_ENDPOINT = resolve_data_authority_endpoint(
+    mod_web_deployment_metadata = load_deployment_metadata(project_root=_PROJECT_SOURCE_DIRECTORY)
+    data_authority_endpoint = resolve_data_authority_endpoint(
         DATA_AUTHORITY_HOST,
         DATA_AUTHORITY_PORT,
         mode=DATA_AUTHORITY_MODE,
-        public_base_url=PUBLIC_BASE_URL,
-        raw_public_base_url=RAW_PUBLIC_BASE_URL,
+        public_base_url=public_base_url,
+        raw_public_base_url=raw_public_base_url,
         allow_insecure_remote=INDEV,
     )
-    DATA_AUTHORITY_SERVER_BINDING = resolve_data_authority_server_binding(
-        DATA_AUTHORITY_BIND_HOST,
-        DATA_AUTHORITY_BIND_PORT,
-        endpoint=DATA_AUTHORITY_ENDPOINT,
+    return _RuntimeConfig(
+        RAW_PUBLIC_BASE_URL=raw_public_base_url,
+        PUBLIC_IP=resolved_ip,
+        PUBLIC_ADDR=resolve_public_addr(raw_public_base_url, public_ip=resolved_ip),
+        PUBLIC_BASE_URL=public_base_url,
+        PUBLIC_UPLOADS_BASE_URL=resolve_public_uploads_base_url(public_base_url),
+        NODE_API_TOKEN_SECRET=node_api_token_secret,
+        NODE_API_UPLOAD_MAX_BYTES=_parse_positive_int(
+            _env_settings.node_api_upload_max_bytes,
+            var_name="NODE_API_UPLOAD_MAX_BYTES",
+            default=1 * 1024 * 1024 * 1024,
+        ),
+        NODE_API_ARCHIVE_LIMITS=ZipArchiveLimits(),
+        NODE_API_SAVE_UPLOAD_MAX_BYTES=_parse_positive_int(
+            _env_settings.node_api_save_upload_max_bytes, var_name="NODE_API_SAVE_UPLOAD_MAX_BYTES", default=8 * 1024**3,
+        ),
+        NODE_API_SAVE_ARCHIVE_LIMITS=ZipArchiveLimits(
+            member_count=200_000, file_count=150_000, file_bytes=save_extracted_bytes,
+            extracted_bytes=save_extracted_bytes, compression_ratio=1000,
+        ),
+        NODE_API_MOD_UPLOAD_MAX_BYTES=_parse_positive_int(
+            _env_settings.node_api_mod_upload_max_bytes,
+            var_name="NODE_API_MOD_UPLOAD_MAX_BYTES",
+            default=8 * 1024**3,
+        ),
+        NODE_API_MOD_ARCHIVE_LIMITS=ZipArchiveLimits(
+            file_bytes=4 * 1024**3,
+            # Sparse 7D2D prefab data legitimately exceeds the general-purpose 100:1 limit.
+            compression_ratio=1000,
+            extracted_bytes=_parse_positive_int(
+                _env_settings.node_api_mod_extracted_max_bytes,
+                var_name="NODE_API_MOD_EXTRACTED_MAX_BYTES",
+                default=16 * 1024**3,
+            ),
+        ),
+        NODE_API_BIND_HOST=node_api_bind_host,
+        NODE_API_PORT=node_api_port,
+        MOD_WEB_BIND_HOST=mod_web_bind_host,
+        MOD_WEB_PORT=mod_web_port,
+        MIRROR_STORAGE_ROOT=Path(_env_settings.mirror_storage_dir or "mirror_data"),
+        MOD_WEB_PUBLIC_BASE_URL=mod_web_public_base_url,
+        NODE_API_PUBLIC_BASE_URL=node_api_public_base_url,
+        PUBLISHED_NODE_API_BASE_URL=published_node_api_base_url,
+        LOCAL_NODE_API_BASE_URL=resolve_local_node_api_base_url(
+            node_api_port=node_api_port,
+            mod_web_port=mod_web_port,
+        ),
+        MOD_WEB_SERVER=ModWebServerConfig(
+            node_name=NODE_NAME,
+            host=mod_web_bind_host,
+            port=mod_web_port,
+            public_base_url=mod_web_public_base_url,
+            node_api_base_url=published_node_api_base_url,
+            token_secret=node_api_token_secret,
+            reconnect_timeout_seconds=_parse_positive_int(
+                _env_settings.mod_web_reconnect_timeout_seconds, var_name="MOD_WEB_RECONNECT_TIMEOUT_SECONDS",
+                default=_DEFAULT_MOD_WEB_RECONNECT_TIMEOUT_SECONDS,
+            ),
+        ),
+        NODE_API_SERVER=node_api_server,
+        MOD_WEB_AUTH=ModWebAuthConfig(
+            discord_client_id=_env_settings.mod_web_discord_client_id,
+            discord_client_secret=_env_settings.mod_web_discord_client_secret,
+            redirect_url=resolve_mod_web_auth_redirect_url(
+                _env_settings.mod_web_auth_redirect_url,
+                mod_web_public_base_url=mod_web_public_base_url,
+            ),
+            bypass_enabled=BYPASS_WEB_AUTH,
+            session_cache_directory=Path(_env_settings.mod_web_session_cache_dir or ".cache/mod_web_sessions"),
+        ),
+        MOD_WEB_DEPLOYMENT_METADATA=mod_web_deployment_metadata,
+        MOD_WEB_BUILD_SHA=(
+            mod_web_deployment_metadata.revision
+            if mod_web_deployment_metadata is not None
+            else parse_mod_web_build_sha(_env_settings.mod_web_build_sha)
+        ),
+        DATA_AUTHORITY_ENDPOINT=data_authority_endpoint,
+        DATA_AUTHORITY_SERVER_BINDING=resolve_data_authority_server_binding(
+            DATA_AUTHORITY_BIND_HOST,
+            DATA_AUTHORITY_BIND_PORT,
+            endpoint=data_authority_endpoint,
+        ),
+        DATA_AUTHORITY_SERVER_ENABLED=(
+            DATA_AUTHORITY_MODE is DataAuthorityMode.LOCAL and DATA_AUTHORITY_TOKEN is not None
+        ),
     )
-    DATA_AUTHORITY_SERVER_ENABLED = (
-        DATA_AUTHORITY_MODE is DataAuthorityMode.LOCAL and DATA_AUTHORITY_TOKEN is not None
-    )
-    values = locals()
-    return {name: values[name] for name in _RUNTIME_CONFIG_NAMES}
+
+
+if TYPE_CHECKING:
+    # Runtime attributes are published lazily by initialise_runtime_config.
+    _runtime = _resolve_runtime_config()
+    RAW_PUBLIC_BASE_URL = _runtime["RAW_PUBLIC_BASE_URL"]
+    PUBLIC_IP = _runtime["PUBLIC_IP"]
+    PUBLIC_ADDR = _runtime["PUBLIC_ADDR"]
+    PUBLIC_BASE_URL = _runtime["PUBLIC_BASE_URL"]
+    PUBLIC_UPLOADS_BASE_URL = _runtime["PUBLIC_UPLOADS_BASE_URL"]
+    NODE_API_TOKEN_SECRET = _runtime["NODE_API_TOKEN_SECRET"]
+    NODE_API_UPLOAD_MAX_BYTES = _runtime["NODE_API_UPLOAD_MAX_BYTES"]
+    NODE_API_ARCHIVE_LIMITS = _runtime["NODE_API_ARCHIVE_LIMITS"]
+    NODE_API_SAVE_UPLOAD_MAX_BYTES = _runtime["NODE_API_SAVE_UPLOAD_MAX_BYTES"]
+    NODE_API_SAVE_ARCHIVE_LIMITS = _runtime["NODE_API_SAVE_ARCHIVE_LIMITS"]
+    NODE_API_MOD_UPLOAD_MAX_BYTES = _runtime["NODE_API_MOD_UPLOAD_MAX_BYTES"]
+    NODE_API_MOD_ARCHIVE_LIMITS = _runtime["NODE_API_MOD_ARCHIVE_LIMITS"]
+    NODE_API_BIND_HOST = _runtime["NODE_API_BIND_HOST"]
+    NODE_API_PORT = _runtime["NODE_API_PORT"]
+    MOD_WEB_BIND_HOST = _runtime["MOD_WEB_BIND_HOST"]
+    MOD_WEB_PORT = _runtime["MOD_WEB_PORT"]
+    MIRROR_STORAGE_ROOT = _runtime["MIRROR_STORAGE_ROOT"]
+    MOD_WEB_PUBLIC_BASE_URL = _runtime["MOD_WEB_PUBLIC_BASE_URL"]
+    NODE_API_PUBLIC_BASE_URL = _runtime["NODE_API_PUBLIC_BASE_URL"]
+    PUBLISHED_NODE_API_BASE_URL = _runtime["PUBLISHED_NODE_API_BASE_URL"]
+    LOCAL_NODE_API_BASE_URL = _runtime["LOCAL_NODE_API_BASE_URL"]
+    MOD_WEB_SERVER = _runtime["MOD_WEB_SERVER"]
+    NODE_API_SERVER = _runtime["NODE_API_SERVER"]
+    MOD_WEB_AUTH = _runtime["MOD_WEB_AUTH"]
+    MOD_WEB_DEPLOYMENT_METADATA = _runtime["MOD_WEB_DEPLOYMENT_METADATA"]
+    MOD_WEB_BUILD_SHA = _runtime["MOD_WEB_BUILD_SHA"]
+    DATA_AUTHORITY_ENDPOINT = _runtime["DATA_AUTHORITY_ENDPOINT"]
+    DATA_AUTHORITY_SERVER_BINDING = _runtime["DATA_AUTHORITY_SERVER_BINDING"]
+    DATA_AUTHORITY_SERVER_ENABLED = _runtime["DATA_AUTHORITY_SERVER_ENABLED"]
 
 
 def initialise_runtime_config() -> None:
@@ -2447,14 +2493,13 @@ def initialise_runtime_config() -> None:
 def __getattr__(name: str) -> object:
     if name in _RUNTIME_CONFIG_NAMES:
         initialise_runtime_config()
-        return globals()[name]
+        return cast(object, globals()[name])
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 DIR_LOG: Path = Path("logs")
 DIR_LOG_USER: Path = DIR_LOG / "_user"
 DIR_LOG_MACHINE: Path = DIR_LOG / "_machine"
-NODE_OPERATION_STATE_DIRECTORY: Path = Path(".yukibot")
 DIR_TMP: Path = Path(_require_loaded_setting(_env_settings.dir_tmp, var_name="DIR_TMP"))
 "/tmp/yukibot"
 DIR_OPT: Path = Path(_require_loaded_setting(_env_settings.dir_opt, var_name="DIR_OPT"))  # nginx setup only opt/bot
@@ -2485,16 +2530,7 @@ def _require_node_file_component(node_name: str, *, label: str) -> str:
     return node_name
 
 
-def node_operation_database_path(node_name: str) -> Path:
-    """Return the node-specific durable operation database path."""
-    file_component = _require_node_file_component(
-        node_name,
-        label="Node operation database node name",
-    )
-    return NODE_OPERATION_STATE_DIRECTORY / f"operations-{file_component}.sqlite3"
-
-
-def _log_file_name(filename: str) -> str:
+def log_file_name(filename: str) -> str:
     """Return a node-specific log filename for concurrent development profiles."""
     if not INDEV:
         return filename
@@ -2526,11 +2562,11 @@ EXR_TOK = _env_settings.exg_token
 
 
 class Singleton(type):
-    """Singleton for singles, singlings, singlers, singletones, singlators, singlatees, and singlated..."""
+    """Cache one instance per concrete class."""
 
     _instances: dict[Singleton, object] = {}
 
-    def __call__(cls, *args, **kwargs):
+    def __call__(cls, *args: object, **kwargs: object):
         if cls not in cls._instances:
             cls._instances[cls] = super().__call__(*args, **kwargs)
         return cls._instances[cls]

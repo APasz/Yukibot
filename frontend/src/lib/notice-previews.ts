@@ -207,7 +207,6 @@ const mirrorSetup: MirrorSetup = {
 const installer: InstallerConfiguration = {
   identity,
   nodes: [{ node_name: 'yuki', label: 'Yuki' }],
-  availability: { blocked: false, recovering: false },
 };
 const recipe: InstallRecipe = {
   scope: 'minecraft',
@@ -346,16 +345,8 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     description: 'Another installation holds the install slot; setup is hidden until it finishes.',
     state: {
       configuration: installer,
-      availability: { blocked: true, recovering: false, operation_url: '/mod-web/operations' },
+      availability: { node: 'yuki', blocked: true, job_id: 'preview-job' },
     },
-  },
-  {
-    id: 'installer-recovering',
-    page: 'installer',
-    label: 'Reconciling install state',
-    description:
-      'Setup stays hidden while the portal waits for nodes to reconcile installation state.',
-    state: { configuration: installer, availability: { blocked: true, recovering: true } },
   },
   {
     id: 'installer-release',
@@ -388,7 +379,6 @@ export const noticeScenarios: readonly NoticeScenario[] = [
       statusError: { message: serverError, retryable: true },
       job: {
         running: true,
-        operation_url: '/mod-web/operations',
         status: {
           job_id: 'preview-job',
           node: 'yuki',
@@ -480,8 +470,8 @@ export function previewResponse(request: Request): Response {
         return Response.json(mirrorSetup);
       case '/api/app-installer/config':
         return Response.json(installer);
-      case '/api/app-installer/availability':
-        return Response.json(installer.availability);
+      case '/api/app-installer/nodes/yuki/availability':
+        return Response.json({ node: 'yuki', blocked: false });
       case '/api/app-installer/nodes/yuki/catalog':
         return Response.json({
           node: 'yuki',

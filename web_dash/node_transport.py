@@ -69,9 +69,6 @@ class NodeHttpContext(Protocol):
     def _remote_node_monitor_token(*, node: ModWebNodeLink) -> str: ...
 
     @staticmethod
-    def _portal_app_install_recovery_token(*, node: ModWebNodeLink) -> str: ...
-
-    @staticmethod
     def _absolute_node_api_base_url(api_base_url: str) -> str: ...
 
 
@@ -217,8 +214,6 @@ class NodeHttpTransport:
                 raise ValueError("Portal background requests must be node-level reads.")
             if scopes == (NodeApiScope.APPS_READ,):
                 token = self._context._remote_node_monitor_token(node=node)
-            elif scopes == (NodeApiScope.OPERATIONS_READ,):
-                token = self._context._portal_app_install_recovery_token(node=node)
             else:
                 raise ValueError(
                     "Portal background requests have unsupported node API scopes."
@@ -607,28 +602,6 @@ class NodeHttpTransport:
                 node=node.node_name,
                 app=None,
                 scopes=frozenset({NodeApiScope.APPS_READ}),
-                expires_at=int(time.time()) + _REMOTE_NODE_TOKEN_TTL_SECONDS,
-            ),
-        )
-
-    @staticmethod
-    def recovery_token(*, node: ModWebNodeLink) -> str:
-        """Issue the least-privilege token for Portal app-install recovery."""
-
-        secret: str | None = config.MOD_WEB_SERVER.token_secret
-        if secret is None:
-            if config.INDEV or config.ALLOW_UNAUTH_NODE_API:
-                return _DEVELOPMENT_UNAUTHENTICATED_NODE_TOKEN
-            raise RuntimeError(
-                "NODE_API_TOKEN_SECRET is required to recover Portal app installs."
-            )
-        return issue_node_token(
-            secret=secret,
-            grant=NodeAccessGrant(
-                subject="portal:app-install-recovery",
-                node=node.node_name,
-                app=None,
-                scopes=frozenset({NodeApiScope.OPERATIONS_READ}),
                 expires_at=int(time.time()) + _REMOTE_NODE_TOKEN_TTL_SECONDS,
             ),
         )

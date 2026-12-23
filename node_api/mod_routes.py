@@ -16,7 +16,7 @@ from _file import InsufficientDiskSpaceError
 from _mod_ops import RunningAppModMutationError
 from _security import Power_Level
 from apps._app import App
-from apps._config import ModPlacement
+from apps._config import BulkLauncherMetadataDiscovery, ModPlacement
 from apps._mod_catalog import ModSourceKind
 from apps._mod_workspace import (
     ModBatch,
@@ -40,7 +40,9 @@ from node_auth import NodeApiScope
 from .client_pack import NodeClientPackService
 from .downloads import NodeDownloadStore
 from .mod import (
+    MetadataJobStatus,
     NodeBulkLauncherMetadataApplyRequest,
+    NodeBulkLauncherMetadataApplyResult,
     NodeBulkLauncherMetadataRequest,
     NodeClientPackConfigUpdateRequest,
     NodeClientPackPublishRequest,
@@ -63,8 +65,6 @@ from .mod import (
 )
 from .mod_service import NodeModService
 from .mod_workspace import NodeModWorkspace
-from .operation_service import NodeOperationApiService
-from .operations import NodeOperationKind
 from .route_contracts import NodeAuthenticatedRouteService
 
 
@@ -74,7 +74,6 @@ def register_mod_routes(
     auth: NodeAuthenticatedRouteService,
     resolve_app: Callable[[str], App],
     mod_service: NodeModService,
-    operation_api: NodeOperationApiService,
     client_packs: NodeClientPackService,
     api_prefix: str,
     traffic_log: logging.Logger,
@@ -837,105 +836,56 @@ def register_mod_routes(
         )
         return discovery.model_dump(mode="json")
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/metadata/discover")
+    metadata_path = f"{api_prefix}/apps/{{app_name}}/mods/metadata"
+
+    def metadata_actor(request: Request, access_token: str | None, app_name: str) -> tuple[App, int]:
+        context = auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MODS_WRITE,))
+        actor = auth.require_actor(context).require_actor_user_id()
+        return resolve_app(app_name), actor
+
+    @nicegui_app.get(f"{metadata_path}/job")
+    async def _metadata_job(
+        app_name: str, request: Request, access_token: str | None = None, job_id: str | None = None,
+    ) -> dict[str, MetadataJobStatus | None]:
+        app, actor = metadata_actor(request, access_token, app_name)
+        return {"job": await mod_service.metadata_job(app=app, actor_user_id=actor, job_id=job_id)}
+
+    @nicegui_app.post(f"{metadata_path}/job/{{job_id}}/cancel")
+    async def _cancel_metadata_job(
+        app_name: str, job_id: str, request: Request, access_token: str | None = None
+    ) -> MetadataJobStatus:
+        app, actor = metadata_actor(request, access_token, app_name)
+        return await mod_service.cancel_metadata_job(app=app, job_id=job_id, actor_user_id=actor)
+
+    @nicegui_app.post(f"{metadata_path}/discover")
     async def _discover_bulk_mod_metadata(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
+        app_name: str, payload: NodeBulkLauncherMetadataRequest, request: Request, access_token: str | None = None
+    ) -> MetadataJobStatus:
+        app, actor = metadata_actor(request, access_token, app_name)
+        return await mod_service.start_bulk_metadata_discovery(
+            app=app, discovery_request=payload, actor_user_id=actor
         )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        discovery_request = NodeBulkLauncherMetadataRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        operation = await mod_service.start_bulk_metadata_discovery(
-            app=app,
-            discovery_request=discovery_request,
-            actor_user_id=actor_user_id,
-        )
-        return operation_api.get_operation(
-            operation_id=operation.operation_id,
-            kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-            app_name=app.name,
-        ).to_mapping()
 
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mods/metadata/apply")
+    @nicegui_app.post(f"{metadata_path}/apply")
     async def _apply_bulk_mod_metadata(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        apply_request = NodeBulkLauncherMetadataApplyRequest.model_validate(payload)
-        app = resolve_app(app_name)
-        operation = await mod_service.start_bulk_metadata_apply(
-            app=app,
-            apply_request=apply_request,
-            actor_user_id=actor_user_id,
-        )
-        return operation_api.get_operation(
-            operation_id=operation.operation_id,
-            kind=NodeOperationKind.MOD_METADATA_APPLY,
-            app_name=app.name,
-        ).to_mapping()
+        app_name: str, payload: NodeBulkLauncherMetadataApplyRequest, request: Request, access_token: str | None = None
+    ) -> MetadataJobStatus:
+        app, actor = metadata_actor(request, access_token, app_name)
+        return await mod_service.start_bulk_metadata_apply(app=app, apply_request=payload, actor_user_id=actor)
 
-    @nicegui_app.get(
-        f"{api_prefix}/apps/{{app_name}}/mods/metadata/discover/{{operation_id}}/result"
-    )
+    @nicegui_app.get(f"{metadata_path}/discover/{{job_id}}/result")
     async def _bulk_mod_metadata_discovery_result(
-        app_name: str,
-        operation_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        discovery = await mod_service.bulk_metadata_discovery_result(
-            app=resolve_app(app_name),
-            operation_id=operation_id,
-            actor_user_id=actor_user_id,
-        )
-        return discovery.model_dump(mode="json")
+        app_name: str, job_id: str, request: Request, access_token: str | None = None
+    ) -> BulkLauncherMetadataDiscovery:
+        app, actor = metadata_actor(request, access_token, app_name)
+        return await mod_service.bulk_metadata_discovery_result(app=app, job_id=job_id, actor_user_id=actor)
 
-    @nicegui_app.get(
-        f"{api_prefix}/apps/{{app_name}}/mods/metadata/apply/{{operation_id}}/result"
-    )
+    @nicegui_app.get(f"{metadata_path}/apply/{{job_id}}/result")
     async def _bulk_mod_metadata_apply_result(
-        app_name: str,
-        operation_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MODS_WRITE,),
-        )
-        actor_user_id = auth.require_actor(context).require_actor_user_id()
-        result = await mod_service.bulk_metadata_apply_result(
-            app=resolve_app(app_name),
-            operation_id=operation_id,
-            actor_user_id=actor_user_id,
-        )
-        return result.model_dump(mode="json")
+        app_name: str, job_id: str, request: Request, access_token: str | None = None
+    ) -> NodeBulkLauncherMetadataApplyResult:
+        app, actor = metadata_actor(request, access_token, app_name)
+        return await mod_service.bulk_metadata_apply_result(app=app, job_id=job_id, actor_user_id=actor)
 
     @nicegui_app.put(f"{api_prefix}/apps/{{app_name}}/mods/client-pack-config")
     async def _update_client_pack_config(

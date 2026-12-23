@@ -32,6 +32,7 @@ from apps._console import ConsoleResponseSource, execute_console_action
 from apps._mod import Mod_Manager
 from apps._tailer import Tailer
 from apps._telnet import TelnetClient
+from apps._updater import AppUpdateState, AppUpdateStatus
 from apps.sevendays import (
     Activities as SevenDaysActivities,
 )
@@ -231,6 +232,14 @@ class SevenDaysModUploadTests(unittest.IsolatedAsyncioTestCase):
         self.archive_path.write_bytes(original_archive)
         mod = await self.manager.add(self.archive_path)
         self.assertTrue(mod.exists())
+
+
+def _save_app(directory: Path, *, running: bool = False) -> SevenDays:
+    app = object.__new__(SevenDays)
+    app._profile_storage_lock = Lock()
+    app.directory = directory
+    app.check_running = lambda: running
+    return app
 
 
 class SevenDaysGameStatParsingTests(unittest.TestCase):
@@ -620,14 +629,15 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 '<ServerSettings><property name="ServerPort" value="26900" /></ServerSettings>',
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
+            app = object.__new__(SevenDays)
             app.directory = app_dir
             cached = app._load_serverconfig_snapshot()
             serverconfig.write_text(
                 '<ServerSettings><property name="ServerPort" value="27000">',
                 encoding="utf-8",
             )
-            app._is_update_running = lambda: True
+            status = AppUpdateStatus(state=AppUpdateState.RUNNING, summary="Updating")
+            app.updater = MagicMock(status=MagicMock(return_value=status))
 
             snapshot = app._load_serverconfig_snapshot()
 
@@ -641,14 +651,13 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 '<ServerSettings><property name="ServerPort" value="26900" /></ServerSettings>',
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
+            app = object.__new__(SevenDays)
             app.directory = app_dir
             app._load_serverconfig_snapshot()
             serverconfig.write_text(
                 '<ServerSettings><property name="ServerPort" value="27000">',
                 encoding="utf-8",
             )
-            app._is_update_running = lambda: False
 
             with self.assertRaises(ET.ParseError):
                 app._load_serverconfig_snapshot()
@@ -660,10 +669,11 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
                 '<ServerSettings><property name="ServerPort" value="27000">',
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
+            app = object.__new__(SevenDays)
             app.directory = app_dir
             app._serverconfig_cache = None
-            app._is_update_running = lambda: True
+            status = AppUpdateStatus(state=AppUpdateState.RUNNING, summary="Updating")
+            app.updater = MagicMock(status=MagicMock(return_value=status))
 
             with self.assertRaises(ET.ParseError):
                 app._load_serverconfig_snapshot()
@@ -748,7 +758,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 """,
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
+            app = object.__new__(SevenDays)
             app.directory = app_dir
 
             roots = app.save_file_roots
@@ -774,7 +784,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 """,
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
+            app = object.__new__(SevenDays)
             app.directory = app_dir
 
             roots = app.save_file_roots
@@ -801,7 +811,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 """,
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
+            app = object.__new__(SevenDays)
             app.directory = app_dir
 
             saves = app.list_save_files()
@@ -831,10 +841,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 """,
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: False
+            app = _save_app(app_dir)
 
             save_id = next(save.id for save in app.list_save_files() if save.label == "AlphaWorld")
             with self.assertRaisesRegex(ValueError, "Select another save"):
@@ -861,10 +868,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 ''',
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: False
+            app = _save_app(app_dir)
 
             saves = app.list_save_files()
             save_id = next(save.id for save in saves if save.label == "AlphaWorld")
@@ -1022,10 +1026,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             )
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("AlphaWorld/main.ttw", "save-data")
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: True
+            app = _save_app(app_dir, running=True)
 
             prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             with self.assertRaisesRegex(ValueError, "Stop the server"):
@@ -1052,10 +1053,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("Wizefoco Mountains/woabewbies/main.ttw", "main")
                 archive.writestr("Wizefoco Mountains/woabewbies/Region/r.0.0.7rg", "region")
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: False
+            app = _save_app(app_dir)
 
             prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             with self.assertRaisesRegex(ValueError, "requires new"):
@@ -1080,10 +1078,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             )
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("ImportedSave/main.ttw", "save-data")
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: False
+            app = _save_app(app_dir)
 
             prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             prepared.install(TerrainImport(world="RWG", save="ImportedSave"), {})
@@ -1112,10 +1107,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("Saves/Wizefoco Mountains/woabewbies/main.ttw", "save-data")
                 archive.writestr("GeneratedWorlds/Wizefoco Mountains/GenerationInfo.txt", "world-data")
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: False
+            app = _save_app(app_dir)
 
             prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             prepared.install(prepared.suggested, {})
@@ -1147,7 +1139,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
 ''',
                 encoding="utf-8",
             )
-            app = cast(Any, object.__new__(SevenDays))
+            app = object.__new__(SevenDays)
             app.directory = app_dir
             app.name = "sevendays_test"
             save_id = app.save_file_roots[0].id + "/woabewbies"
@@ -1182,10 +1174,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             )
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("GeneratedWorlds/Wizefoco Mountains/GenerationInfo.txt", "world-data")
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: False
+            app = _save_app(app_dir)
 
             prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             prepared.install(prepared.suggested, {})
@@ -1218,10 +1207,7 @@ class SevenDaysGameStatParsingTests(unittest.TestCase):
             )
             with zipfile.ZipFile(archive_path, "w") as archive:
                 archive.writestr("ImportedSave/main.ttw", "replacement")
-            app = cast(Any, object.__new__(SevenDays))
-            app._profile_storage_lock = Lock()
-            app.directory = app_dir
-            app.check_running = lambda: False
+            app = _save_app(app_dir)
 
             prepared = app.prepare_save_archive(archive_path, directory=root, name=archive_path.name)
             with self.assertRaisesRegex(FileExistsError, "already exists"):

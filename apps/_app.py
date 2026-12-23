@@ -702,6 +702,11 @@ class App(Generic[ConfigT], ABC):
         return self.updater.status()
 
     @property
+    def update_in_progress(self) -> bool:
+        status = self.update_status
+        return status is not None and status.running
+
+    @property
     def supports_update_tab(self) -> bool:
         return self.update_info is not None
 

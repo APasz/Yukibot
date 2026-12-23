@@ -39,9 +39,7 @@
   let { preview: initialPreview }: { preview?: InstallerPreview } = $props();
   const preview = untrack(() => initialPreview);
   let configuration = $state.raw<InstallerConfiguration | null>(preview?.configuration ?? null);
-  let availability = $state.raw<InstallAvailability | null>(
-    preview?.availability ?? preview?.configuration.availability ?? null,
-  );
+  let availability = $state.raw<InstallAvailability | null>(preview?.availability ?? null);
   let catalog = $state.raw<InstallCatalog | null>(null);
   let recipe = $state.raw<InstallRecipe | null>(preview?.recipe ?? null);
   let draft = $state<InstallDraft | null>(preview?.recipe ? installDraft(preview.recipe) : null);
@@ -70,9 +68,8 @@
   let heading = $state<HTMLHeadingElement>();
   let noticeElement = $state<HTMLDivElement>();
   let generation = 0;
-  let jobGeneration = 0;
   let destroyed = false;
-  let pollRunning = false;
+  let pollRequest: AbortController | null = null;
   let pollFailures = 0;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let choiceRequests: AbortController | null = null;
@@ -93,9 +90,7 @@
     profile && profile.profile !== 'standard' ? profile.label : recipe?.label,
   );
   const installLog = $derived(job?.status.log_lines.join('\n') ?? '');
-  const installFailed = $derived(
-    job?.status.state === 'failed' || job?.status.state === 'interrupted',
-  );
+  const installFailed = $derived(job?.status.state === 'failed');
   const credentialGroups = $derived(
     credentialNodes
       .filter((node) => node.sources.length > 0)
@@ -288,7 +283,11 @@
       preflightMessage = '';
       advanced = false;
       if (next === 'node') {
+        stopPolling();
         nodeName = '';
+        availability = null;
+        availabilityError = null;
+        feedback.clear('availability');
         catalog = null;
       }
     }
@@ -363,7 +362,12 @@
     if (locked) return;
     if (step !== 'app' || nodeName !== name) goTo('app');
     else generation++;
+    stopPolling();
     nodeName = name;
+    availability = null;
+    availabilityError = null;
+    feedback.clear('availability');
+    void poll();
     catalog = null;
     recipe = null;
     draft = null;
@@ -482,16 +486,20 @@
     }
   }
 
-  function updateJobUrl(): void {
+  function installUrl(id: string): string {
     const url = new URL(window.location.href);
-    if (jobId) {
+    if (id) {
       url.searchParams.set('node', nodeName);
-      url.searchParams.set('job', jobId);
+      url.searchParams.set('job', id);
     } else {
       url.searchParams.delete('node');
       url.searchParams.delete('job');
     }
-    window.history.replaceState(null, '', url);
+    return url.href;
+  }
+
+  function updateJobUrl(): void {
+    window.history.replaceState(null, '', installUrl(jobId));
   }
 
   async function startInstall(): Promise<void> {
@@ -500,7 +508,7 @@
     notice = null;
     try {
       const payload = installRequest(recipe, draft);
-      jobGeneration++;
+      stopPolling();
       pending = 'start';
       const result = installerData(
         await api.POST('/api/app-installer/nodes/{node_name}/jobs', {
@@ -529,7 +537,7 @@
 
   async function cancelInstall(): Promise<void> {
     if (!job?.running || pending === 'cancel' || job.status.state === 'cancel_requested') return;
-    jobGeneration++;
+    stopPolling();
     pending = 'cancel';
     notice = null;
     try {
@@ -545,7 +553,15 @@
       fail(error);
     } finally {
       pending = null;
+      schedulePoll();
     }
+  }
+
+  function stopPolling(): void {
+    clearTimeout(pollTimer);
+    pollRequest?.abort();
+    pollRequest = null;
+    pollFailures = 0;
   }
 
   function schedulePoll(): void {
@@ -554,6 +570,7 @@
       destroyed ||
       accessError ||
       !configuration ||
+      !nodeName ||
       document.hidden ||
       (job && !job.running) ||
       (jobId && statusError && !statusError.retryable)
@@ -567,94 +584,82 @@
   }
 
   async function poll(): Promise<void> {
-    if (pollRunning || destroyed || accessError || !configuration || document.hidden) return;
+    if (!nodeName || pollRequest || destroyed || accessError || !configuration || document.hidden)
+      return;
+    if ((job && !job.running) || pending === 'cancel' || pending === 'start') return;
     clearTimeout(pollTimer);
-    pollRunning = true;
-    let failed = false;
+    const current = new AbortController();
+    pollRequest = current;
+    const signal = AbortSignal.any([requestSignal(), current.signal]);
     try {
       if (jobId) {
-        if ((job && !job.running) || pending === 'cancel') return;
-        const requestGeneration = jobGeneration;
-        try {
-          const result = installerData(
-            await api.GET('/api/app-installer/nodes/{node_name}/jobs/{job_id}', {
-              params: { path: { node_name: nodeName, job_id: jobId } },
-              signal: requestSignal(),
-            }),
-          );
-          if (!destroyed && requestGeneration === jobGeneration) {
-            job = result;
-            statusError = null;
-            feedback.clear('status');
-          }
-        } catch (error) {
-          if (destroyed || requestGeneration !== jobGeneration) return;
-          failed = true;
-          statusError = {
-            message: errorMessage(error),
-            retryable: !(
-              error instanceof ApiError && [400, 401, 403, 404, 422].includes(error.status)
-            ),
-          };
-          if (error instanceof ApiError && error.status === 404) job = null;
-          failAccess(error);
-          if (!accessError)
-            feedback.show(
-              'status',
-              `${statusError.message}${statusError.retryable ? ' Progress will reconnect automatically.' : ''}`,
-              poll,
-              { title: 'Install progress unavailable' },
-            );
-        }
+        const result = installerData(
+          await api.GET('/api/app-installer/nodes/{node_name}/jobs/{job_id}', {
+            params: { path: { node_name: nodeName, job_id: jobId } },
+            signal,
+          }),
+        );
+        if (current.signal.aborted) return;
+        job = result;
+        statusError = null;
+        feedback.clear('status');
       } else {
-        const requestGeneration = jobGeneration;
-        try {
-          const result = installerData(
-            await api.GET('/api/app-installer/availability', { signal: requestSignal() }),
-          );
-          if (!destroyed && requestGeneration === jobGeneration) {
-            availability = result;
-            availabilityError = null;
-            feedback.clear('availability');
-          }
-        } catch (error) {
-          if (destroyed || requestGeneration !== jobGeneration) return;
-          failed = true;
-          availabilityError = errorMessage(error);
-          failAccess(error);
-          if (!accessError)
-            feedback.show(
-              'availability',
-              `Install availability could not be checked: ${availabilityError}`,
-              poll,
-            );
-        }
+        const result = installerData(
+          await api.GET('/api/app-installer/nodes/{node_name}/availability', {
+            params: { path: { node_name: nodeName } },
+            signal,
+          }),
+        );
+        if (current.signal.aborted) return;
+        availability = result;
+        availabilityError = null;
+        feedback.clear('availability');
+      }
+      pollFailures = 0;
+    } catch (error) {
+      if (current.signal.aborted) return;
+      pollFailures++;
+      failAccess(error);
+      if (accessError) return;
+      if (jobId) {
+        statusError = {
+          message: errorMessage(error),
+          retryable: !(
+            error instanceof ApiError && [400, 401, 403, 404, 422].includes(error.status)
+          ),
+        };
+        if (error instanceof ApiError && error.status === 404) job = null;
+        feedback.show(
+          'status',
+          `${statusError.message}${statusError.retryable ? ' Progress will reconnect automatically.' : ''}`,
+          poll,
+          { title: 'Install progress unavailable' },
+        );
+      } else {
+        availabilityError = errorMessage(error);
+        feedback.show(
+          'availability',
+          `Install availability could not be checked: ${availabilityError}`,
+          poll,
+        );
       }
     } finally {
-      pollRunning = false;
-      pollFailures = failed ? pollFailures + 1 : 0;
-      schedulePoll();
+      if (pollRequest === current) {
+        pollRequest = null;
+        schedulePoll();
+      }
     }
   }
 
   function newInstall(): void {
-    if (job?.running || pending) return;
-    jobGeneration++;
+    if (pending) return;
     jobId = '';
     job = null;
     installLogOpen = false;
-    recipe = null;
-    draft = null;
-    catalog = null;
     statusError = null;
-    availability = null;
-    availabilityError = null;
-    pollFailures = 0;
     feedback.clear('status');
-    feedback.clear('availability');
     goTo('node');
     updateJobUrl();
-    void poll();
   }
 
   async function load(): Promise<void> {
@@ -666,7 +671,6 @@
       );
       feedback.clear('config');
       accessError = null;
-      availability = configuration.availability;
       const query = new URLSearchParams(window.location.search);
       jobId = query.get('job') ?? '';
       nodeName = query.get('node') ?? '';
@@ -675,7 +679,11 @@
         throw new Error('This install link is missing its node.');
       }
       if (jobId) void poll();
-      else schedulePoll();
+      else if (nodeName) {
+        const selected = nodeName;
+        nodeName = '';
+        await chooseNode(selected);
+      }
     } catch (error) {
       fail(error, 'installer', load);
     } finally {
@@ -710,7 +718,7 @@
     return () => {
       destroyed = true;
       generation++;
-      clearTimeout(pollTimer);
+      stopPolling();
       document.removeEventListener('visibilitychange', visibilityChanged);
       requests.abort();
       choiceRequests?.abort();
@@ -792,9 +800,10 @@
               ></textarea>
             </details>{/if}
           <div class="actions action-group">
-            <a href={job.operation_url}>View operation</a>{#if job.app_url}<a href={job.app_url}
-                >Open app</a
+            {#if job.running}<button class="secondary" onclick={newInstall} disabled={!!pending}>
+                <Icon name="arrow-left" />Choose another node</button
               >{/if}
+            {#if job.app_url}<a href={job.app_url}>Open app</a>{/if}
           </div>
           {#if job.running}<button
               class="danger"
@@ -818,17 +827,15 @@
         role="status"
         aria-labelledby="installer-unavailable-heading"
       >
-        <h2 id="installer-unavailable-heading">
-          {availability.recovering ? 'Reconciling install state' : 'Another install is active'}
-        </h2>
-        <p class="muted">
-          {availability.recovering
-            ? 'Waiting for all nodes to be reachable before making the installer available.'
-            : 'The installer will be available when the active install finishes.'}
-        </p>
-        {#if availability.operation_url}<div class="actions action-group">
-            <a href={availability.operation_url}>View active install</a>
-          </div>{/if}
+        <h2 id="installer-unavailable-heading">Another install is active</h2>
+        <p class="muted">{node?.label ?? nodeName} is busy. You can install on another node.</p>
+        <div class="actions action-group">
+          <button onclick={() => goTo('node')}><Icon name="arrow-left" />Choose another node</button
+          >
+          {#if availability.job_id}
+            <a href={installUrl(availability.job_id)}>View active install</a>
+          {/if}
+        </div>
       </section>
     {:else if configuration}
       <section class="panel panel-stack wizard" aria-busy={pending !== null}>
@@ -876,6 +883,9 @@
                   </span>
                 </div>{/if}
             </div>
+          {/if}
+          {#if step === 'app' && availability?.job_id}
+            <a href={installUrl(availability.job_id)}>View last install</a>
           {/if}
           {#if previousStep}
             <div class="panel-actions action-group wizard-back">

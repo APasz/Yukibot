@@ -9,8 +9,8 @@ from typing import Annotated, Final, cast
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
+from _errors import require_type
 from apps._install_types import AppInstallInput, AppInstallProfile, DEFAULT_INSTANCE_KEY, FactorioCredentialKind
-from .operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
 
 
 class NodeAppInstallState(enum.StrEnum):
@@ -21,7 +21,6 @@ class NodeAppInstallState(enum.StrEnum):
     READY = "ready"
     FAILED = "failed"
     CANCELLED = "cancelled"
-    INTERRUPTED = "interrupted"
 
     @property
     def running(self) -> bool:
@@ -225,13 +224,11 @@ class NodeAppInstallRecipe:
             self.fields
         ):
             raise ValueError("Install recipe fields must be unique.")
-        if not isinstance(self.default_instance_key, str):
-            raise TypeError("Install default instance key must be text.")
+        require_type(self.default_instance_key, str, "Install default instance key must be text.")
         default_instance_key = self.default_instance_key.strip()
         if not default_instance_key:
             raise ValueError("Install default instance key must not be empty.")
-        if not isinstance(self.default_subfolder, str):
-            raise TypeError("Install default subfolder must be text.")
+        require_type(self.default_subfolder, str, "Install default subfolder must be text.")
         default_subfolder = (
             self.default_subfolder.strip() or f"{self.scope}-{default_instance_key}"
         )
@@ -341,9 +338,6 @@ class NodeAppInstallCatalog:
         }
 
 
-_INSTALL_PROFILE_SEPARATOR: Final = ":"
-
-
 @dataclass(frozen=True, slots=True)
 class NodeAppInstallStatus:
     job_id: str
@@ -361,19 +355,6 @@ class NodeAppInstallStatus:
 
     def __post_init__(self) -> None:
         self.profile.validate_scope(self.scope)
-
-    @staticmethod
-    def operation_subject(scope: str, profile: AppInstallProfile) -> str:
-        """Keep plain scopes for standard installs. App module names cannot contain a colon."""
-        profile.validate_scope(scope)
-        if profile is AppInstallProfile.STANDARD:
-            return scope
-        return _INSTALL_PROFILE_SEPARATOR.join((scope, profile.value))
-
-    @staticmethod
-    def parse_operation_subject(subject: str) -> tuple[str, AppInstallProfile]:
-        scope, separator, value = subject.partition(_INSTALL_PROFILE_SEPARATOR)
-        return scope, AppInstallProfile(value) if separator else AppInstallProfile.STANDARD
 
     @property
     def running(self) -> bool:
@@ -410,48 +391,6 @@ class NodeAppInstallStatus:
             log_lines=tuple(log_lines),
             started_at_unix_ms=_optional_timestamp(payload.get("started_at_unix_ms")),
             finished_at_unix_ms=_optional_timestamp(payload.get("finished_at_unix_ms")),
-        )
-
-    @classmethod
-    def from_operation(cls, operation: NodeOperationRecord) -> "NodeAppInstallStatus":
-        """Project a shared app-install operation into the legacy status view."""
-
-        if operation.kind is not NodeOperationKind.APP_INSTALL:
-            raise LookupError("Install job was not found.")
-        if operation.state is NodeOperationState.QUEUED:
-            state = NodeAppInstallState.QUEUED
-        elif operation.state is NodeOperationState.RUNNING:
-            state = (
-                NodeAppInstallState.REGISTERING
-                if operation.phase == NodeAppInstallState.REGISTERING.value
-                else NodeAppInstallState.INSTALLING
-            )
-        elif operation.state is NodeOperationState.CANCEL_REQUESTED:
-            state = NodeAppInstallState.CANCEL_REQUESTED
-        elif operation.state is NodeOperationState.SUCCEEDED:
-            state = NodeAppInstallState.READY
-        elif operation.state is NodeOperationState.FAILED:
-            state = NodeAppInstallState.FAILED
-        elif operation.state is NodeOperationState.CANCELLED:
-            state = NodeAppInstallState.CANCELLED
-        elif operation.state is NodeOperationState.INTERRUPTED:
-            state = NodeAppInstallState.INTERRUPTED
-        else:
-            raise ValueError(f"Unsupported operation state: {operation.state.value}")
-        scope, profile = cls.parse_operation_subject(operation.subject)
-        return cls(
-            job_id=operation.operation_id,
-            node=operation.node_name,
-            scope=scope,
-            profile=profile,
-            state=state,
-            summary=operation.summary,
-            app_name=operation.result_reference,
-            detail=operation.detail,
-            progress_percent=operation.progress_percent,
-            log_lines=operation.log_lines,
-            started_at_unix_ms=operation.started_at_unix_ms,
-            finished_at_unix_ms=operation.finished_at_unix_ms,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -495,6 +434,21 @@ class NodeAppInstallPreflight:
             "scope": self.scope,
             "message": self.message,
         }
+
+
+class InstallAvailability(BaseModel):
+    """Locate the active or latest job without transferring installer logs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    node: str = Field(min_length=1)
+    job_id: str | None = Field(default=None, min_length=1)
+    blocked: bool
+
+    @model_validator(mode="after")
+    def validate_active_job(self) -> InstallAvailability:
+        if self.blocked and self.job_id is None:
+            raise ValueError("A busy installer must identify its active job.")
+        return self
 
 
 class NodeFactorioCredentialSource(BaseModel):

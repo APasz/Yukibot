@@ -12,7 +12,6 @@ from pydantic import (
 )
 
 from discord_activity import DiscordActivityField
-from node_api.operations import NodeOperationState
 from node_api.route_contracts import DiscordServiceState
 from node_api.system import (
     NodeRestartScheduleEntry,
@@ -118,44 +117,6 @@ class MonitorRestarts(MonitorModel):
     timezones: dict[str, str]
     min_minutes: int
     max_minutes: int
-
-
-class MonitorOperation(MonitorModel):
-    node: str
-    operation_id: str
-    kind: str
-    app: str | None
-    subject: str
-    state: NodeOperationState
-    active: bool
-    summary: str
-    phase: str | None
-    percent: float | None
-    created: int
-    started: int | None
-    finished: int | None
-    revision: int
-    cancellable: bool
-
-
-class OperationSource(MonitorModel):
-    name: str
-    label: str
-    availability: HomeAvailability
-    received: bool
-
-
-class MonitorOperations(MonitorModel):
-    sources: tuple[OperationSource, ...]
-    rows: tuple[MonitorOperation, ...]
-
-
-class OperationDetail(MonitorModel):
-    operation: MonitorOperation
-    detail: str | None
-    lines: tuple[str, ...]
-    requested_by: str | None
-    result: str | None
 
 
 class MonitorLog(MonitorModel):

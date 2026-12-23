@@ -29,7 +29,13 @@ from apps._config import (
 from apps._console import ConsoleResponseSource, execute_console_action
 from apps._mod import Mod_Manager
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
-from apps._updater import AppUpdateOperationKind, AppUpdateProviderKind, AppUpdateState
+from apps._updater import (
+    AppUpdateOperationKind,
+    AppUpdateProviderKind,
+    AppUpdateState,
+    AppUpdateTarget,
+    UpdateBranchConflict,
+)
 from apps.factorio import (
     Factorio,
     Factorio_Updater,
@@ -71,6 +77,7 @@ from apps.factorio import (
     resolve_factorio_mod_portal_candidates,
 )
 from apps.factorio.node_api import build_factorio_generation_state
+from checks.factorio_helpers import factorio_app
 
 
 async def _run_blocking_directly(
@@ -97,6 +104,7 @@ def _factorio_portal_metadata_from_session(
 class _FakeFactorioUpdateApp:
     def __init__(self, temp_path: Path) -> None:
         self.friendly = "Factorio Alpha"
+        self.scope = "factorio"
         self.directory = temp_path
         self.dir_log = temp_path / "logs"
         self.dir_log.mkdir(parents=True, exist_ok=True)
@@ -122,6 +130,9 @@ class _FakeFactorioUpdateApp:
 
     def check_running(self) -> bool:
         return self.running
+
+    def detect_installed_version(self) -> AppVersion | None:
+        return None
 
 
 class FactorioVersionDetectionTests(unittest.TestCase):
@@ -157,7 +168,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             mod_list_path = directory / "mods" / "mod-list.json"
             mod_list_path.parent.mkdir()
             mod_list_path.write_text(json.dumps({"mods": [{"name": "space-age", "enabled": True}]}), encoding="utf-8")
-            app = cast(Factorio, object.__new__(Factorio))
+            app = object.__new__(Factorio)
             app.name = "factorio_alpha"
             app.friendly = "Factorio Alpha"
             app.directory = directory
@@ -178,7 +189,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
     def test_map_exchange_import_uses_factorio_parser_output(self) -> None:
         with TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
-            app = cast(Factorio, object.__new__(Factorio))
+            app = object.__new__(Factorio)
             app.directory = directory
             app.friendly = "Factorio Alpha"
             app.process = MagicMock()
@@ -209,7 +220,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         self.assertTrue(output_removed)
 
     def test_running_map_exchange_string_uses_yuki_bridge_mapgen_snapshot(self) -> None:
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
         app._factorio_yuki_bridge_enabled = True
@@ -221,7 +232,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         self.assertEqual(map_exchange_string, ">>>eA==<<<")
 
     def test_running_map_exchange_string_requires_bridge_snapshot(self) -> None:
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
         app._factorio_yuki_bridge_enabled = True
@@ -232,7 +243,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             asyncio.run(app.running_map_exchange_string())
 
     def test_running_map_exchange_string_requires_yuki_bridge(self) -> None:
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.friendly = "Factorio Alpha"
         app.check_running = lambda: True
         app._factorio_yuki_bridge_enabled = False
@@ -241,7 +252,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             asyncio.run(app.running_map_exchange_string())
 
     def test_selected_save_changes_the_generated_start_command(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         with patch("apps.factorio.config.env_req", return_value="secret"), patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
             command = app._factorio_start_command(
                 Path("/srv/factorio/data/server-settings.json"),
@@ -259,7 +270,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
     def test_arm_server_and_fresh_world_commands_use_the_arm_binary(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = cast(Factorio, object.__new__(Factorio))
+            app = object.__new__(Factorio)
             app.directory = root
             app.friendly = "ARM Factorio"
             commands: list[list[str]] = []
@@ -285,7 +296,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
     def test_create_fresh_world_generates_selected_save_with_map_settings(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            app = cast(Any, object.__new__(Factorio))
+            app = object.__new__(Factorio)
             app.directory = root
             app.friendly = "Factorio Alpha"
 
@@ -333,7 +344,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             save_path = saves_dir / "alpha.zip"
             saves_dir.mkdir()
             save_path.write_bytes(b"save-data")
-            app = cast(Any, object.__new__(Factorio))
+            app = object.__new__(Factorio)
             app.directory = root
             app.check_running = lambda: False
 
@@ -915,16 +926,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         )
 
     def test_factorio_exposes_curated_console_actions(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
-        )
-
+        app = factorio_app(Path("."))
         actions = app.console_actions
 
         self.assertEqual(
@@ -951,157 +953,13 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         self.assertEqual(actions[5].label, "Run Command")
         self.assertEqual(actions[5].power_level.name, "sudo")
 
-    def test_factorio_raw_console_command_sends_rcon_command(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.friendly = "Factorio"
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
-        )
-        app.check_running = lambda: True
-        app._relay = SimpleNamespace(send=AsyncMock(return_value="command output"))
-        app.player_count = AsyncMock(return_value=(1, 20))
-        action = next(action for action in app.console_actions if action.key == "raw_command")
-
-        result = asyncio.run(
-            execute_console_action(
-                app=app,
-                is_running=app.check_running,
-                action=action,
-                raw_value="/help",
-            )
-        )
-
-        app._relay.send.assert_awaited_once_with("/help")
-        app.player_count.assert_not_awaited()
-        self.assertEqual(result.source, ConsoleResponseSource.RCON)
-        self.assertEqual(result.text, "command output")
-
-    def test_factorio_raw_console_command_skips_player_gate_for_manual_console(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.friendly = "Factorio"
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
-        )
-        app.check_running = lambda: True
-        app._relay = SimpleNamespace(send=AsyncMock(return_value="command output"))
-        app.player_count = AsyncMock(return_value=(0, 20))
-        action = next(action for action in app.console_actions if action.key == "raw_command")
-
-        result = asyncio.run(
-            execute_console_action(
-                app=app,
-                is_running=app.check_running,
-                action=action,
-                raw_value="/help",
-            )
-        )
-
-        app._relay.send.assert_awaited_once_with("/help")
-        app.player_count.assert_not_awaited()
-        self.assertEqual(result.source, ConsoleResponseSource.RCON)
-
-    def test_factorio_admins_console_action_requests_admin_list(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.friendly = "Factorio"
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
-        )
-        app.check_running = lambda: True
-        app._relay = SimpleNamespace(send=AsyncMock(return_value="Admins: Alice, Bob"))
-        app.player_count = AsyncMock(return_value=(1, 20))
-        action = next(action for action in app.console_actions if action.key == "admins")
-
-        result = asyncio.run(
-            execute_console_action(
-                app=app,
-                is_running=app.check_running,
-                action=action,
-                raw_value=None,
-            )
-        )
-
-        app._relay.send.assert_awaited_once_with("/admins")
-        app.player_count.assert_not_awaited()
-        self.assertEqual(result.source, ConsoleResponseSource.RCON)
-        self.assertEqual(result.text, "Admins: Alice, Bob")
-
-    def test_factorio_promote_console_action_sends_rcon_command(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.friendly = "Factorio"
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
-        )
-        app.check_running = lambda: True
-        app._relay = SimpleNamespace(send=AsyncMock(return_value="Promoted Alice"))
-        app.player_count = AsyncMock(return_value=(1, 20))
-        action = next(action for action in app.console_actions if action.key == "promote")
-
-        result = asyncio.run(
-            execute_console_action(
-                app=app,
-                is_running=app.check_running,
-                action=action,
-                raw_value="Alice",
-            )
-        )
-
-        app._relay.send.assert_awaited_once_with("/promote Alice")
-        app.player_count.assert_not_awaited()
-        self.assertEqual(result.source, ConsoleResponseSource.RCON)
-        self.assertEqual(result.text, "Promoted Alice")
-
-    def test_factorio_demote_console_action_sends_rcon_command(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.friendly = "Factorio"
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
-        )
-        app.check_running = lambda: True
-        app._relay = SimpleNamespace(send=AsyncMock(return_value="Demoted Alice"))
-        app.player_count = AsyncMock(return_value=(1, 20))
-        action = next(action for action in app.console_actions if action.key == "demote")
-
-        result = asyncio.run(
-            execute_console_action(
-                app=app,
-                is_running=app.check_running,
-                action=action,
-                raw_value="Alice",
-            )
-        )
-
-        app._relay.send.assert_awaited_once_with("/demote Alice")
-        app.player_count.assert_not_awaited()
-        self.assertEqual(result.source, ConsoleResponseSource.RCON)
-        self.assertEqual(result.text, "Demoted Alice")
-
-    def test_factorio_added_console_actions_send_wiki_commands(self) -> None:
+    def test_console_actions_send_rcon_commands_without_checking_player_count(self) -> None:
         cases: tuple[tuple[str, str | None, str], ...] = (
+            ("raw_command", "/help", "/help"),
+            ("admins", None, "/admins"),
+            ("promote", "Alice", "/promote Alice"),
+            ("demote", "Alice", "/demote Alice"),
+            ("kick", "Alice griefing", "/kick Alice griefing"),
             ("seed", None, "/seed"),
             ("time", None, "/time"),
             ("perf_avg_frames", "10", "/perf-avg-frames 10"),
@@ -1111,65 +969,27 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             ("command", "game.print('hi')", "/command game.print('hi')"),
             ("silent_command", "game.print('hi')", "/silent-command game.print('hi')"),
         )
-
+        app = factorio_app(Path("."))
+        actions = {action.key: action for action in app.console_actions}
         for action_key, raw_value, expected_command in cases:
-            with self.subTest(action_key=action_key):
-                app = cast(Any, object.__new__(Factorio))
-                app.friendly = "Factorio"
-                app.cfg = App_Config(
-                    name="factorio_alpha",
-                    instance_key="alpha",
-                    friendly_name="Factorio",
-                    directory=Path("."),
-                    apps_dir=Path("."),
-                    scope="factorio",
-                )
-                app.check_running = lambda: True
-                app._relay = SimpleNamespace(send=AsyncMock(return_value="ok"))
-                app.player_count = AsyncMock(return_value=(0, 20))
-                action = next(action for action in app.console_actions if action.key == action_key)
-
-                result = asyncio.run(
-                    execute_console_action(
+            for players in (0, 1):
+                with self.subTest(action_key=action_key, players=players):
+                    output = f"Response to {expected_command}"
+                    send = AsyncMock(return_value=output)
+                    player_count = AsyncMock(return_value=(players, 20))
+                    app._relay = MagicMock(send=send)
+                    app.player_count = player_count
+                    result = asyncio.run(execute_console_action(
                         app=app,
-                        is_running=app.check_running,
-                        action=action,
+                        is_running=lambda: True,
+                        action=actions[action_key],
                         raw_value=raw_value,
-                    )
-                )
+                    ))
 
-                app._relay.send.assert_awaited_once_with(expected_command)
-                app.player_count.assert_not_awaited()
-                self.assertEqual(result.source, ConsoleResponseSource.RCON)
-
-    def test_factorio_kick_console_action_parses_player_and_reason(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
-        app.friendly = "Factorio"
-        app.cfg = App_Config(
-            name="factorio_alpha",
-            instance_key="alpha",
-            friendly_name="Factorio",
-            directory=Path("."),
-            apps_dir=Path("."),
-            scope="factorio",
-        )
-        app.check_running = lambda: True
-        app._relay = SimpleNamespace(send=AsyncMock(return_value="Kicked Alice"))
-        app.player_count = AsyncMock(return_value=(0, 20))
-        action = next(action for action in app.console_actions if action.key == "kick")
-
-        result = asyncio.run(
-            execute_console_action(
-                app=app,
-                is_running=app.check_running,
-                action=action,
-                raw_value="Alice griefing",
-            )
-        )
-
-        app._relay.send.assert_awaited_once_with("/kick Alice griefing")
-        app.player_count.assert_not_awaited()
-        self.assertEqual(result.text, "Kicked Alice")
+                    send.assert_awaited_once_with(expected_command)
+                    player_count.assert_not_awaited()
+                    self.assertEqual(result.source, ConsoleResponseSource.RCON)
+                    self.assertEqual(result.text, output)
 
     def test_factorio_mod_portal_download_follows_archive_redirects(self) -> None:
         archive_bytes = b"factorio-mod-archive"
@@ -1270,7 +1090,7 @@ class FactorioVersionDetectionTests(unittest.TestCase):
         self.assertEqual(version, AppVersion(main="1.1.107"))
 
     def test_factorio_version_source_uses_installed_files(self) -> None:
-        app = cast(Any, object.__new__(Factorio))
+        app = object.__new__(Factorio)
 
         self.assertIs(app.version_source, AppVersionSource.INSTALLED_FILES)
 
@@ -1630,6 +1450,25 @@ class FactorioUpdaterTests(unittest.TestCase):
         self.assertEqual([branch.branch_id for branch in update_info.branches], ["stable", "experimental"])
         self.assertTrue(update_info.supports_verify)
         self.assertEqual(update_info.supports_verify, updater.supports_verify)
+
+    def test_factorio_rejects_stale_target_and_releases_scope_on_save_failure(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            app = _FakeFactorioUpdateApp(Path(temp_dir))
+            updater = Factorio_Updater(app, base=True)
+            previous = app.cfg.factorio_update
+            target = AppUpdateTarget(expected_branch_id="stable", update_branch_id="experimental")
+            with patch.object(app, "persist_instance_config_overrides", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    updater.start_operation(AppUpdateOperationKind.UPDATE, target)
+            self.assertEqual(app.cfg.factorio_update, previous)
+            branch = updater._begin_selected_operation(AppUpdateOperationKind.UPDATE, target)
+            self.assertIs(branch, FactorioUpdateBranch.EXPERIMENTAL)
+            updater._release_operation()
+            for kind in AppUpdateOperationKind:
+                with self.assertRaises(UpdateBranchConflict):
+                    updater.start_operation(kind, target)
+            self.assertFalse(updater.status().running)
+            self.assertEqual(app.persisted, 1)
 
     def test_factorio_updater_select_branch_persists_choice(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -2384,7 +2223,7 @@ class FactorioActivityTests(unittest.IsolatedAsyncioTestCase):
 class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def _research_matcher_app(*, bridge_events_tail_active: bool = False) -> Factorio:
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.name = "factorio_demo"
         app.scope = "factorio"
         app.manage_embed_color = 0xDC6B0F
@@ -2598,7 +2437,7 @@ class FactorioRelayMatcherTests(unittest.IsolatedAsyncioTestCase):
 
 class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
     async def test_startup_failure_tears_down_relay_and_process(self) -> None:
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.name = "factorio_demo"
         app._startup_error = "Util.cpp:81: failed"
         app.check_running = lambda: True
@@ -2633,7 +2472,7 @@ class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
                 self.wait_timeout = timeout
                 return 0
 
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.name = "factorio_demo"
         app._running = True
         app._activities = SimpleNamespace(stop=AsyncMock())
@@ -2680,7 +2519,7 @@ class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
             def wait(self, timeout: float) -> int:
                 raise subprocess.TimeoutExpired("factorio", timeout)
 
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.name = "factorio_demo"
         app._running = True
         app._activities = SimpleNamespace(stop=AsyncMock())
@@ -2713,7 +2552,7 @@ class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
         app._relay.teardown.assert_awaited_once()
 
     async def test_stop_waits_after_save_request_before_terminating(self) -> None:
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app._running = True
         app._activities = SimpleNamespace(stop=AsyncMock())
         app._players = SimpleNamespace(stop=AsyncMock())
@@ -2748,7 +2587,7 @@ class FactorioStopTests(unittest.IsolatedAsyncioTestCase):
             def flush(self) -> None:
                 raise AssertionError("flush should not be called after failed write")
 
-        app = cast(Factorio, object.__new__(Factorio))
+        app = object.__new__(Factorio)
         app.name = "factorio_demo"
         app._running = True
         app._activities = SimpleNamespace(stop=AsyncMock())

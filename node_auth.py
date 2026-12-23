@@ -9,10 +9,11 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
+from _json_data import decode_json, is_list
+
 
 class NodeApiScope(StrEnum):
     APPS_READ = "apps:read"
-    OPERATIONS_READ = "operations:read"
     MAP_READ = "map:read"
     MAP_WRITE = "map:write"
     CHAT_READ = "chat:read"
@@ -121,7 +122,7 @@ def verify_node_token(
     return grant
 
 
-def _grant_from_payload(payload: dict[str, object]) -> NodeAccessGrant:
+def _grant_from_payload(payload: Mapping[str, object]) -> NodeAccessGrant:
     subject = payload.get("sub")
     node = payload.get("node")
     app = payload.get("app")
@@ -134,7 +135,7 @@ def _grant_from_payload(payload: dict[str, object]) -> NodeAccessGrant:
         raise NodeTokenError("Node token node is invalid.")
     if app is not None and not isinstance(app, str):
         raise NodeTokenError("Node token app is invalid.")
-    if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
+    if not is_list(scopes) or not all(isinstance(scope, str) for scope in scopes):
         raise NodeTokenError("Node token scopes are invalid.")
     if not isinstance(expires_at, int):
         raise NodeTokenError("Node token expiry is invalid.")
@@ -158,10 +159,10 @@ def _encode_json(payload: Mapping[str, object]) -> str:
     return _b64encode(raw)
 
 
-def _decode_json(payload: str) -> dict[str, object]:
+def _decode_json(payload: str) -> Mapping[str, object]:
     try:
         raw = _b64decode(payload)
-        data = json.loads(raw.decode("utf-8"))
+        data = decode_json(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as xcp:
         raise NodeTokenError("Node token JSON is invalid.") from xcp
     if not isinstance(data, dict):

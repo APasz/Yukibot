@@ -22,7 +22,6 @@ from apps._config import App_Config
 from apps.sevendays import SevenDays
 from config import Activity_Manager
 from node_api.app_installer import NodeAppInstallerService, NodeAppInstallRequest
-from node_api.operations import NodeOperationService
 
 
 WINDOWS_X86_64 = AppPlatform(AppOperatingSystem.WINDOWS, AppArchitecture.X86_64)
@@ -275,6 +274,7 @@ def test_launch_rejects_unsupported_hosts_before_saving_settings_or_starting(
 ) -> None:
     app = object.__new__(_Adapter)
     app.cfg = app_config
+    app.name = app_config.name
     app.settings = Mock()
 
     async def launch() -> None:
@@ -309,21 +309,19 @@ def test_direct_process_launch_is_guarded_before_prelaunch_or_subprocess_work() 
 
 
 def test_installer_rejects_unsupported_apps_without_querying_steam_or_creating_a_job(manager: App_Manager) -> None:
-    operations = NodeOperationService()
     service = NodeAppInstallerService(
-        node_name=lambda: "test", invalidate_state_caches=Mock(), operations=operations,
+        node_name=lambda: "test", invalidate_state_caches=Mock(),
     )
     acl = Mock()
     acl.perm_check = AsyncMock()
     request = NodeAppInstallRequest(
-        scope="sevendays", instance_key="beta", friendly_name="Test", subfolder="test", steam_branch_id="public",
+        scope="sevendays", instance_key="beta", friendly_name="Test", subfolder="test", branch_id="public",
     )
 
     async def install() -> None:
         with (
             _host("win32"),
             patch.object(service, "_with_discovered_branches", new_callable=AsyncMock) as discover,
-            patch.object(operations, "create") as create,
             patch("node_api.app_installer.run_steamcmd_command", new_callable=AsyncMock) as steamcmd,
         ):
             assert (await service.build_catalog(manager=manager)).recipes == ()
@@ -333,7 +331,7 @@ def test_installer_rejects_unsupported_apps_without_querying_steam_or_creating_a
                 with pytest.raises(ValueError, match="not available for installation"):
                     await install(actor_user_id=1, request=request, manager=manager, acl=acl)
         discover.assert_not_awaited()
-        create.assert_not_called()
+        assert service.current_install() is None
         steamcmd.assert_not_awaited()
 
     asyncio.run(install())

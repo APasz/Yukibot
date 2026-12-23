@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from modmux.models import Provider
 
@@ -17,6 +16,7 @@ from apps._mod_catalog import ModAction, ModReference, ModSourceKind
 from apps.minecraft import MinecraftRecipeMutation
 from apps._names import NameGroup
 
+from node_api.mod import MetadataJobStatus
 from node_api.app_state import NodeAppMutationRequest
 
 from .constants import (
@@ -67,8 +67,6 @@ from .runtime_imports import (
     NodeModUpdateDependencyAction,
     NodeModUpdateStatus,
     NodeModUploadBatchResult,
-    NodeOperationKind,
-    NodeOperationView,
     NodeRestartScheduleState,
     NodeRestartState,
     NodeSystemAction,
@@ -107,23 +105,6 @@ def _launcher_provider_selection_payload(
     if providers is None:
         return {}
     return {"providers": [provider.value for provider in providers]}
-
-
-def _operation_path(
-    *,
-    operation_id: str,
-    kind: NodeOperationKind,
-    app_name: str,
-    cancellation: bool = False,
-) -> str:
-    suffix = "/cancel" if cancellation else ""
-    query = urlencode({"kind": kind.value, "app_name": app_name})
-    return f"/operations/{quote(operation_id, safe='')}{suffix}?{query}"
-
-
-def _operations_path(*, kind: NodeOperationKind, app_name: str) -> str:
-    query = urlencode({"kind": kind.value, "app_name": app_name})
-    return f"/operations?{query}"
 
 
 class ModWebActionsMixin(ModWebServiceSupport):
@@ -1224,7 +1205,7 @@ class ModWebActionsMixin(ModWebServiceSupport):
         model: ModWebPageModel,
         mod_names: tuple[str, ...] = (),
         user: ModWebUser,
-    ) -> NodeOperationView:
+    ) -> MetadataJobStatus:
         required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
         if not self._user_has_level(user, required_level):
             raise PermissionError(f"{required_level.name.title()} access is required to resolve mod metadata.")
@@ -1237,13 +1218,13 @@ class ModWebActionsMixin(ModWebServiceSupport):
             method="POST",
             json_payload={"mod_names": list(mod_names)},
         )
-        return NodeOperationView.from_mapping(payload)
+        return MetadataJobStatus.model_validate(payload)
 
     async def _bulk_mod_metadata_discovery_result(
         self,
         *,
         model: ModWebPageModel,
-        operation_id: str,
+        job_id: str,
         user: ModWebUser,
     ) -> BulkLauncherMetadataDiscovery:
         required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
@@ -1254,7 +1235,7 @@ class ModWebActionsMixin(ModWebServiceSupport):
             app_name=model.app_name,
             path=(
                 f"/apps/{quote(model.app_name, safe='')}/mods/metadata/discover/"
-                f"{quote(operation_id, safe='')}/result"
+                f"{quote(job_id, safe='')}/result"
             ),
             scopes=(NodeApiScope.MODS_WRITE,),
             user=user,
@@ -1265,11 +1246,11 @@ class ModWebActionsMixin(ModWebServiceSupport):
         self,
         *,
         model: ModWebPageModel,
-        discovery_operation_id: str,
+        discovery_id: str,
         mod_names: tuple[str, ...],
         apply_suggested_type_mod_names: tuple[str, ...] = (),
         user: ModWebUser,
-    ) -> NodeOperationView:
+    ) -> MetadataJobStatus:
         if not mod_names:
             raise ValueError("Select at least one exact metadata match to apply.")
         required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
@@ -1283,18 +1264,18 @@ class ModWebActionsMixin(ModWebServiceSupport):
             user=user,
             method="POST",
             json_payload={
-                "discovery_operation_id": discovery_operation_id,
+                "discovery_id": discovery_id,
                 "mod_names": list(mod_names),
                 "apply_suggested_type_mod_names": list(apply_suggested_type_mod_names),
             },
         )
-        return NodeOperationView.from_mapping(payload)
+        return MetadataJobStatus.model_validate(payload)
 
     async def _bulk_mod_metadata_apply_result(
         self,
         *,
         model: ModWebPageModel,
-        operation_id: str,
+        job_id: str,
         user: ModWebUser,
     ) -> NodeBulkLauncherMetadataApplyResult:
         required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
@@ -1305,88 +1286,43 @@ class ModWebActionsMixin(ModWebServiceSupport):
             app_name=model.app_name,
             path=(
                 f"/apps/{quote(model.app_name, safe='')}/mods/metadata/apply/"
-                f"{quote(operation_id, safe='')}/result"
+                f"{quote(job_id, safe='')}/result"
             ),
             scopes=(NodeApiScope.MODS_WRITE,),
             user=user,
         )
         return NodeBulkLauncherMetadataApplyResult.model_validate(payload)
 
-    async def _node_operation(
-        self,
-        *,
-        model: ModWebPageModel,
-        operation_id: str,
-        kind: NodeOperationKind,
-        user: ModWebUser,
-    ) -> NodeOperationView:
+    async def _metadata_job(
+        self, *, model: ModWebPageModel, user: ModWebUser, job_id: str | None = None,
+    ) -> MetadataJobStatus | None:
+        query = f"?job_id={quote(job_id, safe='')}" if job_id is not None else ""
         payload = await self._remote_json_async(
             node=self._remote_node_link(model.node_name),
             app_name=model.app_name,
-            path=_operation_path(
-                operation_id=operation_id,
-                kind=kind,
-                app_name=model.app_name,
-            ),
+            path=f"/apps/{quote(model.app_name, safe='')}/mods/metadata/job{query}",
             scopes=(NodeApiScope.MODS_WRITE,),
             user=user,
         )
-        return NodeOperationView.from_mapping(payload)
+        job = payload["job"]
+        return MetadataJobStatus.model_validate(job) if job is not None else None
 
-    async def _node_operations(
-        self,
-        *,
-        model: ModWebPageModel,
-        kind: NodeOperationKind,
-        user: ModWebUser,
-    ) -> tuple[NodeOperationView, ...]:
-        """List app-scoped operations of one type without their retained logs."""
-
-        payload = await self._remote_json_async(
-            node=self._remote_node_link(model.node_name),
-            app_name=model.app_name,
-            path=_operations_path(kind=kind, app_name=model.app_name),
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-        )
-        raw_operations = payload.get("operations")
-        if not isinstance(raw_operations, list):
-            raise ValueError("Node operation list is invalid.")
-        views: list[NodeOperationView] = []
-        for raw_operation in cast(list[object], raw_operations):
-            if not isinstance(raw_operation, Mapping):
-                raise ValueError("Node operation list contains an invalid record.")
-            views.append(
-                NodeOperationView.from_mapping(cast(Mapping[str, object], raw_operation))
-            )
-        return tuple(views)
-
-    async def _cancel_node_operation(
-        self,
-        *,
-        model: ModWebPageModel,
-        operation_id: str,
-        kind: NodeOperationKind,
-        user: ModWebUser,
-    ) -> NodeOperationView:
+    async def _cancel_metadata_job(
+        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
+    ) -> MetadataJobStatus:
         required_level = required_mod_mutation_level(NodeModMutationAction.UPDATE_PROPERTIES)
         if not self._user_has_level(user, required_level):
             raise PermissionError(f"{required_level.name.title()} access is required to cancel mod metadata.")
         payload = await self._remote_json_async(
             node=self._remote_node_link(model.node_name),
             app_name=model.app_name,
-            path=_operation_path(
-                operation_id=operation_id,
-                kind=kind,
-                app_name=model.app_name,
-                cancellation=True,
-            ),
+            path=f"/apps/{quote(model.app_name, safe='')}/mods/metadata/job/{quote(job_id, safe='')}/cancel",
             scopes=(NodeApiScope.MODS_WRITE,),
             user=user,
             method="POST",
             json_payload={},
         )
-        return NodeOperationView.from_mapping(payload)
+        return MetadataJobStatus.model_validate(payload)
 
     @staticmethod
     def _mod_action_label(action: NodeModMutationAction, entry: NodeModEntry) -> str:

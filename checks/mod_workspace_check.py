@@ -83,7 +83,6 @@ def _node_workspace(app: App) -> tuple[FastAPI, Mock]:
         invalidate_client_pack_content=Mock(),
         invalidate_mod_inventory=lambda name: service.invalidate_inventory(name),
         upload_mod_paths=AsyncMock(),
-        operations=Mock(),
     )
     packs = NodeClientPackService(
         node_name=lambda: "test",
@@ -108,7 +107,6 @@ def _node_workspace(app: App) -> tuple[FastAPI, Mock]:
         auth=auth,
         resolve_app=lambda _: app,
         mod_service=service,
-        operation_api=Mock(),
         client_packs=packs,
         api_prefix="/api/node",
         traffic_log=Mock(),

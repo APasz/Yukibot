@@ -7,6 +7,7 @@ import identity
 from _async_utils import run_blocking
 from mirror_service import MirrorService
 from node_api.mod import NodeModEntry
+from node_api.realtime_service import NodeRealtimeService
 
 from . import avatars as mod_web_avatars
 from .actions import ModWebActionsMixin
@@ -35,12 +36,7 @@ from .nicegui_protocols import (
     WebChatRelayPublisher,
     _cast_mod_web_route_ui,
 )
-from .operation_stream import ModWebNodeOperationSnapshot
 from .page_handlers import ModWebPageHandlersMixin
-from .portal_app_installer import (
-    ModWebPortalAppInstallerMixin,
-    PortalAppInstallCoordinator,
-)
 from .remote_node_monitor import RemoteNodeMonitor
 from .routes import ModWebRoutesMixin
 from .runtime_imports import (
@@ -64,7 +60,6 @@ from .stream_broker import (
     ConsoleStreamKey,
     RemoteAppStreamKey,
     RemoteChatStreamKey,
-    RemoteOperationStreamKey,
     SharedAsyncStreamBroker,
 )
 from .streams import ModWebStreamsMixin
@@ -85,7 +80,6 @@ class ModWebService(
     ModWebStreamsMixin,
     ModWebTabsMixin,
     ModWebModelsMixin,
-    ModWebPortalAppInstallerMixin,
     ModWebHomeMixin,
     ModWebStatusMixin,
     ModWebAppPageMixin,
@@ -108,17 +102,11 @@ class ModWebService(
         self._remote_node_monitors_lock = threading.RLock()
         self._mod_update_check_cache_lock = threading.RLock()
         self._mod_update_check_cache: dict[_ModWebModUpdateCacheKey, _ModWebModUpdateCacheEntry] = {}
-        self._portal_app_install_coordinator = PortalAppInstallCoordinator()
-        self._portal_app_install_recovery_task: asyncio.Task[None] | None = None
-        self._portal_app_install_recovery_lock = asyncio.Lock()
-        self._portal_app_install_multiple_warning_active = False
-        self._portal_app_install_recovery_error: str | None = None
         self._remote_app_state_broker: SharedAsyncStreamBroker[
             RemoteAppStreamKey, NodeAppStateStreamEvent
-        ] = SharedAsyncStreamBroker()
-        self._remote_operation_stream_broker: SharedAsyncStreamBroker[
-            RemoteOperationStreamKey, ModWebNodeOperationSnapshot
-        ] = SharedAsyncStreamBroker()
+        ] = SharedAsyncStreamBroker(
+            merge_for_replay=NodeRealtimeService.merge_app_state_stream_events,
+        )
         self._remote_chat_broker: SharedAsyncStreamBroker[
             RemoteChatStreamKey, RemoteChatBrokerEvent
         ] = SharedAsyncStreamBroker()
@@ -332,8 +320,6 @@ class ModWebService(
             self._startup_error = xcp
             log.exception("Mod web server failed")
             self._startup_signal.set()
-        finally:
-            self._backend.node_api.operations.close()
 
     def _import_nicegui(self) -> tuple[ModWebFastApiApp, ModWebRouteUi]:
         try:

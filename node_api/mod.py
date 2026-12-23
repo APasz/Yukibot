@@ -12,13 +12,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from fastapi import HTTPException, UploadFile
 from modmux.models import Provider
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 from pydantic.config import ConfigDict
 
+from _errors import require_type
 from _security import Access_Control, Power_Level
 from node_auth import NodeApiScope
 from apps._config import (
@@ -54,6 +55,7 @@ from apps._mod_catalog import (
 )
 from apps.minecraft.pack_export import PackFormat, PackPurpose
 from .app_state import NodeAppRuntimeSummary
+from .transport import NodeTuple, mapping_object, optional_record, parse_records
 
 if TYPE_CHECKING:
     from apps.gmod.workshop import GmodWorkshopSourceState
@@ -128,6 +130,17 @@ class NodeModSummary:
         }
 
 
+def _nonempty_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _validate_workshop_count(value: object, label: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"Node GMod Workshop {label} must be an integer.")
+    if value < 0:
+        raise ValueError(f"Node GMod Workshop {label} cannot be negative.")
+
+
 @dataclass(frozen=True, slots=True)
 class NodeGmodWorkshopSourceState:
     """Typed GMod Workshop state rendered alongside generic source health."""
@@ -140,27 +153,17 @@ class NodeGmodWorkshopSourceState:
     client_required_count: int
 
     def __post_init__(self) -> None:
-        if self.collection_id is not None and (not isinstance(self.collection_id, str) or not self.collection_id):
+        if self.collection_id is not None and not _nonempty_text(self.collection_id):
             raise ValueError("Node GMod Workshop collection ID must be non-empty text when set.")
-        if self.collection_title is not None and (
-            not isinstance(self.collection_title, str) or not self.collection_title
-        ):
+        if self.collection_title is not None and not _nonempty_text(self.collection_title):
             raise ValueError("Node GMod Workshop collection title must be non-empty text when set.")
         if self.collection_id is None and self.collection_title is not None:
             raise ValueError("Node GMod Workshop collection title requires a collection ID.")
-        if not isinstance(self.auto_update, bool):
-            raise TypeError("Node GMod Workshop auto-update state must be a bool.")
-        for value, label in (
-            (self.server_mounted_count, "server-mounted count"),
-            (self.client_required_count, "client-required count"),
-        ):
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"Node GMod Workshop {label} must be an integer.")
-            if value < 0:
-                raise ValueError(f"Node GMod Workshop {label} cannot be negative.")
-        if not isinstance(self.client_content_ids, tuple):
-            raise TypeError("Node GMod Workshop client content IDs must be a tuple.")
-        if any(not isinstance(item_id, str) or not item_id for item_id in self.client_content_ids):
+        require_type(self.auto_update, bool, "Node GMod Workshop auto-update state must be a bool.")
+        _validate_workshop_count(self.server_mounted_count, "server-mounted count")
+        _validate_workshop_count(self.client_required_count, "client-required count")
+        require_type(self.client_content_ids, tuple, "Node GMod Workshop client content IDs must be a tuple.")
+        if not all(map(_nonempty_text, self.client_content_ids)):
             raise ValueError("Node GMod Workshop client content IDs must be non-empty text.")
         if len(set(self.client_content_ids)) != len(self.client_content_ids):
             raise ValueError("Node GMod Workshop client content IDs must be unique.")
@@ -203,38 +206,21 @@ class NodeGmodWorkshopSourceState:
 
 
 @dataclass(frozen=True, slots=True)
-class NodeModSourceStatus:
+class NodeModSourceStatus(ModSourceStatus):
     """Generic source health plus an optional typed source-specific state."""
 
-    source: ModSourceKind
-    label: str
-    healthy: bool = True
-    warning: str | None = None
-    using_cached_entries: bool = False
     gmod_workshop_state: NodeGmodWorkshopSourceState | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.source, ModSourceKind):
-            raise TypeError("Node mod source status source must be a ModSourceKind.")
-        if not isinstance(self.label, str) or not self.label.strip():
-            raise ValueError("Node mod source status label must be non-empty text.")
-        if not isinstance(self.healthy, bool):
-            raise TypeError("Node mod source status healthy must be a bool.")
-        if self.warning is not None and (not isinstance(self.warning, str) or not self.warning.strip()):
-            raise ValueError("Node mod source status warning must be non-empty text when set.")
-        if not isinstance(self.using_cached_entries, bool):
-            raise TypeError("Node mod source status cached-entry flag must be a bool.")
+        ModSourceStatus.__post_init__(self)
         if self.gmod_workshop_state is not None:
-            if not isinstance(self.gmod_workshop_state, NodeGmodWorkshopSourceState):
-                raise TypeError("Node GMod Workshop source state must be a NodeGmodWorkshopSourceState.")
+            require_type(
+                self.gmod_workshop_state,
+                NodeGmodWorkshopSourceState,
+                "Node GMod Workshop source state must be a NodeGmodWorkshopSourceState.",
+            )
             if self.source is not ModSourceKind.STEAM_WORKSHOP:
                 raise ValueError("Node GMod Workshop source state belongs to a different source.")
-        if self.healthy and self.warning is not None:
-            raise ValueError("Healthy node mod sources cannot carry a warning.")
-        if self.healthy and self.using_cached_entries:
-            raise ValueError("Healthy node mod sources cannot report cached fallback entries.")
-        if not self.healthy and self.warning is None:
-            raise ValueError("Unhealthy node mod sources require a warning.")
 
     @classmethod
     def from_source_status(
@@ -259,9 +245,6 @@ class NodeModSourceStatus:
             source = ModSourceKind(raw_source)
         except ValueError as xcp:
             raise ValueError("Node mod source status source is invalid.") from xcp
-        raw_gmod_workshop_state = payload.get("gmod_workshop_state")
-        if raw_gmod_workshop_state is not None and not isinstance(raw_gmod_workshop_state, Mapping):
-            raise ValueError("Node GMod Workshop source state is invalid.")
         return cls(
             source=source,
             label=required_string(payload, "label"),
@@ -272,10 +255,9 @@ class NodeModSourceStatus:
                 if "using_cached_entries" in payload
                 else False
             ),
-            gmod_workshop_state=(
-                None
-                if raw_gmod_workshop_state is None
-                else NodeGmodWorkshopSourceState.from_mapping(raw_gmod_workshop_state)
+            gmod_workshop_state=optional_record(
+                NodeGmodWorkshopSourceState, payload.get("gmod_workshop_state"),
+                error="Node GMod Workshop source state is invalid.",
             ),
         )
 
@@ -333,8 +315,7 @@ class NodeModEntry:
         # needs one beyond its logical filename.
         if self.source is ModSourceKind.LOCAL and self.source_key == self.name:
             object.__setattr__(self, "source_key", None)
-        if not isinstance(self.client_required, bool):
-            raise TypeError("Node mod client-required state must be a bool.")
+        require_type(self.client_required, bool, "Node mod client-required state must be a bool.")
 
     @property
     def reference(self) -> ModReference:
@@ -444,18 +425,12 @@ class NodeModEntry:
         added: str = required_string(payload, "added")
         size_bytes: int = required_int(payload, "size_bytes")
         size_text: str = required_string(payload, "size_text")
-        raw_client_pack: object | None = payload.get("client_pack")
-        if raw_client_pack is not None and not isinstance(raw_client_pack, Mapping):
-            raise ValueError("Node mod client_pack is invalid.")
-        raw_metadata_overrides: object | None = payload.get("metadata_overrides")
-        if raw_metadata_overrides is not None and not isinstance(raw_metadata_overrides, Mapping):
-            raise ValueError("Node mod metadata overrides are invalid.")
+        raw_client_pack = payload.get("client_pack")
+        raw_metadata_overrides = payload.get("metadata_overrides")
         raw_mod_pages: object = payload.get("mod_pages", ())
         if not isinstance(raw_mod_pages, (list, tuple)):
             raise ValueError("Node mod pages are invalid.")
-        raw_platforms: object | None = payload.get("platforms")
-        if raw_platforms is not None and not isinstance(raw_platforms, Mapping):
-            raise ValueError("Node mod platform metadata is invalid.")
+        raw_platforms = payload.get("platforms")
         if raw_mod_type is not None:
             mod_type: ModType = ModType(raw_mod_type)
         elif download_block_reason == ModDownloadBlockReason.BUILTIN.value:
@@ -464,7 +439,9 @@ class NodeModEntry:
             mod_type = ModType.COREMOD
         else:
             mod_type = ModType.REGULAR
-        client_pack_payload: dict[Any, object] = {} if raw_client_pack is None else dict(raw_client_pack)
+        client_pack_payload = {} if raw_client_pack is None else dict(
+            mapping_object(raw_client_pack, error="Node mod client_pack is invalid.")
+        )
         client_pack_payload.setdefault("included_in_client", mod_type.included_in_client_by_default)
         client_pack: ClientPackConfig = ClientPackConfig.model_validate(client_pack_payload)
         raw_placement: str | None = optional_string(payload, "placement")
@@ -520,13 +497,17 @@ class NodeModEntry:
             metadata_overrides=(
                 ModMetadataOverrides()
                 if raw_metadata_overrides is None
-                else ModMetadataOverrides.model_validate(dict(raw_metadata_overrides))
+                else ModMetadataOverrides.model_validate(
+                    mapping_object(raw_metadata_overrides, error="Node mod metadata overrides are invalid.")
+                )
             ),
             client_pack=client_pack,
             platforms=(
                 ModPlatformMetadata()
                 if raw_platforms is None
-                else ModPlatformMetadata.model_validate(dict(raw_platforms))
+                else ModPlatformMetadata.model_validate(
+                    mapping_object(raw_platforms, error="Node mod platform metadata is invalid.")
+                )
             ),
             source=source,
             source_key=reference.source_key,
@@ -668,17 +649,37 @@ class NodeModPageResolveRequest(NodeLauncherProviderSelectionRequest):
     mod_pages: tuple[ModPageLink, ...]
 
 
+class MetadataKind(StrEnum):
+    DISCOVERY = "discovery"
+    APPLY = "apply"
+
+
+class MetadataState(StrEnum):
+    RUNNING = "running"
+    CANCEL_REQUESTED = "cancel_requested"
+    SUCCEEDED = "succeeded"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+    @property
+    def active(self) -> bool:
+        return self in (MetadataState.RUNNING, MetadataState.CANCEL_REQUESTED)
+
+
+class MetadataJobStatus(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    job_id: str = Field(min_length=1)
+    kind: MetadataKind
+    state: MetadataState = MetadataState.RUNNING
+    summary: str
+    detail: str | None = None
+
+
 class NodeBulkLauncherMetadataRequest(BaseModel):
-    mod_names: tuple[str, ...] = ()
+    mod_names: NodeTuple[str] = ()
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    @field_validator("mod_names", mode="before")
-    @classmethod
-    def validate_mod_names(cls, raw: object) -> object:
-        if not isinstance(raw, (list, tuple)):
-            raise TypeError("bulk launcher metadata mod names must be a list")
-        return raw
 
     @model_validator(mode="after")
     def validate_unique_mod_names(self) -> NodeBulkLauncherMetadataRequest:
@@ -690,15 +691,8 @@ class NodeBulkLauncherMetadataRequest(BaseModel):
 
 
 class NodeBulkLauncherMetadataApplyRequest(NodeBulkLauncherMetadataRequest):
-    discovery_operation_id: str = Field(min_length=1)
-    apply_suggested_type_mod_names: tuple[str, ...] = ()
-
-    @field_validator("apply_suggested_type_mod_names", mode="before")
-    @classmethod
-    def validate_apply_suggested_type_mod_names(cls, raw: object) -> object:
-        if not isinstance(raw, (list, tuple)):
-            raise TypeError("bulk launcher metadata type selections must be a list")
-        return raw
+    discovery_id: str = Field(min_length=1)
+    apply_suggested_type_mod_names: NodeTuple[str] = ()
 
     @model_validator(mode="after")
     def validate_type_selections(self) -> NodeBulkLauncherMetadataApplyRequest:
@@ -766,9 +760,6 @@ class NodeModMutationResult:
             action = NodeModMutationAction(raw_action)
         except ValueError as xcp:
             raise ValueError("Node mod mutation action is invalid.") from xcp
-        raw_mod = payload.get("mod")
-        if raw_mod is not None and not isinstance(raw_mod, Mapping):
-            raise ValueError("Node mod mutation mod is invalid.")
         return cls(
             app_name=app_name,
             app_friendly=app_friendly,
@@ -776,7 +767,7 @@ class NodeModMutationResult:
             mod_name=mod_name,
             action=action,
             message=message,
-            mod=NodeModEntry.from_mapping(raw_mod) if raw_mod is not None else None,
+            mod=optional_record(NodeModEntry, payload.get("mod"), error="Node mod mutation mod is invalid."),
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -801,9 +792,7 @@ class NodeModUploadResult:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeModUploadResult:
-        raw_mod = payload.get("mod")
-        if not isinstance(raw_mod, Mapping):
-            raise ValueError("Node mod upload mod is invalid.")
+        raw_mod = mapping_object(payload.get("mod"), error="Node mod upload mod is invalid.")
         return cls(
             app_name=required_string(payload, "app_name"),
             app_friendly=required_string(payload, "app_friendly"),
@@ -832,14 +821,7 @@ class NodeModUploadBatchResult:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> NodeModUploadBatchResult:
-        raw_mods = payload.get("mods")
-        if isinstance(raw_mods, str) or not isinstance(raw_mods, Sequence):
-            raise ValueError("Node mod upload mods are invalid.")
-        mods: list[NodeModEntry] = []
-        for raw_mod in raw_mods:
-            if not isinstance(raw_mod, Mapping):
-                raise ValueError("Node mod upload mods are invalid.")
-            mods.append(NodeModEntry.from_mapping(raw_mod))
+        mods = parse_records(NodeModEntry, payload.get("mods"), error="Node mod upload mods are invalid.")
         if not mods:
             raise ValueError("Node mod upload mods are invalid.")
         return cls(
@@ -847,7 +829,7 @@ class NodeModUploadBatchResult:
             app_friendly=required_string(payload, "app_friendly"),
             node=required_string(payload, "node"),
             message=required_string(payload, "message"),
-            mods=tuple(mods),
+            mods=mods,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -892,30 +874,17 @@ class NodeModList:
         app_name = required_string(payload, "app_name")
         app_friendly = required_string(payload, "app_friendly")
         node = required_string(payload, "node")
-        raw_summary = payload.get("summary")
-        raw_app_stats = payload.get("app_stats")
-        raw_source_statuses = payload.get("source_statuses", ())
-        if not isinstance(raw_summary, Mapping):
-            raise ValueError("Node mod list summary is invalid.")
-        if raw_app_stats is not None and not isinstance(raw_app_stats, Mapping):
-            raise ValueError("Node mod list app_stats are invalid.")
-        if not isinstance(raw_source_statuses, Sequence) or isinstance(raw_source_statuses, (str, bytes)):
-            raise ValueError("Node mod list source statuses are invalid.")
-        raw_mods = payload.get("mods")
-        if not isinstance(raw_mods, Sequence) or isinstance(raw_mods, (str, bytes)):
-            raise ValueError("Node mod list mods are invalid.")
-        mods: list[NodeModEntry] = []
-        for raw_mod in raw_mods:
-            if not isinstance(raw_mod, Mapping):
-                raise ValueError("Node mod list contains an invalid mod entry.")
-            mods.append(NodeModEntry.from_mapping(raw_mod))
+        raw_summary = mapping_object(payload.get("summary"), error="Node mod list summary is invalid.")
+        mods = parse_records(
+            NodeModEntry, payload.get("mods"), error="Node mod list mods are invalid.",
+            item_error="Node mod list contains an invalid mod entry.",
+        )
         if len({mod.id for mod in mods}) != len(mods):
             raise ValueError("Node mod list contains duplicate source-qualified mod IDs.")
-        source_statuses: list[NodeModSourceStatus] = []
-        for raw_status in raw_source_statuses:
-            if not isinstance(raw_status, Mapping):
-                raise ValueError("Node mod list contains an invalid source status.")
-            source_statuses.append(NodeModSourceStatus.from_mapping(raw_status))
+        source_statuses = parse_records(
+            NodeModSourceStatus, payload.get("source_statuses", ()), error="Node mod list source statuses are invalid.",
+            item_error="Node mod list contains an invalid source status.",
+        )
         if len({status.source for status in source_statuses}) != len(source_statuses):
             raise ValueError("Node mod list source statuses must be unique by source.")
         return cls(
@@ -923,9 +892,11 @@ class NodeModList:
             app_friendly=app_friendly,
             node=node,
             summary=NodeModSummary.from_mapping(raw_summary),
-            mods=tuple(mods),
-            app_stats=NodeAppRuntimeSummary.from_mapping(raw_app_stats) if raw_app_stats is not None else None,
-            source_statuses=tuple(source_statuses),
+            mods=mods,
+            app_stats=optional_record(
+                NodeAppRuntimeSummary, payload.get("app_stats"), error="Node mod list app_stats are invalid.",
+            ),
+            source_statuses=source_statuses,
             upload_limits=NodeModUploadLimits.model_validate(payload["upload_limits"]) if payload.get("upload_limits") is not None else None,
         )
 

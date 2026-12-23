@@ -204,13 +204,15 @@ class App_Manager(metaclass=config.Singleton):
                 changing.remove(key)
 
     @contextmanager
-    def save_change(self, app: ManagedApp) -> Generator[None]:
-        """Reserve this installation against launch and removal while a worker owns its saves."""
+    def instance_maintenance(self, app: ManagedApp) -> Generator[None]:
+        """Reserve a managed installation against concurrent launch, removal and file changes."""
         with self._instance_change(app.name):
             if self._apps_mapping().get(app.name) is not app:
                 raise RuntimeError("Instance was replaced. Refresh the workspace.")
             if app.name.casefold() in self._pending_start_name_keys():
                 raise RuntimeError("The server is starting.")
+            if app.update_in_progress:
+                raise RuntimeError(f"{app.friendly} is updating or verifying.")
             yield
 
     @staticmethod
@@ -546,9 +548,9 @@ class App_Manager(metaclass=config.Singleton):
             app = self.get(name)
         if not app.cfg.enabled:
             raise LookupError("App Not Enabled")
-        if blocker := self.start_blocker(app):
-            raise RuntimeError(blocker.message)
         with self._instance_change(app.name):
+            if blocker := self.start_blocker(app):
+                raise RuntimeError(blocker.message)
             if app.save_import_pending:
                 await app.recover_saves()
             if app.settings:
@@ -1062,12 +1064,7 @@ class App_Manager(metaclass=config.Singleton):
         previous_steam_update: SteamUpdateConfig | None,
         next_steam_update: SteamUpdateConfig | None,
     ) -> None:
-        if app.updater is None:
-            return
-        current_status = app.updater.status()
-        if current_status is None or not current_status.running:
-            return
-        if previous_steam_update != next_steam_update:
+        if previous_steam_update != next_steam_update and app.update_in_progress:
             raise ValueError("Cannot change Steam update configuration while an update is running.")
 
     def _sync_app_steam_updater(
@@ -1294,6 +1291,8 @@ class App_Manager(metaclass=config.Singleton):
                 raise ValueError(f"App instance `{app.name}` is no longer managed.")
             if app.name.casefold() in self._pending_start_name_keys():
                 raise RuntimeError(f"Cannot delete {app.friendly} while it is starting.")
+            if app.update_in_progress:
+                raise RuntimeError(f"Cannot delete {app.friendly} while it is updating or verifying.")
 
             directory = self._instance_deletion_directory(app)
             if directory.exists() and not directory.is_dir():

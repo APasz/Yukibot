@@ -39,7 +39,7 @@ from web_api.status_routes import create_status_router  # noqa: E402
 from web_api.user_settings_routes import create_user_settings_router  # noqa: E402
 from web_api.home_routes import create_home_router  # noqa: E402
 from web_api.monitor_routes import create_monitor_router  # noqa: E402
-from web_api.monitor_models import MonitorOperations, MonitorSnapshot  # noqa: E402
+from web_api.monitor_models import MonitorSnapshot  # noqa: E402
 from web_api.home_models import HomeSnapshot  # noqa: E402
 from web_api.workspace_routes import create_workspace_router  # noqa: E402
 from web_api.workspace_shell import WorkspaceSnapshot, ConsoleOutput  # noqa: E402
@@ -74,9 +74,10 @@ def http_error_templates() -> dict[str, object]:
     for page in templates:
         if not page.icon_markup:
             raise ValueError(f"Missing HTTP error illustration for {page.title!r}")
+        values: dict[str, object] = asdict(page)
         fields = {
             key: value
-            for key, value in asdict(page).items()
+            for key, value in values.items()
             if value is not None and key not in {"icon_markup", "badge_text"}
         }
         fields["illustration"] = illustrations.setdefault(page.icon_markup, len(illustrations))
@@ -123,7 +124,6 @@ def main() -> None:
     application.add_api_route("/contracts/workspace/snapshot", contract_only, response_model=WorkspaceSnapshot)
     application.add_api_route("/contracts/workspace/output", contract_only, response_model=ConsoleOutput)
     application.include_router(create_monitor_router())
-    application.add_api_route("/contracts/monitor/operations", contract_only, response_model=MonitorOperations)
     application.include_router(create_properties_router())
     application.include_router(create_mod_router())
     application.include_router(create_config_router())
@@ -133,7 +133,6 @@ def main() -> None:
     (destination / "frontend-fallback.html").write_text(frontend_fallback_html(), encoding="utf-8", newline="\n")
     for name, schema in (
         ("monitor-snapshot.schema.json", MonitorSnapshot.model_json_schema()),
-        ("monitor-operations.schema.json", MonitorOperations.model_json_schema()),
         ("home-snapshot.schema.json", HomeSnapshot.model_json_schema()),
         ("chat-snapshot.schema.json", ChatSnapshot.model_json_schema()),
         ("workspace-snapshot.schema.json", WorkspaceSnapshot.model_json_schema()),

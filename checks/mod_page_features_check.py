@@ -1,23 +1,29 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import cast
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
 import pytest
+from modmux.models import Provider
+from nicegui.elements.button import Button
 from nicegui.elements.card import Card
 from nicegui.elements.checkbox import Checkbox
+from nicegui.events import TableSelectionEventArguments
 
+from apps._config import (
+    BulkLauncherMetadataDiscovery,
+    BulkLauncherMetadataEntry,
+    BulkLauncherMetadataStatus,
+    ModPlatformMetadata,
+    ModrinthModMetadata,
+)
 from checks.mod_page_helpers import mod_entry, page_context
 from node_api.mod import NodeModMutationAction
-from node_api.operation_service import NodeOperationView
-from node_api.operations import (
-    NodeOperationKind,
-    NodeOperationRecord,
-    NodeOperationState,
-)
-from node_auth import NodeApiScope
+from node_api.mod import MetadataJobStatus, MetadataKind, MetadataState
 from web_dash.mod_browser import ModBrowser
 from web_dash.mod_client_pack import ClientPackPanel
 from web_dash.mod_metadata import ModMetadataPanel
@@ -27,7 +33,8 @@ from web_dash.service import ModWebService
 @pytest.mark.parametrize("manual_changelog", ["", "Adjusted server settings."])
 def test_names_changes_can_be_published_without_a_manual_changelog(manual_changelog: str) -> None:
     service = ModWebService()
-    ui = MagicMock()
+    notify = Mock()
+    ui = MagicMock(notify=notify)
     page = page_context(ui)
     automated_changelog = "Updated names lists:\n- Eko’s Familiar Foes · Zombies and animals"
     page = replace(page, model=replace(
@@ -49,34 +56,21 @@ def test_names_changes_can_be_published_without_a_manual_changelog(manual_change
     assert remote_json.call_args.kwargs["json_payload"] == {
         "changelog": f"{manual_changelog}\n\n{automated_changelog}" if manual_changelog else automated_changelog,
     }
-    ui.notify.assert_called_once_with("Published client pack.", type="positive")
+    notify.assert_called_once_with("Published client pack.", type="positive")
 
 
-def running_operation() -> NodeOperationView:
-    return NodeOperationView(
-        record=NodeOperationRecord(
-            operation_id="metadata-operation",
-            kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-            node_name="test-node",
-            app_name="minecraft_alpha",
-            subject="Mods",
-            state=NodeOperationState.RUNNING,
-            summary="Checking mods",
-            requested_by_user_id=42,
-            created_at_unix_ms=1,
-        ),
-        kind_label="Metadata discovery",
-        cancellable=True,
-        cancellation_scope=NodeApiScope.MODS_WRITE,
-        cancellation_app_name="minecraft_alpha",
-    )
+def running_operation() -> MetadataJobStatus:
+    return MetadataJobStatus(job_id="metadata-operation", kind=MetadataKind.DISCOVERY, summary="Checking mods")
 
 
 def test_bulk_selection_batches_checkbox_events_and_preserves_page_order() -> None:
     entries = tuple(mod_entry(name=f"mod-{index}.jar") for index in range(80))
     service = ModWebService()
-    ui = MagicMock()
-    ui.refreshable.side_effect = lambda function: function
+
+    def refreshable[T](function: T) -> T:
+        return function
+
+    ui = MagicMock(refreshable=refreshable)
     with (
         patch.object(service, "_user_has_level", return_value=True),
         patch.object(
@@ -87,10 +81,7 @@ def test_bulk_selection_batches_checkbox_events_and_preserves_page_order() -> No
     ):
         browser = ModBrowser(page=page_context(ui, entries), services=service)
     for entry in entries[::2]:
-        checkbox = Mock(spec=Checkbox)
-        checkbox.set_value.side_effect = lambda selected, mod_id=entry.id: (
-            browser.set_selected(mod_id, selected)
-        )
+        checkbox = Mock(spec=Checkbox, set_value=Mock(side_effect=partial(browser.set_selected, entry.id)))
         browser.checkboxes[entry.id] = cast(Checkbox, checkbox)
 
     with patch.object(browser, "update_count") as update_count:
@@ -110,27 +101,64 @@ def test_bulk_selection_batches_checkbox_events_and_preserves_page_order() -> No
         cast(Mock, checkbox.set_value).assert_any_call(False)
 
 
+def test_metadata_review_keeps_only_unique_exact_matches_by_name() -> None:
+    exact = BulkLauncherMetadataEntry(
+        mod_name="matched.jar",
+        friendly_name="Matched",
+        status=BulkLauncherMetadataStatus.EXACT,
+        platforms=ModPlatformMetadata(modrinth=ModrinthModMetadata(
+            page_url="https://modrinth.com/mod/example",
+            project_id="project",
+            version_id="version",
+            download_url="https://cdn.modrinth.com/example.jar",
+        )),
+        matched_providers=(Provider.MODRINTH,),
+    )
+    unmatched = BulkLauncherMetadataEntry(
+        mod_name="missing.jar", friendly_name="Missing", status=BulkLauncherMetadataStatus.UNMATCHED,
+    )
+    service = ModWebService()
+    table = Mock()
+    selected = PropertyMock()
+    type(table).selected = selected
+    table.configure_mock(**{"props.return_value.classes.return_value": table})
+    make_table = Mock(return_value=table)
+    panel = ModMetadataPanel(page=page_context(MagicMock(table=make_table)), services=service)
+    result = BulkLauncherMetadataDiscovery(entries=(exact, unmatched))
+    with patch.object(service, "_bulk_mod_metadata_discovery_result", return_value=result):
+        asyncio.run(panel.show_bulk_mod_metadata_discovery("discovery"))
+
+    assert make_table.call_args.kwargs["row_key"] == "name"
+    rows = cast(list[dict[str, object]], make_table.call_args.kwargs["rows"])
+    select = cast(Callable[[TableSelectionEventArguments], None], make_table.call_args.kwargs["on_select"])
+    selected.assert_called_with([rows[0]])
+    select(Mock(selection=[rows[1], {"name": "stale.jar"}]))
+    selected.assert_called_with([])
+    select(Mock(selection=[{"name": exact.mod_name}, *rows]))
+    selected.assert_called_with([rows[0]])
+
+
 def test_metadata_status_stays_hidden_during_selection() -> None:
     service = ModWebService()
     panel = ModMetadataPanel(page=page_context(MagicMock()), services=service)
-    button = MagicMock()
-    panel.metadata_status_button = button
+    set_visibility = Mock()
+    panel.metadata_status_button = MagicMock(spec=Button, set_visibility=set_visibility)
     panel.set_selection_mode(True)
     panel.set_metadata_status("Checking mods", running=True)
-    button.set_visibility.assert_called_with(False)
+    set_visibility.assert_called_with(False)
     panel.set_selection_mode(False)
-    button.set_visibility.assert_called_with(True)
+    set_visibility.assert_called_with(True)
     panel.close()
 
 
-def test_page_cleanup_stops_observation_without_cancelling_the_node_operation() -> None:
+def test_page_cleanup_stops_observation_without_cancelling_the_metadata_job() -> None:
     async def check() -> None:
         service = ModWebService()
         ui = MagicMock()
         polling = asyncio.Event()
         stopped = asyncio.Event()
 
-        async def poll(**_kwargs: object) -> NodeOperationView:
+        async def poll(**_kwargs: object) -> MetadataJobStatus:
             polling.set()
             try:
                 await asyncio.Future[None]()
@@ -142,17 +170,17 @@ def test_page_cleanup_stops_observation_without_cancelling_the_node_operation() 
         with (
             patch.object(service, "_register_client_cleanup") as register_cleanup,
             patch.object(
-                service, "_node_operation", side_effect=poll
+                service, "_metadata_job", side_effect=poll
             ) as node_operation,
             patch.object(
-                service, "_cancel_node_operation", new_callable=AsyncMock
+                service, "_cancel_metadata_job", new_callable=AsyncMock
             ) as cancel_operation,
             patch("web_dash.mod_metadata._BULK_METADATA_OPERATION_POLL_SECONDS", 0.0),
         ):
             panel = ModMetadataPanel(page=page_context(ui), services=service)
             panel.metadata_ui_container = cast(Card, MagicMock())
             panel.run_metadata_operation(
-                kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
+                kind=MetadataKind.DISCOVERY,
                 start=None,
                 initial_operation=running_operation(),
                 on_succeeded=on_succeeded,
@@ -181,7 +209,7 @@ def test_closed_metadata_page_cannot_start_an_operation() -> None:
         starter = AsyncMock(return_value=running_operation())
         with pytest.raises(RuntimeError, match="closed"):
             panel.start_metadata_operation(
-                kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
+                kind=MetadataKind.DISCOVERY,
                 start=starter,
                 on_succeeded=AsyncMock(),
             )
@@ -197,7 +225,7 @@ def test_metadata_cleanup_before_observation_starts_clears_operation_state() -> 
         )
         panel.metadata_ui_container = cast(Card, MagicMock())
         panel.run_metadata_operation(
-            kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
+            kind=MetadataKind.DISCOVERY,
             start=None,
             initial_operation=running_operation(),
             on_succeeded=AsyncMock(),
@@ -207,8 +235,7 @@ def test_metadata_cleanup_before_observation_starts_clears_operation_state() -> 
         panel.close()
         await asyncio.gather(task, return_exceptions=True)
         assert panel.metadata_operation_task is None
-        assert panel.metadata_operation_id is None
-        assert panel.metadata_operation_kind is None
+        assert panel.metadata_job_id is None
 
     asyncio.run(check())
 
@@ -219,42 +246,35 @@ def test_late_cancellation_failure_does_not_reset_a_new_operation() -> None:
         panel = ModMetadataPanel(page=page_context(MagicMock()), services=service)
         panel.metadata_ui_container = cast(Card, MagicMock())
         first = running_operation()
-        second = replace(first, record=replace(first.record, operation_id="second"))
+        second = first.model_copy(update={"job_id": "second"})
         finish_first = asyncio.Event()
         cancel_started = asyncio.Event()
         fail_first_cancel = asyncio.Event()
 
-        async def poll(*, operation_id: str, **_kwargs: object) -> NodeOperationView:
-            if operation_id == first.record.operation_id:
+        async def poll(**_kwargs: object) -> MetadataJobStatus:
+            if panel.metadata_job_id == first.job_id:
                 await finish_first.wait()
-                return replace(
-                    first,
-                    record=replace(
-                        first.record,
-                        state=NodeOperationState.SUCCEEDED,
-                        finished_at_unix_ms=2,
-                    ),
-                )
+                return first.model_copy(update={"state": MetadataState.SUCCEEDED})
             await asyncio.Future[None]()
             raise AssertionError("The new observer must be cancelled during cleanup.")
 
-        async def cancel(*, operation_id: str, **_kwargs: object) -> None:
-            if operation_id == first.record.operation_id:
+        async def cancel(*, job_id: str, **_kwargs: object) -> None:
+            if job_id == first.job_id:
                 cancel_started.set()
                 await fail_first_cancel.wait()
                 raise RuntimeError("Old cancellation failed")
             await asyncio.Future[None]()
 
         with (
-            patch.object(service, "_node_operation", new=AsyncMock(side_effect=poll)),
+            patch.object(service, "_metadata_job", new=AsyncMock(side_effect=poll)),
             patch.object(
-                service, "_cancel_node_operation", new=AsyncMock(side_effect=cancel)
+                service, "_cancel_metadata_job", new=AsyncMock(side_effect=cancel)
             ),
             patch("web_dash.mod_metadata._BULK_METADATA_OPERATION_POLL_SECONDS", 0.0),
         ):
             try:
                 panel.run_metadata_operation(
-                    kind=first.record.kind,
+                    kind=first.kind,
                     start=None,
                     initial_operation=first,
                     on_succeeded=AsyncMock(),
@@ -270,7 +290,7 @@ def test_late_cancellation_failure_does_not_reset_a_new_operation() -> None:
                 finish_first.set()
                 await asyncio.wait_for(first_task, timeout=1)
                 panel.run_metadata_operation(
-                    kind=second.record.kind,
+                    kind=second.kind,
                     start=None,
                     initial_operation=second,
                     on_succeeded=AsyncMock(),

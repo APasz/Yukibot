@@ -149,6 +149,3 @@ class NodeApiHttpService:
             self._startup_error = xcp
             log.exception("Node API server failed")
             self._startup_signal.set()
-        finally:
-            # begin_shutdown requests cancellation. Workers can still write until the server exits.
-            self._node_api.operations.close()

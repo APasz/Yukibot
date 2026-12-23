@@ -147,7 +147,7 @@ def _write_blocker(app: App, policy: SavePolicy, running: bool, recovery_require
         return RECOVERY_REQUIRED
     if app.settings and app.settings.app.config_warning:
         return app.settings.app.config_warning
-    if (status := app.update_status) is not None and status.running:
+    if app.update_in_progress:
         return "Wait for the server update to finish."
     return None
 
@@ -378,7 +378,7 @@ class NodeSaveService:
     async def _mutation(self, app: App, actor: int, *, storage: bool = True) -> AsyncGenerator[_Inventory]:
         """Reserve storage before re-reading it so maintenance cannot invalidate the review."""
         guard = storage and policy_for(app).format is not SaveFormat.LIVE
-        with self._manager().save_change(app):
+        with self._manager().instance_maintenance(app):
             if not guard and app.save_import_pending:
                 raise SaveRecoveryError(RECOVERY_REQUIRED)
             async with app.save_mutation_guard() if guard else nullcontext():

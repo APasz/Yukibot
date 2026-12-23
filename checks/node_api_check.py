@@ -122,6 +122,7 @@ from apps._updater import (
     AppUpdateBranchState,
     AppUpdateInfo,
     AppUpdateOperationKind,
+    UpdateBranchConflict,
     AppUpdateOperationResult,
     AppUpdateProviderKind,
     AppUpdateState,
@@ -197,6 +198,7 @@ from node_api.app_installer import (
 )
 from node_api.app_state import (
     NodeAppActionRequest,
+    NodeAppUpdateRequest,
     NodeAppBranchRequest,
     NodeAppDetailsRequest,
     NodeAppRenameRequest,
@@ -270,12 +272,11 @@ from node_api.node import (
     NodeDiskSettingsMutationResult,
     NodeFontSourceSettingsMutationResult,
 )
-from node_api.operations import NodeOperationKind, NodeOperationRecord, NodeOperationState
+from node_api.mod import MetadataJobStatus, MetadataState
 from node_api.realtime_service import NodeRealtimeService
 from node_api.relay import NodeRelayTTSRequest, RemoteRelayTTSForwarder
 from node_api.request_auth import NodeRequestAuth, NodeRequestContext
 from node_api.route_contracts import DiscordHealthComponentState, DiscordHealthSnapshot, DiscordServiceState
-from node_api.http import NodeApiHttpService
 from node_api.service import NodeApiService
 from node_api.settings import NodeSettingEntry, NodeSettingForcedState, NodeSettingList
 from node_api.storage_routes import FACTORIO_MOD_SETTINGS_ACCESS_LEVEL
@@ -310,7 +311,7 @@ async def _asgi_request(
         return await client.request(method, path, headers=headers, json=json_payload)
 
 
-class _DummyApp(App[Any]):
+class _DummyApp(App[App_Config]):
     async def start(self) -> bool:
         return True
 
@@ -487,6 +488,22 @@ class _DummySettingsApp(App_Settings):
 
     def save(self) -> None:
         self.saved = True
+
+
+def _allow_permissions(service: NodeApiService) -> AsyncMock:
+    """Allow permission checks and retain the mock for assertions."""
+    perm_check = AsyncMock()
+    service.set_acl(Mock(spec=Access_Control, perm_check=perm_check))
+    return perm_check
+
+
+def _blueprint_access(user_id: int, level: Power_Level) -> bool:
+    return user_id == 999 and level == Power_Level.sudo
+
+
+def _running_updater() -> Mock:
+    status = AppUpdateStatus(state=AppUpdateState.RUNNING, summary="Updating")
+    return Mock(status=Mock(return_value=status))
 
 
 def _build_app(
@@ -1033,13 +1050,6 @@ class NodeApiTests(unittest.TestCase):
             Power_Level.sudo,
         )
         self.assertEqual(
-            service.request_auth.required_web_level(
-                app_name=None,
-                scopes=(NodeApiScope.OPERATIONS_READ,),
-            ),
-            Power_Level.sudo,
-        )
-        self.assertEqual(
             service.request_auth.required_web_level(app_name=None, scopes=(NodeApiScope.NODE_MANAGE,)),
             Power_Level.root,
         )
@@ -1067,7 +1077,7 @@ class NodeApiTests(unittest.TestCase):
         acl = Mock()
         acl.can = Mock(return_value=False)
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        service.set_acl(acl)
 
         result: NodeConsoleActionList = service.build_console_action_list(app=app, actor_user_id=42)
 
@@ -1098,7 +1108,7 @@ class NodeApiTests(unittest.TestCase):
         acl = Mock()
         acl.can = Mock(return_value=True)
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        service.set_acl(acl)
 
         result = service.build_console_action_list(app=app, actor_user_id=42)
 
@@ -1125,7 +1135,7 @@ class NodeApiTests(unittest.TestCase):
         acl = Mock()
         acl.can = Mock(return_value=True)
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        service.set_acl(acl)
 
         result: NodeConsoleActionList = service.build_console_action_list(app=app, actor_user_id=42)
 
@@ -1156,7 +1166,7 @@ class NodeApiTests(unittest.TestCase):
         acl = Mock()
         acl.can = Mock(return_value=True)
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        service.set_acl(acl)
 
         result: NodeConsoleActionList = service.build_console_action_list(app=app, actor_user_id=42)
 
@@ -1180,7 +1190,7 @@ class NodeApiTests(unittest.TestCase):
         acl = Mock()
         acl.can = Mock(return_value=True)
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        service.set_acl(acl)
 
         result: NodeConsoleActionList = service.build_console_action_list(app=app, actor_user_id=42)
 
@@ -1275,16 +1285,14 @@ class NodeApiTests(unittest.TestCase):
             parameter=parameter,
         )
         app = _build_console_action_app(actions=(action,), running=True)
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        perm_check = _allow_permissions(service)
 
         result: NodeConsoleActionExecutionResult = asyncio.run(
             service.execute_console_action(app=app, action_key="say", raw_value="Hello", actor_user_id=42)
         )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.user)
+        perm_check.assert_awaited_once_with(42, Power_Level.user)
         execute.assert_awaited_once_with(app, "Hello")
         other_view = service.build_console_action_list(app=app, actor_user_id=43)
         other_parameter = other_view.actions[0].parameter
@@ -1307,7 +1315,7 @@ class NodeApiTests(unittest.TestCase):
         app = _build_console_action_app(actions=(action,), running=True)
         acl = Mock(perm_check=AsyncMock())
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        service.set_acl(acl)
 
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(service.execute_console_action(
@@ -1333,10 +1341,8 @@ class NodeApiTests(unittest.TestCase):
         app = _build_console_action_app(actions=(action,), running=True)
         app.rcon_requires_online_players_default = True
         app.player_count = AsyncMock(return_value=(0, 20))  # type: ignore[method-assign]
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        _allow_permissions(service)
 
         result: NodeConsoleActionExecutionResult = asyncio.run(
             service.execute_console_action(app=app, action_key="say", raw_value=None, actor_user_id=42)
@@ -1362,10 +1368,8 @@ class NodeApiTests(unittest.TestCase):
         app.rcon_requires_online_players_default = True
         app.cfg.rcon_requires_online_players = False
         app.player_count = AsyncMock(return_value=(0, 20))  # type: ignore[method-assign]
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        _allow_permissions(service)
 
         result: NodeConsoleActionExecutionResult = asyncio.run(
             service.execute_console_action(app=app, action_key="say", raw_value=None, actor_user_id=42)
@@ -1386,10 +1390,8 @@ class NodeApiTests(unittest.TestCase):
             execute=AsyncMock(return_value=ConsoleActionResult(summary="ok")),
         )
         app = _build_console_action_app(actions=(action,), running=False)
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        _allow_permissions(service)
 
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(
@@ -1408,10 +1410,8 @@ class NodeApiTests(unittest.TestCase):
             execute=AsyncMock(side_effect=RuntimeError("Minecraft Alpha API is unavailable.")),
         )
         app = _build_console_action_app(actions=(action,), running=True)
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        _allow_permissions(service)
 
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(
@@ -1430,15 +1430,13 @@ class NodeApiTests(unittest.TestCase):
             stdout_path.write_text("one\ntwo\nthree\n", encoding="utf-8")
             app = _build_console_action_app(actions=(), running=True)
             app.file_stdout = stdout_path
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
             result: NodeConsoleStdoutSnapshot = asyncio.run(
                 service.read_console_stdout(app=app, actor_user_id=42, max_lines=2)
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.user)
+        perm_check.assert_awaited_once_with(42, Power_Level.user)
         self.assertEqual(result.app_name, "minecraft_alpha")
         self.assertEqual(result.lines, ("two", "three"))
         self.assertTrue(result.truncated)
@@ -1466,7 +1464,7 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock()
         manager.apps = {app.name: app}
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
+        service.set_manager(manager)
 
         with patch.object(service, "_app_player_snapshot", new=AsyncMock(return_value=None)):
             entries = asyncio.run(service.list_apps())
@@ -1952,10 +1950,9 @@ class NodeApiTests(unittest.TestCase):
         self.assertIn("/api/node/node-disk-settings", handlers)
         self.assertIn("/api/node/node-font-sources", handlers)
         self.assertIn("/api/node/discord-settings", handlers)
-        self.assertIn("/api/node/operations", handlers)
-        self.assertIn("/api/node/operations/{operation_id}", handlers)
-        self.assertIn("/api/node/operations/{operation_id}/cancel", handlers)
-        self.assertIn("/api/node/operations/stream", handlers)
+        self.assertFalse(any(path.startswith("/api/node/operations") for path in handlers))
+        self.assertIn("/api/node/apps/{app_name}/mods/metadata/job", handlers)
+        self.assertIn("/api/node/apps/{app_name}/mods/metadata/job/{job_id}/cancel", handlers)
         self.assertIn("/api/node/apps/{app_name}/chat/stream", handlers)
         # The OpenAPI schema includes nested private routers.
         paths = app.openapi()["paths"]
@@ -1979,13 +1976,11 @@ class NodeApiTests(unittest.TestCase):
         node_state = AsyncMock()
         app_state = AsyncMock()
         stdout = AsyncMock()
-        operations = AsyncMock()
         with (
             patch.object(service.realtime, "serve_presence_stream", new=presence),
             patch.object(service.realtime, "serve_node_state_stream", new=node_state),
             patch.object(service.realtime, "serve_app_state_stream", new=app_state),
             patch.object(service.realtime, "serve_console_stdout_stream", new=stdout),
-            patch.object(service.realtime, "serve_operation_stream", new=operations),
             patch.object(service.request_auth, "require_websocket_token_access") as require_access,
             patch.object(service, "_resolve_app", return_value=app_instance),
         ):
@@ -2008,10 +2003,6 @@ class NodeApiTests(unittest.TestCase):
                     access_token="token",
                     max_lines=200,
                 )
-                await endpoint_for("/api/node/operations/stream")(
-                    websocket=websocket,
-                    access_token="token",
-                )
 
             asyncio.run(exercise())
 
@@ -2023,31 +2014,21 @@ class NodeApiTests(unittest.TestCase):
             app=app_instance,
             max_lines=200,
         )
-        operations.assert_awaited_once_with(websocket)
-        self.assertEqual(require_access.call_count, 4)
-        require_access.assert_any_call(
-            websocket=websocket,
-            access_token="token",
-            app_name=None,
-            scopes=service.operation_api.stream_read_scopes(),
-        )
-
-    def test_server_exit_releases_the_operation_database(self) -> None:
-        service = NodeApiHttpService()
-        server = Mock()
-        with patch.object(service._node_api.operations, "close") as close:
-            server.run.side_effect = close.assert_not_called
-            service._run_server(server)
-            server.run.assert_called_once_with()
-            close.assert_called_once_with()
+        self.assertEqual(require_access.call_count, 3)
 
     def test_shutdown_closes_state_subscriptions_after_realtime_extraction(self) -> None:
         service = NodeApiService()
-        service._app_state_subscriptions.close = Mock()  # type: ignore[method-assign]
+        manager = object.__new__(App_Manager)
+        app = _build_app(Mock())
+        cancel_pending = Mock()
+        app.updater = Mock(cancel_pending=cancel_pending)
+        manager.apps = {app.name: app}
+        service.set_manager(manager)
+        with patch.object(service._app_state_subscriptions, "close") as close:
+            service.begin_shutdown()
 
-        service.begin_shutdown()
-
-        service._app_state_subscriptions.close.assert_called_once_with()  # type: ignore[union-attr]
+        cancel_pending.assert_called_once_with()
+        close.assert_called_once_with()
 
     def test_node_api_does_not_expose_mod_domain_contracts(self) -> None:
         for name in (
@@ -2193,7 +2174,6 @@ class NodeApiTests(unittest.TestCase):
             action=NodeAppMutationAction.UPDATE,
             message="Update queued for Minecraft Alpha.",
             app_stats=None,
-            operation_id="operation-123",
         )
 
         mapped = result.to_mapping()
@@ -2956,9 +2936,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
             service = NodeApiService()
-            acl = Mock()
-            acl.can = Mock(side_effect=lambda user_id, level: user_id == 999 and level == Power_Level.sudo)
-            service.set_acl(cast(Any, acl))
+            service.set_acl(Mock(spec=Access_Control, can=Mock(side_effect=_blueprint_access)))
 
             owner_list: NodeBlueprintList = service.build_blueprint_list(app, actor_user_id=101)
             sudo_list: NodeBlueprintList = service.build_blueprint_list(app, actor_user_id=999)
@@ -3002,9 +2980,7 @@ class NodeApiTests(unittest.TestCase):
             app._blueprint_ownership_store.record_upload(relative_path="Shared/module.sbpcfg", actor_user_id=202)
 
             service = NodeApiService()
-            acl = Mock()
-            acl.can = Mock(side_effect=lambda user_id, level: user_id == 999 and level == Power_Level.sudo)
-            service.set_acl(cast(Any, acl))
+            service.set_acl(Mock(spec=Access_Control, can=Mock(side_effect=_blueprint_access)))
 
             owner_list: NodeBlueprintList = service.build_blueprint_list(app, actor_user_id=101)
             sudo_list: NodeBlueprintList = service.build_blueprint_list(app, actor_user_id=999)
@@ -3025,9 +3001,7 @@ class NodeApiTests(unittest.TestCase):
             legacy_path.write_text("module", encoding="utf-8")
 
             service = NodeApiService()
-            acl = Mock()
-            acl.can = Mock(side_effect=lambda user_id, level: user_id == 999 and level == Power_Level.sudo)
-            service.set_acl(cast(Any, acl))
+            service.set_acl(Mock(spec=Access_Control, can=Mock(side_effect=_blueprint_access)))
 
             user_list: NodeBlueprintList = service.build_blueprint_list(app, actor_user_id=101)
             sudo_list: NodeBlueprintList = service.build_blueprint_list(app, actor_user_id=999)
@@ -3063,9 +3037,7 @@ class NodeApiTests(unittest.TestCase):
             config_source = root / "module.sbpcfg"
             config_source.write_text("config", encoding="utf-8")
             service = NodeApiService()
-            acl = Mock()
-            acl.can = Mock(side_effect=lambda user_id, level: user_id == 999 and level == Power_Level.sudo)
-            service.set_acl(cast(Any, acl))
+            service.set_acl(Mock(spec=Access_Control, can=Mock(side_effect=_blueprint_access)))
 
             uploaded: NodeBlueprintMutationResult = service.upload_blueprint_path(
                 app=app,
@@ -4517,7 +4489,7 @@ class NodeApiTests(unittest.TestCase):
     def test_missing_route_warning_is_suppressed_for_stopped_apps(self) -> None:
         app = _build_app(Mock())
         service = NodeApiService()
-        service.set_manager(cast(Any, SimpleNamespace(apps={app.name: app})))
+        service.set_manager(Mock(spec=App_Manager, apps={app.name: app}))
 
         self.assertFalse(service._should_log_missing_route_warning("apps/minecraft_alpha/map/assets/spawn.png"))
 
@@ -4525,7 +4497,7 @@ class NodeApiTests(unittest.TestCase):
         app = _build_app(Mock())
         app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
         service = NodeApiService()
-        service.set_manager(cast(Any, SimpleNamespace(apps={app.name: app})))
+        service.set_manager(Mock(spec=App_Manager, apps={app.name: app}))
 
         self.assertTrue(service._should_log_missing_route_warning("apps/minecraft_alpha/map/assets/spawn.png"))
 
@@ -4539,7 +4511,7 @@ class NodeApiTests(unittest.TestCase):
         app.am_receiver = _DummyReceiver()
         app.chat_relay_outbound = True
         service = NodeApiService()
-        service.set_manager(cast(Any, SimpleNamespace(apps={app.name: app})))
+        service.set_manager(Mock(spec=App_Manager, apps={app.name: app}))
 
         entries = asyncio.run(service.list_apps())
 
@@ -4571,7 +4543,7 @@ class NodeApiTests(unittest.TestCase):
             progress_percent=42.5,
         )
         service = NodeApiService()
-        service.set_manager(cast(Any, SimpleNamespace(apps={app.name: app})))
+        service.set_manager(Mock(spec=App_Manager, apps={app.name: app}))
 
         entries = asyncio.run(service.list_apps())
 
@@ -5136,7 +5108,7 @@ class NodeApiTests(unittest.TestCase):
         app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
         app.player_count = AsyncMock(return_value=(3, 20))  # type: ignore[method-assign]
         service = NodeApiService()
-        service.set_manager(cast(Any, SimpleNamespace(apps={app.name: app})))
+        service.set_manager(Mock(spec=App_Manager, apps={app.name: app}))
 
         entries = asyncio.run(service.list_apps())
 
@@ -5172,7 +5144,7 @@ class NodeApiTests(unittest.TestCase):
     def test_list_apps_includes_cached_transition_state(self) -> None:
         app = _build_app(Mock())
         service = NodeApiService()
-        service.set_manager(cast(Any, SimpleNamespace(apps={app.name: app})))
+        service.set_manager(Mock(spec=App_Manager, apps={app.name: app}))
         service._app_mutations.remember_transition_state(app.name, NodeAppTransitionState.STARTING)
 
         entries = asyncio.run(service.list_apps())
@@ -5182,9 +5154,9 @@ class NodeApiTests(unittest.TestCase):
 
     def test_build_app_entries_ignores_deleted_app_snapshot_failure(self) -> None:
         app = _build_app(Mock())
-        manager = SimpleNamespace(apps={app.name: app})
+        manager = Mock(spec=App_Manager, apps={app.name: app})
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
+        service.set_manager(manager)
 
         async def _build_removed_app_entry(_: App) -> NodeAppEntry:
             manager.apps.pop(app.name)
@@ -5864,7 +5836,7 @@ class NodeApiTests(unittest.TestCase):
         app = object.__new__(_DummyApp)
         app.mod_catalog = None
 
-        app.add_mod_source(LocalModSource(cast(Any, Mock())))
+        app.add_mod_source(LocalModSource(Mock(spec=Mod_Manager)))
 
         self.assertEqual(len(app.has_mod_catalog.sources), 1)
 
@@ -5968,10 +5940,8 @@ class NodeApiTests(unittest.TestCase):
             manager.get.return_value = mod
             manager.set_enabled = AsyncMock(return_value=updated)
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
             result = asyncio.run(
                 service.mutate_mod(
                     app=app,
@@ -5981,7 +5951,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.admin)
+        perm_check.assert_awaited_once_with(42, Power_Level.admin)
         manager.set_enabled.assert_awaited_once_with(mod, True, override_coremod=False, persist=True)
         self.assertEqual(result.action, NodeModMutationAction.ENABLE)
         self.assertEqual(result.message, "Enabled example.jar.")
@@ -6011,10 +5981,8 @@ class NodeApiTests(unittest.TestCase):
             manager.get.return_value = mod
             manager.set_enabled = AsyncMock(return_value=updated)
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
 
             result = asyncio.run(
                 service.mutate_mod(
@@ -6025,7 +5993,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         manager.set_enabled.assert_awaited_once_with(mod, True, override_coremod=True, persist=True)
         self.assertEqual(result.action, NodeModMutationAction.ENABLE)
         self.assertEqual(result.message, "Enabled example.jar.")
@@ -6044,10 +6012,8 @@ class NodeApiTests(unittest.TestCase):
             manager.get.return_value = mod
             manager.set_enabled = AsyncMock()
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            _allow_permissions(service)
 
             with self.assertRaises(Exception) as raised:
                 asyncio.run(
@@ -6077,10 +6043,8 @@ class NodeApiTests(unittest.TestCase):
             manager.reload_mods = AsyncMock()
             manager.get.return_value = mod
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            _allow_permissions(service)
 
             with self.assertRaises(Exception) as raised:
                 asyncio.run(
@@ -6101,10 +6065,8 @@ class NodeApiTests(unittest.TestCase):
             manager.reload_mods = AsyncMock()
             manager.get.return_value = mod
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
 
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(
@@ -6118,7 +6080,7 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 400)
         self.assertIn("GMod Workshop source", raised.exception.detail)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         manager.reload_mods.assert_not_awaited()
 
     def test_mutate_mod_enable_blocks_when_target_app_is_running(self) -> None:
@@ -6132,10 +6094,8 @@ class NodeApiTests(unittest.TestCase):
             manager.set_enabled = AsyncMock()
             app = _build_app(manager)
             app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            _allow_permissions(service)
 
             with self.assertRaises(Exception) as raised:
                 asyncio.run(
@@ -6182,10 +6142,8 @@ class NodeApiTests(unittest.TestCase):
             manager.get.return_value = mod
             manager.update_properties = AsyncMock(return_value=updated)
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
 
             result = asyncio.run(
                 service.update_mod_properties(
@@ -6203,7 +6161,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         manager.update_properties.assert_awaited_once_with(
             mod,
             mod_type=ModType.CLIENT,
@@ -6278,10 +6236,8 @@ class NodeApiTests(unittest.TestCase):
             manager.reload_mods = AsyncMock()
             manager.get.return_value = mod
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
             launcher_urls = LauncherProviderUrls(
                 modrinth="https://modrinth.com/mod/client-mod/version/client-version"
             )
@@ -6307,7 +6263,7 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(result, expected)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         resolve_metadata.assert_awaited_once_with(
             scope=app.scope,
             urls=launcher_urls,
@@ -6322,10 +6278,8 @@ class NodeApiTests(unittest.TestCase):
         manager.reload_mods = AsyncMock()
         manager.get.side_effect = ModuleNotFoundError("No such Mod: removed.jar")
         app = _build_app(manager)
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        perm_check = _allow_permissions(service)
 
         with self.assertRaises(Exception) as raised:
             asyncio.run(
@@ -6342,7 +6296,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(getattr(raised.exception, "status_code"), 404)
         self.assertEqual(getattr(raised.exception, "detail"), "No such Mod: removed.jar")
         manager.reload_mods.assert_awaited_once_with()
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
 
     def test_resolve_mod_launcher_metadata_uses_effective_pages_without_mutating_mod(
         self,
@@ -6356,10 +6310,8 @@ class NodeApiTests(unittest.TestCase):
             manager.get.return_value = mod
             app = _build_app(manager)
             app.cfg.version = AppVersion(main="1.20.1", loader="forge")
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
             mod_pages = (
                 ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example"),
             )
@@ -6386,7 +6338,7 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(result, expected)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         discover_metadata.assert_awaited_once_with(
             scope=app.scope,
             mod_pages=mod_pages,
@@ -6411,10 +6363,8 @@ class NodeApiTests(unittest.TestCase):
             manager.get.return_value = mod
             app = _build_app(manager)
             app.cfg.version = AppVersion(main="1.20.1", loader="forge")
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
             mod_pages = (
                 ModPageLink(name="Modrinth", url="https://modrinth.com/mod/example"),
             )
@@ -6437,7 +6387,7 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(result, expected)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         discover_pages.assert_awaited_once_with(
             scope=app.scope,
             existing_mod_pages=mod_pages,
@@ -6480,6 +6430,16 @@ class NodeApiTests(unittest.TestCase):
         )
         self.assertEqual(tuple(target.mod_name for target in targets), ("missing-modrinth.jar", "missing-curseforge.jar"))
 
+    @staticmethod
+    async def _finished_metadata_job(service: NodeApiService, app: App, job_id: str) -> MetadataJobStatus:
+        async with asyncio.timeout(3):
+            while True:
+                status = await service._mod_service.metadata_job(app=app, actor_user_id=42)
+                assert status is not None and status.job_id == job_id
+                if not status.state.active:
+                    return status
+                await asyncio.sleep(0)
+
     def test_bulk_metadata_discovery_uses_all_non_builtin_mods_without_mutating(
         self,
     ) -> None:
@@ -6491,10 +6451,8 @@ class NodeApiTests(unittest.TestCase):
             manager.reload_mods = AsyncMock()
             manager.list_mods.return_value = [mod]
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
             expected = BulkLauncherMetadataDiscovery()
 
             with patch(
@@ -6502,28 +6460,31 @@ class NodeApiTests(unittest.TestCase):
                 new=AsyncMock(return_value=expected),
             ) as discover_metadata:
                 async def exercise() -> BulkLauncherMetadataDiscovery:
-                    operation = await service.start_bulk_metadata_discovery(
+                    operation = await service._mod_service.start_bulk_metadata_discovery(
                         app=app,
                         discovery_request=NodeBulkLauncherMetadataRequest(),
                         actor_user_id=42,
                     )
-                    for _ in range(10):
-                        if service.operations.get(operation.operation_id).state.terminal:
-                            break
-                        await asyncio.sleep(0)
-                    return await service.bulk_metadata_discovery_result(
+                    status = await self._finished_metadata_job(service, app, operation.job_id)
+                    self.assertEqual(status.state, MetadataState.SUCCEEDED)
+                    replacement = _build_app(manager)
+                    self.assertIsNone(await service._mod_service.metadata_job(app=replacement, actor_user_id=42))
+                    with self.assertRaises(HTTPException) as missing:
+                        await service._mod_service.bulk_metadata_discovery_result(
+                            app=replacement, job_id=operation.job_id, actor_user_id=42,
+                        )
+                    self.assertEqual(missing.exception.status_code, 404)
+                    return await service._mod_service.bulk_metadata_discovery_result(
                         app=app,
-                        operation_id=operation.operation_id,
+                        job_id=operation.job_id,
                         actor_user_id=42,
                     )
 
                 result = asyncio.run(exercise())
 
         self.assertEqual(result, expected)
-        self.assertEqual(
-            acl.perm_check.await_args_list,
-            [call(42, Power_Level.sudo), call(42, Power_Level.sudo)],
-        )
+        self.assertGreaterEqual(perm_check.await_count, 3)
+        self.assertTrue(all(args == call(42, Power_Level.sudo) for args in perm_check.await_args_list))
         (discovery,) = discover_metadata.await_args_list
         targets = discovery.kwargs["targets"]
         self.assertEqual(len(targets), 1)
@@ -6548,10 +6509,8 @@ class NodeApiTests(unittest.TestCase):
             }[name]
             manager.apply_discovered_launcher_metadata = AsyncMock(return_value=exact_mod)
             app = _build_app(manager)
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            _allow_permissions(service)
             exact_entry = BulkLauncherMetadataEntry(
                 mod_name=exact_mod.name,
                 friendly_name="Exact",
@@ -6582,33 +6541,32 @@ class NodeApiTests(unittest.TestCase):
                 patch.object(service, "_invalidate_mod_inventory"),
             ):
                 async def exercise() -> NodeBulkLauncherMetadataApplyResult:
-                    discovery_operation = await service.start_bulk_metadata_discovery(
+                    discovery_operation = await service._mod_service.start_bulk_metadata_discovery(
                         app=app,
                         discovery_request=NodeBulkLauncherMetadataRequest(
                             mod_names=(exact_mod.name, unmatched_mod.name),
                         ),
                         actor_user_id=42,
                     )
-                    for _ in range(10):
-                        if service.operations.get(discovery_operation.operation_id).state.terminal:
-                            break
-                        await asyncio.sleep(0)
-                    apply_operation = await service.start_bulk_metadata_apply(
+                    status = await self._finished_metadata_job(service, app, discovery_operation.job_id)
+                    self.assertEqual(status.state, MetadataState.SUCCEEDED)
+                    apply_operation = await service._mod_service.start_bulk_metadata_apply(
                         app=app,
                         apply_request=NodeBulkLauncherMetadataApplyRequest(
-                            discovery_operation_id=discovery_operation.operation_id,
+                            discovery_id=discovery_operation.job_id,
                             mod_names=(exact_mod.name,),
                             apply_suggested_type_mod_names=(exact_mod.name,),
                         ),
                         actor_user_id=42,
                     )
-                    for _ in range(10):
-                        if service.operations.get(apply_operation.operation_id).state.terminal:
-                            break
-                        await asyncio.sleep(0)
-                    return await service.bulk_metadata_apply_result(
+                    self.assertEqual(await service._mod_service.metadata_job(
+                        app=app, actor_user_id=42, job_id=discovery_operation.job_id,
+                    ), status)
+                    status = await self._finished_metadata_job(service, app, apply_operation.job_id)
+                    self.assertEqual(status.state, MetadataState.SUCCEEDED)
+                    return await service._mod_service.bulk_metadata_apply_result(
                         app=app,
-                        operation_id=apply_operation.operation_id,
+                        job_id=apply_operation.job_id,
                         actor_user_id=42,
                     )
 
@@ -6623,19 +6581,29 @@ class NodeApiTests(unittest.TestCase):
             apply_suggested_mod_type=True,
         )
 
+    def test_bulk_metadata_rejects_scalar_selections_as_validation_errors(self) -> None:
+        for field in ("mod_names", "apply_suggested_type_mod_names"):
+            with self.subTest(field=field), self.assertRaises(ValidationError) as raised:
+                NodeBulkLauncherMetadataApplyRequest.model_validate({
+                    "discovery_id": "discovery",
+                    "mod_names": ["mod.jar"],
+                    field: "mod.jar",
+                })
+            self.assertEqual(raised.exception.errors()[0]["loc"], (field,))
+
     def test_bulk_metadata_apply_type_selections_must_be_selected_mods(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires at least one selected mod"):
             NodeBulkLauncherMetadataApplyRequest(
-                discovery_operation_id="c50f39cb-acde-441f-ab92-3fd507c7b295",
+                discovery_id="c50f39cb-acde-441f-ab92-3fd507c7b295",
             )
         with self.assertRaisesRegex(ValueError, "must be selected for apply"):
             NodeBulkLauncherMetadataApplyRequest(
-                discovery_operation_id="c50f39cb-acde-441f-ab92-3fd507c7b295",
+                discovery_id="c50f39cb-acde-441f-ab92-3fd507c7b295",
                 mod_names=("metadata-only.jar",),
                 apply_suggested_type_mod_names=("type-only.jar",),
             )
 
-    def test_bulk_metadata_operation_can_be_cancelled_by_operation_id(self) -> None:
+    def test_bulk_metadata_operation_can_be_cancelled_by_job_id(self) -> None:
         async def exercise() -> None:
             with TemporaryDirectory() as temp_dir:
                 mod_path = Path(temp_dir) / "example.jar"
@@ -6645,10 +6613,8 @@ class NodeApiTests(unittest.TestCase):
                 manager.reload_mods = AsyncMock()
                 manager.list_mods.return_value = [mod]
                 app = _build_app(manager)
-                acl = Mock()
-                acl.perm_check = AsyncMock()
                 service = NodeApiService()
-                service.set_acl(cast(Any, acl))
+                _allow_permissions(service)
                 discovery_started = asyncio.Event()
                 allow_discovery_to_finish = asyncio.Event()
 
@@ -6662,30 +6628,29 @@ class NodeApiTests(unittest.TestCase):
                     "node_api.mod_service.discover_bulk_launcher_metadata",
                     new=discover,
                 ):
-                    operation = await service.start_bulk_metadata_discovery(
+                    operation = await service._mod_service.start_bulk_metadata_discovery(
                         app=app,
                         discovery_request=NodeBulkLauncherMetadataRequest(),
                         actor_user_id=42,
                     )
-                    await discovery_started.wait()
-                    cancelled = await service.operation_api.cancel_operation(
-                        operation_id=operation.operation_id,
-                        actor_user_id=42,
-                        kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-                        app_name=app.name,
+                    await asyncio.wait_for(discovery_started.wait(), timeout=3)
+                    with self.assertRaises(HTTPException) as conflict:
+                        await service._mod_service.start_bulk_metadata_discovery(
+                            app=app, discovery_request=NodeBulkLauncherMetadataRequest(), actor_user_id=42
+                        )
+                    self.assertEqual(conflict.exception.status_code, 409)
+                    with self.assertRaises(HTTPException) as missing:
+                        await service._mod_service.cancel_metadata_job(app=app, job_id="stale", actor_user_id=42)
+                    self.assertEqual(missing.exception.status_code, 404)
+                    cancelled = await service._mod_service.cancel_metadata_job(
+                        app=app, job_id=operation.job_id, actor_user_id=42,
                     )
                     self.assertEqual(
-                        cancelled.record.state,
-                        NodeOperationState.CANCEL_REQUESTED,
+                        cancelled.state,
+                        MetadataState.CANCEL_REQUESTED,
                     )
-                    for _ in range(10):
-                        if service.operations.get(operation.operation_id).state.terminal:
-                            break
-                        await asyncio.sleep(0)
-                    self.assertEqual(
-                        service.operations.get(operation.operation_id).state,
-                        NodeOperationState.CANCELLED,
-                    )
+                    status = await self._finished_metadata_job(service, app, operation.job_id)
+                    self.assertEqual(status.state, MetadataState.CANCELLED)
 
         asyncio.run(exercise())
 
@@ -6704,10 +6669,8 @@ class NodeApiTests(unittest.TestCase):
             app.cfg.client_pack_current_hash = "a" * 64
             app.cfg.client_pack_published_hash = "a" * 64
             app.cfg.client_pack_published_version = "2026-07-03"
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            perm_check = _allow_permissions(service)
             service._app_state_cache._app_entries = cast(Any, object())
             persisted_overrides: list[dict[str, object]] = []
             app.set_instance_config_change_handler(
@@ -6727,7 +6690,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.admin)
+        perm_check.assert_awaited_once_with(42, Power_Level.admin)
         manager.update_client_pack_configs.assert_awaited_once_with(
             {alpha.name: alpha_config, beta.name: beta_config}
         )
@@ -6815,7 +6778,7 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock(reload_mods=AsyncMock())
         acl = Mock(perm_check=AsyncMock(side_effect=PermissionError("Admin access required")))
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        service.set_acl(acl)
         with self.assertRaises(HTTPException) as denied:
             asyncio.run(service.update_client_pack_config(
                 app=_build_app(manager), update=NodeClientPackConfigUpdateRequest(mods=()), actor_user_id=42,
@@ -6865,7 +6828,7 @@ class NodeApiTests(unittest.TestCase):
             app = _build_app(manager)
             acl = Mock(perm_check=AsyncMock())
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            service.set_acl(acl)
             async with service._client_packs._client_pack_lock(app.name):
                 update = asyncio.create_task(service.update_client_pack_config(
                     app=app, update=NodeClientPackConfigUpdateRequest(mods=()), actor_user_id=42,
@@ -6940,10 +6903,8 @@ class NodeApiTests(unittest.TestCase):
                 mods_dir=None,
                 scope="minecraft",
             )
-            acl = Mock()
-            acl.perm_check = AsyncMock()
             service = NodeApiService()
-            service.set_acl(cast(Any, acl))
+            _allow_permissions(service)
 
             result = asyncio.run(
                 service.update_client_pack_config(
@@ -7532,10 +7493,8 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock()
         manager.reload_mods = AsyncMock()
         app = _build_app(manager, running=True)
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        perm_check = _allow_permissions(service)
 
         with TemporaryDirectory() as temp_dir:
             app.directory = Path(temp_dir)
@@ -7564,7 +7523,7 @@ class NodeApiTests(unittest.TestCase):
                     )
                 )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.admin)
+        perm_check.assert_awaited_once_with(42, Power_Level.admin)
         self.assertEqual(result["published_version"], "2026-07-04")
         self.assertEqual(app.cfg.client_pack_published_hash, "a" * 64)
         self.assertEqual(app.cfg.client_pack_published_changelog, "Initial release.")
@@ -7599,10 +7558,8 @@ class NodeApiTests(unittest.TestCase):
             scope="minecraft",
             version=AppVersion(main="1.21.1", loader="fabric", framework="0.16.10"),
         )
-        acl = Mock()
-        acl.perm_check = AsyncMock()
         service = NodeApiService()
-        service.set_acl(cast(Any, acl))
+        perm_check = _allow_permissions(service)
 
         with (
             patch.object(
@@ -7637,7 +7594,7 @@ class NodeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(raised.exception.status_code, 409)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.admin)
+        perm_check.assert_awaited_once_with(42, Power_Level.admin)
         preflight_pack.assert_awaited_once()
         export_spec = preflight_pack.await_args_list[0].args[1]
         self.assertEqual(export_spec.format, PackFormat.CURSEFORGE)
@@ -7762,10 +7719,8 @@ class NodeApiTests(unittest.TestCase):
                 blocking_app_friendly="Factorio Lab",
             )
         )
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
         app = _build_app(Mock())
 
         with self.assertRaises(Exception) as raised:
@@ -7784,10 +7739,8 @@ class NodeApiTests(unittest.TestCase):
         steam_app = cast(_SteamGameServerLoginTokenApp, app)
         steam_app._steam_game_server_login_token = None
         service = NodeApiService()
-        service.set_manager(cast(Any, Mock()))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(Mock(spec=App_Manager))
+        perm_check = _allow_permissions(service)
         runtime_summary = NodeAppRuntimeSummary(
             running=False,
             enabled=True,
@@ -7813,7 +7766,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         self.assertEqual(steam_app._steam_game_server_login_token, "token-value")
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
         audit_log.assert_called_once_with(
             "node.app.steam_game_server_login_token.updated",
             actor_user_id=42,
@@ -7830,10 +7783,8 @@ class NodeApiTests(unittest.TestCase):
         steam_app = cast(_SteamGameServerLoginTokenApp, app)
         steam_app._steam_game_server_login_token = "token-value"
         service = NodeApiService()
-        service.set_manager(cast(Any, Mock()))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(Mock(spec=App_Manager))
+        perm_check = _allow_permissions(service)
         runtime_summary = NodeAppRuntimeSummary(
             running=False,
             enabled=True,
@@ -7861,7 +7812,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         self.assertIsNone(steam_app._steam_game_server_login_token)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
         audit_log.assert_called_once_with(
             "node.app.steam_game_server_login_token.cleared",
             actor_user_id=42,
@@ -7877,10 +7828,8 @@ class NodeApiTests(unittest.TestCase):
         app = _build_app(Mock(), app_type=_LeakySteamGameServerLoginTokenApp)
         steam_app = cast(_LeakySteamGameServerLoginTokenApp, app)
         service = NodeApiService()
-        service.set_manager(cast(Any, Mock()))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(Mock(spec=App_Manager))
+        perm_check = _allow_permissions(service)
         token = "token-value"
 
         with self.assertRaises(Exception) as raised:
@@ -7895,7 +7844,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertEqual(getattr(raised.exception, "status_code"), 400)
         self.assertEqual(getattr(raised.exception, "detail"), "Unable to update the Steam game server login token.")
         self.assertNotIn(token, str(raised.exception))
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
 
     def test_mutate_app_disable_updates_enabled_state(self) -> None:
         app = _build_app(Mock())
@@ -7904,10 +7853,8 @@ class NodeApiTests(unittest.TestCase):
         manager.start_blocker = Mock(return_value=None)
         manager.toggle = Mock()
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -7947,10 +7894,8 @@ class NodeApiTests(unittest.TestCase):
             )
         )
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -7995,10 +7940,8 @@ class NodeApiTests(unittest.TestCase):
 
         manager.update_app_details = Mock(side_effect=_update_details)
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -8062,16 +8005,12 @@ class NodeApiTests(unittest.TestCase):
     def test_mutate_app_update_details_reserves_only_changed_update_configuration(self) -> None:
         app = _build_app(Mock())
         app.cfg.steam_update = SteamUpdateConfig(app_id=294420)
-        manager = Mock()
-        manager.start_blocker = Mock(return_value=None)
-        manager.update_app_details = Mock(return_value="Demo Alpha")
+        update_details = Mock(return_value="Demo Alpha")
+        manager = Mock(start_blocker=Mock(return_value=None), update_app_details=update_details)
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
-        service._app_update_operations.has_active_update_operation = Mock(return_value=True)
-        service._app_update_operations.ensure_update_configuration_available = Mock()
+        service.set_manager(manager)
+        _allow_permissions(service)
+        app.updater = _running_updater()
         runtime_summary = NodeAppRuntimeSummary(
             running=False,
             enabled=True,
@@ -8109,24 +8048,21 @@ class NodeApiTests(unittest.TestCase):
             new=AsyncMock(return_value=runtime_summary),
         ):
             asyncio.run(_update_details("PUBLIC"))
-            service._app_update_operations.ensure_update_configuration_available.assert_not_called()
-
-            asyncio.run(_update_details("beta"))
-
-        service._app_update_operations.ensure_update_configuration_available.assert_called_once_with(app)
+            update_details.assert_called_once()
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(_update_details("beta"))
+            self.assertEqual(raised.exception.status_code, 409)
+            update_details.assert_called_once()
 
     def test_mutate_app_blocks_lifecycle_changes_while_update_work_is_active(self) -> None:
         app = _build_app(Mock())
-        manager = Mock()
-        manager.delete_instance = AsyncMock()
+        start_blocker = Mock()
+        delete_instance = AsyncMock()
+        manager = Mock(start_blocker=start_blocker, delete_instance=delete_instance)
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
-        service._app_update_operations.ensure_no_active_update_operation = Mock(
-            side_effect=HTTPException(409, "Update work is active.")
-        )
+        service.set_manager(manager)
+        _allow_permissions(service)
+        app.updater = _running_updater()
 
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(
@@ -8137,7 +8073,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
         self.assertEqual(raised.exception.status_code, 409)
-        manager.start_blocker.assert_not_called()
+        start_blocker.assert_not_called()
 
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(
@@ -8148,17 +8084,15 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
         self.assertEqual(raised.exception.status_code, 409)
-        manager.delete_instance.assert_not_awaited()
+        delete_instance.assert_not_awaited()
 
     def test_mutate_app_update_waits_for_an_active_lifecycle_change(self) -> None:
         async def _run() -> None:
             app = _build_app(Mock())
             manager = Mock()
             service = NodeApiService()
-            service.set_manager(cast(Any, manager))
-            acl = Mock()
-            acl.perm_check = AsyncMock()
-            service.set_acl(cast(Any, acl))
+            service.set_manager(manager)
+            _allow_permissions(service)
             release_lifecycle_task = asyncio.Event()
 
             async def _wait_for_lifecycle_change() -> None:
@@ -8170,11 +8104,12 @@ class NodeApiTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as raised:
                     await service.mutate_app(
                         app=app,
-                        mutation=NodeAppActionRequest(action=NodeAppMutationAction.UPDATE),
+                        mutation=NodeAppUpdateRequest(
+                            action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public",
+                        ),
                         actor_user_id=42,
                     )
                 self.assertEqual(raised.exception.status_code, 409)
-                self.assertFalse(service._app_update_operations.has_active_update_operation(app))
             finally:
                 release_lifecycle_task.set()
                 await lifecycle_task
@@ -8186,7 +8121,7 @@ class NodeApiTests(unittest.TestCase):
             app = _build_app(Mock())
             manager = Mock()
             service = NodeApiService()
-            service.set_manager(cast(Any, manager))
+            service.set_manager(manager)
             permission_started = asyncio.Event()
             release_permission = asyncio.Event()
 
@@ -8196,7 +8131,7 @@ class NodeApiTests(unittest.TestCase):
 
             acl = Mock()
             acl.perm_check = AsyncMock(side_effect=_permit)
-            service.set_acl(cast(Any, acl))
+            service.set_acl(acl)
             release_lifecycle_task = asyncio.Event()
 
             async def _wait_for_lifecycle_change() -> None:
@@ -8205,7 +8140,9 @@ class NodeApiTests(unittest.TestCase):
             update_task = asyncio.create_task(
                 service.mutate_app(
                     app=app,
-                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.UPDATE),
+                    mutation=NodeAppUpdateRequest(
+                        action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public",
+                    ),
                     actor_user_id=42,
                 )
             )
@@ -8217,7 +8154,6 @@ class NodeApiTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as raised:
                     await update_task
                 self.assertEqual(raised.exception.status_code, 409)
-                self.assertFalse(service._app_update_operations.has_active_update_operation(app))
             finally:
                 release_lifecycle_task.set()
                 await lifecycle_task
@@ -8231,10 +8167,8 @@ class NodeApiTests(unittest.TestCase):
         manager.start_blocker = Mock(return_value=None)
         manager.update_app_details = Mock(return_value="Demo Alpha")
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -8293,10 +8227,8 @@ class NodeApiTests(unittest.TestCase):
         manager.start_blocker = Mock(return_value=None)
         manager.update_app_details = Mock(return_value="Demo Alpha")
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -8350,10 +8282,8 @@ class NodeApiTests(unittest.TestCase):
         manager.start_blocker = Mock(return_value=None)
         manager.update_app_details = Mock(return_value="Demo Alpha")
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -8397,8 +8327,7 @@ class NodeApiTests(unittest.TestCase):
 
     def test_mutate_app_select_update_branch_uses_updater(self) -> None:
         app = _build_app(Mock())
-        app.updater = Mock()
-        app.updater.select_branch.return_value = AppUpdateInfo(
+        info = AppUpdateInfo(
             provider_kind=AppUpdateProviderKind.STEAMCMD,
             provider_label="SteamCMD",
             app_id=294420,
@@ -8410,13 +8339,12 @@ class NodeApiTests(unittest.TestCase):
             ),
             supports_verify=True,
         )
-        manager = Mock()
-        manager.start_blocker = Mock(return_value=None)
+        select_branch = Mock(return_value=info)
+        app.updater = Mock(status=Mock(return_value=None), select_branch=select_branch)
+        manager = Mock(start_blocker=Mock(return_value=None))
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -8443,35 +8371,26 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        app.updater.select_branch.assert_called_once_with("latest_experimental")
+        select_branch.assert_called_once_with("latest_experimental")
         self.assertEqual(result.action, NodeAppMutationAction.SELECT_UPDATE_BRANCH)
         self.assertEqual(result.message, "Selected update branch Experimental for Minecraft Alpha.")
 
-    def test_mutate_app_update_queues_a_durable_updater_operation(self) -> None:
+    def test_mutate_app_update_starts_provider_and_rejects_overlap(self) -> None:
         app = _build_app(Mock())
-        app.updater = Mock()
-        app.updater.status.return_value = None
-        update_started = asyncio.Event()
-        allow_update_completion = asyncio.Event()
-
-        async def _update_selected() -> AppUpdateOperationResult:
-            update_started.set()
-            await allow_update_completion.wait()
-            return AppUpdateOperationResult(
-                kind=AppUpdateOperationKind.UPDATE,
-                message="Updated Minecraft Alpha on Steam branch Stable.",
-                selected_branch_id="public",
-                selected_branch_label="Stable",
-            )
-
-        app.updater.update_selected = AsyncMock(side_effect=_update_selected)
-        manager = Mock()
-        manager.start_blocker = Mock(return_value=None)
+        status = Mock(return_value=None)
+        on_completion = Mock()
+        start_operation = Mock(return_value=AppUpdateOperationResult(
+            kind=AppUpdateOperationKind.UPDATE,
+            message="Updating Minecraft Alpha.",
+            selected_branch_id="public",
+            selected_branch_label="Stable",
+        ))
+        app.updater = Mock(status=status, start_operation=start_operation, on_completion=on_completion)
+        manager = object.__new__(App_Manager)
+        manager.apps = {app.name: app}
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -8490,65 +8409,28 @@ class NodeApiTests(unittest.TestCase):
                 )
             ),
         ):
-            async def _run() -> tuple[NodeAppMutationResult, NodeOperationRecord]:
-                result = await service.mutate_app(
-                    app=app,
-                    mutation=NodeAppActionRequest(action=NodeAppMutationAction.UPDATE),
-                    actor_user_id=42,
-                )
-                if result.operation_id is None:
-                    raise AssertionError("Update mutation did not return an operation ID.")
-                try:
-                    await update_started.wait()
-                    operation_view = service.operation_api.get_operation(
-                        operation_id=result.operation_id,
-                        kind=NodeOperationKind.APP_UPDATE,
-                        app_name=app.name,
-                    )
-                    self.assertFalse(operation_view.cancellable)
-                    with self.assertRaisesRegex(
-                        ValueError,
-                        "not in a cancellable state",
-                    ):
-                        await service.operation_api.cancel_operation(
-                            operation_id=result.operation_id,
-                            actor_user_id=42,
-                            kind=NodeOperationKind.APP_UPDATE,
-                            app_name=app.name,
-                        )
-                finally:
-                    allow_update_completion.set()
-                for _ in range(20):
-                    operation = service.operations.get(result.operation_id)
-                    if operation.state.terminal:
-                        return result, operation
-                    await asyncio.sleep(0)
-                raise AssertionError("Update operation did not finish.")
-
-            result, operation = asyncio.run(_run())
-
-        app.updater.update_selected.assert_awaited_once()
-        self.assertEqual(result.action, NodeAppMutationAction.UPDATE)
-        self.assertEqual(result.message, "Update queued for Minecraft Alpha.")
-        self.assertIsNotNone(result.operation_id)
-        self.assertEqual(operation.kind, NodeOperationKind.APP_UPDATE)
-        self.assertEqual(operation.app_name, app.name)
-        self.assertEqual(operation.state, NodeOperationState.SUCCEEDED)
-        self.assertEqual(operation.summary, "Updated Minecraft Alpha on Steam branch Stable.")
-        self.assertEqual(
-            service.operation_api.get_operation(
-                operation_id=operation.operation_id,
-                kind=NodeOperationKind.APP_UPDATE,
-                app_name=app.name,
-            ).record,
-            operation,
-        )
-        with self.assertRaises(LookupError):
-            service.operation_api.get_operation(
-                operation_id=operation.operation_id,
-                kind=NodeOperationKind.APP_UPDATE,
-                app_name="factorio_alpha",
+            request = NodeAppUpdateRequest(
+                action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public",
             )
+            manager._pending_start_names.add(app.name.casefold())
+            with self.assertRaises(HTTPException) as starting:
+                asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
+            self.assertEqual(starting.exception.status_code, 409)
+            start_operation.assert_not_called()
+            manager._pending_start_names.clear()
+            result = asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
+            self.assertEqual(result.message, "Updating Minecraft Alpha.")
+            status.return_value = AppUpdateStatus(state=AppUpdateState.RUNNING, summary="Updating")
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
+            self.assertEqual(raised.exception.status_code, 409)
+            start_operation.assert_called_once_with(AppUpdateOperationKind.UPDATE, request)
+            status.return_value = None
+            start_operation.side_effect = UpdateBranchConflict("Branch changed")
+            with self.assertRaises(HTTPException) as conflict:
+                asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
+            self.assertEqual(conflict.exception.status_code, 412)
+            on_completion.assert_called_once()
 
     def test_mutate_node_capacity_requires_root_and_returns_result(self) -> None:
         manager = Mock()
@@ -8561,10 +8443,8 @@ class NodeApiTests(unittest.TestCase):
             )
         )
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        perm_check = _allow_permissions(service)
 
         result = asyncio.run(
             service.node_management.mutate_capacity(
@@ -8578,7 +8458,7 @@ class NodeApiTests(unittest.TestCase):
             )
         )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
         manager.set_node_capacity.assert_called_once()
         self.assertEqual(
             result,
@@ -8603,10 +8483,8 @@ class NodeApiTests(unittest.TestCase):
         )
         manager.set_app_installer_settings = Mock(return_value=config.AppInstallerSettings(allowed_scopes=()))
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        perm_check = _allow_permissions(service)
         erin_profile = config.BOT_PROFILES[config.BotProfileName.ERIN]
 
         with (
@@ -8630,7 +8508,7 @@ class NodeApiTests(unittest.TestCase):
             ),
         )
         self.assertEqual(NodeAppInstallerSettingsState.from_mapping(state.to_mapping()), state)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
         manager.set_app_installer_settings.assert_called_once_with(config.AppInstallerSettings(allowed_scopes=()))
         self.assertEqual(
             result,
@@ -8656,10 +8534,8 @@ class NodeApiTests(unittest.TestCase):
             )
         )
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        perm_check = _allow_permissions(service)
 
         with patch("node_api.node_service.font_assets.schedule_startup_refresh") as schedule_refresh:
             result = asyncio.run(
@@ -8671,7 +8547,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         manager.set_node_font_sources.assert_called_once()
         schedule_refresh.assert_called_once_with(
             google_font_urls=("https://fonts.googleapis.com/css2?family=Black+Ops+One&display=swap",)
@@ -8721,9 +8597,7 @@ class NodeApiTests(unittest.TestCase):
         stats = Mock()
         stats.set_disk_preferences = Mock(return_value=preferences)
         service = NodeApiService()
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        perm_check = _allow_permissions(service)
 
         with (
             patch("node_api.node_service.Stats_System", return_value=stats),
@@ -8736,7 +8610,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
         stats.set_disk_preferences.assert_called_once_with(preferences)
         self.assertEqual(
             result,
@@ -8770,10 +8644,8 @@ class NodeApiTests(unittest.TestCase):
         )
         manager.activity_manager = SimpleNamespace(refresh=AsyncMock())
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        perm_check = _allow_permissions(service)
         settings = config.DiscordSettings(
             activity=config.DiscordActivitySettings(
                 fallback_text="Watching over Erin",
@@ -8789,7 +8661,7 @@ class NodeApiTests(unittest.TestCase):
             )
         )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         manager.set_discord_settings.assert_called_once_with(settings)
         manager.activity_manager.refresh.assert_awaited_once()
         self.assertEqual(
@@ -8821,10 +8693,8 @@ class NodeApiTests(unittest.TestCase):
         )
         manager.activity_manager = SimpleNamespace(refresh=AsyncMock())
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        perm_check = _allow_permissions(service)
 
         asyncio.run(
             service.node_management.mutate_discord_settings(
@@ -8837,7 +8707,7 @@ class NodeApiTests(unittest.TestCase):
             )
         )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
 
     def test_mutate_app_start_returns_before_launch_finishes(self) -> None:
         app = _build_app(Mock())
@@ -8853,10 +8723,8 @@ class NodeApiTests(unittest.TestCase):
         manager.start_blocker = Mock(return_value=None)
         manager.launch = AsyncMock(side_effect=_launch)
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         runtime_summary = NodeAppRuntimeSummary(
             running=False,
@@ -8907,10 +8775,8 @@ class NodeApiTests(unittest.TestCase):
         manager.start_blocker = Mock(return_value=None)
         manager.end = AsyncMock(return_value={app.name.title()})
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
         runtime_summary = NodeAppRuntimeSummary(
             running=True,
             enabled=True,
@@ -8960,10 +8826,8 @@ class NodeApiTests(unittest.TestCase):
         manager.start_blocker = Mock(return_value=None)
         manager.kill = AsyncMock(return_value={app.name.title()})
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         with patch.object(
             service,
@@ -9006,10 +8870,8 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock()
         manager.delete_instance = AsyncMock()
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        perm_check = _allow_permissions(service)
 
         with patch("node_api.app_state.audit_log") as audit:
             result = asyncio.run(
@@ -9020,7 +8882,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.root)
+        perm_check.assert_awaited_once_with(42, Power_Level.root)
         manager.delete_instance.assert_awaited_once_with(app)
         self.assertEqual(result.action, NodeAppMutationAction.DELETE)
         self.assertEqual(result.message, "Deleted Minecraft Alpha.")
@@ -9038,10 +8900,8 @@ class NodeApiTests(unittest.TestCase):
         manager = Mock()
         manager.delete_instance = AsyncMock()
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         async def _run_test() -> HTTPException:
             pending_task = asyncio.create_task(asyncio.sleep(60))
@@ -9078,10 +8938,8 @@ class NodeApiTests(unittest.TestCase):
 
         manager.delete_instance = AsyncMock(side_effect=_delete_instance)
         service = NodeApiService()
-        service.set_manager(cast(Any, manager))
-        acl = Mock()
-        acl.perm_check = AsyncMock()
-        service.set_acl(cast(Any, acl))
+        service.set_manager(manager)
+        _allow_permissions(service)
 
         async def _run_test() -> HTTPException:
             first_delete = asyncio.create_task(
@@ -9186,17 +9044,16 @@ class NodeApiTests(unittest.TestCase):
     def test_gmod_workshop_mutation_invalidates_inventory_before_manifest_failure(self) -> None:
         app = _build_app(Mock())
         app.name = "gmod_alpha"
-        acl = Mock()
-        acl.perm_check = AsyncMock()
+        perm_check = AsyncMock()
+        acl = Mock(spec=Access_Control, perm_check=perm_check)
         invalidate_inventory = Mock()
         service = NodeModService(
             node_name=lambda: "yuki",
-            require_acl=lambda: cast(Any, acl),
+            require_acl=lambda: acl,
             build_runtime_summary=AsyncMock(),
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=invalidate_inventory,
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
         gmod = Mock()
         refresh_source = AsyncMock()
@@ -9222,7 +9079,7 @@ class NodeApiTests(unittest.TestCase):
                 )
             )
 
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         invalidate_inventory.assert_called_once_with("gmod_alpha")
         self.assertEqual(observed_invalidation_counts, [1])
         refresh_source.assert_not_awaited()
@@ -9230,17 +9087,16 @@ class NodeApiTests(unittest.TestCase):
     def test_successful_gmod_workshop_client_content_mutation_refreshes_only_workshop_source(self) -> None:
         app = _build_app(Mock())
         app.name = "gmod_alpha"
-        acl = Mock()
-        acl.perm_check = AsyncMock()
+        perm_check = AsyncMock()
+        acl = Mock(spec=Access_Control, perm_check=perm_check)
         invalidate_inventory = Mock()
         service = NodeModService(
             node_name=lambda: "yuki",
-            require_acl=lambda: cast(Any, acl),
+            require_acl=lambda: acl,
             build_runtime_summary=AsyncMock(),
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=invalidate_inventory,
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
         gmod = Mock()
         refreshed = Mock()
@@ -9260,7 +9116,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         self.assertIs(result, refreshed)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         gmod.update_client_content_workshop_ids.assert_called_once_with(("200",))
         invalidate_inventory.assert_called_once_with("gmod_alpha")
         refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
@@ -9268,17 +9124,16 @@ class NodeApiTests(unittest.TestCase):
     def test_gmod_workshop_client_content_add_refreshes_only_workshop_source(self) -> None:
         app = _build_app(Mock())
         app.name = "gmod_alpha"
-        acl = Mock()
-        acl.perm_check = AsyncMock()
+        perm_check = AsyncMock()
+        acl = Mock(spec=Access_Control, perm_check=perm_check)
         invalidate_inventory = Mock()
         service = NodeModService(
             node_name=lambda: "yuki",
-            require_acl=lambda: cast(Any, acl),
+            require_acl=lambda: acl,
             build_runtime_summary=AsyncMock(),
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=invalidate_inventory,
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
         gmod = Mock()
         refreshed = Mock()
@@ -9300,7 +9155,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         self.assertIs(result, refreshed)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         gmod.add_client_content_workshop_item.assert_called_once_with(request.item_reference)
         invalidate_inventory.assert_called_once_with("gmod_alpha")
         refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
@@ -9308,17 +9163,16 @@ class NodeApiTests(unittest.TestCase):
     def test_gmod_workshop_client_content_remove_returns_a_delete_mutation(self) -> None:
         app = _build_app(Mock())
         app.name = "gmod_alpha"
-        acl = Mock()
-        acl.perm_check = AsyncMock()
+        perm_check = AsyncMock()
+        acl = Mock(spec=Access_Control, perm_check=perm_check)
         invalidate_inventory = Mock()
         service = NodeModService(
             node_name=lambda: "yuki",
-            require_acl=lambda: cast(Any, acl),
+            require_acl=lambda: acl,
             build_runtime_summary=AsyncMock(),
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=invalidate_inventory,
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
         gmod = Mock()
         refresh_source = AsyncMock(return_value=Mock())
@@ -9340,7 +9194,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertIs(result.action, NodeModMutationAction.DELETE)
         self.assertEqual(result.message, "Removed Workshop client content 200.")
         self.assertIsNone(result.mod)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         gmod.remove_client_content_workshop_item.assert_called_once_with(" 200 ")
         invalidate_inventory.assert_called_once_with("gmod_alpha")
         refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
@@ -9348,17 +9202,16 @@ class NodeApiTests(unittest.TestCase):
     def test_gmod_workshop_client_requirement_update_returns_a_source_mutation(self) -> None:
         app = _build_app(Mock())
         app.name = "gmod_alpha"
-        acl = Mock()
-        acl.perm_check = AsyncMock()
+        perm_check = AsyncMock()
+        acl = Mock(spec=Access_Control, perm_check=perm_check)
         invalidate_inventory = Mock()
         service = NodeModService(
             node_name=lambda: "yuki",
-            require_acl=lambda: cast(Any, acl),
+            require_acl=lambda: acl,
             build_runtime_summary=AsyncMock(),
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=invalidate_inventory,
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
         gmod = Mock()
         refresh_source = AsyncMock(return_value=Mock())
@@ -9382,7 +9235,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertIs(result.action, NodeModMutationAction.UPDATE_CLIENT_REQUIRED)
         self.assertEqual(result.message, "Workshop item 200 is now optional for clients.")
         self.assertIsNone(result.mod)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         gmod.update_workshop_item_client_required.assert_called_once_with(" 200 ", False)
         invalidate_inventory.assert_called_once_with("gmod_alpha")
         refresh_source.assert_awaited_once_with(app=app, source=ModSourceKind.STEAM_WORKSHOP)
@@ -9404,8 +9257,8 @@ class NodeApiTests(unittest.TestCase):
         gmod.friendly = "GMod Alpha"
         gmod.mod_catalog = ModCatalog((workshop,))
         gmod._workshop_source = workshop
-        acl = Mock()
-        acl.perm_check = AsyncMock()
+        perm_check = AsyncMock()
+        acl = Mock(spec=Access_Control, perm_check=perm_check)
         invalidate_inventory = Mock()
         runtime_summary = NodeAppRuntimeSummary(
             running=False,
@@ -9420,12 +9273,11 @@ class NodeApiTests(unittest.TestCase):
         )
         service = NodeModService(
             node_name=lambda: "yuki",
-            require_acl=lambda: cast(Any, acl),
+            require_acl=lambda: acl,
             build_runtime_summary=AsyncMock(return_value=runtime_summary),
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=invalidate_inventory,
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
 
         def update_auto_update(enabled: bool) -> None:
@@ -9454,7 +9306,7 @@ class NodeApiTests(unittest.TestCase):
         self.assertIsNotNone(cached_state)
         assert cached_state is not None
         self.assertFalse(cached_state.auto_update)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         invalidate_inventory.assert_called_once_with("gmod_alpha")
         update.assert_called_once_with(False)
         refresh.assert_not_awaited()
@@ -9490,7 +9342,6 @@ class NodeApiTests(unittest.TestCase):
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=Mock(),
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
 
         with patch.object(gmod, "sync_workshop_manifest") as sync_workshop_manifest:
@@ -9506,17 +9357,16 @@ class NodeApiTests(unittest.TestCase):
 
     def test_unknown_mod_source_refresh_does_not_invalidate_inventory(self) -> None:
         app = _build_app(Mock())
-        acl = Mock()
-        acl.perm_check = AsyncMock()
+        perm_check = AsyncMock()
+        acl = Mock(spec=Access_Control, perm_check=perm_check)
         invalidate_inventory = Mock()
         service = NodeModService(
             node_name=lambda: "yuki",
-            require_acl=lambda: cast(Any, acl),
+            require_acl=lambda: acl,
             build_runtime_summary=AsyncMock(),
             invalidate_client_pack_content=Mock(),
             invalidate_mod_inventory=invalidate_inventory,
             upload_mod_paths=AsyncMock(),
-            operations=cast(Any, Mock()),
         )
 
         with self.assertRaises(HTTPException) as raised:
@@ -9529,7 +9379,7 @@ class NodeApiTests(unittest.TestCase):
             )
 
         self.assertEqual(raised.exception.status_code, 404)
-        acl.perm_check.assert_awaited_once_with(42, Power_Level.sudo)
+        perm_check.assert_awaited_once_with(42, Power_Level.sudo)
         invalidate_inventory.assert_not_called()
 
     def test_cached_runtime_summary_single_flights_concurrent_requests(self) -> None:
@@ -10363,8 +10213,8 @@ class NodeApiTests(unittest.TestCase):
 
     def test_discord_settings_capability_requires_an_attached_discord_bot(self) -> None:
         service = NodeApiService()
-        manager = SimpleNamespace(bot=None)
-        service.set_manager(cast(Any, manager))
+        manager = Mock(spec=App_Manager, bot=None)
+        service.set_manager(manager)
 
         without_bot = service.node_management.system_capabilities()
         manager.bot = object()

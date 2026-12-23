@@ -45,13 +45,9 @@ from web_api.monitor_models import (
     MonitorEditor,
     MonitorHardware,
     MonitorLog,
-    MonitorOperation,
-    MonitorOperations,
     MonitorRestarts,
     MonitorSection,
     MonitorSnapshot,
-    OperationDetail,
-    OperationSource,
     ScheduleChange,
     ThresholdEdit,
 )
@@ -80,8 +76,7 @@ from .monitor_controls import (
     scope_states,
 )
 from .node_transport import NodeHttpError
-from .operation_stream import ModWebNodeOperationSnapshot
-from .operations_ui import ModWebOperationRow, ModWebOperationsMixin
+from .service_base import ModWebServiceSupport
 from .remote_node_monitor import RemoteNodeMonitorSnapshot
 from .types import ModWebNodeLink
 
@@ -149,31 +144,7 @@ def _project(
     )
 
 
-def _operation(row: ModWebOperationRow) -> MonitorOperation:
-    view = row.operation
-    record = view.record
-    return MonitorOperation(
-        node=row.node.node_name,
-        operation_id=record.operation_id,
-        kind=view.kind_label,
-        app=record.app_name,
-        subject=row.subject_label,
-        state=record.state,
-        active=record.state.active,
-        summary=record.summary,
-        phase=record.phase,
-        percent=record.progress_percent,
-        created=record.created_at_unix_ms,
-        started=record.started_at_unix_ms,
-        finished=record.finished_at_unix_ms,
-        revision=record.detail_revision,
-        cancellable=view.cancellable
-        and not row.stale
-        and view.cancellation_scope is not None,
-    )
-
-
-class ModWebMonitoringMixin(ModWebOperationsMixin):
+class ModWebMonitoringMixin(ModWebServiceSupport):
     def monitor_access(
         self, request: Request, node_name: str, *, operator: bool = False
     ) -> MonitorAccess:
@@ -279,45 +250,23 @@ class ModWebMonitoringMixin(ModWebOperationsMixin):
         return await self._remote_node_system_history_async(access.node, access.user)
 
     async def monitor_events(
-        self, request: Request, access: MonitorAccess, *, operations: bool
+        self, request: Request, access: MonitorAccess
     ) -> AsyncGenerator[str]:
         """Coalesce changes without queueing samples for slow or disconnected browsers."""
         loop = asyncio.get_running_loop()
         changed = asyncio.Event()
         node = access.node
-        snapshots: dict[str, ModWebNodeOperationSnapshot] = {}
-        previous: MonitorOperations | MonitorSnapshot | None = None
+        previous: MonitorSnapshot | None = None
         next_heartbeat = 0.0
         probes = DashboardProbes(self._node_api, changed)
-        availability: dict[str, HomeAvailability] = {}
-        sources = self._operation_source_nodes(
-            node=node,
-            all_nodes=await run_blocking(self._node_links)
-            if operations and access.portal
-            else (),
-            portal=operations and access.portal,
-        )
 
-        def update(event: RemoteNodeMonitorSnapshot | NodeStateStreamEvent) -> None:
-            if operations and isinstance(event, RemoteNodeMonitorSnapshot):
-                # A telemetry tick alone cannot change operation rows.
-                if event.availability == availability.get(
-                    event.node.node_name.casefold()
-                ):
-                    return
+        def update(_event: RemoteNodeMonitorSnapshot | NodeStateStreamEvent) -> None:
             loop.call_soon_threadsafe(changed.set)
-
-        def operation_snapshot(snapshot: ModWebNodeOperationSnapshot) -> None:
-            def apply() -> None:
-                snapshots[snapshot.node_name.casefold()] = snapshot
-                changed.set()
-
-            loop.call_soon_threadsafe(apply)
 
         def recheck() -> None:
             user = self._require_http_user(
                 request=request,
-                required_level=Power_Level.sudo if operations else Power_Level.visitor,
+                required_level=Power_Level.visitor,
             )
             if (
                 user.discord_id != access.user.discord_id
@@ -327,25 +276,14 @@ class ModWebMonitoringMixin(ModWebOperationsMixin):
 
         async with AsyncExitStack() as subscriptions:
             subscriptions.push_async_callback(probes.close)
-            for source in sources:
-                if operations:
-                    subscriptions.callback(
-                        self._create_remote_operation_subscription(
-                            node=source, user=access.user, on_update=operation_snapshot
-                        )
-                    )
-                if not source.is_current:
-                    subscriptions.callback(
-                        self._subscribe_remote_node_monitor(
-                            node=source, on_update=update, replay=False
-                        )
-                    )
-                elif not operations:
-                    subscriptions.callback(
-                        self._node_api.subscribe_local_node_state(
-                            update, topics=frozenset({NodeStateTopic.SYSTEM})
-                        )
-                    )
+            if node.is_current:
+                subscriptions.callback(self._node_api.subscribe_local_node_state(
+                    update, topics=frozenset({NodeStateTopic.SYSTEM})
+                ))
+            else:
+                subscriptions.callback(self._subscribe_remote_node_monitor(
+                    node=node, on_update=update, replay=False
+                ))
             while True:
                 if previous is not None:
                     try:
@@ -354,35 +292,21 @@ class ModWebMonitoringMixin(ModWebOperationsMixin):
                         await asyncio.sleep(HOME_UPDATE_INTERVAL_SECONDS)
                     except TimeoutError:
                         pass
-                changed_since_last = changed.is_set()
                 changed.clear()
                 now = loop.time()
                 heartbeat = now >= next_heartbeat
                 if heartbeat:
                     next_heartbeat = now + HOME_HEARTBEAT_SECONDS
-                current: MonitorSnapshot | MonitorOperations
-                if operations:
-                    if previous is not None and not changed_since_last:
-                        current = previous
-                    else:
-                        availability = {
-                            source.node_name.casefold(): self._availability(source)
-                            for source in sources
-                        }
-                        current = self._operation_snapshot(
-                            sources, snapshots, availability
-                        )
-                else:
-                    state = await self._monitor_state(node)
-                    if access.operator and not node.is_current:
-                        await probes.watch(
-                            {node.node_name: state.last_offline_epoch_ms}
-                            if state.availability is HomeAvailability.ONLINE
-                            else {}
-                        )
-                    current = _project(
-                        access, state, probes.readings.get(node.node_name)
+                state = await self._monitor_state(node)
+                if access.operator and not node.is_current:
+                    await probes.watch(
+                        {node.node_name: state.last_offline_epoch_ms}
+                        if state.availability is HomeAvailability.ONLINE
+                        else {}
                     )
+                current = _project(
+                    access, state, probes.readings.get(node.node_name)
+                )
                 updated = current is not previous and current != previous
                 if not updated and not heartbeat:
                     continue
@@ -395,67 +319,13 @@ class ModWebMonitoringMixin(ModWebOperationsMixin):
                     return
                 if heartbeat:
                     links = await run_blocking(self._node_links)
-                    if node not in links or (
-                        operations and access.portal and links != sources
-                    ):
+                    if node not in links:
                         return
                 if updated:
                     previous = current
                     yield f"event: snapshot\ndata: {current.model_dump_json()}\n\n"
                 else:
                     yield "event: heartbeat\ndata: {}\n\n"
-
-    def _operation_snapshot(
-        self,
-        sources: tuple[ModWebNodeLink, ...],
-        snapshots: dict[str, ModWebNodeOperationSnapshot],
-        availability: dict[str, HomeAvailability],
-    ) -> MonitorOperations:
-        nodes = tuple(
-            OperationSource(
-                name=source.node_name,
-                label=source.label,
-                availability=availability[source.node_name.casefold()],
-                received=source.node_name.casefold() in snapshots,
-            )
-            for source in sources
-        )
-        rows = self._operation_rows(
-            nodes=sources,
-            snapshots_by_node=snapshots,
-            availability_by_node=availability,
-        )
-        return MonitorOperations(sources=nodes, rows=tuple(map(_operation, rows)))
-
-    async def monitor_detail(
-        self, access: MonitorAccess, operation_id: str, *, cancel: bool = False
-    ) -> OperationDetail:
-        if operation_id in {".", ".."}:
-            raise HTTPException(404, "Unknown operation.")
-        node = access.node
-        view = await self._operation_detail_from_operations_ui(
-            node=node,
-            operation_id=operation_id,
-            user=access.user,
-        )
-        if cancel:
-            if not view.cancellable:
-                raise HTTPException(409, "This operation is no longer cancellable.")
-            view = await self._cancel_operation_from_operations_ui(
-                node=node, operation=view, user=access.user
-            )
-        record = view.record
-        return OperationDetail(
-            operation=_operation(
-                ModWebOperationRow(node, view, self._availability(node))
-            ),
-            detail=record.detail,
-            lines=record.log_lines,
-            requested_by=str(record.requested_by_user_id)
-            if record.requested_by_user_id
-            else None,
-            result=record.result_reference,
-        )
 
     @cached_property
     def _pending_capabilities(

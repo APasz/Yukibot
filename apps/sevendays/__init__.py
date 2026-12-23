@@ -3182,13 +3182,9 @@ class SevenDays(App[App_Config]):
     def steam_update_supported(self) -> bool:
         return self.undead_legacy_installation is None
 
-    def _is_update_running(self) -> bool:
-        status = self.update_status
-        return status is not None and status.running
-
     def _require_maintenance_idle(self) -> None:
         # Steam's file lock ends before its final version detection and persistence.
-        if self._maintenance_lock.locked() or self._is_update_running():
+        if self._maintenance_lock.locked() or self.update_in_progress:
             raise RuntimeError(_SEVENDAYS_BUSY_MESSAGE)
 
     def _load_serverconfig_snapshot(self) -> _SevenDaysServerConfigSnapshot:
@@ -3199,7 +3195,7 @@ class SevenDays(App[App_Config]):
         try:
             signature = _sevendays_serverconfig_signature(serverconfig_path)
         except FileNotFoundError:
-            if cached is None or not self._is_update_running():
+            if cached is None or not self.update_in_progress:
                 raise
             return cached.snapshot
         if cached is not None and cached.signature == signature:
@@ -3207,7 +3203,7 @@ class SevenDays(App[App_Config]):
         try:
             snapshot = _SevenDaysServerConfigSnapshot.load(serverconfig_path)
         except (FileNotFoundError, ET.ParseError):
-            if cached is None or not self._is_update_running():
+            if cached is None or not self.update_in_progress:
                 raise
             return cached.snapshot
         self._serverconfig_cache = _SevenDaysServerConfigCache(

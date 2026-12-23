@@ -8,14 +8,17 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol, assert_never
+from typing import Protocol, assert_never, cast
+
+from pydantic import BaseModel, ConfigDict, Field
 
 import _errors
 import config
-from _async_utils import run_blocking
+from _async_utils import cancel_task_threadsafe, create_deferred_task, run_blocking
+from _json_data import is_list, is_mapping
 from _utils import Utilities
 from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateConfig
 from apps._logs import STEAM_UPDATE_LOG
@@ -50,6 +53,21 @@ class AppUpdateOperationKind(enum.StrEnum):
                 return "Verify / repair"
             case _:
                 assert_never(self)
+
+
+class UpdateBranchConflict(RuntimeError):
+    """The branch selection no longer matches the operator's view."""
+
+
+class AppUpdateTarget(BaseModel):
+    model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
+
+    expected_branch_id: str = Field(min_length=1)
+    update_branch_id: str = Field(min_length=1)
+
+    def require_current(self, saved_branch_id: str) -> None:
+        if self.expected_branch_id.casefold() != saved_branch_id.casefold():
+            raise UpdateBranchConflict("The saved update branch changed. Review the refreshed target and try again.")
 
 
 class AppUpdateState(enum.StrEnum):
@@ -226,7 +244,6 @@ class AppUpdateStatus:
     log_lines: tuple[str, ...] = ()
     started_at_unix_ms: int | None = None
     finished_at_unix_ms: int | None = None
-    log_cursor: int = 0
 
     @property
     def running(self) -> bool:
@@ -240,7 +257,6 @@ class AppUpdateStatus:
         progress_percent = payload.get("progress_percent")
         detail = payload.get("detail")
         raw_log_lines = payload.get("log_lines", [])
-        log_cursor = payload.get("log_cursor", 0)
         started_at_unix_ms = payload.get("started_at_unix_ms")
         finished_at_unix_ms = payload.get("finished_at_unix_ms")
         if not isinstance(raw_state, str):
@@ -253,10 +269,8 @@ class AppUpdateStatus:
             raise ValueError("App update status progress percent is invalid.")
         if detail is not None and not isinstance(detail, str):
             raise ValueError("App update status detail is invalid.")
-        if not isinstance(raw_log_lines, list):
+        if not is_list(raw_log_lines):
             raise ValueError("App update status log lines are invalid.")
-        if isinstance(log_cursor, bool) or not isinstance(log_cursor, int) or log_cursor < 0:
-            raise ValueError("App update status log cursor is invalid.")
         if started_at_unix_ms is not None and (
             isinstance(started_at_unix_ms, bool) or not isinstance(started_at_unix_ms, int)
         ):
@@ -290,7 +304,6 @@ class AppUpdateStatus:
             progress_percent=progress_value,
             detail=detail.strip() if isinstance(detail, str) and detail.strip() else None,
             log_lines=tuple(log_lines),
-            log_cursor=log_cursor,
             started_at_unix_ms=started_at_unix_ms,
             finished_at_unix_ms=finished_at_unix_ms,
         )
@@ -303,7 +316,6 @@ class AppUpdateStatus:
             "progress_percent": self.progress_percent,
             "detail": self.detail,
             "log_lines": list(self.log_lines),
-            "log_cursor": self.log_cursor,
             "started_at_unix_ms": self.started_at_unix_ms,
             "finished_at_unix_ms": self.finished_at_unix_ms,
         }
@@ -365,7 +377,7 @@ class AppUpdateInfo:
             not isinstance(installed_branch_id, str) or not installed_branch_id.strip()
         ):
             raise ValueError("App update installed branch id is invalid.")
-        if not isinstance(raw_branches, list):
+        if not is_list(raw_branches):
             raise ValueError("App update branches are invalid.")
         try:
             provider_kind = AppUpdateProviderKind(raw_provider_kind)
@@ -440,6 +452,89 @@ class Update_Manager:
         self._state_lock = threading.Lock()
         self._operation_running = False
         self._changing_saves = False
+        self._active_task: asyncio.Task[AppUpdateOperationResult] | None = None
+        self._status: AppUpdateStatus = AppUpdateStatus(
+            state=AppUpdateState.IDLE,
+            summary="Ready",
+        )
+        self._log_tail: deque[str] = deque(maxlen=80)
+
+    def _mark_running_locked(self, kind: AppUpdateOperationKind) -> None:
+        self._operation_running = True
+        self._log_tail.clear()
+        self._status = AppUpdateStatus(
+            state=AppUpdateState.RUNNING,
+            summary=f"Starting {kind.value}...",
+            operation_kind=kind,
+            progress_percent=0.0,
+            started_at_unix_ms=_unix_ms_now(),
+        )
+
+    def _launch_operation(self, worker: Coroutine[object, object, AppUpdateOperationResult]) -> None:
+        try:
+            task = create_deferred_task(worker, name=f"update-{self.app.friendly}")
+        except BaseException:
+            self._release_operation()
+            raise
+        with self._state_lock:
+            self._active_task = task
+        task.add_done_callback(self._background_done)
+
+    def _background_done(self, task: asyncio.Task[AppUpdateOperationResult]) -> None:
+        if task.cancelled():
+            # A task cancelled before its first step never entered the worker's finally block.
+            if self._active_task is task:
+                self._release_operation()
+        else:
+            error = task.exception()
+            if error is not None:
+                log.warning("App update task failed: app=%s error=%s", self.app.friendly, error)
+
+    def _release_operation(self) -> None:
+        with self._state_lock:
+            if self._status.running:
+                self._status = replace(
+                    self._status, state=AppUpdateState.FAILED, summary="Update task stopped.",
+                    finished_at_unix_ms=_unix_ms_now(),
+                )
+            self._operation_running = False
+            self._active_task = None
+
+    def _finish_operation(
+        self,
+        *,
+        state: AppUpdateState,
+        summary: str,
+        detail: str | None,
+        progress_percent: float | None = None,
+    ) -> None:
+        finished_at_unix_ms = _unix_ms_now()
+        with self._state_lock:
+            self._status = replace(
+                self._status,
+                state=state,
+                summary=summary,
+                detail=detail,
+                progress_percent=progress_percent,
+                log_lines=tuple(self._log_tail),
+                finished_at_unix_ms=finished_at_unix_ms,
+            )
+
+    def cancel_pending(self) -> None:
+        """Stop a node-owned update when the node is shutting down."""
+        with self._state_lock:
+            task = self._active_task
+        if task is not None:
+            cancel_task_threadsafe(task)
+
+    def on_completion(self, callback: Callable[[], None]) -> None:
+        """Invalidate cached app data once the node-owned task has settled."""
+        with self._state_lock:
+            task = self._active_task
+        if task is None:
+            callback()
+        else:
+            task.add_done_callback(lambda _: callback())
 
     @contextmanager
     def reserve_save_storage(self) -> Generator[None]:
@@ -486,11 +581,9 @@ class Update_Manager:
     def status(self) -> AppUpdateStatus | None:
         return None
 
-    async def start_selected_update(self) -> AppUpdateOperationResult:
-        return await self.update_selected()
-
-    async def start_selected_verify(self) -> AppUpdateOperationResult:
-        return await self.verify_selected()
+    def start_operation(self, kind: AppUpdateOperationKind, target: AppUpdateTarget) -> AppUpdateOperationResult:
+        del kind, target
+        raise _errors.UnsupportedUpdate("Background updates are not supported")
 
     async def update_selected(self) -> AppUpdateOperationResult:
         previous_version = self.stringise(self.version) if self.version is not None else None
@@ -532,14 +625,7 @@ class SteamCmd_Update_Manager(Update_Manager):
         steam_update = self._steam_update_config()
         self._steamcmd_command_prefix: tuple[str, ...] = resolve_steamcmd_command_prefix(steam_update)
         self._app_id: int = steam_update.app_id
-        self._status: AppUpdateStatus = AppUpdateStatus(
-            state=AppUpdateState.IDLE,
-            summary="Ready",
-        )
-        self._log_tail: deque[str] = deque(maxlen=80)
-        self._log_cursor: int = 0
         self._last_logged_manifest_signature: tuple[int, str | None, int | None] | None = None
-        self._active_task: asyncio.Task[AppUpdateOperationResult] | None = None
         self._branch_refresh_task: asyncio.Task[None] | None = None
         self._next_branch_refresh_at_seconds: float = 0.0
 
@@ -569,38 +655,39 @@ class SteamCmd_Update_Manager(Update_Manager):
         )
 
     def select_branch(self, branch_id: str) -> AppUpdateInfo:
-        if self.status().running:
-            raise RuntimeError(f"Cannot change the Steam branch while {self.app.friendly} is updating.")
-        steam_update = self._steam_update_config()
+        with self._state_lock:
+            self._require_update_idle()
+            steam_update = self._steam_update_config()
+            preset = steam_update_preset_for_scope(self.app.scope)
+            if preset is not None:
+                branch_id = preset.validate_selected_branch(branch_id)
+            try:
+                branch = self._available_branch(self._available_branches(steam_update), branch_id)
+            except ValueError:
+                branch = SteamUpdateBranch(branch_id=branch_id)
+            self._save_branch_locked(steam_update, branch)
+        return self.info()
+
+    def _save_branch_locked(self, steam_update: SteamUpdateConfig, branch: SteamUpdateBranch) -> None:
+        if branch.branch_id.casefold() == steam_update.selected_branch.casefold():
+            return
+        next_update = steam_update.with_selected_branch(branch, add_if_missing=True)
         preset = steam_update_preset_for_scope(self.app.scope)
         if preset is not None:
-            branch_id = preset.validate_selected_branch(branch_id)
-        try:
-            selected_branch = self._available_branch(self._available_branches(steam_update), branch_id)
-        except ValueError:
-            selected_branch = SteamUpdateBranch(branch_id=branch_id)
-        next_update = steam_update.with_selected_branch(selected_branch, add_if_missing=True)
-        if preset is not None:
             next_update = preset.normalise_config(next_update)
-        branch = self._available_branch(self._available_branches(next_update), next_update.selected_branch)
-        if next_update == steam_update:
-            return self.info()
         cfg = self._app_config()
+        previous = cfg.steam_update
         cfg.steam_update = next_update
-        if hasattr(self.app, "persist_instance_config_overrides"):
+        try:
             self.app.persist_instance_config_overrides()
+        except Exception:
+            cfg.steam_update = previous
+            raise
         log.info("Selected Steam update branch for %s: %s", self.app.friendly, branch.branch_id)
-        return self.info()
 
     def status(self) -> AppUpdateStatus:
         with self._state_lock:
             return self._status
-
-    async def start_selected_update(self) -> AppUpdateOperationResult:
-        return self._start_selected_operation(AppUpdateOperationKind.UPDATE)
-
-    async def start_selected_verify(self) -> AppUpdateOperationResult:
-        return self._start_selected_operation(AppUpdateOperationKind.VERIFY)
 
     async def update_selected(self) -> AppUpdateOperationResult:
         branch = self._begin_selected_operation(AppUpdateOperationKind.UPDATE)
@@ -614,20 +701,15 @@ class SteamCmd_Update_Manager(Update_Manager):
         result = await self.update_selected()
         return result.version_text
 
-    def _start_selected_operation(self, kind: AppUpdateOperationKind) -> AppUpdateOperationResult:
-        branch = self._begin_selected_operation(kind)
+    def start_operation(self, kind: AppUpdateOperationKind, target: AppUpdateTarget) -> AppUpdateOperationResult:
+        branch = self._begin_selected_operation(kind, target)
         log.info(
             "Starting Steam update task: app=%s kind=%s branch=%s",
             self.app.friendly,
             kind.value,
             branch.branch_id,
         )
-        task: asyncio.Task[AppUpdateOperationResult] = asyncio.create_task(
-            self._run_started_operation(kind=kind, branch=branch)
-        )
-        with self._state_lock:
-            self._active_task = task
-        task.add_done_callback(self._log_background_task_outcome)
+        self._launch_operation(self._run_started_operation(kind=kind, branch=branch))
         return AppUpdateOperationResult(
             kind=kind,
             message=f"Started {kind.value} for {self.app.friendly} on Steam branch {branch.display_label}.",
@@ -635,27 +717,26 @@ class SteamCmd_Update_Manager(Update_Manager):
             selected_branch_label=branch.display_label,
         )
 
-    def _begin_selected_operation(self, kind: AppUpdateOperationKind) -> SteamUpdateBranch:
+    def _begin_selected_operation(
+        self, kind: AppUpdateOperationKind, target: AppUpdateTarget | None = None,
+    ) -> SteamUpdateBranch:
         if self.app.check_running():
             raise RuntimeError(f"{self.app.friendly} must be stopped before {kind.value}.")
-        steam_update = self._steam_update_config()
-        branch = self._available_branch(self._available_branches(steam_update), steam_update.selected_branch)
-        started_at_unix_ms = _unix_ms_now()
         with self._state_lock:
             self._require_update_idle()
-            self._operation_running = True
-            self._active_task = None
-            self._log_tail.clear()
-            self._status = AppUpdateStatus(
-                state=AppUpdateState.RUNNING,
-                summary=f"Starting {kind.value}...",
-                operation_kind=kind,
-                progress_percent=0.0,
-                log_cursor=self._log_cursor,
-                started_at_unix_ms=started_at_unix_ms,
-            )
-        self._reset_command_log(kind=kind, branch=branch)
-        return branch
+            steam_update = self._steam_update_config()
+            branch_id = steam_update.selected_branch
+            if target is not None:
+                target.require_current(branch_id)
+                branch_id = target.update_branch_id
+            branches = self._available_branches(steam_update)
+            try:
+                branch = self._available_branch(branches, branch_id)
+            except ValueError as error:
+                raise UpdateBranchConflict("The selected Steam branch is no longer available.") from error
+            self._save_branch_locked(steam_update, branch)
+            self._mark_running_locked(kind)
+            return branch
 
     async def _run_started_operation(
         self,
@@ -672,6 +753,7 @@ class SteamCmd_Update_Manager(Update_Manager):
             validate,
         )
         try:
+            self._reset_command_log(kind=kind, branch=branch)
             completed = await self._run_steamcmd(branch=branch, validate=validate)
             if not completed:
                 raise RuntimeError(f"SteamCMD did not complete {kind.value} for {self.app.friendly}.")
@@ -729,9 +811,7 @@ class SteamCmd_Update_Manager(Update_Manager):
             )
             raise
         finally:
-            with self._state_lock:
-                self._operation_running = False
-                self._active_task = None
+            self._release_operation()
 
     async def _run_steamcmd(self, *, branch: SteamUpdateBranch, validate: bool) -> bool:
         install_dir = str(self.app.directory)
@@ -927,7 +1007,6 @@ class SteamCmd_Update_Manager(Update_Manager):
             log.info("SteamCMD success marker: app=%s line=%s", self.app.friendly, clean_line)
         with self._state_lock:
             self._log_tail.append(f"{source}: {clean_line}")
-            self._log_cursor += 1
             if self._status.state is not AppUpdateState.RUNNING:
                 return
             next_status = replace(
@@ -935,33 +1014,11 @@ class SteamCmd_Update_Manager(Update_Manager):
                 summary=clean_line,
                 detail=clean_line,
                 log_lines=tuple(self._log_tail),
-                log_cursor=self._log_cursor,
                 progress_percent=(
                     output.progress_percent if output.phase is not None else self._status.progress_percent
                 ),
             )
             self._status = next_status
-
-    def _finish_operation(
-        self,
-        *,
-        state: AppUpdateState,
-        summary: str,
-        detail: str | None,
-        progress_percent: float | None = None,
-    ) -> None:
-        finished_at_unix_ms = _unix_ms_now()
-        with self._state_lock:
-            self._status = replace(
-                self._status,
-                state=state,
-                summary=summary,
-                detail=detail,
-                progress_percent=progress_percent,
-                log_lines=tuple(self._log_tail),
-                log_cursor=self._log_cursor,
-                finished_at_unix_ms=finished_at_unix_ms,
-            )
 
     def _reset_command_log(self, *, kind: AppUpdateOperationKind, branch: SteamUpdateBranch) -> None:
         log_dir = self.app.dir_log
@@ -984,23 +1041,13 @@ class SteamCmd_Update_Manager(Update_Manager):
         with log_path.open("a", encoding=config.STR_ENCODE) as file_handle:
             file_handle.write(f"[{source}] {line}\n")
 
-    def _log_background_task_outcome(self, task: asyncio.Task[AppUpdateOperationResult]) -> None:
-        if task.cancelled():
-            log.warning("SteamCMD update task cancelled: app=%s", self.app.friendly)
-            return
-        error = task.exception()
-        if error is not None:
-            log.warning("SteamCMD update task failed: app=%s error=%s", self.app.friendly, error)
 
-def _mapping(raw: object, *, label: str) -> dict[str, object]:
-    if not isinstance(raw, Mapping):
+def _mapping(raw: object, *, label: str) -> Mapping[str, object]:
+    if not is_mapping(raw):
         raise ValueError(f"{label} is invalid.")
-    payload: dict[str, object] = {}
-    for key, value in raw.items():
-        if not isinstance(key, str):
-            raise ValueError(f"{label} key is invalid.")
-        payload[key] = value
-    return payload
+    if not all(isinstance(key, str) for key in raw):
+        raise ValueError(f"{label} key is invalid.")
+    return cast(Mapping[str, object], raw)
 
 
 def _command_error_text(*, command: list[str], stdout_text: str, stderr_text: str) -> str:

@@ -46,8 +46,7 @@ from node_api.mod import (
     NodeModSummary,
     NodeModUploadBatchResult,
 )
-from node_api.operation_service import NodeOperationView
-from node_api.operations import NodeOperationKind
+from node_api.mod import MetadataJobStatus
 from node_auth import NodeApiScope
 
 from .backend import ModWebDashboardBackend
@@ -414,44 +413,30 @@ class ClientPackServices(
 
 class ModMetadataServices(ModInteractionServices, Protocol):
     async def _bulk_mod_metadata_apply_result(
-        self, *, model: ModWebPageModel, operation_id: str, user: ModWebUser
+        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
     ) -> NodeBulkLauncherMetadataApplyResult: ...
 
     async def _bulk_mod_metadata_discovery_result(
-        self, *, model: ModWebPageModel, operation_id: str, user: ModWebUser
+        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
     ) -> BulkLauncherMetadataDiscovery: ...
 
-    async def _cancel_node_operation(
-        self,
-        *,
-        model: ModWebPageModel,
-        operation_id: str,
-        kind: NodeOperationKind,
-        user: ModWebUser,
-    ) -> NodeOperationView: ...
+    async def _metadata_job(
+        self, *, model: ModWebPageModel, user: ModWebUser, job_id: str | None = None,
+    ) -> MetadataJobStatus | None: ...
 
-    async def _node_operation(
-        self,
-        *,
-        model: ModWebPageModel,
-        operation_id: str,
-        kind: NodeOperationKind,
-        user: ModWebUser,
-    ) -> NodeOperationView: ...
-
-    async def _node_operations(
-        self, *, model: ModWebPageModel, kind: NodeOperationKind, user: ModWebUser
-    ) -> tuple[NodeOperationView, ...]: ...
+    async def _cancel_metadata_job(
+        self, *, model: ModWebPageModel, job_id: str, user: ModWebUser
+    ) -> MetadataJobStatus: ...
 
     async def _start_bulk_mod_metadata_apply(
         self,
         *,
         model: ModWebPageModel,
-        discovery_operation_id: str,
+        discovery_id: str,
         mod_names: tuple[str, ...],
         apply_suggested_type_mod_names: tuple[str, ...] = ...,
         user: ModWebUser,
-    ) -> NodeOperationView: ...
+    ) -> MetadataJobStatus: ...
 
     async def _start_bulk_mod_metadata_discovery(
         self,
@@ -459,7 +444,7 @@ class ModMetadataServices(ModInteractionServices, Protocol):
         model: ModWebPageModel,
         mod_names: tuple[str, ...] = ...,
         user: ModWebUser,
-    ) -> NodeOperationView: ...
+    ) -> MetadataJobStatus: ...
 
 
 class ModPageServices(

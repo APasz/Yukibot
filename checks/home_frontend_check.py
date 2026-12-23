@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Power_Level
+from apps._updater import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppEntry,
@@ -721,6 +722,20 @@ def test_home_reports_live_runtime_while_an_app_is_being_disabled(
     )
     assert view.state == state
     assert not view.api_links
+
+
+def test_home_shows_live_verification_without_exposing_provider_output(home: tuple[TestClient, ModWebService]) -> None:
+    _, service = home
+    status = AppUpdateStatus(
+        state=AppUpdateState.RUNNING, operation_kind=AppUpdateOperationKind.VERIFY,
+        summary="private summary", detail="private detail", log_lines=("private log",),
+    )
+    view = service._home_app_view(
+        replace(ENTRY, update_status=status), ModWebUser(42, "Finch", None, None),
+        level=Power_Level.visitor, node_name=NODE.node_name, api=False,
+    )
+    assert view.update and view.update.label == "Verify / repair" and view.update.percent is None
+    assert "private" not in view.model_dump_json()
 
 
 def test_system_samples_reuse_cards_without_hiding_acl_or_point_changes(

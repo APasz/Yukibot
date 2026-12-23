@@ -4,12 +4,12 @@ import asyncio
 import json
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 import pytest
 
+from _json_data import decode_json
 from _security import Power_Level
 from apps._config import ClientPackRelease
 from mod_web_auth import ModWebUser
@@ -69,9 +69,9 @@ def test_entry_preserves_legacy_defaults_and_ignores_future_fields(
         and entry.lifecycle_notice_stopped
         and entry.lifecycle_notice_crashed
     )
-    assert (
-        NodeAppEntry.from_mapping(json.loads(json.dumps(entry.to_mapping()))) == entry
-    )
+    payload = decode_json(json.dumps(entry.to_mapping()))
+    assert isinstance(payload, dict)
+    assert NodeAppEntry.from_mapping(payload) == entry
 
 
 @pytest.mark.parametrize(
@@ -245,10 +245,10 @@ def test_transport_does_not_retry_mutations_or_block_them_on_read_circuits(
     async def exercise() -> None:
         service = ModWebService()
         service._record_remote_node_failure(node)
-        session = Mock()
-        failed = AsyncMock()
-        failed.__aenter__.side_effect = aiohttp.SocketTimeoutError("timeout")
-        session.request.return_value = failed
+        failed = AsyncMock(__aenter__=AsyncMock(side_effect=aiohttp.SocketTimeoutError("timeout")))
+        request = Mock(return_value=failed)
+        get = Mock()
+        session = Mock(request=request, get=get)
         with (
             patch.object(
                 service, "_remote_http_client", AsyncMock(return_value=session)
@@ -265,8 +265,8 @@ def test_transport_does_not_retry_mutations_or_block_them_on_read_circuits(
                     method="POST",
                     json_payload={"enabled": True},
                 )
-        assert session.request.call_count == 1
-        session.get.assert_not_called()
+        request.assert_called_once()
+        get.assert_not_called()
 
     asyncio.run(exercise())
 
@@ -304,20 +304,13 @@ def test_transport_closes_websocket_pool_when_http_close_fails(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("failure", ["recovery", "stream"])
-def test_shutdown_closes_pools_when_another_resource_fails(
-    failure: Literal["recovery", "stream"],
-) -> None:
+def test_shutdown_closes_pools_when_another_resource_fails() -> None:
     async def exercise() -> None:
         service = ModWebService()
         http = await service._remote_http_client()
         websocket = await service._remote_websocket_client()
         try:
-            target, name = (
-                (service, "_stop_portal_app_install_recovery")
-                if failure == "recovery"
-                else (service._remote_operation_stream_broker, "close")
-            )
+            target, name = service._remote_app_state_broker, "close"
             with patch.object(
                 target, name, AsyncMock(side_effect=RuntimeError("shutdown failed"))
             ):

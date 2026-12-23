@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "UpdateProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Percent"
+        }
+      },
+      "required": [
+        "label",
+        "percent"
+      ],
+      "title": "UpdateProgress",
+      "type": "object"
+    },
     "WorkspaceAction": {
       "enum": [
         "start",
@@ -112,30 +140,6 @@
         "tone"
       ],
       "title": "WorkspaceControl",
-      "type": "object"
-    },
-    "WorkspaceOperation": {
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "title": "Label",
-          "type": "string"
-        },
-        "summary": {
-          "title": "Summary",
-          "type": "string"
-        },
-        "href": {
-          "title": "Href",
-          "type": "string"
-        }
-      },
-      "required": [
-        "label",
-        "summary",
-        "href"
-      ],
-      "title": "WorkspaceOperation",
       "type": "object"
     },
     "WorkspaceRelay": {
@@ -312,18 +316,21 @@
       "title": "Node Down",
       "type": "boolean"
     },
-    "operations": {
-      "items": {
-        "$ref": "#/$defs/WorkspaceOperation"
-      },
-      "title": "Operations",
-      "type": "array"
+    "update": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UpdateProgress"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [
     "runtime",
-    "node_down",
-    "operations"
+    "node_down"
   ],
   "title": "WorkspaceSnapshot",
   "type": "object"

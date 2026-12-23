@@ -5,12 +5,14 @@ import asyncio
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
+from _json_data import is_mapping
 from _security import Power_Level
 from apps._install_types import AppInstallInput
 from mod_web_auth import ModWebUser
@@ -24,12 +26,6 @@ from node_api.app_install_models import (
     NodeAppInstallRequest,
     NodeAppInstallState,
     NodeAppInstallStatus,
-)
-from node_api.operation_service import NodeOperationView
-from node_api.operations import (
-    NodeOperationKind,
-    NodeOperationRecord,
-    NodeOperationState,
 )
 from web_api.app_installer_routes import create_app_installer_router
 from web_api.browser import (
@@ -90,6 +86,9 @@ def installer(tmp_path: Path) -> Iterator[InstallerFixture]:
     )
     portal = replace(node, node_name="portal", label="Portal")
 
+    def is_portal(candidate: ModWebNodeLink) -> bool:
+        return candidate.node_name == portal.node_name
+
     def viewer(request: Request, *, required_level: Power_Level) -> ModWebUser:
         level = request.headers.get("x-test-level")
         if level is None:
@@ -119,7 +118,7 @@ def installer(tmp_path: Path) -> Iterator[InstallerFixture]:
         patch.object(
             service,
             "_node_is_portal",
-            side_effect=lambda candidate: candidate.node_name == "portal",
+            side_effect=is_portal,
         ),
         patch.object(
             service,
@@ -154,26 +153,24 @@ def test_installer_is_standalone_and_requires_sudo(
     "level,code", [(None, 401), ("visitor", 403), ("admin", 403), ("sudo", 200)]
 )
 @pytest.mark.parametrize(
-    "path", ["config", "availability", "nodes/erin/catalog", "nodes/erin/apps/gmod"]
+    "path", ["config", "nodes/erin/availability", "nodes/erin/catalog", "nodes/erin/apps/gmod"]
 )
 def test_reads_recheck_permissions(
     installer: InstallerFixture, level: str | None, code: int, path: str
 ) -> None:
-    client, _ = installer
-    response = client.get(
-        f"/api/app-installer/{path}", headers={"x-test-level": level} if level else {}
-    )
+    client, service = installer
+    with patch.object(service, "_remote_json_async", return_value={"node": "erin", "blocked": False}):
+        response = client.get(
+            f"/api/app-installer/{path}", headers={"x-test-level": level} if level else {}
+        )
     assert response.status_code == code
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_configuration_excludes_portal_and_private_lease_tokens(
+def test_configuration_excludes_portal(
     installer: InstallerFixture,
 ) -> None:
-    client, service = installer
-    service._portal_app_install_coordinator.acquire_start(
-        owner_token="private-token", node_name="erin"
-    )
+    client, _ = installer
     response = client.get("/api/app-installer/config", headers={"x-test-level": "sudo"})
     assert response.json()["nodes"] == [
         {
@@ -183,8 +180,7 @@ def test_configuration_excludes_portal_and_private_lease_tokens(
             "color_hex": None,
         }
     ]
-    assert response.json()["availability"]["blocked"]
-    assert "private-token" not in response.text
+    assert "availability" not in response.json()
     for node_name in ("portal", "unknown"):
         assert (
             client.get(
@@ -217,6 +213,13 @@ def test_writes_reject_cross_origin_and_lower_permissions(
         start.assert_not_awaited()
 
 
+def _submitted_request(remote: AsyncMock) -> NodeAppInstallRequest:
+    assert remote.await_args is not None
+    request = cast(object, remote.await_args.kwargs["request"])
+    assert isinstance(request, NodeAppInstallRequest)
+    return request
+
+
 def test_preflight_never_forwards_secrets(installer: InstallerFixture) -> None:
     client, service = installer
     preflight = AsyncMock(
@@ -229,7 +232,8 @@ def test_preflight_never_forwards_secrets(installer: InstallerFixture) -> None:
             headers={"x-test-level": "sudo"},
         )
     assert response.status_code == 200
-    assert preflight.await_args.kwargs["request"].inputs == {
+    request = _submitted_request(preflight)
+    assert request.inputs == {
         AppInstallInput.GAME_SERVER_LOGIN_TOKEN: "preflight-secret"
     }
     assert "write-only-secret" not in response.text
@@ -259,15 +263,12 @@ def test_invalid_payloads_do_not_echo_secrets(
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_start_uses_portal_lease_and_blocks_a_second_request(
+def test_start_targets_the_selected_node(
     installer: InstallerFixture,
 ) -> None:
     client, service = installer
     start_node = AsyncMock(return_value=STATUS)
-    with (
-        patch.object(service, "_recover_portal_app_install_lease", new=AsyncMock()),
-        patch.object(service, "_start_node_app_install", new=start_node),
-    ):
+    with patch.object(service, "_start_app_install", new=start_node):
         response = client.post(
             "/api/app-installer/nodes/erin/jobs",
             json=PAYLOAD,
@@ -277,20 +278,8 @@ def test_start_uses_portal_lease_and_blocks_a_second_request(
         assert response.json()["running"]
         assert response.json()["status"]["job_id"] == "job-1"
         assert "write-only-secret" not in response.text
-        assert (
-            start_node.await_args.kwargs["request"].inputs[
-                AppInstallInput.GAME_SERVER_LOGIN_TOKEN
-            ]
-            == "write-only-secret"
-        )
-        assert (
-            client.post(
-                "/api/app-installer/nodes/erin/jobs",
-                json=PAYLOAD,
-                headers={"x-test-level": "sudo"},
-            ).status_code
-            == 409
-        )
+        request = _submitted_request(start_node)
+        assert request.inputs[AppInstallInput.GAME_SERVER_LOGIN_TOKEN] == "write-only-secret"
         assert start_node.await_count == 1
 
 
@@ -328,19 +317,12 @@ def test_node_errors_redact_submitted_values(
     assert "[REDACTED]" in response.text
 
 
-def test_status_and_cancel_use_existing_operation_broker(
+def test_status_and_cancel_use_node_install_endpoints(
     installer: InstallerFixture,
 ) -> None:
     client, service = installer
     status = replace(STATUS, state=NodeAppInstallState.READY, app_name="gmod-alpha")
-    with (
-        patch.object(
-            service, "_app_install_status", new=AsyncMock(return_value=status)
-        ) as read,
-        patch.object(
-            service, "_cancel_app_install", new=AsyncMock(return_value=status)
-        ) as cancel,
-    ):
+    with patch.object(service, "_remote_json_async", new=AsyncMock(return_value=status.to_mapping())) as remote:
         for level, code in ((None, 401), ("admin", 403)):
             assert (
                 client.get(
@@ -349,7 +331,7 @@ def test_status_and_cancel_use_existing_operation_broker(
                 ).status_code
                 == code
             )
-        assert read.await_count == 0
+        assert remote.await_count == 0
         for method, suffix in ((client.get, ""), (client.post, "/cancel")):
             response = method(
                 f"/api/app-installer/nodes/erin/jobs/job-1{suffix}",
@@ -358,8 +340,9 @@ def test_status_and_cancel_use_existing_operation_broker(
             assert response.status_code == 200
             assert not response.json()["running"]
             assert response.json()["app_url"] == "/mod-web/nodes/erin/mods/gmod-alpha"
-        read.assert_awaited_once()
-        cancel.assert_awaited_once()
+        assert [(call.kwargs["method"], call.kwargs["path"]) for call in remote.await_args_list] == [
+            ("GET", "/app-installer/jobs/job-1"), ("POST", "/app-installer/jobs/job-1/cancel")
+        ]
 
 
 def test_wrong_node_responses_fail_closed(installer: InstallerFixture) -> None:
@@ -420,46 +403,24 @@ def test_page_authorization_does_not_build_a_configuration(
         )
 
 
-@pytest.mark.parametrize(
-    "operation_id,kind,code",
-    [
-        ("job-1", NodeOperationKind.APP_INSTALL, 200),
-        ("other-job", NodeOperationKind.APP_INSTALL, 400),
-        ("job-1", NodeOperationKind.MOD_METADATA_APPLY, 400),
-    ],
-)
-def test_operation_identity_is_checked_before_releasing_a_lease(
-    installer: InstallerFixture, operation_id: str, kind: NodeOperationKind, code: int
-) -> None:
+@pytest.mark.parametrize("job_id,code", [("job-1", 200), ("other-job", 409)])
+def test_status_checks_requested_job_identity(installer: InstallerFixture, job_id: str, code: int) -> None:
     client, service = installer
-    coordinator = service._portal_app_install_coordinator
-    coordinator.acquire_start(owner_token="owner", node_name="erin")
-    coordinator.associate_operation(
-        owner_token="owner", node_name="erin", operation_id="job-1"
-    )
-    view = NodeOperationView(
-        record=NodeOperationRecord(
-            operation_id=operation_id,
-            kind=kind,
-            node_name="erin",
-            subject="gmod",
-            state=NodeOperationState.SUCCEEDED,
-            summary="Installed",
-            requested_by_user_id=42,
-            created_at_unix_ms=1,
-            finished_at_unix_ms=2,
-        ),
-        kind_label="Install",
-        cancellable=False,
-    )
-    with patch.object(
-        service, "_remote_json_async", new=AsyncMock(return_value=view.to_mapping())
-    ):
-        response = client.get(
-            "/api/app-installer/nodes/erin/jobs/job-1", headers={"x-test-level": "sudo"}
-        )
+    with patch.object(service, "_remote_json_async", return_value=replace(STATUS, job_id=job_id).to_mapping()):
+        response = client.get("/api/app-installer/nodes/erin/jobs/job-1", headers={"x-test-level": "sudo"})
     assert response.status_code == code
-    assert (coordinator.current() is None) == (code == 200)
+
+
+def test_availability_queries_only_the_selected_node(installer: InstallerFixture) -> None:
+    client, service = installer
+    value = {"node": "erin", "job_id": "job-1", "blocked": True}
+    with patch.object(service, "_remote_json_async", return_value=value) as remote:
+        response = client.get("/api/app-installer/nodes/erin/availability", headers={"x-test-level": "sudo"})
+    assert response.json() == value
+    remote.assert_awaited_once()
+    assert remote.await_args is not None
+    assert remote.await_args.kwargs["node"] == service._installer_node("erin")
+    assert remote.await_args.kwargs["path"] == "/app-installer/availability"
 
 
 def test_recipe_defaults_have_the_canonical_branch_identity() -> None:
@@ -501,10 +462,12 @@ def test_remote_install_requests_keep_the_legacy_node_wire_format(installer: Ins
     remote = AsyncMock(return_value=reply)
     request = NodeAppInstallRequest.model_validate(PAYLOAD)
     user = ModWebUser(42, "Finch", None, None)
-    method = service._preflight_app_install if preflight else service._start_node_app_install
+    method = service._preflight_app_install if preflight else service._start_app_install
     with patch.object(service, "_remote_json_async", new=remote):
         asyncio.run(method(node=service._installer_node("erin"), request=request, user=user))
-    payload = remote.await_args.kwargs["json_payload"]
+    assert remote.await_args is not None
+    payload = cast(object, remote.await_args.kwargs["json_payload"])
+    assert is_mapping(payload)
     assert payload["steam_branch_id"] == "public"
     assert "branch_id" not in payload
     assert "public_listing" not in payload

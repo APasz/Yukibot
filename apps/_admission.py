@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import config
+from _errors import require_type
 from apps._app import App, AppPortClaim, NetworkProtocol
 from apps._config import App_Config
 
@@ -14,6 +15,7 @@ type ManagedApp = App[App_Config]
 class AppStartBlockerKind(enum.StrEnum):
     PLATFORM = "platform"
     ALREADY_RUNNING = "already_running"
+    UPDATING = "updating"
     SAME_SCOPE = "same_scope"
     NETWORK_PORT = "network_port"
     CPU_POINTS = "cpu_points"
@@ -98,15 +100,11 @@ class AppAdmission:
     @staticmethod
     def _listening_port_claims(app: ManagedApp) -> tuple[AppPortClaim, ...]:
         claims = app.listening_port_claims
-        if not isinstance(claims, tuple):
-            raise TypeError(f"{app.name} listening port claims must be a tuple.")
+        require_type(claims, tuple, f"{app.name} listening port claims must be a tuple.")
 
         claims_by_endpoint: dict[tuple[NetworkProtocol, int], AppPortClaim] = {}
         for claim in claims:
-            if not isinstance(claim, AppPortClaim):
-                raise TypeError(
-                    f"{app.name} listening port claims must contain AppPortClaim values."
-                )
+            require_type(claim, AppPortClaim, f"{app.name} listening port claims must contain AppPortClaim values.")
             existing_claim = claims_by_endpoint.get(claim.endpoint)
             if existing_claim is not None:
                 raise ValueError(
@@ -310,6 +308,11 @@ class AppAdmission:
         capacity: config.NodeCapacityProfile | None = None,
         usage: config.ResourcePointSet | None = None,
     ) -> AppStartBlocker | None:
+        if app.update_in_progress:
+            return AppStartBlocker(
+                kind=AppStartBlockerKind.UPDATING,
+                message=f"Cannot start {app.friendly} while it is updating or verifying.",
+            )
         if blocked_by := self._scope_conflict(app, active_apps):
             return AppStartBlocker(
                 kind=AppStartBlockerKind.SAME_SCOPE,

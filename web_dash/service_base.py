@@ -12,8 +12,8 @@ from web_api.status_models import StatusRecoveryState
 from web_api.workspace_shell import WorkspaceRuntime
 
 from mirror_service import MirrorService
+from node_api.mod import MetadataJobStatus
 from node_api.app_state import NodeAppMutationRequest, NodeAppMutationResult
-from node_api.app_install_models import NodeAppInstallStatus
 
 from apps._config import KnownModPageProvider, ModPageLink, known_mod_page_provider_for_url
 from apps._mod_catalog import ModSourceKind
@@ -71,7 +71,6 @@ from .runtime_imports import (
     NodeModPortalVersionList,
     NodeModUpdateCheckResult,
     NodeModUploadBatchResult,
-    NodeOperationView,
     NodeRestartScheduleState,
     NodeRestartState,
     NodeSaveList,
@@ -102,10 +101,8 @@ from .stream_broker import (
     ConsoleStreamKey,
     RemoteAppStreamKey,
     RemoteChatStreamKey,
-    RemoteOperationStreamKey,
     SharedAsyncStreamBroker,
 )
-from .operation_stream import ModWebNodeOperationSnapshot
 from .remote_node_monitor import RemoteNodeMonitor, RemoteNodeMonitorSnapshot, node_state_source
 from .types import (
     ModWebConsoleStdoutUpdate,
@@ -168,12 +165,6 @@ class ModWebServiceSupport:
     _remote_app_state_broker: SharedAsyncStreamBroker[
         RemoteAppStreamKey, NodeAppStateStreamEvent
     ] = cast(SharedAsyncStreamBroker[RemoteAppStreamKey, NodeAppStateStreamEvent], cast(object, None))
-    _remote_operation_stream_broker: SharedAsyncStreamBroker[
-        RemoteOperationStreamKey, ModWebNodeOperationSnapshot
-    ] = cast(
-        SharedAsyncStreamBroker[RemoteOperationStreamKey, ModWebNodeOperationSnapshot],
-        cast(object, None),
-    )
     _remote_chat_broker: SharedAsyncStreamBroker[
         RemoteChatStreamKey, RemoteChatBrokerEvent
     ] = cast(SharedAsyncStreamBroker[RemoteChatStreamKey, RemoteChatBrokerEvent], cast(object, None))
@@ -314,10 +305,6 @@ class ModWebServiceSupport:
     @staticmethod
     def _remote_node_monitor_token(*, node: ModWebNodeLink) -> str:
         return NodeHttpTransport.monitor_token(node=node)
-
-    @staticmethod
-    def _portal_app_install_recovery_token(*, node: ModWebNodeLink) -> str:
-        return NodeHttpTransport.recovery_token(node=node)
 
     @staticmethod
     def _response_detail(response: requests.Response) -> str:
@@ -526,16 +513,6 @@ class ModWebServiceSupport:
     ) -> Callable[..., Callable[[], None]]: ...
 
     @overload
-    def __getattr__(
-        self, name: Literal["_create_remote_operation_subscription"]
-    ) -> Callable[..., Callable[[], None]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_render_app_active_operation_summary"]
-    ) -> Callable[..., None]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_download_base_url"]) -> Callable[..., str]: ...
 
     @overload
@@ -635,7 +612,7 @@ class ModWebServiceSupport:
     @overload
     def __getattr__(
         self, name: Literal["_start_bulk_mod_metadata_discovery"]
-    ) -> Callable[..., Awaitable[NodeOperationView]]: ...
+    ) -> Callable[..., Awaitable[MetadataJobStatus]]: ...
 
     @overload
     def __getattr__(
@@ -645,7 +622,7 @@ class ModWebServiceSupport:
     @overload
     def __getattr__(
         self, name: Literal["_start_bulk_mod_metadata_apply"]
-    ) -> Callable[..., Awaitable[NodeOperationView]]: ...
+    ) -> Callable[..., Awaitable[MetadataJobStatus]]: ...
 
     @overload
     def __getattr__(
@@ -653,13 +630,10 @@ class ModWebServiceSupport:
     ) -> Callable[..., Awaitable[NodeBulkLauncherMetadataApplyResult]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_node_operation"]) -> Callable[..., Awaitable[NodeOperationView]]: ...
+    def __getattr__(self, name: Literal["_metadata_job"]) -> Callable[..., Awaitable[MetadataJobStatus | None]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_node_operations"]) -> Callable[..., Awaitable[tuple[NodeOperationView, ...]]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_cancel_node_operation"]) -> Callable[..., Awaitable[NodeOperationView]]: ...
+    def __getattr__(self, name: Literal["_cancel_metadata_job"]) -> Callable[..., Awaitable[MetadataJobStatus]]: ...
 
     @overload
     def __getattr__(
@@ -723,9 +697,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_on_startup"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_observe_portal_app_install_operation"]) -> Callable[..., bool]: ...
 
     @overload
     def __getattr__(self, name: Literal["_persist_uploaded_file"]) -> Callable[..., Awaitable[Path]]: ...
@@ -1176,15 +1147,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_render_app_installer_page"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_start_portal_app_install"]) -> Callable[..., Awaitable[NodeAppInstallStatus]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_start_portal_app_install_recovery"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_stop_portal_app_install_recovery"]) -> Callable[..., Awaitable[None]]: ...
 
     @overload
     def __getattr__(

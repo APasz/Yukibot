@@ -131,12 +131,11 @@ from node_api.app_installer import (
     NodeAppInstallPreflight,
     NodeAppInstallRequest,
     NodeAppInstallScopeOption,
-    NodeAppInstallState,
-    NodeAppInstallStatus,
 )
 from node_api.app_state import (
     NodeAppDetailsRequest,
     NodeAppTokenRequest,
+    NodeAppUpdateRequest,
     ClientPackFilePreview,
     NodeAppActivityProviderEntry,
     NodeAppEntry,
@@ -183,12 +182,7 @@ from node_api.node import (
     NodeDiskEntry,
     NodeDiskManagementState,
 )
-from node_api.operation_service import NodeOperationView
-from node_api.operations import (
-    NodeOperationKind,
-    NodeOperationRecord,
-    NodeOperationState,
-)
+from node_api.mod import MetadataJobStatus, MetadataKind, MetadataState
 from node_api.route_contracts import DiscordServiceState
 from node_api.settings import (
     NodeSettingChoice,
@@ -260,13 +254,7 @@ from web_dash.monitor_controls import (
 )
 from web_dash.links import current_node_app_url, mod_web_node_system_path
 from web_dash.nicegui_protocols import ModWebUi, _cast_mod_web_route_ui
-from web_dash.operation_stream import ModWebNodeOperationSnapshot
-from web_dash.portal_app_installer import (
-    PORTAL_APP_INSTALL_CONFLICT_MESSAGE,
-    PortalAppInstallConflictError,
-    PortalAppInstallCoordinator,
-    PortalAppInstallOperation,
-)
+from web_dash.node_transport import NodeHttpError
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitor,
@@ -865,6 +853,39 @@ class ModWebTests(unittest.TestCase):
         extracted = extract_html_tag_contents(html, tag_name="style")
 
         self.assertEqual(extracted, ".first { color: red; }\n.second { color: blue; }")
+
+    def test_replaced_stream_ignores_late_events_and_does_not_reconnect(self) -> None:
+        async def exercise() -> None:
+            broker = SharedAsyncStreamBroker[str, int](reconnect_delay_seconds=0)
+            old_started = asyncio.Event()
+            new_started = asyncio.Event()
+            released = asyncio.Event()
+            received: list[int] = []
+
+            async def old_listener(publish: Callable[[int], None]) -> None:
+                old_started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    await new_started.wait()
+                    publish(1)
+                    released.set()
+
+            async def new_listener(publish: Callable[[int], None]) -> None:
+                publish(2)
+                new_started.set()
+                await asyncio.Event().wait()
+
+            unsubscribe = broker.subscribe(key="node", callback=received.append, listener_factory=old_listener)
+            await old_started.wait()
+            unsubscribe()
+            broker.subscribe(key="node", callback=received.append, listener_factory=new_listener)
+            await asyncio.wait_for(released.wait(), timeout=1)
+            broker.subscribe(key="node", callback=received.append, listener_factory=new_listener, replay_latest=True)
+            await broker.close()
+            self.assertEqual(received, [2, 2])
+
+        asyncio.run(exercise())
 
     def test_shared_stream_broker_reuses_listener_and_replays_latest_event(
         self,
@@ -1748,10 +1769,10 @@ class ModWebTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _console_refreshables(ui: MagicMock) -> dict[str, Mock]:
+    def _mock_refreshables(ui: MagicMock) -> dict[str, Mock]:
         bodies: dict[str, Mock] = {}
 
-        def refreshable(callback: Callable[[], None]) -> Mock:
+        def refreshable(callback: Callable[..., None]) -> Mock:
             body = Mock(side_effect=callback)
             body.refresh.side_effect = callback
             bodies[callback.__name__] = body
@@ -1888,7 +1909,7 @@ class ModWebTests(unittest.TestCase):
         async def exercise() -> None:
             service = ModWebService()
             ui = MagicMock()
-            bodies = self._console_refreshables(ui)
+            bodies = self._mock_refreshables(ui)
             ui.input.return_value.props.return_value.classes.return_value.value = "say Hello"
             action = NodeConsoleActionEntry(
                 key="command", label="Command", description="Run a command.",
@@ -1963,7 +1984,7 @@ class ModWebTests(unittest.TestCase):
         async def exercise() -> None:
             service = ModWebService()
             ui = MagicMock()
-            bodies = self._console_refreshables(ui)
+            bodies = self._mock_refreshables(ui)
             action = self._console_save_action()
             model = replace(
                 self._overview_model_with_config_and_chat(),
@@ -2017,7 +2038,7 @@ class ModWebTests(unittest.TestCase):
         async def exercise() -> None:
             service = ModWebService()
             ui = MagicMock()
-            bodies = self._console_refreshables(ui)
+            bodies = self._mock_refreshables(ui)
             actions = replace(self._console_action_list(), actions=(self._console_save_action(),))
             model = replace(self._overview_model_with_config_and_chat(), console_actions=actions)
             user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
@@ -2088,7 +2109,7 @@ class ModWebTests(unittest.TestCase):
         async def exercise(phase: Literal["execute", "history"]) -> None:
             service = ModWebService()
             ui = MagicMock()
-            bodies = self._console_refreshables(ui)
+            bodies = self._mock_refreshables(ui)
             actions = replace(self._console_action_list(), actions=(self._console_save_action(),))
             model = replace(self._overview_model_with_config_and_chat(), console_actions=actions)
             user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
@@ -3494,277 +3515,6 @@ class ModWebTests(unittest.TestCase):
                 selected_scopes=(),
             )
 
-    def test_portal_app_install_conflict_message_is_generic(self) -> None:
-        self.assertEqual(
-            PORTAL_APP_INSTALL_CONFLICT_MESSAGE,
-            "Another app install is active, or Portal cannot yet verify that it is safe to start one.",
-        )
-
-    def test_portal_app_install_coordinator_holds_one_lease_until_terminal(self) -> None:
-        for terminal_state in (
-            NodeOperationState.SUCCEEDED,
-            NodeOperationState.FAILED,
-            NodeOperationState.CANCELLED,
-            NodeOperationState.INTERRUPTED,
-        ):
-            coordinator = PortalAppInstallCoordinator()
-            coordinator.acquire_start(owner_token="first", node_name="erin")
-            with self.assertRaisesRegex(PortalAppInstallConflictError, PORTAL_APP_INSTALL_CONFLICT_MESSAGE):
-                coordinator.acquire_start(owner_token="second", node_name="yuki")
-            coordinator.associate_operation(
-                owner_token="first",
-                node_name="erin",
-                operation_id="job-1",
-            )
-            self.assertTrue(
-                coordinator.observe_operation(
-                    node_name="erin",
-                    operation_id="job-1",
-                    state=terminal_state,
-                )
-            )
-            self.assertIsNone(coordinator.current())
-
-    def test_portal_app_install_coordinator_recovers_multiple_active_operations(self) -> None:
-        coordinator = PortalAppInstallCoordinator()
-
-        multiple_operations = coordinator.reconcile_operations(
-            (
-                PortalAppInstallOperation(
-                    node_name="erin",
-                    operation_id="job-1",
-                    state=NodeOperationState.RUNNING,
-                ),
-                PortalAppInstallOperation(
-                    node_name="yuki",
-                    operation_id="job-2",
-                    state=NodeOperationState.CANCEL_REQUESTED,
-                ),
-            )
-        )
-
-        self.assertEqual(
-            tuple(operation.operation_id for operation in multiple_operations),
-            ("job-1", "job-2"),
-        )
-        lease = coordinator.current()
-        assert lease is not None
-        self.assertTrue(lease.unresolved_recovery_conflict)
-        coordinator.reconcile_operations(
-            (
-                PortalAppInstallOperation(
-                    node_name="yuki",
-                    operation_id="job-2",
-                    state=NodeOperationState.RUNNING,
-                ),
-            )
-        )
-        lease = coordinator.current()
-        assert lease is not None
-        self.assertEqual((lease.node_name, lease.operation_id), ("yuki", "job-2"))
-        coordinator.reconcile_operations(
-            (
-                PortalAppInstallOperation(
-                    node_name="yuki",
-                    operation_id="job-2",
-                    state=NodeOperationState.CANCELLED,
-                ),
-            )
-        )
-        self.assertIsNone(coordinator.current())
-
-    def test_portal_recovery_warns_and_blocks_for_multiple_node_installs(self) -> None:
-        async def exercise() -> None:
-            service = ModWebService()
-            portal = ModWebNodeLink(
-                node_name="portal",
-                label="Portal",
-                url="/mod-web/nodes/portal",
-                api_base_url="https://portal.example/api/node",
-                api_url="/api/node-proxy/portal/apps",
-                is_current=False,
-            )
-            erin = replace(portal, node_name="erin", label="Erin")
-            yuki = replace(portal, node_name="yuki", label="Yuki")
-            operations_by_node = {
-                "erin": (
-                    PortalAppInstallOperation(
-                        node_name="erin",
-                        operation_id="job-1",
-                        state=NodeOperationState.RUNNING,
-                    ),
-                ),
-                "yuki": (
-                    PortalAppInstallOperation(
-                        node_name="yuki",
-                        operation_id="job-2",
-                        state=NodeOperationState.QUEUED,
-                    ),
-                ),
-            }
-
-            async def node_operations(*, node: ModWebNodeLink) -> tuple[PortalAppInstallOperation, ...]:
-                return operations_by_node[node.node_name]
-
-            with (
-                patch.object(service, "_node_links", return_value=(portal, erin, yuki)),
-                patch.object(
-                    service,
-                    "_node_is_portal",
-                    side_effect=lambda node: node.node_name == "portal",
-                ),
-                patch.object(
-                    service,
-                    "_portal_node_app_install_operations",
-                    new=AsyncMock(side_effect=node_operations),
-                ) as read_operations,
-                patch("web_dash.portal_app_installer.log.warning") as warning,
-            ):
-                await service._recover_portal_app_install_lease()
-                await service._recover_portal_app_install_lease()
-
-            self.assertEqual(read_operations.await_count, 4)
-            warning.assert_called_once()
-            lease = service._portal_app_install_coordinator.current()
-            assert lease is not None
-            self.assertTrue(lease.unresolved_recovery_conflict)
-
-        asyncio.run(exercise())
-
-    def test_portal_start_reserves_the_lease_before_calling_the_node(self) -> None:
-        async def exercise() -> None:
-            service = ModWebService()
-            node = ModWebNodeLink(
-                node_name="erin",
-                label="Erin",
-                url="/mod-web/nodes/erin",
-                api_base_url="https://erin.example/api/node",
-                api_url="/api/node-proxy/erin/apps",
-                is_current=False,
-            )
-            expected_status = NodeAppInstallStatus(
-                job_id="job-1",
-                node="erin",
-                scope="gmod",
-                state=NodeAppInstallState.QUEUED,
-                summary="Queued.",
-            )
-
-            async def start_install() -> NodeAppInstallStatus:
-                lease = service._portal_app_install_coordinator.current()
-                assert lease is not None
-                self.assertEqual(
-                    (lease.owner_token, lease.node_name, lease.operation_id, lease.starting),
-                    ("page-1", "erin", None, True),
-                )
-                return expected_status
-
-            with patch.object(
-                service,
-                "_recover_portal_app_install_lease",
-                new=AsyncMock(),
-            ):
-                status = await service._start_portal_app_install(
-                    node=node,
-                    owner_token="page-1",
-                    start_install=start_install,
-                )
-
-            self.assertEqual(status, expected_status)
-            lease = service._portal_app_install_coordinator.current()
-            assert lease is not None
-            self.assertEqual(
-                (lease.owner_token, lease.node_name, lease.operation_id, lease.starting),
-                ("page-1", "erin", "job-1", False),
-            )
-            service._portal_app_install_coordinator.observe_operation(
-                node_name="erin",
-                operation_id="job-1",
-                state=NodeOperationState.SUCCEEDED,
-            )
-
-            async def fail_to_start() -> NodeAppInstallStatus:
-                raise RuntimeError("node start failed")
-
-            with patch.object(
-                service,
-                "_recover_portal_app_install_lease",
-                new=AsyncMock(),
-            ):
-                with self.assertRaisesRegex(RuntimeError, "node start failed"):
-                    await service._start_portal_app_install(
-                        node=node,
-                        owner_token="page-1",
-                        start_install=fail_to_start,
-                    )
-            failed_lease = service._portal_app_install_coordinator.current()
-            assert failed_lease is not None
-            self.assertTrue(failed_lease.unresolved_recovery_conflict)
-            service._portal_app_install_coordinator.reconcile_operations(())
-            self.assertIsNone(service._portal_app_install_coordinator.current())
-
-            completed_status = replace(
-                expected_status,
-                job_id="job-2",
-                state=NodeAppInstallState.READY,
-                summary="Installed.",
-            )
-
-            async def complete_immediately() -> NodeAppInstallStatus:
-                return completed_status
-
-            with patch.object(
-                service,
-                "_recover_portal_app_install_lease",
-                new=AsyncMock(),
-            ):
-                self.assertEqual(
-                    await service._start_portal_app_install(
-                        node=node,
-                        owner_token="page-1",
-                        start_install=complete_immediately,
-                    ),
-                    completed_status,
-                )
-            self.assertIsNone(service._portal_app_install_coordinator.current())
-
-        asyncio.run(exercise())
-
-    def test_portal_start_fails_closed_when_operation_recovery_is_unavailable(self) -> None:
-        async def exercise() -> None:
-            service = ModWebService()
-            node = ModWebNodeLink(
-                node_name="erin",
-                label="Erin",
-                url="/mod-web/nodes/erin",
-                api_base_url="https://erin.example/api/node",
-                api_url="/api/node-proxy/erin/apps",
-                is_current=False,
-            )
-            start_install = AsyncMock()
-
-            with patch.object(
-                service,
-                "_recover_portal_app_install_lease",
-                new=AsyncMock(side_effect=RuntimeError("node unavailable")),
-            ):
-                with self.assertRaisesRegex(
-                    PortalAppInstallConflictError,
-                    PORTAL_APP_INSTALL_CONFLICT_MESSAGE,
-                ):
-                    await service._start_portal_app_install(
-                        node=node,
-                        owner_token="page-1",
-                        start_install=start_install,
-                    )
-
-            start_install.assert_not_awaited()
-            lease = service._portal_app_install_coordinator.current()
-            assert lease is not None
-            self.assertTrue(lease.unresolved_recovery_conflict)
-
-        asyncio.run(exercise())
-
     def test_status_detail_only_displays_additional_information(self) -> None:
         summary = "Downloading game files — 3.0% (491.64 MiB of 15.75 GiB)"
         for detail in (None, "", " \n ", summary, f"  {summary}\n"):
@@ -3908,6 +3658,66 @@ class ModWebTests(unittest.TestCase):
             ModWebService._format_update_duration(started_at_unix_ms=0, finished_at_unix_ms=3_661_000),
             "1h 1m",
         )
+
+    def test_stale_update_actions_refresh_the_tab_without_retrying(self) -> None:
+        async def exercise(button: str, action: NodeAppMutationAction) -> None:
+            service = ModWebService()
+            notify = Mock()
+            ui = MagicMock(notify=notify)
+            self._mock_refreshables(ui)
+            user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
+            info = AppUpdateInfo(
+                provider_kind=AppUpdateProviderKind.STEAMCMD, provider_label="SteamCMD",
+                selected_branch_id="public", selected_branch_label="Stable", supports_verify=True,
+                branches=(
+                    AppUpdateBranchState(branch_id="public", label="Stable", selected=True),
+                    AppUpdateBranchState(branch_id="beta", label="Beta", selected=False),
+                ),
+            )
+            model = replace(self._overview_model_with_config_and_chat(), update_info=info)
+            changed = replace(model, update_info=replace(info, selected_branch_id="beta", selected_branch_label="Beta"))
+            refresh = AsyncMock(return_value=changed)
+            with (
+                patch("nicegui.context.context"),
+                patch.object(service, "_user_has_level", return_value=True),
+                patch.object(service, "_render_flat_tab_header"),
+                patch.object(service, "_render_update_controls_card") as controls,
+                patch.object(service, "_render_update_status_card"),
+                patch.object(service, "_render_update_installed_card"),
+                patch.object(service, "_render_update_log"),
+                patch.object(service, "_mutate_app", side_effect=NodeHttpError(
+                    url="/mutate", status_code=412, detail="Branch changed",
+                )) as mutate,
+            ):
+                apply_model = service._render_update_section(
+                    ui=cast(ModWebUi, ui), model=model, user=user, refresh_async_runtime_model=refresh,
+                )
+                assert apply_model is not None
+                apply_model(changed)
+                self.assertEqual(controls.call_args.kwargs["selected_branch_id"], "public")
+                await controls.call_args.kwargs[button]()
+                mutate.assert_awaited_once()
+
+                def assert_request(expected_branch: str) -> None:
+                    request = cast(object, mutate.call_args.kwargs["mutation"])
+                    assert isinstance(request, NodeAppUpdateRequest)
+                    self.assertEqual(request.action, action)
+                    self.assertEqual(request.expected_branch_id, expected_branch)
+                    self.assertEqual(request.update_branch_id, "public")
+
+                assert_request("public")
+                refresh.assert_awaited_once()
+                notify.assert_called_once_with("Branch changed", type="warning")
+                self.assertEqual(controls.call_args.kwargs["selected_branch_id"], "beta")
+                controls.call_args.kwargs["on_branch_change"](SimpleNamespace(value="public"))
+                await controls.call_args.kwargs["on_refresh"]()
+                self.assertEqual(controls.call_args.kwargs["selected_branch_id"], "public")
+                await controls.call_args.kwargs[button]()
+                self.assertEqual(mutate.await_count, 2)
+                assert_request("beta")
+
+        asyncio.run(exercise("on_update", NodeAppMutationAction.UPDATE))
+        asyncio.run(exercise("on_verify", NodeAppMutationAction.VERIFY))
 
     def test_prefer_newer_update_status_keeps_running_state_over_older_idle_snapshot(
         self,
@@ -4201,148 +4011,6 @@ class ModWebTests(unittest.TestCase):
         )
 
         self.assertEqual(ModWebService._update_status_badge_text(status), "Running")
-
-    def test_update_status_projects_app_verify_operation_state(self) -> None:
-        operation = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id="verify-operation",
-                kind=NodeOperationKind.APP_VERIFY,
-                node_name="erin",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.CANCEL_REQUESTED,
-                summary="Cancellation requested.",
-                requested_by_user_id=42,
-                app_name="minecraft_alpha",
-                detail="SteamCMD is finishing its current step.",
-                progress_percent=50.0,
-                created_at_unix_ms=1,
-                started_at_unix_ms=2,
-            ),
-            kind_label="Verify / repair",
-            cancellable=False,
-        )
-
-        status = ModWebService._update_status_from_operation(operation)
-
-        self.assertIsNotNone(status)
-        assert status is not None
-        self.assertEqual(status.state, AppUpdateState.RUNNING)
-        self.assertEqual(status.operation_kind, AppUpdateOperationKind.VERIFY)
-        self.assertEqual(status.progress_percent, 50.0)
-        self.assertEqual(
-            ModWebService._update_status_badge_text(status, operation=operation),
-            "Cancelling",
-        )
-
-    def test_update_operation_snapshot_prefers_the_latest_terminal_result(self) -> None:
-        earlier = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id="earlier-update",
-                kind=NodeOperationKind.APP_UPDATE,
-                node_name="erin",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.SUCCEEDED,
-                summary="Updated Minecraft Alpha.",
-                requested_by_user_id=42,
-                app_name="minecraft_alpha",
-                created_at_unix_ms=1,
-                started_at_unix_ms=1,
-                finished_at_unix_ms=2,
-            ),
-            kind_label="App update",
-            cancellable=False,
-        )
-        latest = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id="latest-verify",
-                kind=NodeOperationKind.APP_VERIFY,
-                node_name="erin",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.FAILED,
-                summary="Verify failed for Minecraft Alpha.",
-                requested_by_user_id=42,
-                app_name="MINECRAFT_ALPHA",
-                created_at_unix_ms=3,
-                finished_at_unix_ms=4,
-            ),
-            kind_label="Verify / repair",
-            cancellable=False,
-        )
-
-        selected = ModWebService._app_update_operation_from_snapshot(
-            snapshot=ModWebNodeOperationSnapshot(
-                node_name="erin",
-                operations=(earlier, latest),
-            ),
-            app_name="minecraft_alpha",
-        )
-
-        self.assertIs(selected, latest)
-
-    def test_update_operation_status_remains_authoritative_after_completion(self) -> None:
-        operation = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id="completed-update",
-                kind=NodeOperationKind.APP_UPDATE,
-                node_name="erin",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.SUCCEEDED,
-                summary="Updated Minecraft Alpha.",
-                requested_by_user_id=42,
-                app_name="minecraft_alpha",
-                created_at_unix_ms=1,
-                started_at_unix_ms=1,
-                finished_at_unix_ms=2,
-            ),
-            kind_label="App update",
-            cancellable=False,
-        )
-
-        self.assertTrue(
-            ModWebService._operation_status_is_authoritative(
-                operation=operation,
-                authoritative_operation_id="completed-update",
-            )
-        )
-        self.assertFalse(
-            ModWebService._operation_status_is_authoritative(
-                operation=operation,
-                authoritative_operation_id="other-operation",
-            )
-        )
-        newer_legacy_status = AppUpdateStatus(
-            state=AppUpdateState.FAILED,
-            summary="Legacy update failed.",
-            operation_kind=AppUpdateOperationKind.UPDATE,
-            started_at_unix_ms=3,
-            finished_at_unix_ms=4,
-        )
-        self.assertTrue(
-            ModWebService._legacy_update_status_should_override_terminal_operation(
-                status=newer_legacy_status,
-                operation=operation,
-                operation_status_is_authoritative=False,
-            )
-        )
-        self.assertTrue(
-            ModWebService._legacy_update_status_should_override_terminal_operation(
-                status=newer_legacy_status,
-                operation=operation,
-                operation_status_is_authoritative=True,
-            )
-        )
-        self.assertFalse(
-            ModWebService._legacy_update_status_should_override_terminal_operation(
-                status=AppUpdateStatus(
-                    state=AppUpdateState.RUNNING,
-                    summary="Stale updater status.",
-                    operation_kind=AppUpdateOperationKind.UPDATE,
-                    started_at_unix_ms=1,
-                ),
-                operation=operation,
-                operation_status_is_authoritative=True,
-            )
-        )
 
     def test_update_progress_text_reports_unavailable_when_percent_missing(
         self,
@@ -4656,9 +4324,7 @@ class ModWebTests(unittest.TestCase):
 
         ui: FakeUi = FakeUi()
         service = ModWebService()
-        with patch.object(service._backend.node_api.operations, "close") as close:
-            service._run_server(object(), ui)
-            close.assert_called_once_with()
+        service._run_server(object(), ui)
 
         self.assertIsNotNone(ui.run_kwargs)
         assert ui.run_kwargs is not None
@@ -12844,56 +12510,23 @@ class ModWebTests(unittest.TestCase):
         ui = FakeUi()
         rendered_mod_names: list[str] = []
         remote_json = AsyncMock(return_value={"changelog": "Persisted after Save."})
-        metadata_operation_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
-        metadata_operation = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id=metadata_operation_id,
-                kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-                node_name="yuki",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.RUNNING,
-                summary="Scanning…",
-                requested_by_user_id=42,
-                app_name="minecraft_alpha",
-                created_at_unix_ms=1,
-                started_at_unix_ms=2,
-            ),
-            kind_label="Mod metadata discovery",
-            cancellable=True,
-            cancellation_scope=NodeApiScope.MODS_WRITE,
-            cancellation_app_name="minecraft_alpha",
+        metadata_job_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
+        metadata_operation = MetadataJobStatus(
+            job_id=metadata_job_id, kind=MetadataKind.DISCOVERY, summary="Scanning…"
         )
-        cancelled_metadata_operation = replace(
-            metadata_operation,
-            record=replace(
-                metadata_operation.record,
-                state=NodeOperationState.CANCELLED,
-                summary="Metadata discovery cancelled.",
-                finished_at_unix_ms=3,
-            ),
-            cancellable=False,
-        )
+        cancelled_metadata_operation = metadata_operation.model_copy(update={"state": MetadataState.CANCELLED})
         cancellation_requested = asyncio.Event()
 
-        async def wait_for_metadata_cancellation(**_kwargs: object) -> NodeOperationView:
+        async def wait_for_metadata_cancellation(**_kwargs: object) -> MetadataJobStatus:
             await cancellation_requested.wait()
             return cancelled_metadata_operation
 
-        async def cancel_metadata_operation(**_kwargs: object) -> NodeOperationView:
+        async def cancel_metadata_operation(**_kwargs: object) -> MetadataJobStatus:
             cancellation_requested.set()
-            return replace(
-                metadata_operation,
-                record=replace(
-                    metadata_operation.record,
-                    state=NodeOperationState.CANCEL_REQUESTED,
-                    summary="Cancellation requested.",
-                ),
-                cancellable=False,
-            )
-
+            return metadata_operation.model_copy(update={"state": MetadataState.CANCEL_REQUESTED})
         start_bulk_metadata = AsyncMock(return_value=metadata_operation)
         node_operation = AsyncMock(side_effect=wait_for_metadata_cancellation)
-        cancel_node_operation = AsyncMock(side_effect=cancel_metadata_operation)
+        cancel_metadata_job = AsyncMock(side_effect=cancel_metadata_operation)
         set_changelog_draft = Mock()
         get_changelog_draft = Mock(side_effect=[None, "Fresh shared draft."])
 
@@ -12907,13 +12540,13 @@ class ModWebTests(unittest.TestCase):
             ),
             patch.object(
                 service,
-                "_node_operation",
+                "_metadata_job",
                 new=node_operation,
             ),
             patch.object(
                 service,
-                "_cancel_node_operation",
-                new=cancel_node_operation,
+                "_cancel_metadata_job",
+                new=cancel_metadata_job,
             ),
             patch(
                 "web_dash.mod_metadata._BULK_METADATA_OPERATION_POLL_SECONDS",
@@ -13146,10 +12779,9 @@ class ModWebTests(unittest.TestCase):
                 model=model,
                 user=user,
             )
-            cancel_node_operation.assert_awaited_once_with(
+            cancel_metadata_job.assert_awaited_once_with(
                 model=model,
-                operation_id=metadata_operation_id,
-                kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
+                job_id=metadata_job_id,
                 user=user,
             )
             self.assertIsNotNone(ui.modlist_format_select)
@@ -14375,26 +14007,10 @@ class ModWebTests(unittest.TestCase):
             },
         )
 
-    def test_bulk_metadata_discovery_starts_a_durable_operation(self) -> None:
+    def test_bulk_metadata_discovery_starts_a_node_job(self) -> None:
         service = ModWebService()
-        operation_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
-        expected = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id=operation_id,
-                kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-                node_name="yuki",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.QUEUED,
-                summary="Queued to scan mod metadata.",
-                requested_by_user_id=42,
-                app_name="minecraft_alpha",
-                created_at_unix_ms=1,
-            ),
-            kind_label="Mod metadata discovery",
-            cancellable=True,
-            cancellation_scope=NodeApiScope.MODS_WRITE,
-            cancellation_app_name="minecraft_alpha",
-        )
+        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
+        expected = MetadataJobStatus(job_id=job_id, kind=MetadataKind.DISCOVERY, summary="Queued to scan mod metadata.")
         model = cast(
             ModWebPageModel,
             cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
@@ -14415,7 +14031,7 @@ class ModWebTests(unittest.TestCase):
             patch.object(
                 service,
                 "_remote_json_async",
-                new=AsyncMock(return_value=expected.to_mapping()),
+                new=AsyncMock(return_value=expected.model_dump(mode="json")),
             ) as remote_json,
         ):
             result = asyncio.run(
@@ -14440,25 +14056,9 @@ class ModWebTests(unittest.TestCase):
         self,
     ) -> None:
         service = ModWebService()
-        operation_id = "c50f39cb-acde-441f-ab92-3fd507c7b291"
-        discovery_operation_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
-        expected = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id=operation_id,
-                kind=NodeOperationKind.MOD_METADATA_APPLY,
-                node_name="yuki",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.QUEUED,
-                summary="Queued to apply mod metadata.",
-                requested_by_user_id=42,
-                app_name="minecraft_alpha",
-                created_at_unix_ms=1,
-            ),
-            kind_label="Mod metadata apply",
-            cancellable=True,
-            cancellation_scope=NodeApiScope.MODS_WRITE,
-            cancellation_app_name="minecraft_alpha",
-        )
+        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b291"
+        discovery_id = "c50f39cb-acde-441f-ab92-3fd507c7b290"
+        expected = MetadataJobStatus(job_id=job_id, kind=MetadataKind.APPLY, summary="Queued to apply mod metadata.")
         model = cast(
             ModWebPageModel,
             cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
@@ -14479,13 +14079,13 @@ class ModWebTests(unittest.TestCase):
             patch.object(
                 service,
                 "_remote_json_async",
-                new=AsyncMock(return_value=expected.to_mapping()),
+                new=AsyncMock(return_value=expected.model_dump(mode="json")),
             ) as remote_json,
         ):
             result = asyncio.run(
                 service._start_bulk_mod_metadata_apply(
                     model=model,
-                    discovery_operation_id=discovery_operation_id,
+                    discovery_id=discovery_id,
                     mod_names=("alpha.jar",),
                     apply_suggested_type_mod_names=("alpha.jar",),
                     user=user,
@@ -14501,15 +14101,15 @@ class ModWebTests(unittest.TestCase):
             user=user,
             method="POST",
             json_payload={
-                "discovery_operation_id": discovery_operation_id,
+                "discovery_id": discovery_id,
                 "mod_names": ["alpha.jar"],
                 "apply_suggested_type_mod_names": ["alpha.jar"],
             },
         )
 
-    def test_bulk_metadata_cancel_uses_operation_endpoint(self) -> None:
+    def test_bulk_metadata_cancel_uses_job_endpoint(self) -> None:
         service = ModWebService()
-        operation_id = "c50f39cb-acde-441f-ab92-3fd507c7b292"
+        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b292"
         model = cast(
             ModWebPageModel,
             cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
@@ -14531,70 +14131,33 @@ class ModWebTests(unittest.TestCase):
                 service,
                 "_remote_json_async",
                 new=AsyncMock(
-                    return_value=NodeOperationView(
-                        record=NodeOperationRecord(
-                            operation_id=operation_id,
-                            kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-                            node_name="yuki",
-                            subject="Minecraft Alpha",
-                            state=NodeOperationState.CANCEL_REQUESTED,
-                            summary="Cancellation requested.",
-                            requested_by_user_id=42,
-                            app_name="minecraft_alpha",
-                            created_at_unix_ms=1,
-                        ),
-                        kind_label="Mod metadata discovery",
-                        cancellable=False,
-                        cancellation_scope=NodeApiScope.MODS_WRITE,
-                        cancellation_app_name="minecraft_alpha",
-                    ).to_mapping()
+                    return_value=MetadataJobStatus(job_id=job_id, kind=MetadataKind.DISCOVERY, state=MetadataState.CANCEL_REQUESTED, summary="Cancellation requested.").model_dump(mode="json")
                 ),
             ) as remote_json,
         ):
             cancelled = asyncio.run(
-                service._cancel_node_operation(
+                service._cancel_metadata_job(
                     model=model,
-                    operation_id=operation_id,
-                    kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
+                    job_id=job_id,
                     user=user,
                 )
             )
 
-        self.assertEqual(cancelled.record.state, NodeOperationState.CANCEL_REQUESTED)
+        self.assertEqual(cancelled.state, MetadataState.CANCEL_REQUESTED)
         remote_json.assert_awaited_once_with(
             node=node,
             app_name="minecraft_alpha",
-            path=(
-                f"/operations/{operation_id}/cancel?"
-                "kind=mod_metadata_discovery&app_name=minecraft_alpha"
-            ),
+            path=f"/apps/minecraft_alpha/mods/metadata/job/{job_id}/cancel",
             scopes=(NodeApiScope.MODS_WRITE,),
             user=user,
             method="POST",
             json_payload={},
         )
 
-    def test_bulk_metadata_operation_list_uses_app_scoped_endpoint(self) -> None:
+    def test_bulk_metadata_job_status_uses_app_scoped_endpoint(self) -> None:
         service = ModWebService()
-        operation_id = "c50f39cb-acde-441f-ab92-3fd507c7b293"
-        expected = NodeOperationView(
-            record=NodeOperationRecord(
-                operation_id=operation_id,
-                kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
-                node_name="yuki",
-                subject="Minecraft Alpha",
-                state=NodeOperationState.RUNNING,
-                summary="Scanning mod metadata.",
-                requested_by_user_id=42,
-                app_name="minecraft_alpha",
-                created_at_unix_ms=1,
-                started_at_unix_ms=2,
-            ),
-            kind_label="Mod metadata discovery",
-            cancellable=True,
-            cancellation_scope=NodeApiScope.MODS_WRITE,
-            cancellation_app_name="minecraft_alpha",
-        )
+        job_id = "c50f39cb-acde-441f-ab92-3fd507c7b293"
+        expected = MetadataJobStatus(job_id=job_id, kind=MetadataKind.DISCOVERY, summary="Scanning mod metadata.")
         model = cast(
             ModWebPageModel,
             cast(object, SimpleNamespace(node_name="yuki", app_name="minecraft_alpha")),
@@ -14614,25 +14177,20 @@ class ModWebTests(unittest.TestCase):
             patch.object(
                 service,
                 "_remote_json_async",
-                new=AsyncMock(return_value={"operations": [expected.to_mapping()]}),
+                new=AsyncMock(return_value={"job": expected.model_dump(mode="json")}),
             ) as remote_json,
         ):
-            operations = asyncio.run(
-                service._node_operations(
-                    model=model,
-                    kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
+            for requested_id in (None, job_id):
+                remote_json.reset_mock()
+                job = asyncio.run(service._metadata_job(model=model, user=user, job_id=requested_id))
+                self.assertEqual(job, expected)
+                remote_json.assert_awaited_once_with(
+                    node=node,
+                    app_name="minecraft_alpha",
+                    path="/apps/minecraft_alpha/mods/metadata/job" + (f"?job_id={job_id}" if requested_id else ""),
+                    scopes=(NodeApiScope.MODS_WRITE,),
                     user=user,
                 )
-            )
-
-        self.assertEqual(operations, (expected,))
-        remote_json.assert_awaited_once_with(
-            node=node,
-            app_name="minecraft_alpha",
-            path="/operations?kind=mod_metadata_discovery&app_name=minecraft_alpha",
-            scopes=(NodeApiScope.MODS_WRITE,),
-            user=user,
-        )
 
     def test_legacy_saves_remain_searchable_and_read_only(
         self,

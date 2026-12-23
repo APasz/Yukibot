@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import time
 import zipfile
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
@@ -103,6 +102,8 @@ from apps._updater import (
     AppUpdateProviderKind,
     AppUpdateState,
     AppUpdateStatus,
+    AppUpdateTarget,
+    UpdateManagerApp,
     Update_Manager,
 )
 from config import Activity_Manager
@@ -2580,7 +2581,7 @@ class Factorio_Updater(Update_Manager):
     def supports_verify(self) -> bool:
         return True
 
-    def __init__(self, app: Factorio, *, base: bool = False, mods: bool = False) -> None:
+    def __init__(self, app: UpdateManagerApp, *, base: bool = False, mods: bool = False) -> None:
         super().__init__(app, base=base, mods=mods)
         self.version: tuple[int, ...] | None = None
         app_version: AppVersion | None = detect_factorio_version(directory=app.directory)
@@ -2590,18 +2591,7 @@ class Factorio_Updater(Update_Manager):
             log.info(f"Factorio local version: {self.stringise(self.version)}")
         else:
             log.warning(f"Could not determine Factorio version: {app.directory / _FACTORIO_LOG}")
-        self._status: AppUpdateStatus = AppUpdateStatus(
-            state=AppUpdateState.IDLE,
-            summary="Ready",
-        )
-        self._log_tail: deque[str] = deque(maxlen=80)
-        self._log_cursor: int = 0
-        self._active_task: asyncio.Task[AppUpdateOperationResult] | None = None
         self._held_scope_update_lock: threading.Lock | None = None
-
-    @staticmethod
-    def _unix_ms_now() -> int:
-        return int(time.time() * 1000)
 
     def info(self) -> AppUpdateInfo:
         update_config = self._factorio_update_config()
@@ -2625,36 +2615,32 @@ class Factorio_Updater(Update_Manager):
         )
 
     def select_branch(self, branch_id: str) -> AppUpdateInfo:
-        if self.status().running:
-            raise RuntimeError(f"Cannot change the Factorio branch while {self.app.friendly} is updating.")
-        update_config = self._factorio_update_config()
-        branch = update_config.branch(branch_id)
-        if branch is update_config.selected_branch:
-            return self.info()
-        self.app.cfg.factorio_update = update_config.model_copy(update={"selected_branch": branch})
-        self.app.persist_instance_config_overrides()
-        log.info("Selected Factorio update branch for %s: %s", self.app.friendly, branch.value)
+        with self._state_lock:
+            self._require_update_idle()
+            self._select_branch_locked(self._factorio_update_config(), branch_id)
         return self.info()
+
+    def _select_branch_locked(self, update_config: FactorioUpdateConfig, branch_id: str) -> FactorioUpdateBranch:
+        branch = update_config.branch(branch_id)
+        if branch is not update_config.selected_branch:
+            previous = self.app.cfg.factorio_update
+            self.app.cfg.factorio_update = update_config.model_copy(update={"selected_branch": branch})
+            try:
+                self.app.persist_instance_config_overrides()
+            except Exception:
+                self.app.cfg.factorio_update = previous
+                raise
+            log.info("Selected Factorio update branch for %s: %s", self.app.friendly, branch.value)
+        return branch
 
     def status(self) -> AppUpdateStatus:
         with self._state_lock:
             return self._status
 
-    async def start_selected_update(self) -> AppUpdateOperationResult:
-        return self._start_selected_operation(AppUpdateOperationKind.UPDATE)
-
-    async def start_selected_verify(self) -> AppUpdateOperationResult:
-        return self._start_selected_operation(AppUpdateOperationKind.VERIFY)
-
-    def _start_selected_operation(self, kind: AppUpdateOperationKind) -> AppUpdateOperationResult:
-        branch = self._begin_selected_operation(kind)
+    def start_operation(self, kind: AppUpdateOperationKind, target: AppUpdateTarget) -> AppUpdateOperationResult:
+        branch = self._begin_selected_operation(kind, target)
         log.info("Starting Factorio %s task: app=%s branch=%s", kind.value, self.app.friendly, branch.value)
-        task: asyncio.Task[AppUpdateOperationResult] = asyncio.create_task(
-            self._run_started_operation(kind=kind, branch=branch)
-        )
-        with self._state_lock:
-            self._active_task = task
-        task.add_done_callback(self._log_background_task_outcome)
+        self._launch_operation(self._run_started_operation(kind=kind, branch=branch))
         return AppUpdateOperationResult(
             kind=kind,
             message=f"Started {kind.value} for {self.app.friendly} on Factorio branch {branch.display_label}.",
@@ -2674,31 +2660,32 @@ class Factorio_Updater(Update_Manager):
         result = await self.update_selected()
         return result.version_text
 
-    def _begin_selected_operation(self, kind: AppUpdateOperationKind) -> FactorioUpdateBranch:
+    def _begin_selected_operation(
+        self, kind: AppUpdateOperationKind, target: AppUpdateTarget | None = None,
+    ) -> FactorioUpdateBranch:
         Factorio.require_supported_platform()
         if self.app.check_running():
             raise RuntimeError(f"{self.app.friendly} must be stopped before {kind.value}.")
-        branch = self._factorio_update_config().selected_branch
-        started_at_unix_ms = self._unix_ms_now()
         with self._state_lock:
             self._require_update_idle()
-            self._held_scope_update_lock = self._acquire_scope_update_lock(kind)
-            self._operation_running = True
-            self._active_task = None
-            self._log_tail.clear()
-            self._status = AppUpdateStatus(
-                state=AppUpdateState.RUNNING,
-                summary=f"Starting {kind.value}...",
-                operation_kind=kind,
-                progress_percent=0.0,
-                log_cursor=self._log_cursor,
-                started_at_unix_ms=started_at_unix_ms,
-            )
+            update_config = self._factorio_update_config()
+            branch = update_config.selected_branch
+            if target is not None:
+                target.require_current(branch.value)
+            scope_lock = self._acquire_scope_update_lock(kind)
+            try:
+                if target is not None:
+                    branch = self._select_branch_locked(update_config, target.update_branch_id)
+                self._mark_running_locked(kind)
+            except BaseException:
+                scope_lock.release()
+                raise
+            self._held_scope_update_lock = scope_lock
         self._append_log(f"Selected branch: {branch.display_label} ({branch.value})")
         return branch
 
     def _acquire_scope_update_lock(self, kind: AppUpdateOperationKind) -> threading.Lock:
-        scope = str(getattr(self.app, "scope", "")).strip() or "factorio"
+        scope = self.app.scope
         with self._scope_update_locks_guard:
             scope_update_lock = self._scope_update_locks.setdefault(scope, threading.Lock())
         if scope_update_lock.acquire(blocking=False):
@@ -2706,6 +2693,10 @@ class Factorio_Updater(Update_Manager):
         raise RuntimeError(
             f"Another Factorio {kind.value} operation is already in progress for scope `{scope}`."
         )
+
+    def _release_operation(self) -> None:
+        self._release_scope_update_lock()
+        super()._release_operation()
 
     def _release_scope_update_lock(self) -> None:
         with self._state_lock:
@@ -2817,10 +2808,7 @@ class Factorio_Updater(Update_Manager):
             )
             raise
         finally:
-            with self._state_lock:
-                self._operation_running = False
-                self._active_task = None
-            self._release_scope_update_lock()
+            self._release_operation()
 
     async def download_release(self, *, branch: FactorioUpdateBranch, version_text: str) -> Path:
         version_text = self.stringise(_parse_factorio_version_text(version_text, label="Factorio download version"))
@@ -2883,12 +2871,10 @@ class Factorio_Updater(Update_Manager):
             return
         with self._state_lock:
             self._log_tail.append(clean_line)
-            self._log_cursor += 1
             if self._status.state is AppUpdateState.RUNNING:
                 self._status = replace(
                     self._status,
                     log_lines=tuple(self._log_tail),
-                    log_cursor=self._log_cursor,
                 )
 
     def _update_running_status(self, *, summary: str, detail: str | None, progress_percent: float | None) -> None:
@@ -2901,43 +2887,6 @@ class Factorio_Updater(Update_Manager):
                 detail=detail,
                 progress_percent=progress_percent,
                 log_lines=tuple(self._log_tail),
-                log_cursor=self._log_cursor,
-            )
-
-    def _finish_operation(
-        self,
-        *,
-        state: AppUpdateState,
-        summary: str,
-        detail: str | None,
-        progress_percent: float | None = None,
-    ) -> None:
-        finished_at_unix_ms = self._unix_ms_now()
-        with self._state_lock:
-            self._status = replace(
-                self._status,
-                state=state,
-                summary=summary,
-                detail=detail,
-                progress_percent=progress_percent,
-                log_lines=tuple(self._log_tail),
-                log_cursor=self._log_cursor,
-                finished_at_unix_ms=finished_at_unix_ms,
-            )
-
-    def _log_background_task_outcome(self, task: asyncio.Task[AppUpdateOperationResult]) -> None:
-        try:
-            result = task.result()
-        except asyncio.CancelledError:
-            log.info("Factorio update task cancelled: app=%s", self.app.friendly)
-        except Exception:
-            log.exception("Factorio update task failed in background: app=%s", self.app.friendly)
-        else:
-            log.info(
-                "Factorio update task completed: app=%s branch=%s version=%s",
-                self.app.friendly,
-                result.selected_branch_id,
-                result.version_text,
             )
 
     @staticmethod

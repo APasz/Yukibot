@@ -14,9 +14,9 @@ _startup_lock = Lock()
 _started = False
 
 
-def require_supported_runtime() -> None:
+def require_supported_runtime(os_name: str = os.name) -> None:
     """Reject unsupported launches before loading settings or installing logging."""
-    if os.name == "nt":
+    if os_name == "nt":
         print("Windows not supported!")
         raise SystemExit(2)
 
@@ -60,8 +60,8 @@ def _initialise_process() -> None:
         SuppressExpectedGatewayTracebackFilter,
         SuppressKnownWarningsFilter,
         SuppressRepeatedExternalLogsFilter,
-        _log_file_name,
         dc_lvl,
+        log_file_name,
         root_lvl,
     )
 
@@ -130,9 +130,9 @@ def _initialise_process() -> None:
             "handlers": {
                 "file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_USER / _log_file_name("System.log")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("System.log")),
-                    "current_link_path": str(DIR_LOG / _log_file_name("System.log")),
+                    "filename": str(DIR_LOG_USER / log_file_name("System.log")),
+                    "legacy_path": str(DIR_LOG / log_file_name("System.log")),
+                    "current_link_path": str(DIR_LOG / log_file_name("System.log")),
                     "formatter": "standard",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -144,8 +144,8 @@ def _initialise_process() -> None:
                 },
                 "system_json_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_MACHINE / _log_file_name("System.jsonl")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("System.jsonl")),
+                    "filename": str(DIR_LOG_MACHINE / log_file_name("System.jsonl")),
+                    "legacy_path": str(DIR_LOG / log_file_name("System.jsonl")),
                     "formatter": "machine_json",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -157,9 +157,9 @@ def _initialise_process() -> None:
                 },
                 "modules_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_USER / _log_file_name("Modules.log")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Modules.log")),
-                    "current_link_path": str(DIR_LOG / _log_file_name("Modules.log")),
+                    "filename": str(DIR_LOG_USER / log_file_name("Modules.log")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Modules.log")),
+                    "current_link_path": str(DIR_LOG / log_file_name("Modules.log")),
                     "formatter": "standard",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -171,8 +171,8 @@ def _initialise_process() -> None:
                 },
                 "modules_json_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_MACHINE / _log_file_name("Modules.jsonl")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Modules.jsonl")),
+                    "filename": str(DIR_LOG_MACHINE / log_file_name("Modules.jsonl")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Modules.jsonl")),
                     "formatter": "machine_json",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -184,9 +184,9 @@ def _initialise_process() -> None:
                 },
                 "traffic_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_USER / _log_file_name("Traffic.log")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Traffic.log")),
-                    "current_link_path": str(DIR_LOG / _log_file_name("Traffic.log")),
+                    "filename": str(DIR_LOG_USER / log_file_name("Traffic.log")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Traffic.log")),
+                    "current_link_path": str(DIR_LOG / log_file_name("Traffic.log")),
                     "formatter": "standard",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -197,8 +197,8 @@ def _initialise_process() -> None:
                 },
                 "traffic_json_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_MACHINE / _log_file_name("Traffic.jsonl")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Traffic.jsonl")),
+                    "filename": str(DIR_LOG_MACHINE / log_file_name("Traffic.jsonl")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Traffic.jsonl")),
                     "formatter": "machine_json",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -209,9 +209,9 @@ def _initialise_process() -> None:
                 },
                 "tts_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_USER / _log_file_name("TTS.log")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("TTS.log")),
-                    "current_link_path": str(DIR_LOG / _log_file_name("TTS.log")),
+                    "filename": str(DIR_LOG_USER / log_file_name("TTS.log")),
+                    "legacy_path": str(DIR_LOG / log_file_name("TTS.log")),
+                    "current_link_path": str(DIR_LOG / log_file_name("TTS.log")),
                     "formatter": "standard",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -222,8 +222,8 @@ def _initialise_process() -> None:
                 },
                 "tts_json_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_MACHINE / _log_file_name("TTS.jsonl")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("TTS.jsonl")),
+                    "filename": str(DIR_LOG_MACHINE / log_file_name("TTS.jsonl")),
+                    "legacy_path": str(DIR_LOG / log_file_name("TTS.jsonl")),
                     "formatter": "machine_json",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -234,9 +234,9 @@ def _initialise_process() -> None:
                 },
                 "audit_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_USER / _log_file_name("Audit.log")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Audit.log")),
-                    "current_link_path": str(DIR_LOG / _log_file_name("Audit.log")),
+                    "filename": str(DIR_LOG_USER / log_file_name("Audit.log")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Audit.log")),
+                    "current_link_path": str(DIR_LOG / log_file_name("Audit.log")),
                     "formatter": "standard",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -247,8 +247,8 @@ def _initialise_process() -> None:
                 },
                 "audit_json_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_MACHINE / _log_file_name("Audit.jsonl")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Audit.jsonl")),
+                    "filename": str(DIR_LOG_MACHINE / log_file_name("Audit.jsonl")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Audit.jsonl")),
                     "formatter": "machine_json",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -259,9 +259,9 @@ def _initialise_process() -> None:
                 },
                 "tenor_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_USER / _log_file_name("Tenor.log")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Tenor.log")),
-                    "current_link_path": str(DIR_LOG / _log_file_name("Tenor.log")),
+                    "filename": str(DIR_LOG_USER / log_file_name("Tenor.log")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Tenor.log")),
+                    "current_link_path": str(DIR_LOG / log_file_name("Tenor.log")),
                     "formatter": "standard",
                     "encoding": STR_ENCODE,
                     "filters": [
@@ -272,8 +272,8 @@ def _initialise_process() -> None:
                 },
                 "tenor_json_file": {
                     "class": SessionRotatingFileHandler,
-                    "filename": str(DIR_LOG_MACHINE / _log_file_name("Tenor.jsonl")),
-                    "legacy_path": str(DIR_LOG / _log_file_name("Tenor.jsonl")),
+                    "filename": str(DIR_LOG_MACHINE / log_file_name("Tenor.jsonl")),
+                    "legacy_path": str(DIR_LOG / log_file_name("Tenor.jsonl")),
                     "formatter": "machine_json",
                     "encoding": STR_ENCODE,
                     "filters": [

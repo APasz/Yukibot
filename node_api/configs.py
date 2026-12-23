@@ -102,7 +102,7 @@ class NodeConfigService:
         operation: Callable[[ConfigFiles], T],
     ) -> T:
         def commit() -> T:
-            with self._manager().save_change(app), app.reserve_config_files(self._acl().level_of(actor)) as files:
+            with self._manager().instance_maintenance(app), app.reserve_config_files(self._acl().level_of(actor)) as files:
                 return operation(files)
 
         # Names and client pack publication share files with Minecraft mod configs.

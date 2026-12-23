@@ -130,10 +130,21 @@ def test_workspace_preserves_tabs_and_runtime_controls(
     page.keyboard.press("Escape")
     expect(tabs.get_by_role("tab")).to_have_text(["Console", "Mods", "Configs", "Chat"])
     expect(page.get_by_label("Command", exact=True)).to_be_visible()
+    start = page.get_by_role("button", name="Start", exact=True)
+    progress = page.get_by_role("progressbar", name="Verify / repair")
+    assert page.request.post(f"{workspace_preview}/progress?running=true").ok
+    expect(progress).to_have_attribute("value", "42.5")
+    expect(start).to_be_disabled()
+    expect(page.get_by_text("Private log detail")).to_have_count(0)
     assert page.request.post(f"{workspace_preview}/availability?offline=true").ok
     expect(page.locator(".node.down")).to_have_text("erin")
+    expect(progress).to_have_count(0)
     assert page.request.post(f"{workspace_preview}/availability?offline=false").ok
     expect(page.locator(".node.down")).to_have_count(0)
+    expect(progress).to_be_visible()
+    assert page.request.post(f"{workspace_preview}/progress?running=false").ok
+    expect(progress).to_have_count(0)
+    expect(start).to_be_enabled()
     controls: list[FloatRect] = []
     icon_positions: set[float] = set()
     for label in ("All actions", "Run", "Input history"):
@@ -3685,6 +3696,7 @@ def _serve_preview(port: int) -> None:
     from apps._console import ConsoleResponseSource
     from apps._profile_models import ProfileMigrationRequest
     from apps._setting_models import SettingsEdit
+    from apps._updater import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus
     from checks.app_settings_check import settings_fixture
     from checks.computercraft_check import minecraft_fixture
     from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
@@ -3956,7 +3968,6 @@ def _serve_preview(port: int) -> None:
         subscription, runtime_callbacks
     )
     service._subscribe_remote_node_monitor = partial(subscription, monitor_callbacks)
-    service._create_remote_operation_subscription = partial(subscription, [])
 
     @app.post("/append")
     def append() -> None:
@@ -3967,6 +3978,18 @@ def _serve_preview(port: int) -> None:
                     replace(output, lines=(*output.lines, "Next line")),
                 )
             )
+
+    @app.post("/progress")
+    def progress(running: bool) -> None:
+        status = AppUpdateStatus(
+            state=AppUpdateState.RUNNING if running else AppUpdateState.SUCCEEDED,
+            operation_kind=AppUpdateOperationKind.VERIFY,
+            summary="Private log detail",
+            progress_percent=42.5 if running else 100.0,
+        )
+        event = NodeAppStateStreamEvent.update(app_name=entry.name, update_info=None, update_status=status)
+        for callback in tuple(runtime_callbacks):
+            callback(event)
 
     @app.post("/availability")
     def availability(offline: bool) -> None:

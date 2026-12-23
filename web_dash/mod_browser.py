@@ -22,7 +22,7 @@ from node_api.mod import (
     NodeModMutationAction,
     required_mod_mutation_level,
 )
-from node_api.operations import NodeOperationKind
+from node_api.mod import MetadataKind
 
 from .constants import log
 from .mod_client_pack import ClientPackPanel
@@ -1048,7 +1048,7 @@ class ModBrowser:
                     find_metadata=(
                         (
                             lambda: self.metadata.start_metadata_operation(
-                                kind=NodeOperationKind.MOD_METADATA_DISCOVERY,
+                                kind=MetadataKind.DISCOVERY,
                                 start=self.metadata.start_bulk_mod_metadata_discovery,
                                 on_succeeded=self.metadata.show_bulk_mod_metadata_discovery,
                             )

@@ -15,6 +15,7 @@ from apps._setting_models import NodeSettingChoice, NodeSettingForcedState, Sett
 from user_preferences import AppSettingsPageSize, WorkspaceMode
 
 from .browser_contracts import BrowserIdentity
+from .home_models import UpdateProgress
 
 
 class WorkspaceModel(BaseModel):
@@ -109,16 +110,10 @@ class WorkspaceShell(WorkspaceModel):
     heartbeat_seconds: float
 
 
-class WorkspaceOperation(WorkspaceModel):
-    label: str
-    summary: str
-    href: str
-
-
 class WorkspaceSnapshot(WorkspaceModel):
     runtime: WorkspaceRuntime
     node_down: bool
-    operations: tuple[WorkspaceOperation, ...]
+    update: UpdateProgress | None = None
 
 
 class AppSetting(WorkspaceModel):

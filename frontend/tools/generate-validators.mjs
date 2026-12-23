@@ -122,7 +122,6 @@ for (const [file, schema, validator, type, nested = {}] of [
     { validateHomeUsage: 'HomeUsage' },
   ],
   ['monitor', 'monitor-snapshot', 'validateMonitorSnapshot', 'MonitorSnapshot'],
-  ['operations', 'monitor-operations', 'validateMonitorOperations', 'MonitorOperations'],
   ['chat', 'chat-snapshot', 'validateChatSnapshot', 'ChatSnapshot'],
   ['workspace', 'workspace-snapshot', 'validateWorkspaceSnapshot', 'WorkspaceSnapshot'],
   ['console', 'console-output', 'validateConsoleOutput', 'ConsoleOutput'],

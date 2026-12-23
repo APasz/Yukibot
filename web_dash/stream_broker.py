@@ -25,13 +25,6 @@ class RemoteAppStreamKey:
 
 
 @dataclass(frozen=True, slots=True)
-class RemoteOperationStreamKey:
-    """A per-node durable-operation stream shared by dashboard surfaces."""
-
-    node: ModWebNodeLink
-
-
-@dataclass(frozen=True, slots=True)
 class RemoteChatStreamKey:
     node: ModWebNodeLink
     app_name: str
@@ -55,10 +48,16 @@ class _SharedStreamEntry(Generic[StreamEvent]):
 class SharedAsyncStreamBroker(Generic[StreamKey, StreamEvent]):
     """Shares one long-running upstream listener between local subscribers."""
 
-    def __init__(self, *, reconnect_delay_seconds: float = 1.0) -> None:
+    def __init__(
+        self,
+        *,
+        reconnect_delay_seconds: float = 1.0,
+        merge_for_replay: Callable[[StreamEvent, StreamEvent], StreamEvent] | None = None,
+    ) -> None:
         if reconnect_delay_seconds < 0:
             raise ValueError("Stream broker reconnect delay must not be negative.")
         self._reconnect_delay_seconds = reconnect_delay_seconds
+        self._merge_for_replay = merge_for_replay
         self._entries: dict[StreamKey, _SharedStreamEntry[StreamEvent]] = {}
         self._lock = threading.RLock()
         self._closed = False
@@ -87,7 +86,7 @@ class SharedAsyncStreamBroker(Generic[StreamKey, StreamEvent]):
                 has_latest_event = True
             if entry.task is None or entry.task.done():
                 entry.task = asyncio.create_task(
-                    self._run_listener(key=key, listener_factory=listener_factory),
+                    self._run_listener(key=key, entry=entry, listener_factory=listener_factory),
                     name=f"shared-stream:{key!r}",
                 )
 
@@ -132,36 +131,35 @@ class SharedAsyncStreamBroker(Generic[StreamKey, StreamEvent]):
         self,
         *,
         key: StreamKey,
+        entry: _SharedStreamEntry[StreamEvent],
         listener_factory: StreamListenerFactory[StreamEvent],
     ) -> None:
-        current_task = asyncio.current_task()
-        try:
-            while self.subscriber_count(key) > 0:
-                try:
-                    await listener_factory(lambda event: self._publish(key=key, event=event))
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    log.exception("Shared stream listener failed: key=%r", key)
-                if self.subscriber_count(key) > 0:
-                    await asyncio.sleep(self._reconnect_delay_seconds)
-        except asyncio.CancelledError:
-            raise
-        finally:
+        def subscribed() -> bool:
             with self._lock:
-                entry = self._entries.get(key)
-                if entry is not None and entry.task is current_task:
-                    entry.task = None
+                return self._entries.get(key) is entry
 
-    def _publish(self, *, key: StreamKey, event: StreamEvent) -> None:
-        with self._lock:
-            entry = self._entries.get(key)
-            callbacks = () if entry is None else tuple(entry.callbacks.values())
-            if entry is not None:
-                entry.latest_event = event
+        def publish(event: StreamEvent) -> None:
+            with self._lock:
+                if self._entries.get(key) is not entry:
+                    return
+                callbacks = tuple(entry.callbacks.values())
+                # Existing subscribers need only the delta. Late subscribers need a complete snapshot.
+                entry.latest_event = (
+                    self._merge_for_replay(cast(StreamEvent, entry.latest_event), event)
+                    if self._merge_for_replay is not None and entry.has_latest_event
+                    else event
+                )
                 entry.has_latest_event = True
-        for callback in callbacks:
-            self._invoke_callback(key=key, callback=callback, event=event)
+            for callback in callbacks:
+                self._invoke_callback(key=key, callback=callback, event=event)
+
+        while subscribed():
+            try:
+                await listener_factory(publish)
+            except Exception:
+                log.exception("Shared stream listener failed: key=%r", key)
+            if subscribed():
+                await asyncio.sleep(self._reconnect_delay_seconds)
 
     @staticmethod
     def _invoke_callback(

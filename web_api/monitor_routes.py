@@ -35,7 +35,6 @@ from .monitor_models import (
     MonitorLog,
     MonitorRestarts,
     MonitorSection,
-    OperationDetail,
     ScheduleChange,
 )
 
@@ -78,13 +77,13 @@ def create_monitor_router(
 
     @router.get(prefix + "/events", include_in_schema=False)
     async def events(
-        request: Request, node_name: str, operations: bool = False
+        request: Request, node_name: str
     ) -> StreamingResponse:
         access = await run_blocking(
-            service().monitor_access, request, node_name, operator=operations
+            service().monitor_access, request, node_name
         )
         return StreamingResponse(
-            service().monitor_events(request, access, operations=operations),
+            service().monitor_events(request, access),
             media_type="text/event-stream",
             headers={**BROWSER_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
         )
@@ -147,23 +146,5 @@ def create_monitor_router(
     async def log(request: Request, node_name: str, path: str) -> NodeSystemLogTail:
         async with service().monitor_request(request, node_name) as access:
             return await service().monitor_log(access, path)
-
-    @router.get(prefix + "/operations/{operation_id}", operation_id="monitor_detail")
-    async def detail(
-        request: Request, node_name: str, operation_id: str
-    ) -> OperationDetail:
-        async with service().monitor_request(request, node_name) as access:
-            return await service().monitor_detail(access, operation_id)
-
-    @router.post(
-        prefix + "/operations/{operation_id}/cancel",
-        operation_id="monitor_cancel",
-        dependencies=writes,
-    )
-    async def cancel(
-        request: Request, node_name: str, operation_id: str
-    ) -> OperationDetail:
-        async with service().monitor_request(request, node_name) as access:
-            return await service().monitor_detail(access, operation_id, cancel=True)
 
     return router

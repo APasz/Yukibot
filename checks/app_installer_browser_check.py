@@ -58,7 +58,6 @@ def _configuration(*nodes: str) -> InstallerConfiguration:
         nodes=tuple(
             InstallerNode(node_name=name, label=name.title()) for name in nodes
         ),
-        availability=InstallAvailability(blocked=False, recovering=False),
     )
 
 
@@ -89,7 +88,7 @@ def test_app_artwork_loads_and_recovers_after_a_failed_image(
         if path.endswith("/config"):
             route.fulfill(json=configuration.model_dump(mode="json"))
         elif path.endswith("/availability"):
-            route.fulfill(json={"blocked": False, "recovering": False})
+            route.fulfill(json={"node": path.split("/")[-2], "blocked": False, "job_id": None})
         elif path.endswith("/catalog"):
             route.fulfill(
                 json=NodeAppInstallCatalog(node="erin", recipes=recipes).to_mapping()
@@ -192,7 +191,7 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
         if path.endswith("/config"):
             route.fulfill(json=_configuration("erin").model_dump(mode="json"))
         elif path.endswith("/availability"):
-            route.fulfill(json={"blocked": False, "recovering": False})
+            route.fulfill(json={"node": path.split("/")[-2], "blocked": False, "job_id": None})
         elif path.endswith("/catalog"):
             route.fulfill(json=NodeAppInstallCatalog(node="erin", recipes=(recipe,)).to_mapping())
         elif path.endswith("/apps/factorio"):
@@ -229,7 +228,7 @@ def test_factorio_public_listing_and_direct_connect(width: int, tmp_path: Path) 
                 route.fulfill(status=403, json={"detail": "Source server settings read access denied."})
             else:
                 status = replace(STATUS, scope="factorio", state=NodeAppInstallState.READY, app_name="factorio_alpha")
-                route.fulfill(json=InstallJob(status=status, running=False, operation_url="/operation", app_url="/factorio").model_dump(mode="json"))
+                route.fulfill(json=InstallJob(status=status, running=False, app_url="/factorio").model_dump(mode="json"))
         else:
             raise AssertionError(path)
 
@@ -392,7 +391,7 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
             route.fulfill(
                 json={
                     "blocked": bool(submissions) and status.running,
-                    "recovering": False,
+                    "node": "erin", "job_id": status.job_id if submissions else None,
                 }
             )
         elif path.endswith("/catalog"):
@@ -435,7 +434,6 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
         return InstallJob(
             status=status,
             running=status.running,
-            operation_url="/operation/job-1",
             app_url=None,
         ).model_dump(mode="json")
 
@@ -565,19 +563,19 @@ def test_installer_workflow_reload_and_cancellation(width: int, tmp_path: Path) 
 @pytest.mark.skipif(
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
-def test_switching_nodes_ignores_a_late_catalog() -> None:
+def test_switching_nodes_ignores_late_catalog_and_availability() -> None:
     from playwright.sync_api import Route, expect, sync_playwright
 
-    deferred: list[Route] = []
+    deferred: dict[str, Route] = {}
 
     def route_api(route: Route) -> None:
         path = urlsplit(route.request.url).path
         if path.endswith("/config"):
             route.fulfill(json=_configuration("slow", "fast").model_dump(mode="json"))
-        elif path.endswith("/availability"):
-            route.fulfill(json={"blocked": False, "recovering": False})
         elif "/slow/" in path:
-            deferred.append(route)
+            deferred[path.rsplit("/", 1)[-1]] = route
+        elif path.endswith("/availability"):
+            route.fulfill(json={"node": "fast", "blocked": False, "job_id": "fast-job"})
         elif "/fast/" in path:
             route.fulfill(json={"node": "fast", "recipes": []})
         else:
@@ -600,8 +598,11 @@ def test_switching_nodes_ignores_a_late_catalog() -> None:
             expect(
                 page.get_by_text("This node has no installable apps.", exact=True)
             ).to_be_visible()
-            assert len(deferred) == 1
-            deferred[0].fulfill(json={"node": "slow", "recipes": [RECIPE.to_mapping()]})
+            last = page.get_by_role("link", name="View last install")
+            expect(last).to_be_visible()
+            assert set(deferred) == {"catalog", "availability"}
+            deferred["availability"].fulfill(json={"node": "slow", "blocked": True, "job_id": "slow-job"})
+            deferred["catalog"].fulfill(json={"node": "slow", "recipes": [RECIPE.to_mapping()]})
             expect(
                 page.get_by_text("This node has no installable apps.", exact=True)
             ).to_be_visible()
@@ -654,7 +655,7 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
         if path.endswith("/config"):
             route.fulfill(json=_configuration("erin").model_dump(mode="json"))
         elif path.endswith("/availability"):
-            route.fulfill(json={"blocked": False, "recovering": False})
+            route.fulfill(json={"node": path.split("/")[-2], "blocked": False, "job_id": None})
         elif path.endswith("/catalog"):
             route.fulfill(
                 json=NodeAppInstallCatalog(node="erin", recipes=(recipe,)).to_mapping()
@@ -799,7 +800,7 @@ def test_branch_order_indicators_and_compact_status(scope: str, width: int) -> N
 @pytest.mark.parametrize("width", (320, 1280))
 @pytest.mark.parametrize(
     "terminal_state",
-    (NodeAppInstallState.READY, NodeAppInstallState.FAILED, NodeAppInstallState.INTERRUPTED),
+    (NodeAppInstallState.READY, NodeAppInstallState.FAILED),
 )
 def test_monitor_preserves_log_disclosure_and_follows_output(
     width: int, terminal_state: NodeAppInstallState
@@ -826,7 +827,7 @@ def test_monitor_preserves_log_disclosure_and_follows_output(
                 log_lines=tuple(f"Output line {index}" for index in range(reads, reads + 100)),
             )
             route.fulfill(json=InstallJob(
-                status=status, running=status.running, operation_url="/job-1"
+                status=status, running=status.running
             ).model_dump(mode="json"))
         else:
             raise AssertionError(path)
@@ -905,7 +906,7 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
             route.fulfill(json=_configuration("erin").model_dump(mode="json"))
         elif path.endswith("/availability"):
             availability_reads += 1
-            route.fulfill(json={"blocked": False, "recovering": False})
+            route.fulfill(json={"node": path.split("/")[-2], "blocked": False, "job_id": None})
         elif path.endswith("/jobs/job-1"):
             reads += 1
             if response_code != 200:
@@ -922,7 +923,7 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
             )
             route.fulfill(
                 json=InstallJob(
-                    status=status, running=status.running, operation_url="/job-1"
+                    status=status, running=status.running
                 ).model_dump(mode="json")
             )
         else:
@@ -1008,26 +1009,22 @@ def test_monitor_polling_stops_or_backs_off_as_appropriate(outcome: int) -> None
     not os.environ.get("YUKIBOT_FRONTEND_URL"), reason="Opt-in local Chromium check"
 )
 @pytest.mark.parametrize("width", [320, 1280])
-@pytest.mark.parametrize("recovering", [False, True])
 def test_busy_installer_hides_setup_and_restores_the_draft(
-    width: int, recovering: bool, tmp_path: Path,
+    width: int, tmp_path: Path,
 ) -> None:
     from playwright.sync_api import Route, expect, sync_playwright
 
     configuration = _configuration("erin")
-    availability = InstallAvailability(
-        blocked=True, recovering=recovering,
-        operation_url=None if recovering else "/mod-web/operations/active",
-    )
+    busy = InstallAvailability(node="erin", blocked=True, job_id="job-1")
+    available = InstallAvailability(node="erin", blocked=False)
+    availability = busy
     availability_failed = False
     recipe = replace(RECIPE, fields=())
 
     def route_api(route: Route) -> None:
         path = urlsplit(route.request.url).path
         if path.endswith("/config"):
-            route.fulfill(json=configuration.model_copy(
-                update={"availability": availability},
-            ).model_dump(mode="json"))
+            route.fulfill(json=configuration.model_dump(mode="json"))
         elif path.endswith("/availability"):
             if availability_failed:
                 route.fulfill(status=503, json={"detail": "Availability temporarily unavailable."})
@@ -1039,7 +1036,7 @@ def test_busy_installer_hides_setup_and_restores_the_draft(
             route.fulfill(json=recipe.to_mapping())
         elif path.endswith("/jobs/job-1"):
             route.fulfill(json=InstallJob(
-                status=STATUS, running=True, operation_url="/mod-web/operations/active",
+                status=STATUS, running=True,
             ).model_dump(mode="json"))
         else:
             raise AssertionError(f"Unexpected installer request: {route.request.method} {path}")
@@ -1056,26 +1053,25 @@ def test_busy_installer_hides_setup_and_restores_the_draft(
             page.route("**/api/app-installer/**", route_api)
             installer_url = os.environ["YUKIBOT_FRONTEND_URL"].rstrip("/") + "/?page=installer"
             page.goto(installer_url)
-            title = "Reconciling install state" if recovering else "Another install is active"
+            page.get_by_role("button", name="Erin", exact=True).click()
+            title = "Another install is active"
             expect(page.get_by_role("status", name=title, exact=True)).to_be_visible()
             expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
             expect(page.locator(".wizard")).to_have_count(0)
             link = page.get_by_role("link", name="View active install", exact=True)
-            if recovering:
-                expect(link).to_have_count(0)
-            else:
-                expect(link).to_have_attribute("href", "/mod-web/operations/active")
+            expect(link).to_have_attribute("href", installer_url + "&node=erin&job=job-1")
+            page.get_by_role("button", name="Choose another node").click()
+            expect(page.get_by_role("heading", name="Choose a node")).to_be_visible()
             directory = Path(os.environ.get("YUKIBOT_SCREENSHOT_DIR", str(tmp_path)))
             directory.mkdir(parents=True, exist_ok=True)
-            page.screenshot(path=str(directory / f"installer-busy-{recovering}-{width}.png"))
+            page.screenshot(path=str(directory / f"installer-busy-{width}.png"))
 
-            availability = InstallAvailability(blocked=False, recovering=False)
-            page.clock.run_for(5000)
+            availability = available
             page.get_by_role("button", name="Erin", exact=True).click()
             page.get_by_role("button", name="Garry's Mod", exact=True).click()
             page.get_by_role("button", name="Next", exact=True).click()
             page.get_by_label("Server name", exact=True).fill("Keep this setup")
-            availability = InstallAvailability(blocked=True, recovering=not recovering)
+            availability = busy
             page.clock.run_for(5000)
             expect(page.locator(".wizard")).to_have_count(0)
             expect(page.get_by_role("list", name="Installation steps", exact=True)).to_have_count(0)
@@ -1086,17 +1082,20 @@ def test_busy_installer_hides_setup_and_restores_the_draft(
             expect(page.locator(".wizard")).to_have_count(0)
 
             availability_failed = False
-            availability = InstallAvailability(blocked=False, recovering=False)
+            availability = available
             page.clock.run_for(10000)
             expect(page.get_by_label("Server name", exact=True)).to_have_value("Keep this setup")
             expect(toast).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-            availability = InstallAvailability(blocked=True, recovering=recovering)
+            availability = busy
             page.goto(installer_url + "&node=erin&job=job-1")
             expect(page.get_by_role("region", name="Install status", exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="Cancel install", exact=True)).to_be_visible()
             expect(page.locator(".wizard")).to_have_count(0)
+            page.get_by_role("button", name="Choose another node").click()
+            expect(page.get_by_role("heading", name="Choose a node")).to_be_visible()
+            assert "job=" not in page.url and "node=" not in page.url
             assert not errors
         finally:
             browser.close()

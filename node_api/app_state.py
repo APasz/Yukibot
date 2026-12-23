@@ -57,9 +57,7 @@ from apps._node_api import (
     required_string,
     string_tuple,
 )
-from apps._updater import AppUpdateInfo, AppUpdateOperationKind, AppUpdateStatus
-from .app_update_service import NodeAppUpdateOperationService
-from .operations import NodeOperationRecord
+from apps._updater import AppUpdateInfo, AppUpdateOperationKind, AppUpdateStatus, AppUpdateTarget, UpdateBranchConflict
 from .route_contracts import DiscordHealthSnapshot, HttpExceptionFactory
 from .system import NodeSystemSummary
 from .transport import (
@@ -81,6 +79,7 @@ __all__: tuple[str, ...] = (
     "NODE_APP_MUTATION_ADAPTER",
     "ClientPackFilePreview",
     "NodeAppActionRequest",
+    "NodeAppUpdateRequest",
     "NodeAppActivityProviderEntry",
     "NodeAppBranchRequest",
     "NodeAppDetailsRequest",
@@ -214,8 +213,6 @@ type NodeAppSimpleAction = Literal[
     NodeAppMutationAction.DELETE,
     NodeAppMutationAction.ENABLE,
     NodeAppMutationAction.DISABLE,
-    NodeAppMutationAction.UPDATE,
-    NodeAppMutationAction.VERIFY,
     NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN,
 ]
 
@@ -232,6 +229,10 @@ class NodeAppRenameRequest(_NodeAppMutationModel):
 class NodeAppDetailsRequest(AppDetailsUpdate, _NodeAppMutationModel):
     expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     action: Literal[NodeAppMutationAction.UPDATE_DETAILS] = NodeAppMutationAction.UPDATE_DETAILS
+
+
+class NodeAppUpdateRequest(AppUpdateTarget, _NodeAppMutationModel):
+    action: Literal[NodeAppMutationAction.UPDATE, NodeAppMutationAction.VERIFY]
 
 
 class NodeAppBranchRequest(_NodeAppMutationModel):
@@ -257,7 +258,12 @@ class NodeAppTokenRequest(_NodeAppMutationModel):
 
 
 type NodeAppMutationRequest = Annotated[
-    NodeAppActionRequest | NodeAppRenameRequest | NodeAppDetailsRequest | NodeAppBranchRequest | NodeAppTokenRequest,
+    NodeAppActionRequest
+    | NodeAppRenameRequest
+    | NodeAppDetailsRequest
+    | NodeAppBranchRequest
+    | NodeAppUpdateRequest
+    | NodeAppTokenRequest,
     Field(discriminator="action"),
 ]
 
@@ -678,7 +684,6 @@ class NodeAppMutationResult:
     action: NodeAppMutationAction
     message: str
     app_stats: NodeAppRuntimeSummary | None
-    operation_id: str | None = None
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, object]) -> "NodeAppMutationResult":
@@ -691,11 +696,6 @@ class NodeAppMutationResult:
             action = NodeAppMutationAction(raw_action)
         except ValueError as xcp:
             raise ValueError("Node app mutation action is invalid.") from xcp
-        operation_id = payload.get("operation_id")
-        if operation_id is not None and (
-            not isinstance(operation_id, str) or not operation_id.strip()
-        ):
-            raise ValueError("Node app mutation operation id is invalid.")
         return cls(
             app_name=app_name,
             app_friendly=app_friendly,
@@ -705,7 +705,6 @@ class NodeAppMutationResult:
             app_stats=optional_record(
                 NodeAppRuntimeSummary, payload.get("app_stats"), error="Node app mutation app_stats are invalid."
             ),
-            operation_id=operation_id.strip() if isinstance(operation_id, str) else None,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -716,7 +715,6 @@ class NodeAppMutationResult:
             "action": self.action.value,
             "message": self.message,
             "app_stats": self.app_stats.to_mapping() if self.app_stats is not None else None,
-            "operation_id": self.operation_id,
         }
 
 
@@ -736,7 +734,6 @@ class NodeAppMutationService:
         build_runtime_summary: Callable[[App], Awaitable[NodeAppRuntimeSummary]],
         build_live_runtime_summary: Callable[[App], Awaitable[NodeAppRuntimeSummary]],
         transition_ttl_seconds: float,
-        app_update_operations: NodeAppUpdateOperationService,
     ) -> None:
         if transition_ttl_seconds <= 0:
             raise ValueError("App transition cache TTL must be positive.")
@@ -750,7 +747,6 @@ class NodeAppMutationService:
         self._build_runtime_summary = build_runtime_summary
         self._build_live_runtime_summary = build_live_runtime_summary
         self._transition_ttl_seconds = transition_ttl_seconds
-        self._app_update_operations = app_update_operations
         self._transitions: dict[str, NodeAppTransitionSnapshot] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._deleting_app_keys: set[str] = set()
@@ -800,23 +796,12 @@ class NodeAppMutationService:
         manager = self._require_manager()
         acl = self._require_acl()
         http_exception = self._http_exception
-        app_update_action = action in {
-            NodeAppMutationAction.UPDATE,
-            NodeAppMutationAction.VERIFY,
-        }
-        # The durable update executor owns the shared authorisation boundary
-        # for operation creation and cancellation.
-        if not app_update_action:
-            await acl.perm_check(actor_user_id, required_app_mutation_level(action))
+        await acl.perm_check(actor_user_id, required_app_mutation_level(action))
         app_key = app.name.casefold()
         if action is not NodeAppMutationAction.DELETE and app_key in self._deleting_app_keys:
             raise http_exception(409, f"Cannot change {app.friendly}; deletion is in progress.")
-        operation_id: str | None = None
         if action is NodeAppMutationAction.START:
-            self._app_update_operations.ensure_no_active_update_operation(
-                app,
-                message=f"Cannot start {app.friendly} while it is updating or verifying.",
-            )
+            self._require_update_idle(app, "start")
             blocker = manager.start_blocker(app)
             if blocker is not None:
                 raise http_exception(409, blocker.message)
@@ -844,10 +829,7 @@ class NodeAppMutationService:
             )
             message = f"Kill requested for {app.friendly}."
         elif action is NodeAppMutationAction.DELETE:
-            self._app_update_operations.ensure_no_active_update_operation(
-                app,
-                message=f"Cannot delete {app.friendly} while it is updating or verifying.",
-            )
+            self._require_update_idle(app, "delete")
             if self._has_active_lifecycle_task(app.name):
                 raise http_exception(409, f"Cannot delete {app.friendly}; another state change is in progress.")
             if app_key in self._deleting_app_keys:
@@ -878,15 +860,8 @@ class NodeAppMutationService:
                 current = self._build_property_entry(app).property_values()
                 if current.revision != details.expected_revision:
                     raise http_exception(412, PROPERTY_CONFLICT)
-            if (
-                details.steam_update_enabled is not None
-                and self._app_update_operations.has_active_update_operation(app)
-                and App_Manager.steam_update_configuration_would_change(
-                    app=app,
-                    details=details,
-                )
-            ):
-                self._app_update_operations.ensure_update_configuration_available(app)
+            if details.steam_update_enabled is not None:
+                self._require_update_idle(app, "change update settings for", details=details)
             manager.update_app_details(app, details)
             message = f"Updated details for {app.friendly}."
         elif isinstance(mutation, NodeAppTokenRequest):
@@ -924,27 +899,27 @@ class NodeAppMutationService:
                 mutation.update_branch_id,
                 actor_user_id,
             )
-            self._app_update_operations.ensure_branch_selection_available(app)
+            self._require_update_idle(app, "change the update branch for")
             update_info = app.updater.select_branch(mutation.update_branch_id)
             message = f"Selected update branch {update_info.selected_branch_label} for {app.friendly}."
-        elif action is NodeAppMutationAction.UPDATE:
-            operation = await self._queue_app_update_operation(
-                app=app,
-                action=action,
-                updater_kind=AppUpdateOperationKind.UPDATE,
-                actor_user_id=actor_user_id,
-            )
-            operation_id = operation.operation_id
-            message = f"Update queued for {app.friendly}."
-        elif action is NodeAppMutationAction.VERIFY:
-            operation = await self._queue_app_update_operation(
-                app=app,
-                action=action,
-                updater_kind=AppUpdateOperationKind.VERIFY,
-                actor_user_id=actor_user_id,
-            )
-            operation_id = operation.operation_id
-            message = f"{AppUpdateOperationKind.VERIFY.display_label} queued for {app.friendly}."
+        elif isinstance(mutation, NodeAppUpdateRequest):
+            if self._has_active_lifecycle_task(app.name):
+                raise http_exception(409, f"Cannot {action.value} {app.friendly}; another state change is in progress.")
+            updater = app.updater
+            if updater is None:
+                raise ValueError(f"{app.friendly} does not support updates.")
+            if action is NodeAppMutationAction.VERIFY and not updater.supports_verify:
+                raise ValueError(f"{app.friendly} does not support verification.")
+            try:
+                # Hand off exclusion to the provider before releasing the manager's reservation.
+                with manager.instance_maintenance(app):
+                    result = updater.start_operation(AppUpdateOperationKind(action.value), mutation)
+            except UpdateBranchConflict as error:
+                raise http_exception(412, str(error)) from error
+            except RuntimeError as error:
+                raise http_exception(409, str(error)) from error
+            updater.on_completion(lambda: self._invalidate_state_caches(app.name))
+            message = result.message
         else:
             raise ValueError(f"Unsupported app mutation action: {action}")
 
@@ -981,7 +956,6 @@ class NodeAppMutationService:
             action=action,
             message=message,
             app_stats=app_stats,
-            operation_id=operation_id,
         )
 
     def _write_steam_game_server_login_token(self, *, app: App, token: str | None) -> None:
@@ -1007,48 +981,14 @@ class NodeAppMutationService:
             )
             raise self._http_exception(400, detail) from None
 
-    async def _queue_app_update_operation(
-        self,
-        *,
-        app: App,
-        action: NodeAppMutationAction,
-        updater_kind: AppUpdateOperationKind,
-        actor_user_id: int,
-    ) -> NodeOperationRecord:
-        self._ensure_app_update_available(app=app, action=action)
-        self._log.info(
-            "Node API queuing %s: node=%s app=%s actor=%s",
-            action.value,
-            self._node_name(),
-            app.name,
-            actor_user_id,
-        )
-        return await self._app_update_operations.start(
-            app=app,
-            updater_kind=updater_kind,
-            actor_user_id=actor_user_id,
-            availability_check=lambda: self._ensure_app_update_available(
-                app=app,
-                action=action,
-            ),
-        )
-
-    def _ensure_app_update_available(
-        self,
-        *,
-        app: App,
-        action: NodeAppMutationAction,
+    def _require_update_idle(
+        self, app: App, action: str, *, details: NodeAppDetailsRequest | None = None
     ) -> None:
-        if app.name.casefold() in self._deleting_app_keys:
-            raise self._http_exception(
-                409,
-                f"Cannot {action.value} {app.friendly}; deletion is in progress.",
-            )
-        if self._has_active_lifecycle_task(app.name):
-            raise self._http_exception(
-                409,
-                f"Cannot {action.value} {app.friendly}; another state change is in progress.",
-            )
+        if not app.update_in_progress:
+            return
+        if details is not None and not App_Manager.steam_update_configuration_would_change(app=app, details=details):
+            return
+        raise self._http_exception(409, f"Cannot {action} {app.friendly} while it is updating or verifying.")
 
     def _has_active_lifecycle_task(self, app_name: str) -> bool:
         task = self._tasks.get(app_name.casefold())

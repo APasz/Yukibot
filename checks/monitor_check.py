@@ -24,7 +24,6 @@ from checks.home_browser_check import browser as browser
 from checks.home_browser_check import home_server as home_server
 from checks.home_frontend_check import NODE, SNAPSHOT, SUMMARY
 from checks.home_frontend_check import home as home
-from checks.operations_ui_check import _operation
 from mod_web_auth import ModWebUser
 from node_api.app_installer import (
     NodeAppInstallerSettingsState,
@@ -35,7 +34,6 @@ from node_api.node import (
     NodeDiskEntry,
     NodeDiskManagementState,
 )
-from node_api.operations import NodeOperationState
 from node_api.request_auth import NodeRequestContext
 from node_api.route_contracts import NODE_LATENCY_WARNING_MS
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
@@ -62,11 +60,9 @@ from restart_state import RestartKind
 from restart_targets import RestartTarget
 from user_preferences import ModWebChatSettings, ModWebUserSettings
 from web_api.home_models import HomeAvailability
-from web_api.monitor_models import MonitorOperations, MonitorSnapshot, ScheduleChange
-from web_dash.operation_stream import ModWebNodeOperationSnapshot
+from web_api.monitor_models import MonitorSnapshot, ScheduleChange
 from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
 from web_dash.service import ModWebService
-from web_dash.types import ModWebNodeLink
 
 API = "/api/monitor/erin"
 DEFAULTS = NodeThresholds.defaults()
@@ -99,13 +95,6 @@ SCHEDULE = NodeRestartScheduleEntry(
     RestartTarget.BOT, True, 3077, NOW, None, NOW + 3077 * 60, None
 )
 SCHEDULES = NodeRestartScheduleState("erin", (SCHEDULE,))
-OPERATION = _operation(
-    operation_id="install-42",
-    node_name=NODE.node_name,
-    state=NodeOperationState.RUNNING,
-    created_at_unix_ms=NOW * 1000,
-    log_lines=("Retained output",),
-)
 
 
 def test_telemetry_preserves_resource_point_deficits() -> None:
@@ -212,18 +201,16 @@ class Monitor:
         for listener in tuple(self.listeners):
             listener(self.state)
 
-    @staticmethod
-    def operations(
-        *, on_update: Callable[[ModWebNodeOperationSnapshot], None], **_: object
-    ) -> Callable[[], None]:
-        on_update(ModWebNodeOperationSnapshot(NODE.node_name, (OPERATION,)))
-        return lambda: None
 
 
 @pytest.fixture
 def monitor(home: tuple[TestClient, ModWebService]) -> Iterator[Monitor]:
     _, service = home
     state = Monitor()
+
+    def echo_payload(*, json_payload: object, **_: object) -> object:
+        return json_payload
+
     history = replace(
         NodeSystemHistory.empty(),
         samples=tuple(
@@ -245,11 +232,6 @@ def monitor(home: tuple[TestClient, ModWebService]) -> Iterator[Monitor]:
         ),
         patch.object(
             service, "_subscribe_remote_node_monitor", side_effect=state.subscribe
-        ),
-        patch.object(
-            service,
-            "_create_remote_operation_subscription",
-            side_effect=state.operations,
         ),
         patch.object(
             service, "_remote_node_system_capabilities_async", return_value=CAPABILITIES
@@ -327,7 +309,7 @@ def monitor(home: tuple[TestClient, ModWebService]) -> Iterator[Monitor]:
         patch.object(
             service,
             "_remote_json_async",
-            side_effect=lambda **kw: kw.get("json_payload", OPERATION.to_mapping()),
+            side_effect=echo_payload,
         ),
     )
     with ExitStack() as stack:
@@ -353,8 +335,6 @@ def test_monitor_roles_validation_and_stale_writes(
         "/capabilities",
         "/logs",
         "/settings/fonts",
-        "/events?operations=true",
-        "/operations/install-42",
     ):
         assert client.get(API + url).status_code == 403
     monitor.level = Power_Level.sudo
@@ -363,9 +343,7 @@ def test_monitor_roles_validation_and_stale_writes(
         15,
     ]
     assert client.get(API + "/restarts").status_code == 200
-    assert client.get(API + "/operations/install-42").json()["lines"] == [
-        "Retained output"
-    ]
+    assert client.get(API + "/operations/install-42").status_code == 404
     payload = {"section": "thresholds", "values": DEFAULTS.model_dump()}
     assert client.put(API + "/settings", json=payload).status_code == 403
     monitor.level = Power_Level.root
@@ -393,11 +371,10 @@ def test_monitor_roles_validation_and_stale_writes(
     )
     with patch.object(service, "_remote_json_async") as remote:
         assert client.put(API + "/settings", json=payload).status_code == 503
-        assert client.post(API + "/operations/install-42/cancel").status_code == 503
         remote.assert_not_called()
 
 
-def test_portal_streams_local_readings_and_aggregates_operations(
+def test_portal_streams_local_readings(
     home: tuple[TestClient, ModWebService], monitor: Monitor
 ) -> None:
     _, service = home
@@ -407,48 +384,16 @@ def test_portal_streams_local_readings_and_aggregates_operations(
     )
     unsubscribed = Mock()
 
-    def subscribe(
-        *,
-        node: ModWebNodeLink,
-        on_update: Callable[[ModWebNodeOperationSnapshot], None],
-        **_: object,
-    ) -> Callable[[], None]:
-        on_update(
-            ModWebNodeOperationSnapshot(
-                node.node_name, () if node.is_current else (OPERATION,)
-            )
-        )
-        return lambda: unsubscribed(node.node_name)
-
     async def read_streams() -> None:
         access = service.monitor_access(request, "portal")
         async with aclosing(
-            service.monitor_events(request, access, operations=False)
+            service.monitor_events(request, access)
         ) as events:
             event = await anext(events)
             snapshot = MonitorSnapshot.model_validate_json(event.split("data: ", 1)[1])
             assert snapshot.hardware and snapshot.hardware.cores == (5, 15)
             assert snapshot.hardware.cpu_points is None
             assert not monitor.listeners
-        async with aclosing(
-            service.monitor_events(request, access, operations=True)
-        ) as events:
-            async with asyncio.timeout(3):
-                async for event in events:
-                    payload = event.split("data: ", 1)[1]
-                    snapshot = MonitorOperations.model_validate_json(payload)
-                    if snapshot.rows:
-                        assert [source.name for source in snapshot.sources] == [
-                            "portal",
-                            "erin",
-                        ]
-                        assert snapshot.rows[0].node == "erin"
-                        assert snapshot.rows[0].cancellable
-                        assert "Retained output" not in payload
-                        break
-                else:
-                    pytest.fail("Operations stream closed before its initial rows")
-        assert not monitor.listeners
 
     with (
         patch.object(service, "_node_links", return_value=(portal, NODE)),
@@ -463,16 +408,9 @@ def test_portal_streams_local_readings_and_aggregates_operations(
             "subscribe_local_node_state",
             return_value=lambda: unsubscribed("local"),
         ),
-        patch.object(
-            service, "_create_remote_operation_subscription", side_effect=subscribe
-        ),
     ):
         asyncio.run(read_streams())
-    assert {call.args[0] for call in unsubscribed.call_args_list} == {
-        "local",
-        "erin",
-        "portal",
-    }
+    unsubscribed.assert_called_once_with("local")
 
 
 def test_node_history_and_threshold_permissions(tmp_path: Path) -> None:
@@ -695,10 +633,6 @@ def test_monitor_clock(
             plan = ScheduleChange.model_validate_json(body).plan
             assert plan and plan.time == "00:07"
             expect(page.get_by_text("Saved", exact=True)).to_be_visible()
-            page.get_by_role("tab", name="Operations").click()
-            page.locator(".toggle").click()
-            created = page.get_by_text("Created ·", exact=False).inner_text().upper()
-            assert created.endswith(("AM", "PM")) != use_24_hour
     finally:
         page.close()
 
@@ -1017,10 +951,7 @@ def test_monitor_browser(
         expect(page.locator(".schedule-status b")).to_contain_text("Next restart")
         page.get_by_role("button", name="Restart process").click()
         page.get_by_role("button", name="Cancel").click()
-        page.goto(base + NODE.url + "?tab=operations&operation_id=install-42")
-        expect(page.get_by_text("Retained output")).to_be_visible()
-        page.get_by_role("combobox", name="Activity").select_option("completed")
-        expect(page.get_by_text("No matching operations.")).to_be_visible()
+        expect(page.get_by_role("tab", name="Operations")).to_have_count(0)
         monitor.level = Power_Level.visitor
         monitor.set_online(False)
         expect(page.get_by_text("Access changed.", exact=False)).to_be_visible()
