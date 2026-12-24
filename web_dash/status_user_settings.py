@@ -49,13 +49,20 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
         user = self.authorize_utility(request)
         return self._backend.user_settings_for(user_id=user.discord_id).country
 
+    def utility_profile(self, request: Request) -> UserSettingsProfile:
+        user = self.authorize_utility(request)
+        return self._current_profile(user)
+
+    def _current_profile(self, user: ModWebUser) -> UserSettingsProfile:
+        return _settings_profile(user.discord_id, self._backend.user_settings_for(user_id=user.discord_id, refresh=True))
+
     def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration:
         user = self.authorize_utility(request)
-        values = self._backend.user_settings_for(user_id=user.discord_id, refresh=True)
+        profile = self._current_profile(user)
         defaults = default_appearance_colors()
         return UserSettingsConfiguration(
-            identity=self.browser_identity_for(user, settings=values),
-            profile=_settings_profile(user.discord_id, values),
+            identity=self.browser_identity_for(user, settings=profile.values),
+            profile=profile,
             defaults=DEFAULT_USER_SETTINGS,
             colors=tuple(
                 UserSettingsColorOption(

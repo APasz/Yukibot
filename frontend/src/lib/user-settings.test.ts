@@ -22,6 +22,7 @@ const defaults: UserSettings = {
   web_chat: { use_24_hour_time: true },
   timestamp: { timezone_name: 'UTC', format_template: '<t:{}:s>', rounding_unit: 'S' },
   country: null,
+  pinned_currencies: [],
 };
 
 function editedSettings(): UserSettings {
@@ -40,6 +41,7 @@ function editedSettings(): UserSettings {
     rounding_unit: 'MI',
   };
   values.country = 'AU';
+  values.pinned_currencies = ['JPY', 'USD'];
   return values;
 }
 
@@ -59,6 +61,7 @@ describe('settings drafts', () => {
       rounding_unit: 'MI',
     });
     expect(regional.country).toBeNull();
+    expect(regional.pinned_currencies).toEqual(original.pinned_currencies);
     expect(regional.web_chat.use_24_hour_time).toBe(true);
     expect(regional.appearance).toEqual(original.appearance);
     const plate = resetSettingsSection(original, defaults, 'user-plate');
@@ -96,5 +99,11 @@ describe('settings drafts', () => {
     const values = structuredClone(defaults);
     values.user_plate.icon_only = true;
     expect(settingsEqual(values, defaults)).toBe(false);
+  });
+
+  it('preserves currency pin order as a preference', () => {
+    const values = editedSettings();
+    values.pinned_currencies.reverse();
+    expect(settingsEqual(values, editedSettings())).toBe(false);
   });
 });

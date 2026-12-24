@@ -1648,6 +1648,110 @@
         }
       }
     },
+    "/api/currency/config": {
+      "get": {
+        "tags": [
+          "currency"
+        ],
+        "summary": "Configuration",
+        "operationId": "currency_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/currency/calculate": {
+      "post": {
+        "tags": [
+          "currency"
+        ],
+        "summary": "Calculate",
+        "operationId": "calculate_currency",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurrencyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyComparison"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/currency/quote": {
+      "post": {
+        "tags": [
+          "currency"
+        ],
+        "summary": "Quote",
+        "operationId": "currency_backup_quote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurrencyQuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "title": "Response Currency Backup Quote"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/home/config": {
       "get": {
         "tags": [
@@ -7333,7 +7437,10 @@
             "anyOf": [
               {
                 "type": "string",
-                "const": "standard_drinks"
+                "enum": [
+                  "standard_drinks",
+                  "currency"
+                ]
               },
               {
                 "type": "null"
@@ -8615,6 +8722,207 @@
           "US"
         ],
         "title": "Country"
+      },
+      "Currency": {
+        "type": "string",
+        "enum": [
+          "AUD",
+          "CHF",
+          "DKK",
+          "EUR",
+          "GBP",
+          "HUF",
+          "JPY",
+          "NOK",
+          "SEK",
+          "USD"
+        ],
+        "title": "Currency"
+      },
+      "CurrencyComparison": {
+        "properties": {
+          "total": {
+            "type": "string",
+            "title": "Total"
+          },
+          "adjusted": {
+            "type": "boolean",
+            "title": "Adjusted"
+          },
+          "stamp": {
+            "type": "string",
+            "title": "Stamp"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "needs_backup": {
+            "type": "boolean",
+            "title": "Needs Backup"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "adjusted",
+          "stamp",
+          "summary",
+          "needs_backup",
+          "rows"
+        ],
+        "title": "CurrencyComparison"
+      },
+      "CurrencyConfiguration": {
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/UserSettingsProfile-Output"
+          },
+          "default_source": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "default_amount": {
+            "type": "string",
+            "title": "Default Amount"
+          },
+          "currencies": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyOption"
+            },
+            "type": "array",
+            "title": "Currencies"
+          },
+          "max_expression_length": {
+            "type": "integer",
+            "title": "Max Expression Length"
+          },
+          "daily_call_limit": {
+            "type": "integer",
+            "title": "Daily Call Limit"
+          },
+          "quote_hours": {
+            "type": "integer",
+            "title": "Quote Hours"
+          },
+          "refresh_required": {
+            "type": "boolean",
+            "title": "Refresh Required"
+          },
+          "cached": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrencyComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile",
+          "default_source",
+          "default_amount",
+          "currencies",
+          "max_expression_length",
+          "daily_call_limit",
+          "quote_hours",
+          "refresh_required",
+          "cached"
+        ],
+        "title": "CurrencyConfiguration"
+      },
+      "CurrencyOption": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "symbol"
+        ],
+        "title": "CurrencyOption"
+      },
+      "CurrencyQuoteRequest": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "amount": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "target": {
+            "$ref": "#/components/schemas/Currency"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "amount",
+          "target"
+        ],
+        "title": "CurrencyQuoteRequest"
+      },
+      "CurrencyRequest": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "amount": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "amount"
+        ],
+        "title": "CurrencyRequest"
+      },
+      "CurrencyRow": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "per_unit": {
+            "type": "string",
+            "title": "Per Unit"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "per_unit",
+          "amount"
+        ],
+        "title": "CurrencyRow"
       },
       "CurseForgeFileReference": {
         "properties": {
@@ -12574,6 +12882,14 @@
                 "type": "null"
               }
             ]
+          },
+          "pinned_currencies": {
+            "items": {
+              "$ref": "#/components/schemas/Currency"
+            },
+            "type": "array",
+            "title": "Pinned Currencies",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -12624,6 +12940,14 @@
                 "type": "null"
               }
             ]
+          },
+          "pinned_currencies": {
+            "items": {
+              "$ref": "#/components/schemas/Currency"
+            },
+            "type": "array",
+            "title": "Pinned Currencies",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -12633,7 +12957,8 @@
           "web_chat",
           "user_plate",
           "timestamp",
-          "country"
+          "country",
+          "pinned_currencies"
         ],
         "title": "ModWebUserSettings",
         "description": "Versioned preferences owned by one Discord user across mod-web nodes."

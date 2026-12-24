@@ -655,6 +655,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/currency/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["currency_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/currency/calculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calculate */
+        post: operations["calculate_currency"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/currency/quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Quote */
+        post: operations["currency_backup_quote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/home/config": {
         parameters: {
             query?: never;
@@ -2330,7 +2381,7 @@ export interface components {
              */
             new_tab: boolean;
             /** Dialog */
-            dialog?: "standard_drinks" | null;
+            dialog?: ("standard_drinks" | "currency") | null;
         };
         /** CapacityEdit */
         CapacityEdit: {
@@ -2787,6 +2838,71 @@ export interface components {
          * @enum {string}
          */
         Country: "AU" | "BE" | "DK" | "FI" | "FR" | "DE" | "HU" | "IE" | "JP" | "NL" | "NO" | "SE" | "CH" | "GB" | "US";
+        /**
+         * Currency
+         * @enum {string}
+         */
+        Currency: "AUD" | "CHF" | "DKK" | "EUR" | "GBP" | "HUF" | "JPY" | "NOK" | "SEK" | "USD";
+        /** CurrencyComparison */
+        CurrencyComparison: {
+            /** Total */
+            total: string;
+            /** Adjusted */
+            adjusted: boolean;
+            /** Stamp */
+            stamp: string;
+            /** Summary */
+            summary: string;
+            /** Needs Backup */
+            needs_backup: boolean;
+            /** Rows */
+            rows: components["schemas"]["CurrencyRow"][];
+        };
+        /** CurrencyConfiguration */
+        CurrencyConfiguration: {
+            profile: components["schemas"]["UserSettingsProfile-Output"];
+            default_source: components["schemas"]["Currency"];
+            /** Default Amount */
+            default_amount: string;
+            /** Currencies */
+            currencies: components["schemas"]["CurrencyOption"][];
+            /** Max Expression Length */
+            max_expression_length: number;
+            /** Daily Call Limit */
+            daily_call_limit: number;
+            /** Quote Hours */
+            quote_hours: number;
+            /** Refresh Required */
+            refresh_required: boolean;
+            cached: components["schemas"]["CurrencyComparison"] | null;
+        };
+        /** CurrencyOption */
+        CurrencyOption: {
+            code: components["schemas"]["Currency"];
+            /** Name */
+            name: string;
+            /** Symbol */
+            symbol: string;
+        };
+        /** CurrencyQuoteRequest */
+        CurrencyQuoteRequest: {
+            source: components["schemas"]["Currency"];
+            amount: string;
+            target: components["schemas"]["Currency"];
+        };
+        /** CurrencyRequest */
+        CurrencyRequest: {
+            source: components["schemas"]["Currency"];
+            amount: string;
+        };
+        /** CurrencyRow */
+        CurrencyRow: {
+            code: components["schemas"]["Currency"];
+            /** Per Unit */
+            per_unit: string;
+            /** Amount */
+            amount: string;
+        };
         /** CurseForgeFileReference */
         CurseForgeFileReference: {
             /** Project Id */
@@ -4156,6 +4272,11 @@ export interface components {
              */
             timestamp: components["schemas"]["ModWebTimestampSettings-Input"];
             country?: components["schemas"]["Country"] | null;
+            /**
+             * Pinned Currencies
+             * @default []
+             */
+            pinned_currencies: components["schemas"]["Currency"][];
         };
         /**
          * ModWebUserSettings
@@ -4195,6 +4316,11 @@ export interface components {
              */
             timestamp: components["schemas"]["ModWebTimestampSettings-Output"];
             country: components["schemas"]["Country"] | null;
+            /**
+             * Pinned Currencies
+             * @default []
+             */
+            pinned_currencies: components["schemas"]["Currency"][];
         };
         /** MonitorAction */
         MonitorAction: {
@@ -7816,6 +7942,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StandardDrinkCalculation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    currency_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrencyConfiguration"];
+                };
+            };
+        };
+    };
+    calculate_currency: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CurrencyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrencyComparison"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    currency_backup_quote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CurrencyQuoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string;
                 };
             };
             /** @description Validation Error */

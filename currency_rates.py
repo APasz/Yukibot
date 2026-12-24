@@ -18,6 +18,7 @@ import aiohttp
 from pydantic import BaseModel, TypeAdapter
 
 import authority_service
+import config
 from _async_utils import create_deferred_task, run_blocking, run_blocking_owned, wait_with_deferred_cancellation
 from _authority import AuthorityClient, read_json_object, response_data, write_json_object
 from _json_data import is_dict
@@ -226,6 +227,24 @@ class CurrencyRateStore:
     def cached(self) -> CurrencyRateSnapshot | None:
         return self._rates.snapshot if self._rates else None
 
+    def _due_publication(self, now: datetime) -> date | None:
+        expected = publication_date(now)
+        if self._rates is None:
+            return expected
+        if self._rates.current_for(expected):
+            return None
+        if self._retry_at is not None and now < self._retry_at:
+            return None
+        # A remote profile can still pick up Friday's sheet from the authority.
+        if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.LOCAL and now.astimezone(_ECB_TIME_ZONE).weekday() >= 5:
+            return None
+        return expected
+
+    @property
+    def refresh_required(self) -> bool:
+        """A reserved publication is not final until the active refresh finishes."""
+        return self._lock.locked() or self._due_publication(datetime.now(UTC)) is not None
+
     async def _persist(self, rates: ReferenceRates) -> None:
         await run_blocking_owned(write_json_object, self._path, rates.model_dump(mode="json"))
 
@@ -233,8 +252,6 @@ class CurrencyRateStore:
         client = authority_service.authority_client()
         if client is not None:
             return await run_blocking(_remote_rates, client)
-        if now.astimezone(_ECB_TIME_ZONE).weekday() >= 5:
-            return None
         # A cancelled request or a restart must not retry either provider for this publication.
         reservation = ReferenceRates(checked_for=expected, snapshot=self.cached)
         await self._persist(reservation)
@@ -264,8 +281,8 @@ class CurrencyRateStore:
             if self._rates is None:
                 self._rates = await run_blocking(_read_cache, self._path, self._seed_path)
             now = datetime.now(UTC)
-            expected = publication_date(now)
-            if self._rates.current_for(expected) or (self._retry_at is not None and now < self._retry_at):
+            expected = self._due_publication(now)
+            if expected is None:
                 return self._rates
             # Once reserved, finish the shared daily refresh even if its first caller disconnects.
             task = create_deferred_task(self._update(now, expected), name="currency-reference-refresh")

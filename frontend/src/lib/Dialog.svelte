@@ -167,8 +167,14 @@
     scrollbar-gutter: stable;
     overscroll-behavior: contain;
   }
+  @container (max-width: 400px) {
+    .outside-scrollbar h2 {
+      padding-inline: 10px;
+      font-size: 1rem;
+    }
+  }
   h2 {
-    flex: 1 1 8rem;
+    flex: 1 1 var(--dialog-title-basis, 8rem);
     min-width: 0;
     margin: 0;
     padding: 12px var(--panel-padding);

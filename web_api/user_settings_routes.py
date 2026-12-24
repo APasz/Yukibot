@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Annotated, Protocol
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from _async_utils import run_blocking
@@ -11,8 +11,9 @@ from _async_utils import run_blocking
 from .browser import (
     FRONTEND_ROOT,
     USER_SETTINGS_PATH,
+    BrowserFormRoute,
+    UtilityBackend,
     frontend_page,
-    no_browser_cache,
     require_same_origin,
 )
 from .user_settings_models import (
@@ -23,8 +24,7 @@ from .user_settings_models import (
 )
 
 
-class UserSettingsBackend(Protocol):
-    def authorize_utility(self, request: Request) -> object: ...
+class UserSettingsBackend(UtilityBackend, Protocol):
     def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration: ...
     async def save_browser_user_settings(
         self, request: Request, payload: UserSettingsProfile
@@ -37,7 +37,7 @@ def create_user_settings_router(
     *,
     frontend_root: Path = FRONTEND_ROOT,
 ) -> APIRouter:
-    router = APIRouter(tags=["user-settings"], dependencies=[Depends(no_browser_cache)])
+    router = APIRouter(tags=["user-settings"], route_class=BrowserFormRoute)
 
     def service() -> UserSettingsBackend:
         if backend is None:

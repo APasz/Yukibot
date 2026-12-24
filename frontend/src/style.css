@@ -255,6 +255,8 @@ h2 {
   width: 0;
   max-width: max-content;
   min-width: 0;
+  /* Contain longer labels until the resize observer refits the pinned links. */
+  overflow: clip;
 }
 .account-identity {
   display: grid;

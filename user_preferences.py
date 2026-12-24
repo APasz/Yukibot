@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from country import Country
+from currency_definitions import Currency
 
 _HEX_COLOR_PATTERN = re.compile(r"#[0-9a-fA-F]{6}$")
 USER_SETTINGS_SCHEMA_VERSION = 1
@@ -161,6 +162,14 @@ class ModWebUserSettings(_UserSettingsModel):
     user_plate: ModWebUserPlateSettings = ModWebUserPlateSettings()
     timestamp: ModWebTimestampSettings = ModWebTimestampSettings()
     country: Country | None = None
+    pinned_currencies: tuple[Currency, ...] = ()
+
+    @field_validator("pinned_currencies")
+    @classmethod
+    def _validate_pinned_currencies(cls, value: tuple[Currency, ...]) -> tuple[Currency, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("Pinned currencies must not contain duplicates.")
+        return value
 
     @field_validator("country")
     @classmethod

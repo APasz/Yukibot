@@ -5,6 +5,8 @@ export const USER_SETTINGS_PATH = '/mod-web/settings';
 type Schemas = components['schemas'];
 export type UserSettings = Schemas['ModWebUserSettings-Output'];
 export type UserSettingsConfiguration = Schemas['UserSettingsConfiguration'];
+export type UserSettingsProfile = UserSettingsConfiguration['profile'];
+export type SettingsSaved = (previousRevision: string, profile: UserSettingsProfile) => void;
 export type UserSettingsColorOption = Schemas['UserSettingsColorOption'];
 export type UserSettingsTimezoneOption = Schemas['UserSettingsTimezoneOption'];
 export type SettingsSection = 'appearance' | 'user-plate' | 'regional';
@@ -23,6 +25,8 @@ export function effectiveColor(settings: UserSettings, option: UserSettingsColor
 export function settingsEqual(left: UserSettings, right: UserSettings): boolean {
   return (
     left.country === right.country &&
+    left.pinned_currencies.length === right.pinned_currencies.length &&
+    left.pinned_currencies.every((code, index) => code === right.pinned_currencies[index]) &&
     left.web_chat.use_24_hour_time === right.web_chat.use_24_hour_time &&
     left.timestamp.timezone_name === right.timestamp.timezone_name &&
     left.timestamp.format_template === right.timestamp.format_template &&

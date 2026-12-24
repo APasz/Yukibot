@@ -4774,22 +4774,16 @@ class ModWebTheme:
                 .mod-update-log-details[open] .mod-update-log-summary::after {{
                     content: "−";
                 }}
-                .mod-currency-table,
                 .mod-unit-conversion-table {{
                     background: transparent !important;
                 }}
-                .mod-currency-table .q-table__container,
                 .mod-unit-conversion-table .q-table__container,
-                .mod-currency-table .q-table__middle,
                 .mod-unit-conversion-table .q-table__middle,
-                .mod-currency-table .q-table,
                 .mod-unit-conversion-table .q-table {{
                     background: transparent !important;
                     color: var(--mod-text) !important;
                 }}
-                .mod-currency-table .q-table thead tr,
                 .mod-unit-conversion-table .q-table thead tr,
-                .mod-currency-table .q-table th,
                 .mod-unit-conversion-table .q-table th {{
                     background: rgba(39, 39, 49, 0.7) !important;
                     color: var(--mod-muted) !important;
@@ -4798,26 +4792,20 @@ class ModWebTheme:
                     letter-spacing: 0.07em;
                     text-transform: uppercase;
                 }}
-                .mod-currency-table .q-table tbody tr,
                 .mod-unit-conversion-table .q-table tbody tr,
-                .mod-currency-table .q-table td,
                 .mod-unit-conversion-table .q-table td {{
                     background: transparent !important;
                     color: var(--mod-text) !important;
                     font-size: 0.78rem !important;
                     font-weight: 600 !important;
                 }}
-                .mod-currency-table .q-table tbody tr:not(:last-child) > td,
                 .mod-unit-conversion-table .q-table tbody tr:not(:last-child) > td {{
                     border-bottom-color: rgba(82, 82, 91, 0.28) !important;
                 }}
-                .mod-currency-table .q-table tbody tr:hover > td,
                 .mod-unit-conversion-table .q-table tbody tr:hover > td {{
                     background: var(--mod-accent-faint) !important;
                 }}
-                .mod-currency-table .q-table th:first-child,
                 .mod-unit-conversion-table .q-table th:first-child,
-                .mod-currency-table .q-table td:first-child,
                 .mod-unit-conversion-table .q-table td:first-child {{
                     text-align: left !important;
                 }}

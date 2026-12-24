@@ -17,7 +17,7 @@ from standard_drinks import (
     default_standard_drink_unit,
 )
 
-from .browser import STANDARD_DRINKS_PREFIX, BrowserFormRoute, require_same_origin
+from .browser import STANDARD_DRINKS_PREFIX, BrowserFormRoute, UtilityBackend, calculation_access
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,8 +28,7 @@ class StandardDrinksConfiguration:
     max_expression_length: int
 
 
-class StandardDrinksBackend(Protocol):
-    def authorize_utility(self, request: Request) -> object: ...
+class StandardDrinksBackend(UtilityBackend, Protocol):
     def utility_country(self, request: Request) -> Country | None: ...
 
 
@@ -51,12 +50,8 @@ def create_standard_drinks_router(backend: StandardDrinksBackend | None = None) 
             max_expression_length=MAX_DRINK_EXPRESSION_LENGTH,
         )
 
-    async def authorize_calculation(request: Request) -> None:
-        require_same_origin(request)
-        await run_blocking(service().authorize_utility, request)
-
     @router.post(
-        "/calculate", operation_id="calculate_standard_drinks", dependencies=[Depends(authorize_calculation)]
+        "/calculate", operation_id="calculate_standard_drinks", dependencies=[Depends(calculation_access(backend))]
     )
     async def calculate(payload: StandardDrinkRequest) -> StandardDrinkCalculation:
         return calculate_standard_drinks(payload)

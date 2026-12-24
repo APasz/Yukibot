@@ -203,7 +203,10 @@
         "dialog": {
           "anyOf": [
             {
-              "const": "standard_drinks",
+              "enum": [
+                "standard_drinks",
+                "currency"
+              ],
               "type": "string"
             },
             {

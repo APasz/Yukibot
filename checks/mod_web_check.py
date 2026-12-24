@@ -5,12 +5,11 @@ import base64
 import json
 import unittest
 from calendar import Day
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -114,8 +113,6 @@ from chat_hub import (
 from checks.mod_page_helpers import mod_entry, mod_list, page_context
 from apps._names import NameGroup
 from config import BotConfiguration, BotMetadataSnapshot, ModWebServerConfig
-from currency_conversion import CurrencyConversionBatch
-from currency_rates import CurrencyRateProvider
 from deployment_metadata import DeploymentMetadata
 from web_dash.browser import browser_deployment
 from font_assets import FontAssetEntry, font_assets
@@ -19231,10 +19228,8 @@ class ModWebTests(unittest.TestCase):
                 self.selects: list[FakeInput] = []
                 self.tables: list[FakeContainer] = []
                 self.labels: list[FakeContainer] = []
-                self.columns: list[FakeContainer] = []
                 self.date_inputs: list[FakeInput] = []
                 self.time_inputs: list[FakeInput] = []
-                self.timers: list[Callable[[], object]] = []
                 self.navigated_to: list[str] = []
                 self.navigate = SimpleNamespace(reload=lambda: None, to=self.navigated_to.append)
 
@@ -19242,9 +19237,7 @@ class ModWebTests(unittest.TestCase):
                 return FakeContainer()
 
             def column(self) -> FakeContainer:
-                column = FakeContainer()
-                self.columns.append(column)
-                return column
+                return FakeContainer()
 
             def card(self) -> FakeContainer:
                 return FakeContainer()
@@ -19255,11 +19248,6 @@ class ModWebTests(unittest.TestCase):
                 return dialog
 
             def menu(self) -> FakeContainer:
-                return FakeContainer()
-
-            def timer(self, interval: float, callback: Callable[[], object], *, once: bool) -> FakeContainer:
-                del interval, once
-                self.timers.append(callback)
                 return FakeContainer()
 
             def element(self, tag: str) -> FakeContainer:
@@ -19436,6 +19424,7 @@ class ModWebTests(unittest.TestCase):
         for label, destination in (
             ("Install App", "/mod-web/app-installer"),
             ("Settings", "/mod-web/settings"),
+            ("Currency", "/mod-web/settings?utility=currency"),
             ("Network", "/mod-web/network"),
             ("About", "/auth/about"),
         ):
@@ -19453,6 +19442,7 @@ class ModWebTests(unittest.TestCase):
         for label, destination in (
             ("Install App", "/mod-web/app-installer"),
             ("Settings", "/mod-web/settings"),
+            ("Currency", "/mod-web/settings?utility=currency"),
             ("Standard drinks", "/mod-web/settings?utility=standard_drinks"),
         ):
             with self.subTest(menu_item=label):
@@ -19461,96 +19451,12 @@ class ModWebTests(unittest.TestCase):
                 callback(None)
                 self.assertEqual(ui.navigated_to[-1], destination)
         ui.navigated_to.clear()
-        currency_item = next(item for item in ui.menu_items if item.text == "Currency")
-        if currency_item.on_click is None:
-            raise AssertionError("Currency menu item is missing a click handler.")
-        def currency_batch(amount: str, *, age_days: int = 0) -> CurrencyConversionBatch:
-            age = timedelta(days=age_days)
-            return CurrencyConversionBatch(
-                amounts={currency: Decimal(amount) for currency in config.Currency},
-                provider=CurrencyRateProvider.ECB,
-                as_of=date(2026, 7, 24) - age,
-                age=age,
-            )
-
-        converter = "web_dash.status_currency_converter.convert_currency"
-        with patch(
-            "web_dash.status_currency_converter.cached_conversion_batch", return_value=currency_batch("1", age_days=7),
-        ):
-            currency_item.on_click(None)
-        self.assertTrue(ui.dialogs[0].opened)
-        self.assertTrue(ui.columns[-1].visible)
-
-        async def run_currency_timer() -> None:
-            await cast(Awaitable[None], ui.timers[-1]())
-
-        with patch(converter, return_value=currency_batch("1.5")):
-            asyncio.run(run_currency_timer())
-        self.assertIn("ECB rates as of 24 Jul", [label.text for label in ui.labels])
-        self.assertEqual(ui.tables[-1].rows[0], {"symbol": "A$", "currency": "AUD", "amount": "1.500"})
-        self.assertFalse(ui.columns[-1].visible)
-        live_fallback_button = next(button for button in ui.buttons if button.text == "Live fallback")
-        assert live_fallback_button.on_click is not None
-        live_fallback_button.on_click(None)
-        self.assertTrue(ui.columns[-1].visible)
-        amount_input = ui.inputs[-1]
-        source_input, target_input = ui.selects[-2:]
-
-        async def update_currency(control: FakeInput, value: object) -> None:
-            control.value = value
-            event = SimpleNamespace(args=value)
-            await cast(Awaitable[None], control.handlers["update:model-value"](event))
-
-        async def change_target_during_lookup() -> None:
-            started = asyncio.Event()
-            finish = asyncio.Event()
-
-            async def delayed(**_: object) -> CurrencyConversionBatch:
-                started.set()
-                await finish.wait()
-                return currency_batch("3")
-
-            with patch(converter, side_effect=delayed):
-                pending = asyncio.create_task(update_currency(amount_input, "2"))
-                await asyncio.wait_for(started.wait(), timeout=2)
-                target_input.trigger("update:model-value", "CHF")
-                finish.set()
-                await pending
-
-        asyncio.run(change_target_during_lookup())
-        self.assertEqual(ui.tables[-1].rows[0], {"symbol": "A$", "currency": "AUD", "amount": "3.000"})
-        with patch(converter, return_value=currency_batch("4")) as source_conversion:
-            asyncio.run(update_currency(source_input, {"value": 4, "label": "GBP"}))
-        source_conversion.assert_awaited_once_with(amount=Decimal("2"), src=config.Currency.GBP)
-        with patch(converter, return_value=None):
-            asyncio.run(update_currency(amount_input, "2"))
-        self.assertTrue(ui.columns[-1].visible)
-        self.assertEqual(ui.tables[-1].rows[0]["amount"], "—")
-        self.assertIn("Reference rates are unavailable.", [label.text for label in ui.labels])
-
-        async def fetch_backup() -> None:
-            fetch = next(button for button in ui.buttons if button.text == "Fetch")
-            callback = cast(Callable[[object | None], Awaitable[None]], fetch.on_click)
-            await callback(None)
-
-        with patch(converter, return_value=currency_batch("7")) as backup:
-            asyncio.run(fetch_backup())
-        backup.assert_awaited_once_with(
-            amount=Decimal("2"), src=config.Currency.GBP, dst=config.Currency.CHF, use_backup=True,
-        )
-        self.assertIn("7.000 CHF · ECB rates as of 24 Jul", [label.text for label in ui.labels])
-        with patch(converter) as invalid_conversion:
-            asyncio.run(update_currency(amount_input, "1,234"))
-            invalid_conversion.assert_not_awaited()
-        self.assertFalse(ui.columns[-1].visible)
-        self.assertNotIn("7.000 CHF · ECB rates as of 24 Jul", [label.text for label in ui.labels])
-        self.assertTrue(any((label.text or "").startswith("Ambiguous amount") for label in ui.labels))
 
         time_item = next(item for item in ui.menu_items if item.text == "Discord Time")
         if time_item.on_click is None:
             raise AssertionError("Time menu item is missing a click handler.")
         time_item.on_click(None)
-        self.assertTrue(ui.dialogs[1].opened)
+        self.assertTrue(ui.dialogs[0].opened)
         self.assertTrue(
             {"Now", "Tomorrow 9:00", "+1 hour", "+1 day", "+1 week", "Close"}.issubset(
                 {button.text for button in ui.buttons}

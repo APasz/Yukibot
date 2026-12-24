@@ -299,13 +299,17 @@ Sister bots also push a typed bot-metadata snapshot to Yuki through the same aut
 
 ### Currency
 
+Open **Currency** from Utilities or a pinned header action on any Svelte page. The bookmark `/mod-web?utility=currency` opens it over Settings. The dialog starts with one unit of the saved country’s currency, falling back to AUD. Pin a row to move it to the top. Pins start empty and save immediately to your account, newest first. Choosing a pinned currency as the source hides its row until you switch back. **Reset** restores the starting amount and source and keeps your pins.
+
 The dashboard and `/misc currency` accept one addition, subtraction or percentage adjustment, such as `10+20%`. Discord accepts a currency code or unambiguous symbol before or after the expression. Both decimal conventions work, including `1,234.50`, `1.234,50`, `1 234,50` and `1’234.50`. For ambiguous inputs like `1,234`, enter `1234` for thousands or `1,2340` for a decimal.
 
 Yuki checks rates on demand once per weekday publication period, starting at 16:10 Brussels time. It tries ECB first and Frankfurter only on failure. It skips external reference requests on weekends. Only Yuki contacts providers. Other instances use the authenticated authority endpoints `GET /authority/currency/reference` and `POST /authority/currency/rate`.
 
 During outages, each profile keeps using its last good sheet. Yuki stores its sheet and refresh attempts in `currency_rates.json`. Remote profiles save their copies under `DATA_AUTHORITY_CACHE_DIR/<profile>/currency_rates.json`, using an existing local sheet on first run. This lets the development cluster share a working directory without overwriting Yuki’s refresh state.
 
-When rates are missing or at least seven days old, use **Fetch** in the dialog or set both `to` and `backup: true` on Discord. The optional exchangerate.host key (`EXG_TOKEN`) belongs on Yuki. Everyone shares two backup attempts per UTC day, including failed calls. Yuki stores the count and 24-hour quotes in `.yukibot/currency/fallback.json`. A cached quote works in either direction. Only the currency pair is sent for a unit quote.
+When rates are missing or at least seven days old, use **Fetch quote** in the dialog or set both `to` and `backup: true` on Discord. The optional exchangerate.host key (`EXG_TOKEN`) belongs on Yuki. Everyone shares two backup attempts per UTC day, including failed calls. Yuki stores the count and 24-hour quotes in `.yukibot/currency/fallback.json`. A cached quote works in either direction. Only the currency pair is sent for a unit quote.
+
+The browser loads account defaults, currency definitions and the cached comparison from `GET /api/currency/config`. It calls `POST /api/currency/calculate` on opening only when `refresh_required` is true, then on source or amount changes. Changing the backup target never triggers a calculation. Only `POST /api/currency/quote` can request a backup pair. After building the frontend, run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv run pytest checks/currency*_check.py -q` for the calculation, API and Chromium checks.
 
 ### Public Address
 

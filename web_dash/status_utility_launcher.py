@@ -33,8 +33,6 @@ class _UtilityActionSpec:
 
 
 class _UtilityPanelBuilder(Protocol):
-    def _build_currency_converter_panel(self, *, ui: ModWebUi, user: ModWebUser) -> _UtilityAction: ...
-
     def _build_time_formatter_panel(self, *, ui: ModWebUi, user: ModWebUser) -> _UtilityAction: ...
 
     def _build_unit_converter_panel(self, *, ui: ModWebUi) -> _UtilityAction: ...
@@ -103,7 +101,6 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
                 )
             )
         panel_actions: dict[ModWebUserPlateAction, _UtilityAction] = {
-            ModWebUserPlateAction.CURRENCY: panels._build_currency_converter_panel(ui=ui, user=user),
             ModWebUserPlateAction.DISCORD_TIME: panels._build_time_formatter_panel(ui=ui, user=user),
             ModWebUserPlateAction.UNIT_CONVERTER: panels._build_unit_converter_panel(ui=ui),
         }

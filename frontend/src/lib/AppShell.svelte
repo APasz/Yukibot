@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { Deployment, Identity } from './types';
+  import type { SettingsSaved } from './user-settings';
   import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
@@ -9,11 +10,15 @@
   import type { NotificationCenter, NotificationView } from './notifications/center';
 
   type Utility = Identity['utilities'][number];
+  const calculators = {
+    standard_drinks: () => import('./standard-drinks/StandardDrinksDialog.svelte'),
+    currency: () => import('./currency/CurrencyDialog.svelte'),
+  } satisfies Record<NonNullable<Utility['dialog']>, () => Promise<unknown>>;
 
   let accountNav = $state<HTMLElement>();
   let shortcuts = $state<HTMLDivElement>();
   let utilities = $state<HTMLDetailsElement>();
-  let activeDialog = $state<Utility['dialog']>();
+  let activeDialog = $state.raw<Utility>();
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
   let notificationBottomInset = $state(0);
@@ -31,6 +36,7 @@
     pageTitle,
     notificationCenter,
     notificationContent,
+    onPinsSaved,
   }: {
     identity: Identity | null;
     deployment?: Deployment | null;
@@ -42,6 +48,7 @@
     pageTitle?: string;
     notificationCenter?: NotificationCenter;
     notificationContent?: Snippet<[NotificationView]>;
+    onPinsSaved?: SettingsSaved;
   } = $props();
   let avatarUri = $derived(identity?.avatar_uri);
   const center = $derived(notificationCenter ?? notificationsFor(identity?.user_id ?? null));
@@ -138,7 +145,7 @@
       return;
     event.preventDefault();
     if (utilities?.contains(event.currentTarget)) utilities.querySelector('summary')?.focus();
-    activeDialog = utility.dialog;
+    activeDialog = utility;
   }
 
   $effect(() => {
@@ -149,7 +156,7 @@
     if (!requested) return;
     const utility = identity.utilities.find((link) => link.dialog === requested);
     if (!utility) return;
-    activeDialog = utility.dialog;
+    activeDialog = utility;
     url.searchParams.delete('utility');
     history.replaceState(history.state, '', url);
   });
@@ -330,11 +337,11 @@
     </footer>
   {/if}
 </div>
-{#if activeDialog === 'standard_drinks'}
-  {#await import('./standard-drinks/StandardDrinksDialog.svelte') then { default: StandardDrinksDialog }}
-    <StandardDrinksDialog onclose={() => (activeDialog = null)} />
+{#if activeDialog?.dialog}
+  {#await calculators[activeDialog.dialog]() then { default: Calculator }}
+    <Calculator {onPinsSaved} onclose={() => (activeDialog = undefined)} />
   {:catch}
-    <Dialog title="Standard drinks" onclose={() => (activeDialog = null)}>
+    <Dialog title={activeDialog.label} onclose={() => (activeDialog = undefined)}>
       <p role="alert">Couldn’t load the calculator. Check your connection and reopen it.</p>
     </Dialog>
   {/await}

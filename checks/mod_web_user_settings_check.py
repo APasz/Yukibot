@@ -61,6 +61,7 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                     rounding_unit="MI",
                 ),
                 country=config.Country.AUSTRALIA,
+                pinned_currencies=(config.Currency.JPY, config.Currency.USD),
             )
 
             with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
@@ -310,7 +311,7 @@ def test_remote_conflicts_invalidate_cached_settings_without_masking_the_conflic
 
 def test_checked_remote_save_uses_its_revision_without_loading_a_stale_snapshot(tmp_path: Path) -> None:
     store = ModWebUserSettingsStore(tmp_path / "settings.json")
-    requested = ModWebUserSettings(country=config.Country.AUSTRALIA)
+    requested = ModWebUserSettings(country=config.Country.AUSTRALIA, pinned_currencies=(config.Currency.JPY,))
     with (
         patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
         patch.object(authority_service, "load_authority_json") as load,

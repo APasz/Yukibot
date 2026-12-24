@@ -1,19 +1,16 @@
 <script lang="ts">
   import { getAbortSignal, tick } from 'svelte';
-  import Dialog from '../Dialog.svelte';
+  import CalculatorDialog, { calculatorDebounceMs } from '../CalculatorDialog.svelte';
   import Icon from '../Icon.svelte';
   import {
     ApiError,
     api,
-    errorMessage,
     readSignal,
     requireData,
-    sessionExpired,
     validatedData,
     type ValidationIssue,
   } from '../api';
   import { pause } from '../async';
-  import { signInHref } from '../signin';
   import CountryTable from './CountryTable.svelte';
   import DrinkRow from './DrinkRow.svelte';
   import {
@@ -67,8 +64,9 @@
     return issues;
   });
 
-  function reset(configuration: Configuration) {
-    displayUnit = configuration.default_unit;
+  function reset() {
+    if (!config) return;
+    displayUnit = config.default_unit;
     drafts = [newDrink(displayUnit)];
     resets++;
     editor?.scrollIntoView({ block: 'start' });
@@ -105,17 +103,16 @@
           );
           if (signal.aborted) return;
           config = data;
-          reset(data);
+          reset();
           return;
         }
-        await pause(150, signal);
+        await pause(calculatorDebounceMs, signal);
         if (signal.aborted) return;
         const data = validatedData(
           await api.POST('/api/standard-drinks/calculate', {
             body,
             signal: readSignal(signal),
           }),
-          {},
         );
         if (!signal.aborted) result = data;
       } catch (error) {
@@ -132,26 +129,14 @@
   {/each}
 {/snippet}
 
-<Dialog title="Standard drinks" expandable flush outsideScrollbar closeOnBackdrop {onclose}>
-  {#snippet headerStart()}
-    <span class="drink-icon"><Icon name="local_bar" /></span>
-  {/snippet}
-  {#snippet headerActions()}
-    <button disabled={!config} aria-label="Reset" onclick={() => config && reset(config)}>
-      <Icon name="undo" /><span class="reset-label">Reset</span>
-    </button>
-  {/snippet}
-  {#if failure && !rowIssues.size}
-    <div class="notice error" role="alert">
-      <span>{errorMessage(failure)}</span>
-      {#if sessionExpired(failure)}
-        <a href={signInHref(location.pathname + location.search)} target="_blank" rel="noopener"
-          >Sign in</a
-        >
-      {/if}
-      <button onclick={() => retry++}>Retry</button>
-    </div>
-  {/if}
+<CalculatorDialog
+  title="Standard drinks"
+  icon="local_bar"
+  {onclose}
+  reset={config && reset}
+  failure={rowIssues.size ? undefined : failure}
+  retry={() => retry++}
+>
   {#if config}
     <div class="calculator">
       <div class="input-summary">
@@ -209,28 +194,14 @@
   {:else if !failure}
     <div class="notice" role="status"><Icon name="spinner" spin />Loading definitions…</div>
   {/if}
-</Dialog>
+</CalculatorDialog>
 
 <style>
-  .drink-icon {
-    display: grid;
-    align-items: center;
-    color: var(--mod-accent-text);
-    padding-left: var(--panel-padding);
-    margin-right: -6px;
-  }
-  .drink-icon :global(svg) {
-    width: 20px;
-    height: 20px;
-  }
   .notice {
     display: flex;
     gap: 12px;
     align-items: center;
     padding: 12px;
-  }
-  .notice span {
-    flex: 1;
   }
   .calculator {
     container-type: inline-size;
@@ -319,12 +290,6 @@
     }
     .total {
       padding-inline: 10px;
-    }
-  }
-  @media (max-width: 405px) {
-    .reset-label,
-    .drink-icon {
-      display: none;
     }
   }
 </style>

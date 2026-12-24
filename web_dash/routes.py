@@ -27,6 +27,7 @@ from web_api.app_installer_routes import create_app_installer_router
 from web_api.properties_routes import create_properties_router
 from node_api.mod import mod_download_scopes, reject_download_publication, required_mod_download_level
 from web_api.config_routes import create_config_router
+from web_api.currency_routes import create_currency_router
 from web_api.map_routes import create_map_router
 from web_api.update_routes import create_update_router
 from web_api.save_routes import create_save_router
@@ -251,6 +252,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(create_user_settings_router(self))
         nicegui_app.include_router(create_standard_drinks_router(self))
+        nicegui_app.include_router(create_currency_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
         if config.mirror_hosting_enabled():
             nicegui_app.include_router(create_mirrors_router(self))

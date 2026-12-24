@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
-from typing import Literal, cast
+from typing import Literal
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -37,7 +37,7 @@ from web_api.browser import safe_next_path, sign_in_url
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 from web_api.signin_routes import SignInNodeState, create_signin_router
 from web_dash.backend import ModWebDashboardBackend
-from web_dash.nicegui_protocols import ModWebFastApiApp, ModWebRouteUi
+from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
@@ -442,9 +442,7 @@ def dashboard(signin: SignInFixture) -> Iterator[SignInFixture]:
         patch.object(service, "_remote_portal_redirect", return_value=None),
         patch.object(config, "mirror_hosting_enabled", return_value=False),
     ):
-        service._register_routes(
-            nicegui_app=cast(ModWebFastApiApp, application), ui=cast(ModWebRouteUi, ui)
-        )
+        service._register_routes(nicegui_app=application, ui=_cast_mod_web_route_ui(ui))
 
         @application.get(LEGACY_UTILITIES_PATH)
         def protected_page() -> dict[str, bool]:
@@ -492,10 +490,10 @@ def test_signed_in_requests_keep_the_protected_page(dashboard: SignInFixture) ->
     session = service._auth._create_session(ModWebUser(42, "Riley", None, None))
     client.cookies.set(_SESSION_COOKIE_NAME, session.session_id)
     assert client.get(LEGACY_UTILITIES_PATH, follow_redirects=False).json() == {"reached": True}
-    assert client.get(f"{LEGACY_UTILITIES_PATH}?utility=currency", follow_redirects=False).json() == {"reached": True}
+    assert client.get(f"{LEGACY_UTILITIES_PATH}?utility=discord_time", follow_redirects=False).json() == {"reached": True}
 
 
-@pytest.mark.parametrize("utility", ["standard_drinks", "settings"])
+@pytest.mark.parametrize("utility", ["standard_drinks", "currency", "settings"])
 def test_migrated_bookmarks_bypass_the_legacy_page(dashboard: SignInFixture, utility: str) -> None:
     client, service = dashboard
     session = service._auth._create_session(ModWebUser(42, "Riley", None, None))

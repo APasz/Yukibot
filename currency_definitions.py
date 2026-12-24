@@ -26,26 +26,28 @@ class Currency(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CurrencyDefinition:
+    display_name: str
     symbol: str
     countries: tuple[Country, ...]
     aliases: tuple[str, ...] = ()
 
 
 CURRENCY_DEFINITIONS = {
-    Currency.AUD: CurrencyDefinition("A$", (Country.AUSTRALIA,), ("$A", "AU$", "$AU", "AUD$", "$AUD")),
-    Currency.CHF: CurrencyDefinition("CHF", (Country.SWITZERLAND,), ("SFR", "FR")),
-    Currency.DKK: CurrencyDefinition("kr", (Country.DENMARK,)),
+    Currency.AUD: CurrencyDefinition("Australian dollar", "A$", (Country.AUSTRALIA,), ("$A", "AU$", "$AU", "AUD$", "$AUD")),
+    Currency.CHF: CurrencyDefinition("Swiss franc", "CHF", (Country.SWITZERLAND,), ("SFR", "FR")),
+    Currency.DKK: CurrencyDefinition("Danish krone", "kr", (Country.DENMARK,)),
     Currency.EUR: CurrencyDefinition(
+        "Euro",
         "€",
         (Country.BELGIUM, Country.FINLAND, Country.FRANCE, Country.GERMANY, Country.IRELAND, Country.NETHERLANDS),
         ("EURO",),
     ),
-    Currency.GBP: CurrencyDefinition("£", (Country.UNITED_KINGDOM,)),
-    Currency.HUF: CurrencyDefinition("Ft", (Country.HUNGARY,)),
-    Currency.JPY: CurrencyDefinition("¥", (Country.JAPAN,), ("YEN",)),
-    Currency.NOK: CurrencyDefinition("kr", (Country.NORWAY,)),
-    Currency.SEK: CurrencyDefinition("kr", (Country.SWEDEN,)),
-    Currency.USD: CurrencyDefinition("$", (Country.UNITED_STATES,), ("US$", "$US", "$USD", "USD$")),
+    Currency.GBP: CurrencyDefinition("British pound", "£", (Country.UNITED_KINGDOM,)),
+    Currency.HUF: CurrencyDefinition("Hungarian forint", "Ft", (Country.HUNGARY,)),
+    Currency.JPY: CurrencyDefinition("Japanese yen", "¥", (Country.JAPAN,), ("YEN",)),
+    Currency.NOK: CurrencyDefinition("Norwegian krone", "kr", (Country.NORWAY,)),
+    Currency.SEK: CurrencyDefinition("Swedish krona", "kr", (Country.SWEDEN,)),
+    Currency.USD: CurrencyDefinition("US dollar", "$", (Country.UNITED_STATES,), ("US$", "$US", "$USD", "USD$")),
 }
 
 

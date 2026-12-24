@@ -74,16 +74,19 @@ def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Le
     assert all(link.icon == icons[link.label] for link in account.utilities)
     assert utilities["Discord Time"] == "/mod-web?utility=discord_time"
     assert utilities["Log out"] == "/auth/logout"
-    drinks = next(link for link in account.utilities if link.label == "Standard drinks")
-    assert drinks.dialog == "standard_drinks" and not drinks.new_tab
-    assert drinks.href == "/mod-web/settings?utility=standard_drinks"
+    for label, dialog in (("Standard drinks", "standard_drinks"), ("Currency", "currency")):
+        link = next(link for link in account.utilities if link.label == label)
+        assert link.dialog == dialog and not link.new_tab
+        assert link.href == f"/mod-web/settings?utility={dialog}"
     assert next(link for link in account.utilities if link.label == "Discord Time").new_tab
     assert not next(link for link in account.utilities if link.label == "Log out").new_tab
     assert ("Install App" in utilities) == (level >= Power_Level.sudo)
     assert ("Mirrors" in utilities) == (level >= Power_Level.user)
 
 
-@pytest.mark.parametrize("requested", ["discord_time", "settings", "standard_drinks", "log_out", "install_app", "unknown"])
+@pytest.mark.parametrize("requested", [
+    "discord_time", "settings", "standard_drinks", "currency", "log_out", "install_app", "unknown",
+])
 def test_standalone_utility_links_only_open_requested_panels(requested: str) -> None:
     service = ModWebService()
     user = ModWebUser(123, "Player", None, None)
@@ -94,7 +97,6 @@ def test_standalone_utility_links_only_open_requested_panels(requested: str) -> 
         patch.object(service, "_user_has_level", return_value=False),
         patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
         patch.object(service, "_build_time_formatter_panel", return_value=opener),
-        patch.object(service, "_build_currency_converter_panel"),
         patch.object(service, "_build_unit_converter_panel"),
     ):
         service._render_user_utility_launcher(

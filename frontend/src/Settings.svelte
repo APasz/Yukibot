@@ -5,7 +5,8 @@
   import Icon from './lib/Icon.svelte';
   import SelectionLabel from './lib/SelectionLabel.svelte';
   import TimezoneInput from './lib/TimezoneInput.svelte';
-  import { api, ApiError, errorMessage, validatedData, sessionExpired } from './lib/api';
+  import { api, ApiError, errorMessage, sessionExpired } from './lib/api';
+  import { saveSettings, settingsData } from './lib/user-settings-api';
   import { provideRecovery } from './lib/notifications';
   import { redirectToSignIn, signInHref } from './lib/signin';
   import {
@@ -17,6 +18,7 @@
     type SettingsSection,
     type UserSettings,
     type UserSettingsConfiguration,
+    type UserSettingsProfile,
     type UserSettingsTimezoneOption,
   } from './lib/user-settings';
 
@@ -48,11 +50,11 @@
     configuration !== null && draft !== null && !settingsEqual(draft, configuration.profile.values),
   );
 
-  function settingsData<T>(result: { data?: T; error?: unknown; response: Response }): T {
-    return validatedData(result, {
-      413: 'Settings are too large to save.',
-      422: 'Check your settings and retry.',
-    });
+  function pinsSaved(previousRevision: string, profile: UserSettingsProfile): void {
+    // Only advance this draft when the dialog started from the same saved preferences.
+    if (!configuration || !draft || configuration.profile.revision !== previousRevision) return;
+    configuration = { ...configuration, profile };
+    draft.pinned_currencies = [...profile.values.pinned_currencies];
   }
 
   async function load(): Promise<void> {
@@ -138,12 +140,10 @@
     error = null;
     expired = false;
     try {
-      const result = settingsData(
-        await api.PUT('/api/user-settings', {
-          body: { values: $state.snapshot(draft), revision: configuration.profile.revision },
-          signal: AbortSignal.timeout(45000),
-        }),
-      );
+      const result = await saveSettings({
+        values: $state.snapshot(draft),
+        revision: configuration.profile.revision,
+      });
       configuration = { ...configuration, profile: result.profile, identity: result.identity };
       draft = structuredClone(result.profile.values);
       status = 'Saved';
@@ -172,6 +172,7 @@
   identity={configuration?.identity ?? null}
   currentPage={USER_SETTINGS_PATH}
   pageTitle="Settings"
+  onPinsSaved={pinsSaved}
 >
   <div class="settings-page" style:--save-bar-height={`${saveBarHeight}px`}>
     {#if !configuration}

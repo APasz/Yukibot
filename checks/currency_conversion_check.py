@@ -153,12 +153,14 @@ def test_cancelled_first_waiter_cannot_lose_the_days_rates(tmp_path: Path) -> No
         with patch.object(rates, "_fetch_snapshot", side_effect=load) as provider:
             first = asyncio.create_task(store.latest())
             await asyncio.wait_for(started.wait(), timeout=3)
+            assert store.refresh_required
             first.cancel()
             next_request = asyncio.create_task(store.latest())
             finish.set()
             with pytest.raises(asyncio.CancelledError):
                 await first
             assert (await next_request).snapshot == _snapshot()
+            assert not store.refresh_required
             assert (await CurrencyRateStore(path).latest()).snapshot == _snapshot()
             provider.assert_awaited_once()
 
@@ -240,9 +242,12 @@ def test_reference_sources_in_order_and_no_weekend_fetch(tmp_path: Path) -> None
         patch.object(rates, "_fetch_frankfurter_snapshot", return_value=_snapshot()) as other,
     ):
         clock.now.return_value = _MONDAY - timedelta(days=1)
+        assert store.refresh_required
         assert asyncio.run(store.latest()).snapshot is None
+        assert not store.refresh_required
         ecb.assert_not_awaited()
         clock.now.return_value = _MONDAY
+        assert store.refresh_required
         assert asyncio.run(store.latest()).snapshot == _snapshot()
         assert asyncio.run(CurrencyRateStore(path).latest()).snapshot == _snapshot()
         ecb.assert_awaited_once()
@@ -250,6 +255,23 @@ def test_reference_sources_in_order_and_no_weekend_fetch(tmp_path: Path) -> None
         asyncio.run(store.latest())
         assert ecb.await_count == 2
         other.assert_awaited_once()
+
+
+def test_remote_can_still_collect_friday_rates_on_the_weekend(tmp_path: Path) -> None:
+    friday = _MONDAY - timedelta(days=3)
+    sheet = ReferenceRates(checked_for=friday.date(), snapshot=_snapshot(now=friday))
+    client = Mock(spec=AuthorityClient, timeout=2)
+    client.get_json.return_value = {"data": sheet.model_dump(mode="json")}
+    store = CurrencyRateStore(tmp_path / "rates.json")
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch("authority_service.authority_client", return_value=client),
+        patch.object(rates, "datetime") as clock,
+    ):
+        clock.now.return_value = _MONDAY - timedelta(days=1)
+        assert asyncio.run(store.latest()) == sheet
+        assert not store.refresh_required
+        client.get_json.assert_called_once()
 
 
 def test_remote_uses_only_authority_then_its_local_copy_on_outage(tmp_path: Path) -> None:
@@ -269,7 +291,9 @@ def test_remote_uses_only_authority_then_its_local_copy_on_outage(tmp_path: Path
         clock.now.return_value = _MONDAY + timedelta(days=1)
         client.get_json.side_effect = ConnectionError()
         store = CurrencyRateStore(path)
+        assert store.refresh_required
         assert asyncio.run(store.latest()) == asyncio.run(store.latest()) == sheet
+        assert not store.refresh_required
         assert client.get_json.call_count == 2
         provider.assert_not_awaited()
 

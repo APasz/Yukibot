@@ -1,9 +1,9 @@
 """Shared contracts and page responses for standalone browser pages."""
 
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from posixpath import normpath
-from typing import cast
+from typing import Protocol, cast
 from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request, Response
@@ -13,6 +13,7 @@ from starlette.routing import compile_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from _api_forms import MAX_JSON_FORM_BYTES, NO_STORE_HEADERS, PrivateFormRoute
+from _async_utils import run_blocking
 from .browser_contracts import (
     BROWSER_UTILITY_DIALOGS as BROWSER_UTILITY_DIALOGS,
     FRONTEND_ROOT as FRONTEND_ROOT,
@@ -49,6 +50,7 @@ _UPLOAD_PATHS = tuple(compile_path(path)[0] for path in (
 ))
 MAX_BROWSER_JSON_BYTES = MAX_JSON_FORM_BYTES
 SIGN_IN_PATH = "/auth/signin"
+CURRENCY_PREFIX = "/api/currency"
 STANDARD_DRINKS_PREFIX = "/api/standard-drinks"
 USER_SETTINGS_PATH = "/mod-web/settings"
 _AUTH_ACTION_PATHS = frozenset({
@@ -72,6 +74,21 @@ class BrowserFormRoute(PrivateFormRoute):
             {"loc": issue["loc"], "type": issue["type"], "msg": issue["msg"]}
             for issue in cast(Sequence[Mapping[str, object]], error.errors())
         ]
+
+
+class UtilityBackend(Protocol):
+    def authorize_utility(self, request: Request) -> object: ...
+
+
+def calculation_access(backend: UtilityBackend | None) -> Callable[[Request], Awaitable[None]]:
+    """Check a calculator request without loading account settings for every keystroke."""
+    async def authorize(request: Request) -> None:
+        if backend is None:
+            raise RuntimeError("Utility backend is not configured.")
+        require_same_origin(request)
+        await run_blocking(backend.authorize_utility, request)
+
+    return authorize
 
 
 def safe_next_path(next_path: str | None) -> str:
@@ -127,7 +144,7 @@ class BrowserBodyLimitMiddleware:
             raise TypeError("ASGI request path must be a string.")
         if method == "POST":
             if path == "/api/network/reports" or path.startswith(
-                ("/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/")
+                ("/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/", CURRENCY_PREFIX + "/")
             ):
                 return True
             if any(pattern.fullmatch(path) for pattern in _UPLOAD_PATHS):
