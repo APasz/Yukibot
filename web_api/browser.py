@@ -54,6 +54,7 @@ SIGN_IN_PATH = "/auth/signin"
 CURRENCY_PREFIX = "/api/currency"
 DISCORD_TIME_PREFIX = "/api/discord-time"
 STANDARD_DRINKS_PREFIX = "/api/standard-drinks"
+UNITS_PREFIX = "/api/units"
 USER_SETTINGS_PATH = "/mod-web/settings"
 _AUTH_ACTION_PATHS = frozenset({
     SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/logout", "/auth/error", "/auth/discord/callback",
@@ -150,7 +151,10 @@ class BrowserBodyLimitMiddleware:
             raise TypeError("ASGI request path must be a string.")
         if method == "POST":
             if path == "/api/network/reports" or path.startswith(
-                ("/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/", CURRENCY_PREFIX + "/", DISCORD_TIME_PREFIX + "/")
+                (
+                    "/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/",
+                    CURRENCY_PREFIX + "/", DISCORD_TIME_PREFIX + "/", UNITS_PREFIX + "/",
+                )
             ):
                 return True
             if any(pattern.fullmatch(path) for pattern in _UPLOAD_PATHS):

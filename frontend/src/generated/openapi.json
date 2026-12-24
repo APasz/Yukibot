@@ -1814,6 +1814,68 @@
         }
       }
     },
+    "/api/units/config": {
+      "get": {
+        "tags": [
+          "units"
+        ],
+        "summary": "Configuration",
+        "operationId": "unit_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnitConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/units/calculate": {
+      "post": {
+        "tags": [
+          "units"
+        ],
+        "summary": "Calculate",
+        "operationId": "calculate_units",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnitCalculation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/home/config": {
       "get": {
         "tags": [
@@ -13099,6 +13161,13 @@
             "type": "array",
             "title": "Pinned Currencies",
             "default": []
+          },
+          "unit_converter": {
+            "$ref": "#/components/schemas/UnitConverterSettings-Input",
+            "default": {
+              "significant_figures": 8,
+              "categories": []
+            }
           }
         },
         "additionalProperties": false,
@@ -13157,6 +13226,13 @@
             "type": "array",
             "title": "Pinned Currencies",
             "default": []
+          },
+          "unit_converter": {
+            "$ref": "#/components/schemas/UnitConverterSettings-Output",
+            "default": {
+              "significant_figures": 8,
+              "categories": []
+            }
           }
         },
         "additionalProperties": false,
@@ -13167,7 +13243,8 @@
           "user_plate",
           "timestamp",
           "country",
-          "pinned_currencies"
+          "pinned_currencies",
+          "unit_converter"
         ],
         "title": "ModWebUserSettings",
         "description": "Versioned preferences owned by one Discord user across mod-web nodes."
@@ -19878,6 +19955,380 @@
         ],
         "title": "TuplePosition",
         "description": "Position is the identity. Labels may repeat or be omitted."
+      },
+      "UnitCalculation": {
+        "properties": {
+          "total": {
+            "type": "string",
+            "title": "Total"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/UnitRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "rows"
+        ],
+        "title": "UnitCalculation"
+      },
+      "UnitCategory": {
+        "type": "string",
+        "enum": [
+          "length",
+          "area",
+          "volume",
+          "mass",
+          "temperature",
+          "speed",
+          "time",
+          "pressure",
+          "energy",
+          "power",
+          "data",
+          "angle",
+          "frequency",
+          "fuel_economy",
+          "data_rate",
+          "acceleration",
+          "force",
+          "torque",
+          "density"
+        ],
+        "title": "UnitCategory",
+        "description": "A group of units that can be converted to one another."
+      },
+      "UnitCategoryOption": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/UnitCategory"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "default_source": {
+            "type": "string",
+            "title": "Default Source"
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/UnitOption"
+            },
+            "type": "array",
+            "title": "Units"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "name",
+          "default_source",
+          "units"
+        ],
+        "title": "UnitCategoryOption"
+      },
+      "UnitCategorySettings-Input": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/UnitCategory"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 12,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "pinned": {
+            "items": {
+              "type": "string",
+              "maxLength": 12,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 18,
+            "title": "Pinned",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "category"
+        ],
+        "title": "UnitCategorySettings",
+        "description": "Remember the last source and the user's pin order independently for each category."
+      },
+      "UnitCategorySettings-Output": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/UnitCategory"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 12,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "pinned": {
+            "items": {
+              "type": "string",
+              "maxLength": 12,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 18,
+            "title": "Pinned",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "category",
+          "source",
+          "pinned"
+        ],
+        "title": "UnitCategorySettings",
+        "description": "Remember the last source and the user's pin order independently for each category."
+      },
+      "UnitConfiguration": {
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/UserSettingsProfile-Output"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/UnitCategoryOption"
+            },
+            "type": "array",
+            "title": "Categories"
+          },
+          "systems": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/UnitSystem"
+            },
+            "type": "object",
+            "title": "Systems"
+          },
+          "default_category": {
+            "$ref": "#/components/schemas/UnitCategory"
+          },
+          "default_amount": {
+            "type": "string",
+            "title": "Default Amount"
+          },
+          "default_significant_figures": {
+            "type": "integer",
+            "title": "Default Significant Figures"
+          },
+          "max_significant_figures": {
+            "type": "integer",
+            "title": "Max Significant Figures"
+          },
+          "max_expression_length": {
+            "type": "integer",
+            "title": "Max Expression Length"
+          },
+          "max_exponent": {
+            "type": "integer",
+            "title": "Max Exponent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile",
+          "categories",
+          "systems",
+          "default_category",
+          "default_amount",
+          "default_significant_figures",
+          "max_significant_figures",
+          "max_expression_length",
+          "max_exponent"
+        ],
+        "title": "UnitConfiguration"
+      },
+      "UnitConverterSettings-Input": {
+        "properties": {
+          "significant_figures": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Significant Figures",
+            "default": 8
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/UnitCategorySettings-Input"
+            },
+            "type": "array",
+            "maxItems": 19,
+            "title": "Categories",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UnitConverterSettings"
+      },
+      "UnitConverterSettings-Output": {
+        "properties": {
+          "significant_figures": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Significant Figures",
+            "default": 8
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/UnitCategorySettings-Output"
+            },
+            "type": "array",
+            "maxItems": 19,
+            "title": "Categories",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "significant_figures",
+          "categories"
+        ],
+        "title": "UnitConverterSettings"
+      },
+      "UnitOption": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "system": {
+            "$ref": "#/components/schemas/UnitSystem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "symbol",
+          "system"
+        ],
+        "title": "UnitOption"
+      },
+      "UnitRequest": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/UnitCategory"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 12,
+            "minLength": 1,
+            "title": "Source"
+          },
+          "amount": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Amount"
+          },
+          "significant_figures": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Significant Figures",
+            "default": 8
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "category",
+          "source",
+          "amount"
+        ],
+        "title": "UnitRequest"
+      },
+      "UnitRow": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          },
+          "copy_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "amount",
+          "copy_value"
+        ],
+        "title": "UnitRow"
+      },
+      "UnitSystem": {
+        "type": "string",
+        "enum": [
+          "si",
+          "metric",
+          "us_customary",
+          "imperial",
+          "australian",
+          "us_survey",
+          "international",
+          "astronomical",
+          "scientific",
+          "computing",
+          "common",
+          "troy"
+        ],
+        "title": "UnitSystem",
+        "description": "The convention a unit belongs to, for concise user-facing labels."
       },
       "UpdateCatalogue": {
         "properties": {

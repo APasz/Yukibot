@@ -23,6 +23,7 @@ const defaults: UserSettings = {
   timestamp: { timezone_name: 'UTC', style: 's', rounding_unit: 'S' },
   country: null,
   pinned_currencies: [],
+  unit_converter: { significant_figures: 8, categories: [] },
 };
 
 function editedSettings(): UserSettings {
@@ -42,6 +43,13 @@ function editedSettings(): UserSettings {
   };
   values.country = 'AU';
   values.pinned_currencies = ['JPY', 'USD'];
+  values.unit_converter = {
+    significant_figures: 10,
+    categories: [
+      { category: 'length', source: 'km', pinned: ['ft', 'mi'] },
+      { category: 'mass', source: 'kg', pinned: [] },
+    ],
+  };
   return values;
 }
 
@@ -62,6 +70,7 @@ describe('settings drafts', () => {
     });
     expect(regional.country).toBeNull();
     expect(regional.pinned_currencies).toEqual(original.pinned_currencies);
+    expect(regional.unit_converter).toEqual(original.unit_converter);
     expect(regional.web_chat.use_24_hour_time).toBe(true);
     expect(regional.appearance).toEqual(original.appearance);
     const plate = resetSettingsSection(original, defaults, 'user-plate');
@@ -105,5 +114,22 @@ describe('settings drafts', () => {
     const values = editedSettings();
     values.pinned_currencies.reverse();
     expect(settingsEqual(values, editedSettings())).toBe(false);
+  });
+
+  it('compares unit precision, remembered sources and pin order independently of category order', () => {
+    const original = editedSettings();
+    const values = editedSettings();
+    const [length] = values.unit_converter.categories;
+    if (!length) throw new Error('Missing length preferences.');
+    values.unit_converter.categories.reverse();
+    expect(settingsEqual(values, original)).toBe(true);
+    length.pinned.reverse();
+    expect(settingsEqual(values, original)).toBe(false);
+    length.pinned.reverse();
+    length.source = 'm';
+    expect(settingsEqual(values, original)).toBe(false);
+    length.source = 'km';
+    values.unit_converter.significant_figures++;
+    expect(settingsEqual(values, original)).toBe(false);
   });
 });

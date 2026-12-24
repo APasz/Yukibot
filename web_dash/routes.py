@@ -29,6 +29,7 @@ from node_api.mod import mod_download_scopes, reject_download_publication, requi
 from web_api.config_routes import create_config_router
 from web_api.currency_routes import create_currency_router
 from web_api.discord_time_routes import create_discord_time_router
+from web_api.unit_routes import create_unit_router
 from web_api.map_routes import create_map_router
 from web_api.update_routes import create_update_router
 from web_api.save_routes import create_save_router
@@ -255,6 +256,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_standard_drinks_router(self))
         nicegui_app.include_router(create_currency_router(self))
         nicegui_app.include_router(create_discord_time_router(self))
+        nicegui_app.include_router(create_unit_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
         if config.mirror_hosting_enabled():
             nicegui_app.include_router(create_mirrors_router(self))

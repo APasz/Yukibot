@@ -28,6 +28,7 @@ from web_api.mod_routes import create_mod_router  # noqa: E402
 from web_api.config_routes import create_config_router  # noqa: E402
 from web_api.currency_routes import create_currency_router  # noqa: E402
 from web_api.discord_time_routes import create_discord_time_router  # noqa: E402
+from web_api.unit_routes import create_unit_router  # noqa: E402
 from web_api.map_routes import create_map_router  # noqa: E402
 from web_api.update_routes import create_update_router  # noqa: E402
 from web_api.save_routes import create_save_router  # noqa: E402
@@ -105,6 +106,7 @@ def main() -> None:
     application.include_router(create_standard_drinks_router())
     application.include_router(create_currency_router())
     application.include_router(create_discord_time_router())
+    application.include_router(create_unit_router())
     application.include_router(create_home_router())
     application.include_router(create_map_router())
 

@@ -4867,14 +4867,13 @@ class ModWebTheme:
                 }}
                 .mod-unit-conversion-source {{
                     min-width: 0;
-                    overflow: hidden;
+                    overflow-wrap: anywhere;
                     color: var(--mod-text) !important;
                     font-size: 0.72rem !important;
                     font-weight: 850 !important;
                     letter-spacing: 0.03em;
-                    text-overflow: ellipsis;
                     text-transform: none;
-                    white-space: nowrap;
+                    white-space: normal;
                 }}
                 .mod-unit-conversion-option {{
                     min-height: 2.2rem !important;

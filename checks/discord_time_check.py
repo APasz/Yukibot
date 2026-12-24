@@ -72,7 +72,7 @@ def test_compact_dates_and_long_numeric_epochs_have_unambiguous_dispatch() -> No
 
 @pytest.mark.parametrize("value", [
     "_", ",", "+", "-", "0", "0s", "0:00", "2026-01-01", "4x", "1:2:3:4:5:6", "2h3", "1h-2m",
-    "1 2h", "1h,,3m", "1__2h", "1h,", "1: 2 3",
+    "1 2h", "1h,,3m", "1__2h", "1h,", "1h2x", "1: 2 3",
     "999999999999h", "9999999999:00", "9" * 90 + "y", "1" * MAX_TIME_INPUT_LENGTH + "s",
 ])
 def test_bad_durations_are_validation_errors(value: str) -> None:

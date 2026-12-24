@@ -17,6 +17,7 @@ from unittest.mock import patch
 import authority_service
 import config
 from discord_time import RoundingUnit, TimestampStyle
+from unit_definitions import UnitCategory
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
     ModWebAppearanceSettings,
@@ -26,6 +27,8 @@ from user_preferences import (
     ModWebUserPlateAction,
     ModWebUserPlateSettings,
     ModWebUserSettings,
+    UnitCategorySettings,
+    UnitConverterSettings,
     UserSettingsConflictError,
     user_settings_revision,
 )
@@ -65,6 +68,10 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                 ),
                 country=config.Country.AUSTRALIA,
                 pinned_currencies=(config.Currency.JPY, config.Currency.USD),
+                unit_converter=UnitConverterSettings(
+                    significant_figures=12,
+                    categories=(UnitCategorySettings(category=UnitCategory.LENGTH, source="ft", pinned=("mi", "km")),),
+                ),
             )
 
             with patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL):
@@ -137,6 +144,19 @@ class ModWebUserSettingsStoreTests(unittest.TestCase):
                     ModWebUserPlateAction.SETTINGS,
                 )
             )
+
+    def test_unit_preferences_preserve_pin_order_and_ignore_category_order(self) -> None:
+        self.assertEqual(ModWebUserSettings.model_validate({}).unit_converter, UnitConverterSettings())
+        length = UnitCategorySettings(category=UnitCategory.LENGTH, pinned=("mi", "km"))
+        mass = UnitCategorySettings(category=UnitCategory.MASS, source="lb")
+
+        def revision(*categories: UnitCategorySettings) -> str:
+            settings = ModWebUserSettings(unit_converter=UnitConverterSettings(categories=categories))
+            return user_settings_revision(42, settings)
+
+        self.assertEqual(revision(length, mass), revision(mass, length))
+        reordered = UnitCategorySettings(category=length.category, pinned=length.pinned[::-1])
+        self.assertNotEqual(revision(length, mass), revision(reordered, mass))
 
     def test_timestamp_settings_reject_invalid_preferences(self) -> None:
         with self.assertRaisesRegex(ValueError, "timezone"):

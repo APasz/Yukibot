@@ -19201,21 +19201,24 @@ class ModWebTests(unittest.TestCase):
                 self.value = value
                 self.options: dict[str, str] = {}
                 self._props: dict[str, object] = {}
+                self.changed: Callable[[], None] | None = None
+
+            def on_value_change(self, callback: Callable[[], None]) -> None:
+                self.changed = callback
 
             def set_value(self, value: object) -> None:
-                self.value = value
+                if self.value != value:
+                    self.value = value
+                    if self.changed:
+                        self.changed()
 
             def set_options(self, options: dict[str, str], *, value: str | None = None) -> None:
                 self.options = options
-                self.value = value
+                self.set_value(value)
 
             def add_slot(self, name: str, template: str | None = None) -> "FakeInput":
                 del name, template
                 return self
-
-            def trigger(self, event: str, value: object) -> None:
-                self.value = value
-                self.handlers[event](SimpleNamespace(args=value))
 
         class FakeUi:
             def __init__(self) -> None:
@@ -19428,33 +19431,48 @@ class ModWebTests(unittest.TestCase):
             raise AssertionError("Unit converter menu item is missing a click handler.")
         unit_converter_item.on_click(None)
         self.assertTrue(ui.dialogs[-1].value)
-        self.assertEqual(ui.tables[-1].columns[2]["summary"], "1 m · Metre")
+        self.assertEqual(ui.labels[-2].text, "1 m · Metre")
         self.assertEqual(ui.tables[-1].rows[0]["unit"], "Centimetre (cm)")
         metre_row = next(row for row in ui.tables[-1].rows if row["unit"] == "Metre (m)")
         self.assertEqual(metre_row, {"unit": "Metre (m)", "system": "SI", "amount": "1 m"})
-        unit_amount_input = ui.inputs[-1]
-        unit_amount_input.trigger("update:model-value", "2.5")
-        self.assertEqual(ui.tables[-1].columns[2]["summary"], "2.5 m · Metre")
+        unit_amount_input, unit_filter, system_filter = ui.inputs[-3:]
+        unit_amount_input.set_value("2.5")
+        self.assertEqual(ui.labels[-2].text, "2.5 m · Metre")
         metre_row = next(row for row in ui.tables[-1].rows if row["unit"] == "Metre (m)")
         self.assertEqual(metre_row["amount"], "2.5 m")
-        ui.tables[-1].handlers["unit-filter"](SimpleNamespace(args="kilometre"))
-        unit_amount_input.trigger("update:model-value", "2.5")
+        all_rows = ui.tables[-1].rows
+        unit_filter.set_value("kilometre")
         self.assertEqual(
             ui.tables[-1].rows,
             [{"unit": "Kilometre (km)", "system": "SI", "amount": "0.0025 km"}],
         )
-        ui.tables[-1].handlers["unit-filter"](SimpleNamespace(args=""))
-        ui.tables[-1].handlers["system-filter"](SimpleNamespace(args="US customary"))
-        unit_amount_input.trigger("update:model-value", "2.5")
+        unit_amount_input.set_value("5")
+        self.assertEqual([row["amount"] for row in ui.tables[-1].rows], ["0.005 km"])
+        unit_amount_input.set_value("2.5")
+        unit_filter.set_value(None)
+        self.assertEqual(ui.tables[-1].rows, all_rows)
+        system_filter.set_value("US customary")
         self.assertTrue(ui.tables[-1].rows)
         self.assertEqual({row["system"] for row in ui.tables[-1].rows}, {"US customary"})
-        ui.tables[-1].handlers["system-filter"](SimpleNamespace(args=""))
+        system_filter.set_value("")
         unit_category_input = ui.selects[-2]
-        unit_category_input.trigger("update:model-value", {"value": "volume", "label": "Volume"})
+        unit_category_input.set_value("volume")
         self.assertEqual(
             ui.tables[-1].rows[1],
-            {"unit": "Litre (L)", "system": "SI", "amount": "0.0025 L"},
+            {"unit": "Litre (L)", "system": "SI", "amount": "2.5 L"},
         )
+        unit_amount_input.set_value("1,234")
+        self.assertIn("Ambiguous amount", ui.labels[-2].text)
+        self.assertEqual(ui.tables[-1].rows, [])
+        unit_amount_input.set_value("2*(3+2)")
+        unit_category_input.set_value("length")
+        self.assertEqual(ui.labels[-2].text, "10 m · Metre")
+        ui.selects[-1].set_value("mi")
+        self.assertEqual(ui.labels[-2].text, "10 mi · Mile")
+        count = len(ui.dialogs)
+        unit_converter_item.on_click(None)
+        self.assertEqual(len(ui.dialogs), count)
+        self.assertEqual(ui.labels[-2].text, "1 m · Metre")
         aliases_item = next(item for item in ui.menu_items if item.text == "Aliases")
         if aliases_item.on_click is None:
             raise AssertionError("Aliases menu item is missing a click handler.")

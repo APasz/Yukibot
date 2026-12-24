@@ -329,6 +329,22 @@ When rates are missing or at least seven days old, use **Fetch quote** in the di
 
 The browser loads account defaults, currency definitions and the cached comparison from `GET /api/currency/config`. It calls `POST /api/currency/calculate` on opening only when `refresh_required` is true, then on source or amount changes. Changing the backup target never triggers a calculation. Only `POST /api/currency/quote` can request a backup pair. After building the frontend, run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv run pytest checks/currency*_check.py -q` for the calculation, API and Chromium checks.
 
+### Unit converter
+
+Enter the amount separately from the source unit. The converter accepts signed numbers, scientific notation and expressions up to 256 characters. Multiplication and division come first, so `2 + 3 × 4` gives 14 and `(2 + 3) × 4` gives 20. A percentage immediately after `+` or `-` adjusts the running total. For example, `100 + 20% - 10%` gives 108. Both `50 * 20%` and `50 × 0.2` give 10.
+
+The converter uses [Currency's number conventions](#currency). For ambiguous inputs like `1.234`, use `1234` for thousands or `1.2340` for a decimal. Amounts and intermediate results may be zero or have a magnitude from `1e-300` to `1e300`. The parser rejects division by zero. Temperature conversion is mathematical, including below absolute zero. For zero fuel consumption, distance per volume displays as ∞ and other consumption units stay at zero.
+
+The [catalogue](unit_definitions.py) distinguishes [Australian cooking measures](https://www.islhd.health.nsw.gov.au/sites/default/files/Health_Promotion/Cookbooks/Cooking_terms_and_knife_safety.pdf#page=9) from US and metric measures. An Australian tablespoon holds 20 mL. Fuel economy distinguishes US and UK gallons and uses [reciprocal conversion](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors) between mpg and L/100 km.
+
+Authenticated guests can load the catalogue, category defaults, input limits and revisioned profile with `GET /api/units/config`. Send `category`, `source` and `amount` as text and optionally an integer `significant_figures` to `POST /api/units/calculate`. The response contains the evaluated total and all compatible rows in catalogue order.
+
+Calculations use exact fractions and round only for display and copying. Each row has a stable unit code, a display amount (1–20 significant figures, default 8) and an ungrouped `copy_value` (up to 34 significant figures, null for ∞). Finite results outside the input range remain visible and copyable for external use. For example, `1e300` km converts to `1e+303` m.
+
+Calculations never write preferences. Save display precision, remembered sources and ordered pins per category in `values.unit_converter` through the revision-checked `PUT /api/user-settings`. The legacy dialog uses the new calculations. The pin, precision and copy controls await the Svelte dialog.
+
+Run `BOT_PROFILE=yuki uv run pytest checks/unit*_check.py -q` for the catalogue, arithmetic, API and preference checks.
+
 ### Public Address
 
 `PUBLIC_BASE_URL` is the public base users type into a browser or game client to reach the server.

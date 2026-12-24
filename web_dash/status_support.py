@@ -32,18 +32,6 @@ from relay_notices import (
     render_notice_text,
 )
 from restart_targets import RestartTarget
-from unit_conversion import (
-    UnitCategory,
-    UnitConversion,
-    UnitDefinition,
-    convert_unit_category,
-    display_units_for_category,
-    format_unit_amount,
-    parse_unit_amount,
-    unit_categories,
-    unit_definition,
-    units_for_category,
-)
 
 from . import avatars as mod_web_avatars
 from .constants import (
@@ -193,9 +181,6 @@ __all__ = (
     "StarletteResponse",
     "TYPE_CHECKING",
     "Utilities",
-    "UnitCategory",
-    "UnitConversion",
-    "UnitDefinition",
     "WebChatRelayPublisher",
     "_LOGIN_ADMINISTRATOR_LEVELS",
     "_LOGIN_CONTACT_EXCLUDED_USER_IDS",
@@ -218,26 +203,19 @@ __all__ = (
     "asyncio",
     "cast",
     "config",
-    "convert_unit_category",
-    "display_units_for_category",
     "dataclass",
     "date",
     "datetime",
     "field",
-    "format_unit_amount",
     "inspect",
     "json",
     "log",
     "lru_cache",
     "mod_web_avatars",
-    "parse_unit_amount",
     "render_notice_text",
     "requests",
     "run_blocking",
     "timedelta",
     "timezone",
-    "unit_categories",
-    "unit_definition",
-    "units_for_category",
     "urlencode",
 )

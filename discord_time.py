@@ -160,6 +160,8 @@ def _relative(text: str, sign: int, start: datetime) -> datetime:
                     minutes += amount
                 case "s":
                     seconds += amount
+                case _:
+                    raise ValueError(_DURATION_ERROR)
         if end != len(text):
             raise ValueError(_DURATION_ERROR)
 

@@ -25,11 +25,29 @@ export function effectiveColor(settings: UserSettings, option: UserSettingsColor
   return settings.appearance[option.key] ?? option.default;
 }
 
+function samePins(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((code, index) => code === right[index]);
+}
+
+function sameUnitSettings(
+  left: UserSettings['unit_converter'],
+  right: UserSettings['unit_converter'],
+): boolean {
+  return (
+    left.significant_figures === right.significant_figures &&
+    left.categories.length === right.categories.length &&
+    left.categories.every(({ category, source, pinned }) => {
+      const other = right.categories.find((item) => item.category === category);
+      return other?.source === source && samePins(pinned, other.pinned);
+    })
+  );
+}
+
 export function settingsEqual(left: UserSettings, right: UserSettings): boolean {
   return (
     left.country === right.country &&
-    left.pinned_currencies.length === right.pinned_currencies.length &&
-    left.pinned_currencies.every((code, index) => code === right.pinned_currencies[index]) &&
+    samePins(left.pinned_currencies, right.pinned_currencies) &&
+    sameUnitSettings(left.unit_converter, right.unit_converter) &&
     left.web_chat.use_24_hour_time === right.web_chat.use_24_hour_time &&
     left.timestamp.timezone_name === right.timestamp.timezone_name &&
     left.timestamp.style === right.timestamp.style &&

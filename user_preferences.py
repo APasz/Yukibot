@@ -6,20 +6,24 @@ import hashlib
 import re
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from country import Country
 from currency_definitions import Currency
 from discord_time import RoundingUnit, TimestampStyle
 from timezones import require_timezone, timezone_name
+from unit_amounts import DEFAULT_SIGNIFICANT_FIGURES, MAX_SIGNIFICANT_FIGURES
+from unit_definitions import MAX_UNIT_CODE_LENGTH, MAX_UNITS_PER_CATEGORY, UnitCategory, unit_definition
 
 _HEX_COLOR_PATTERN = re.compile(r"#[0-9a-fA-F]{6}$")
 USER_SETTINGS_SCHEMA_VERSION = 2
 _LEGACY_TIMESTAMP_STYLES = {f"<t:{{}}:{style}>": style for style in TimestampStyle}
 type UserSettingsRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 type AppSettingsPageSize = Literal[8, 16, 32, "all"]
+UnitCode = Annotated[str, Field(min_length=1, max_length=MAX_UNIT_CODE_LENGTH)]
+SignificantFigures = Annotated[int, Field(strict=True, ge=1, le=MAX_SIGNIFICANT_FIGURES)]
 
 
 class UserSettingsConflictError(ValueError):
@@ -134,6 +138,39 @@ class ModWebTimestampSettings(_UserSettingsModel):
         return timezone_name(require_timezone(normalized))
 
 
+class UnitCategorySettings(_UserSettingsModel):
+    """Remember the last source and the user's pin order independently for each category."""
+
+    category: UnitCategory
+    source: UnitCode | None = None
+    pinned: tuple[UnitCode, ...] = Field(default=(), max_length=MAX_UNITS_PER_CATEGORY)
+
+    @model_validator(mode="after")
+    def _validate_units(self) -> Self:
+        if self.source is not None:
+            unit_definition(category=self.category, code=self.source)
+        if len(self.pinned) != len(set(self.pinned)):
+            raise ValueError("Pinned units must not contain duplicates.")
+        for code in self.pinned:
+            unit_definition(category=self.category, code=code)
+        return self
+
+
+class UnitConverterSettings(_UserSettingsModel):
+    significant_figures: SignificantFigures = DEFAULT_SIGNIFICANT_FIGURES
+    categories: tuple[UnitCategorySettings, ...] = Field(default=(), max_length=len(UnitCategory))
+
+    @field_validator("categories")
+    @classmethod
+    def _canonical_categories(cls, categories: tuple[UnitCategorySettings, ...]) -> tuple[UnitCategorySettings, ...]:
+        """Keep revisions stable regardless of the order in which categories were opened."""
+        if len(categories) < 2:
+            return categories
+        if len(categories) != len({item.category for item in categories}):
+            raise ValueError("Unit preferences must not repeat a category.")
+        return tuple(sorted(categories, key=lambda item: item.category))
+
+
 class ModWebUserSettings(_UserSettingsModel):
     """Versioned preferences owned by one Discord user across mod-web nodes."""
 
@@ -143,6 +180,7 @@ class ModWebUserSettings(_UserSettingsModel):
     timestamp: ModWebTimestampSettings = ModWebTimestampSettings()
     country: Country | None = None
     pinned_currencies: tuple[Currency, ...] = ()
+    unit_converter: UnitConverterSettings = UnitConverterSettings()
 
     @field_validator("pinned_currencies")
     @classmethod

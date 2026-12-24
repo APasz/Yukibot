@@ -5,16 +5,15 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
 from currency_definitions import CURRENCY_MAP, Currency
+from decimal_amounts import UNSIGNED_NUMBER, regional_decimal
 
 MAX_CURRENCY_EXPRESSION_LENGTH = 256
-_NUMBER = r"[0-9.,]+(?:[ _'’\u00a0\u202f][0-9.,]+)*"
 _EXPRESSION = re.compile(
-    rf"(?P<base>{_NUMBER})(?:\s*(?P<op>[+-])\s*(?P<adjustment>{_NUMBER})\s*(?P<percent>%)?)?"
+    rf"(?P<base>{UNSIGNED_NUMBER})(?:\s*(?P<op>[+-])\s*(?P<adjustment>{UNSIGNED_NUMBER})\s*(?P<percent>%)?)?"
 )
 # Prefer the longest alias at either end, e.g. "$AUD" before "$".
 _TOKEN = "|".join(map(re.escape, sorted(CURRENCY_MAP, key=len, reverse=True)))
 _CURRENCY_TOKEN = re.compile(rf"^(?P<prefix>{_TOKEN})|(?:{_TOKEN})$", re.ASCII | re.IGNORECASE)
-_GROUP_SPACES = str.maketrans({"\u00a0": " ", "\u202f": " ", "’": "'"})
 
 
 def validate_amount(amount: Decimal) -> None:
@@ -35,31 +34,6 @@ class CurrencyAmount:
         validate_amount(self.amount)
 
 
-def _decimal(text: str) -> Decimal:
-    """Accept either decimal separator and require consistent three-digit groups."""
-    integer = text.translate(_GROUP_SPACES)
-    fraction = ""
-    position = max(integer.rfind("."), integer.rfind(","))
-    if position >= 0 and integer.count(integer[position]) == 1:
-        integer, separator, fraction = integer[:position], integer[position], integer[position + 1:]
-        if not fraction.isdigit():
-            raise ValueError("Enter digits after the decimal separator.")
-        if len(fraction) == 3 and 1 <= len(integer) <= 3 and integer.isdigit() and int(integer):
-            raise ValueError(
-                f"Ambiguous amount {text}. Enter {integer}{fraction} for thousands "
-                f"or {integer}{separator}{fraction}0 for a decimal."
-            )
-    if integer and not integer.isdigit():
-        separators = {char for char in integer if not char.isdigit()}
-        if len(separators) != 1:
-            raise ValueError("Use one thousands separator consistently.")
-        first, *groups = integer.split(separators.pop())
-        if not 1 <= len(first) <= 3 or any(len(group) != 3 for group in groups):
-            raise ValueError("Group thousands in sets of three digits.")
-        integer = first + "".join(groups)
-    return Decimal(f"{integer or '0'}.{fraction}")
-
-
 def parse_currency_amount(value: str) -> CurrencyAmount:
     """Parse a positive amount with optional addition, subtraction or percentage adjustment."""
     if len(value) > MAX_CURRENCY_EXPRESSION_LENGTH:
@@ -67,10 +41,10 @@ def parse_currency_amount(value: str) -> CurrencyAmount:
     match = _EXPRESSION.fullmatch(value.strip())
     if match is None:
         raise ValueError("Enter an amount, optionally adjusted once, e.g. 10+2 or 10-5%.")
-    amount = _decimal(match["base"])
+    amount = regional_decimal(match["base"])
     if not match["op"]:
         return CurrencyAmount(amount, None)
-    adjustment = _decimal(match["adjustment"])
+    adjustment = regional_decimal(match["adjustment"])
     # A percentage can extend the fractional part by two more decimal places.
     with localcontext(prec=MAX_CURRENCY_EXPRESSION_LENGTH + 2):
         if match["percent"]:

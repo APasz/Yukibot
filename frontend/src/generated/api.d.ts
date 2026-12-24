@@ -740,6 +740,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/units/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["unit_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/units/calculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calculate */
+        post: operations["calculate_units"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/home/config": {
         parameters: {
             query?: never;
@@ -4350,6 +4384,13 @@ export interface components {
              * @default []
              */
             pinned_currencies: components["schemas"]["Currency"][];
+            /**
+             * @default {
+             *       "significant_figures": 8,
+             *       "categories": []
+             *     }
+             */
+            unit_converter: components["schemas"]["UnitConverterSettings-Input"];
         };
         /**
          * ModWebUserSettings
@@ -4394,6 +4435,13 @@ export interface components {
              * @default []
              */
             pinned_currencies: components["schemas"]["Currency"][];
+            /**
+             * @default {
+             *       "significant_figures": 8,
+             *       "categories": []
+             *     }
+             */
+            unit_converter: components["schemas"]["UnitConverterSettings-Output"];
         };
         /** MonitorAction */
         MonitorAction: {
@@ -6594,6 +6642,142 @@ export interface components {
             label?: string | null;
             shape: components["schemas"]["SettingShape"];
         };
+        /** UnitCalculation */
+        UnitCalculation: {
+            /** Total */
+            total: string;
+            /** Rows */
+            rows: components["schemas"]["UnitRow"][];
+        };
+        /**
+         * UnitCategory
+         * @description A group of units that can be converted to one another.
+         * @enum {string}
+         */
+        UnitCategory: "length" | "area" | "volume" | "mass" | "temperature" | "speed" | "time" | "pressure" | "energy" | "power" | "data" | "angle" | "frequency" | "fuel_economy" | "data_rate" | "acceleration" | "force" | "torque" | "density";
+        /** UnitCategoryOption */
+        UnitCategoryOption: {
+            category: components["schemas"]["UnitCategory"];
+            /** Name */
+            name: string;
+            /** Default Source */
+            default_source: string;
+            /** Units */
+            units: components["schemas"]["UnitOption"][];
+        };
+        /**
+         * UnitCategorySettings
+         * @description Remember the last source and the user's pin order independently for each category.
+         */
+        "UnitCategorySettings-Input": {
+            category: components["schemas"]["UnitCategory"];
+            /** Source */
+            source?: string | null;
+            /**
+             * Pinned
+             * @default []
+             */
+            pinned: string[];
+        };
+        /**
+         * UnitCategorySettings
+         * @description Remember the last source and the user's pin order independently for each category.
+         */
+        "UnitCategorySettings-Output": {
+            category: components["schemas"]["UnitCategory"];
+            /** Source */
+            source: string | null;
+            /**
+             * Pinned
+             * @default []
+             */
+            pinned: string[];
+        };
+        /** UnitConfiguration */
+        UnitConfiguration: {
+            profile: components["schemas"]["UserSettingsProfile-Output"];
+            /** Categories */
+            categories: components["schemas"]["UnitCategoryOption"][];
+            /** Systems */
+            systems: {
+                [key: string]: string;
+            };
+            default_category: components["schemas"]["UnitCategory"];
+            /** Default Amount */
+            default_amount: string;
+            /** Default Significant Figures */
+            default_significant_figures: number;
+            /** Max Significant Figures */
+            max_significant_figures: number;
+            /** Max Expression Length */
+            max_expression_length: number;
+            /** Max Exponent */
+            max_exponent: number;
+        };
+        /** UnitConverterSettings */
+        "UnitConverterSettings-Input": {
+            /**
+             * Significant Figures
+             * @default 8
+             */
+            significant_figures: number;
+            /**
+             * Categories
+             * @default []
+             */
+            categories: components["schemas"]["UnitCategorySettings-Input"][];
+        };
+        /** UnitConverterSettings */
+        "UnitConverterSettings-Output": {
+            /**
+             * Significant Figures
+             * @default 8
+             */
+            significant_figures: number;
+            /**
+             * Categories
+             * @default []
+             */
+            categories: components["schemas"]["UnitCategorySettings-Output"][];
+        };
+        /** UnitOption */
+        UnitOption: {
+            /** Code */
+            code: string;
+            /** Name */
+            name: string;
+            /** Symbol */
+            symbol: string;
+            system: components["schemas"]["UnitSystem"];
+        };
+        /** UnitRequest */
+        UnitRequest: {
+            category: components["schemas"]["UnitCategory"];
+            /** Source */
+            source: string;
+            /** Amount */
+            amount: string;
+            /**
+             * Significant Figures
+             * @default 8
+             */
+            significant_figures: number;
+        };
+        /** UnitRow */
+        UnitRow: {
+            /** Code */
+            code: string;
+            /** Amount */
+            amount: string;
+            /** Copy Value */
+            copy_value: string | null;
+        };
+        /**
+         * UnitSystem
+         * @description The convention a unit belongs to, for concise user-facing labels.
+         * @enum {string}
+         */
+        UnitSystem: "si" | "metric" | "us_customary" | "imperial" | "australian" | "us_survey" | "international" | "astronomical" | "scientific" | "computing" | "common" | "troy";
         /** UpdateCatalogue */
         UpdateCatalogue: {
             info: components["schemas"]["AppUpdateInfo"];
@@ -8177,6 +8361,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiscordTimeResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unit_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnitConfiguration"];
+                };
+            };
+        };
+    };
+    calculate_units: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnitRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnitCalculation"];
                 };
             };
             /** @description Validation Error */
