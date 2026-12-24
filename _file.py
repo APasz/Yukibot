@@ -14,7 +14,7 @@ from logging import Logger
 from pathlib import Path
 from subprocess import CompletedProcess
 from threading import Event
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, Self, cast
 from uuid import uuid4
 
 import aiofiles
@@ -36,6 +36,31 @@ else:
 log: Logger = logging.getLogger(__name__)
 MOD_UPLOAD_STAGING_PREFIX = ".yukibot-mod-upload-"
 _DISK_SPACE_RESERVE_BYTES = 256 * 1024**2
+
+
+class FileStamp(NamedTuple):
+    """File identity, size, modification time and platform-specific ctime."""
+
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+    @classmethod
+    def from_stat(cls, info: os.stat_result) -> Self:
+        return cls(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def file_stamp(path: Path) -> FileStamp:
+    return FileStamp.from_stat(path.stat())
+
+
+def optional_file_stamp(path: Path) -> FileStamp | None:
+    try:
+        return file_stamp(path)
+    except FileNotFoundError:
+        return None
 
 
 class InsufficientDiskSpaceError(ValueError):

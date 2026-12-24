@@ -10,9 +10,11 @@ from pathlib import Path, PurePosixPath
 from time import perf_counter
 from typing import Protocol, cast
 
+from fastapi import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import config
+from _api_forms import MAX_JSON_FORM_BYTES
 from _async_utils import run_blocking
 from _file import InsufficientDiskSpaceError, require_free_disk_space
 
@@ -32,12 +34,16 @@ class UploadStream(Protocol):
     async def close(self) -> None: ...
 
 
-class _RequestBodyTooLargeError(Exception):
-    """Raised internally when a streamed Node API request exceeds its limit."""
+class _RequestBodyTooLargeError(HTTPException):
+    """Preserve 413 when FastAPI handles a chunked body error before the middleware."""
 
 
 class _UploadStorageFullError(Exception):
     """Abort reception before exhausting the temporary filesystem."""
+
+
+def _limit_detail(limit: int) -> str:
+    return f"Request body exceeds the {limit} byte limit."
 
 
 def _validate_size_limit(value: object, label: str) -> None:
@@ -105,11 +111,11 @@ class NodeApiRequestBodyLimitMiddleware:
         path = scope.get("path")
         return path if isinstance(path, str) and path.startswith(self._api_prefix) else None
 
-    def _upload_limit(self, path: str) -> int | None:
+    def _app_route(self, path: str) -> str:
         if not path.startswith(self._apps_prefix):
-            return None
+            return ""
         app_name, _, route = path[len(self._apps_prefix):].partition("/")
-        return self._upload_limits.get(route) if app_name else None
+        return route if app_name else ""
 
     async def __call__(
         self,
@@ -122,15 +128,20 @@ class NodeApiRequestBodyLimitMiddleware:
             await self._app(scope, receive, send)
             return
 
-        upload_limit = self._upload_limit(path)
-        limit = self._max_bytes if upload_limit is None else upload_limit + _MULTIPART_OVERHEAD_BYTES
+        route = self._app_route(path)
+        upload_limit = self._upload_limits.get(route)
+        limit = self._max_bytes
+        if upload_limit is not None:
+            limit = upload_limit + _MULTIPART_OVERHEAD_BYTES
+        elif route.startswith("map/"):
+            limit = min(limit, MAX_JSON_FORM_BYTES)
         if upload_limit is not None and self._upload_lock.locked():
             await self._send_error(send, 429, "Another upload is being received. Please retry shortly.")
             return
 
         content_length, multipart = _body_headers(scope)
         if content_length is not None and content_length > limit:
-            await self._send_too_large_response(send, limit)
+            await self._send_error(send, 413, _limit_detail(limit))
             return
         if upload_limit is not None:
             await self._upload_lock.acquire()
@@ -165,7 +176,7 @@ class NodeApiRequestBodyLimitMiddleware:
                 received_chunks += 1
             received_bytes += chunk_size
             if received_bytes > limit:
-                raise _RequestBodyTooLargeError
+                raise _RequestBodyTooLargeError(413, _limit_detail(limit))
             if upload_limit is not None and received_bytes >= next_space_check:
                 try:
                     await run_blocking(require_free_disk_space, Path(tempfile.gettempdir()), 0)
@@ -185,9 +196,9 @@ class NodeApiRequestBodyLimitMiddleware:
 
         try:
             await self._app(scope, limited_receive, tracked_send)
-        except _RequestBodyTooLargeError:
+        except _RequestBodyTooLargeError as error:
             if response_status is None:
-                await self._send_too_large_response(tracked_send, limit)
+                await self._send_error(tracked_send, error.status_code, error.detail)
         except _UploadStorageFullError as xcp:
             if response_status is None:
                 await self._send_error(tracked_send, 507, str(xcp))
@@ -203,13 +214,6 @@ class NodeApiRequestBodyLimitMiddleware:
                     perf_counter() - started_at, received_bytes / receive_duration if receive_duration > 0 else 0,
                     largest_chunk_gap,
                 )
-
-    async def _send_too_large_response(
-        self,
-        send: Send,
-        max_bytes: int,
-    ) -> None:
-        await self._send_error(send, 413, f"Request body exceeds the {max_bytes} byte limit.")
 
     @staticmethod
     async def _send_error(send: Send, status: int, detail: str) -> None:

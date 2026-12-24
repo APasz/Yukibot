@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Protocol
 from apps._config import (
     mod_capabilities_for_scope,
 )
+from apps._map_models import MAX_ANNOTATION_LABEL
 from apps._mod_catalog import (
     ModSourceKind,
 )
@@ -1453,7 +1454,7 @@ class ModWebAppPageMixin(
                         id="{prompt_input_id}"
                         class="mod-map-label-input"
                         type="text"
-                        maxlength="80"
+                        maxlength="{MAX_ANNOTATION_LABEL}"
                         autocomplete="off"
                       spellcheck="false"
                       aria-label="Annotation label">

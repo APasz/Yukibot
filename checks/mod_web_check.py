@@ -4282,7 +4282,7 @@ class ModWebTests(unittest.TestCase):
     def test_mod_web_gzip_middleware_skips_binary_proxy_paths(self) -> None:
         self.assertTrue(
             _ModWebGZipMiddleware._should_skip_compression(
-                "/api/node-proxy/yuki/apps/minecraft_alpha/map/worlds/world/tiles/0/0_0.png"
+                "/api/workspace/yuki/sevendays_alpha/map/worlds/world/tiles/0/0_0.png"
             )
         )
         self.assertTrue(_ModWebGZipMiddleware._should_skip_compression("/api/node/apps/minecraft_alpha/mods/download"))
@@ -4725,7 +4725,8 @@ class ModWebTests(unittest.TestCase):
             chat_url="/mod-web/chat/minecraft_alpha",
         )
 
-        self.assertEqual(model.map_api_url, "/api/node/apps/minecraft%20alpha/map")
+        self.assertIsNone(model.map_api_url)
+        self.assertEqual(model.map_url, "https://example.invalid/map")
         self.assertEqual(model.join_address, "play.example.test:25565")
         self.assertEqual(model.join_direct_ip_address, "203.0.113.10:25565")
         self.assertEqual(
@@ -18090,7 +18091,7 @@ class ModWebTests(unittest.TestCase):
         self.assertNotIn(">Point</button>", read_only_markup)
         self.assertNotIn(">Line</button>", read_only_markup)
 
-    def test_app_link_tabs_include_map_when_public_map_exists(self) -> None:
+    def test_app_link_tabs_require_an_internal_map_provider(self) -> None:
         service = ModWebService()
         app = ModWebAppLink(
             name="minecraft_alpha",
@@ -18111,6 +18112,8 @@ class ModWebTests(unittest.TestCase):
 
         tabs = service._app_link_tabs(app)
 
+        self.assertFalse(tabs)
+        tabs = service._app_link_tabs(replace(app, supports_map=True))
         self.assertEqual([tab.tab_id for tab in tabs], ["map"])
 
     def test_page_tabs_include_blueprints_for_user_visible_satisfactory_pages(

@@ -1636,10 +1636,33 @@
         }
       }
     },
-    "/contracts/map/manifest": {
+    "/api/workspace/{node_name}/{app_name}/map/manifest": {
       "get": {
-        "summary": "Contract Only",
-        "operationId": "contract_only_contracts_map_manifest_get",
+        "tags": [
+          "map"
+        ],
+        "summary": "Manifest",
+        "operationId": "workspace_map_manifest",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1650,14 +1673,179 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/contracts/map/annotations": {
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/settings": {
       "get": {
-        "summary": "Contract Only",
-        "operationId": "contract_only_contracts_map_annotations_get",
+        "tags": [
+          "map"
+        ],
+        "summary": "Settings",
+        "operationId": "workspace_map_settings",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapWorldSettings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/players": {
+      "get": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Players",
+        "operationId": "workspace_map_players",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapPlayerList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/annotations": {
+      "get": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Annotations",
+        "operationId": "workspace_map_annotations",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1668,21 +1856,82 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
-      }
-    },
-    "/contracts/map/draft": {
-      "get": {
-        "summary": "Contract Only",
-        "operationId": "contract_only_contracts_map_draft_get",
+      },
+      "post": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Create",
+        "operationId": "workspace_create_map_annotation",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapAnnotationDraft"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MapAnnotationDraft"
+                  "$ref": "#/components/schemas/MapAnnotation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1690,10 +1939,276 @@
         }
       }
     },
-    "/contracts/map/tiles": {
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/annotations/{annotation_id}/edit": {
+      "post": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Edit",
+        "operationId": "workspace_edit_map_annotation",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          },
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Annotation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapAnnotationEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapAnnotation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/annotations/{annotation_id}/delete": {
+      "post": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Delete",
+        "operationId": "workspace_delete_map_annotation",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          },
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "title": "Annotation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapAnnotationSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapAnnotation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/tiles/index": {
       "get": {
-        "summary": "Contract Only",
-        "operationId": "contract_only_contracts_map_tiles_get",
+        "tags": [
+          "map"
+        ],
+        "summary": "Index",
+        "operationId": "workspace_map_index",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          },
+          {
+            "name": "zoom",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 16,
+              "minimum": 0,
+              "title": "Zoom"
+            }
+          },
+          {
+            "name": "min_x",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "title": "Min X"
+            }
+          },
+          {
+            "name": "max_x",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "title": "Max X"
+            }
+          },
+          {
+            "name": "min_y",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "title": "Min Y"
+            }
+          },
+          {
+            "name": "max_y",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "title": "Max Y"
+            }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1704,21 +2219,118 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Unchanged viewport"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/contracts/map/world": {
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/tiles/{zoom}/{tile_name}": {
       "get": {
-        "summary": "Contract Only",
-        "operationId": "contract_only_contracts_map_world_get",
+        "tags": [
+          "map"
+        ],
+        "summary": "Tile",
+        "operationId": "workspace_map_tile",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "world_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "World Name"
+            }
+          },
+          {
+            "name": "zoom",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 16,
+              "minimum": 0,
+              "title": "Zoom"
+            }
+          },
+          {
+            "name": "tile_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^((?:0|-?[1-9][0-9]{0,9}))_((?:0|-?[1-9][0-9]{0,9}))\\.png$",
+              "title": "Tile Name"
+            }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged tile"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MapWorldSettings"
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -9507,23 +10119,17 @@
       },
       "MapAnnotation": {
         "properties": {
-          "annotation_id": {
-            "type": "string",
-            "title": "Annotation Id"
-          },
-          "world_name": {
-            "type": "string",
-            "title": "World Name"
-          },
           "shape": {
             "$ref": "#/components/schemas/MapAnnotationShape"
           },
           "label": {
             "type": "string",
+            "minLength": 1,
             "title": "Label"
           },
           "color_hex": {
             "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$",
             "title": "Color Hex"
           },
           "points": {
@@ -9533,60 +10139,69 @@
             "type": "array",
             "title": "Points"
           },
+          "annotation_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Annotation Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Revision"
+          },
           "created_at_unix_ms": {
             "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Created At Unix Ms"
-          },
-          "created_by_user_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created By User Id"
           },
           "created_by_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
             "title": "Created By Name"
+          },
+          "can_modify": {
+            "type": "boolean",
+            "title": "Can Modify"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "annotation_id",
-          "world_name",
           "shape",
           "label",
           "color_hex",
           "points",
-          "created_at_unix_ms"
+          "annotation_id",
+          "revision",
+          "created_at_unix_ms",
+          "created_by_name",
+          "can_modify"
         ],
         "title": "MapAnnotation"
       },
       "MapAnnotationDraft": {
         "properties": {
-          "world_name": {
-            "type": "string",
-            "title": "World Name"
-          },
           "shape": {
             "$ref": "#/components/schemas/MapAnnotationShape"
           },
           "label": {
             "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
             "title": "Label"
           },
           "color_hex": {
             "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$",
             "title": "Color Hex"
           },
           "points": {
@@ -9594,12 +10209,13 @@
               "$ref": "#/components/schemas/MapCoordinate"
             },
             "type": "array",
+            "maxItems": 4096,
             "title": "Points"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "world_name",
           "shape",
           "label",
           "color_hex",
@@ -9607,19 +10223,31 @@
         ],
         "title": "MapAnnotationDraft"
       },
+      "MapAnnotationEdit": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Revision"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/MapAnnotationDraft"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "draft"
+        ],
+        "title": "MapAnnotationEdit"
+      },
       "MapAnnotationList": {
         "properties": {
-          "app_name": {
-            "type": "string",
-            "title": "App Name"
-          },
-          "app_friendly": {
-            "type": "string",
-            "title": "App Friendly"
-          },
-          "node_name": {
-            "type": "string",
-            "title": "Node Name"
+          "can_create": {
+            "type": "boolean",
+            "title": "Can Create"
           },
           "annotations": {
             "items": {
@@ -9629,14 +10257,29 @@
             "title": "Annotations"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "app_name",
-          "app_friendly",
-          "node_name",
+          "can_create",
           "annotations"
         ],
         "title": "MapAnnotationList"
+      },
+      "MapAnnotationSelection": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "MapAnnotationSelection"
       },
       "MapAnnotationShape": {
         "type": "string",
@@ -9650,13 +10293,18 @@
         "properties": {
           "x": {
             "type": "number",
+            "maximum": 9007199254740991.0,
+            "minimum": -9007199254740991.0,
             "title": "X"
           },
           "z": {
             "type": "number",
+            "maximum": 9007199254740991.0,
+            "minimum": -9007199254740991.0,
             "title": "Z"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "x",
@@ -9689,35 +10337,19 @@
       },
       "MapManifest": {
         "properties": {
-          "app_name": {
-            "type": "string",
-            "title": "App Name"
+          "readiness": {
+            "$ref": "#/components/schemas/MapReadiness"
           },
-          "app_friendly": {
-            "type": "string",
-            "title": "App Friendly"
-          },
-          "node_name": {
-            "type": "string",
-            "title": "Node Name"
-          },
-          "public_map_url": {
+          "initial_world_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,128}$"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Public Map Url"
-          },
-          "icon_base_url": {
-            "type": "string",
-            "title": "Icon Base Url"
-          },
-          "initial_world_name": {
-            "type": "string",
             "title": "Initial World Name"
           },
           "worlds": {
@@ -9726,57 +10358,93 @@
             },
             "type": "array",
             "title": "Worlds"
-          },
-          "provider": {
-            "$ref": "#/components/schemas/MapProvider",
-            "default": "squaremap"
-          },
-          "readiness": {
-            "$ref": "#/components/schemas/MapReadiness",
-            "default": "ready"
-          },
-          "supports_tile_index": {
-            "type": "boolean",
-            "title": "Supports Tile Index",
-            "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "app_name",
-          "app_friendly",
-          "node_name",
-          "public_map_url",
-          "icon_base_url",
+          "readiness",
           "initial_world_name",
           "worlds"
         ],
         "title": "MapManifest"
       },
-      "MapPlayerTrackerSettings": {
+      "MapPlayer": {
         "properties": {
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled"
+          "x": {
+            "type": "number",
+            "maximum": 9007199254740991.0,
+            "minimum": -9007199254740991.0,
+            "title": "X"
+          },
+          "z": {
+            "type": "number",
+            "maximum": 9007199254740991.0,
+            "minimum": -9007199254740991.0,
+            "title": "Z"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "x",
+          "z",
+          "id",
+          "name"
+        ],
+        "title": "MapPlayer"
+      },
+      "MapPlayerList": {
+        "properties": {
+          "players": {
+            "items": {
+              "$ref": "#/components/schemas/MapPlayer"
+            },
+            "type": "array",
+            "title": "Players"
           },
           "max_age_seconds": {
             "type": "number",
+            "minimum": 0.0,
             "title": "Max Age Seconds"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "enabled"
+          "players",
+          "max_age_seconds"
+        ],
+        "title": "MapPlayerList"
+      },
+      "MapPlayerTrackerSettings": {
+        "properties": {
+          "update_interval": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Update Interval"
+          },
+          "max_age_seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Age Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "update_interval",
+          "max_age_seconds"
         ],
         "title": "MapPlayerTrackerSettings"
-      },
-      "MapProvider": {
-        "type": "string",
-        "enum": [
-          "squaremap",
-          "sevendays"
-        ],
-        "title": "MapProvider"
       },
       "MapReadiness": {
         "type": "string",
@@ -9836,16 +10504,8 @@
           "zoom": {
             "$ref": "#/components/schemas/MapZoomSettings"
           },
-          "spawn": {
+          "center": {
             "$ref": "#/components/schemas/MapCoordinate"
-          },
-          "tile_size": {
-            "type": "integer",
-            "title": "Tile Size"
-          },
-          "north_positive": {
-            "type": "boolean",
-            "title": "North Positive"
           },
           "bounds": {
             "anyOf": [
@@ -9868,22 +10528,42 @@
             ],
             "title": "Bounds"
           },
-          "player_tracker": {
-            "$ref": "#/components/schemas/MapPlayerTrackerSettings"
+          "tile_size": {
+            "type": "integer",
+            "maximum": 2048.0,
+            "minimum": 16.0,
+            "title": "Tile Size"
           },
-          "marker_update_interval": {
-            "type": "number",
-            "title": "Marker Update Interval"
+          "north_positive": {
+            "type": "boolean",
+            "title": "North Positive"
+          },
+          "player_tracker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapPlayerTrackerSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "tiles_update_interval": {
             "type": "number",
+            "exclusiveMinimum": 0.0,
             "title": "Tiles Update Interval"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "zoom",
-          "spawn"
+          "center",
+          "bounds",
+          "tile_size",
+          "north_positive",
+          "player_tracker",
+          "tiles_update_interval"
         ],
         "title": "MapWorldSettings"
       },
@@ -9891,27 +10571,19 @@
         "properties": {
           "name": {
             "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,128}$",
             "title": "Name"
           },
           "display_name": {
             "type": "string",
             "title": "Display Name"
-          },
-          "world_type": {
-            "type": "string",
-            "title": "World Type"
-          },
-          "order": {
-            "type": "integer",
-            "title": "Order"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "name",
-          "display_name",
-          "world_type",
-          "order"
+          "display_name"
         ],
         "title": "MapWorldSummary"
       },
@@ -9919,21 +10591,28 @@
         "properties": {
           "max": {
             "type": "integer",
+            "maximum": 16.0,
+            "minimum": 0.0,
             "title": "Max"
           },
-          "def": {
+          "initial": {
             "type": "integer",
-            "title": "Def"
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Initial"
           },
           "extra": {
             "type": "integer",
+            "maximum": 8.0,
+            "minimum": 0.0,
             "title": "Extra"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "max",
-          "def",
+          "initial",
           "extra"
         ],
         "title": "MapZoomSettings"

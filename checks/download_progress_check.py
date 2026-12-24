@@ -100,17 +100,16 @@ def test_download_that_never_starts_releases_its_slot(backend: ModWebDashboardBa
     assert not backend.claim_download_transfer(transfer_id=transfer_id, user_id=42)
 
 
-@pytest.mark.parametrize(("path", "parameters", "read_timeout"), [
-    ("mods/download", {}, 600.0),
-    ("names/download", {}, 600.0),
-    ("configs/roots/{root_id}/download", {"root_id": "config"}, 600.0),
-    ("saves/{save_id:path}/download", {"save_id": "world"}, 600.0),
-    ("mods/{mod_name}/download", {"mod_name": "mod"}, 600.0),
-    ("factorio/mod-settings/download", {}, 600.0),
-    ("map/players", {}, 15.0),
+@pytest.mark.parametrize(("path", "parameters"), [
+    ("mods/download", {}),
+    ("names/download", {}),
+    ("configs/roots/{root_id}/download", {"root_id": "config"}),
+    ("saves/{save_id:path}/download", {"save_id": "world"}),
+    ("mods/{mod_name}/download", {"mod_name": "mod"}),
+    ("factorio/mod-settings/download", {}),
 ])
-def test_only_download_routes_use_the_long_preparation_timeout(
-    service: ModWebService, path: str, parameters: dict[str, str], read_timeout: float,
+def test_download_routes_use_the_long_preparation_timeout(
+    service: ModWebService, path: str, parameters: dict[str, str],
 ) -> None:
     routes: dict[str, Callable[..., Awaitable[object]]] = {}
 
@@ -147,7 +146,7 @@ def test_only_download_routes_use_the_long_preparation_timeout(
         asyncio.run(exercise())
     timeout = cast(aiohttp.ClientTimeout, session.get.call_args.kwargs["timeout"])
     assert timeout.connect == timeout.sock_connect == 15.0
-    assert timeout.sock_read == read_timeout
+    assert timeout.sock_read == 600.0
     assert timeout.total is None
     context.__aexit__.assert_awaited_once()
     if path == "names/download":

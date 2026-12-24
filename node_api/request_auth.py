@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from fastapi import HTTPException, Request, WebSocket, WebSocketException, status
 
 import config
-from _security import LOG_ACCESS, Access_Control, Power_Level
+from _security import LOG_ACCESS, MAP_READ_ACCESS, MAP_WRITE_ACCESS, Access_Control, Power_Level
 from mod_web_auth import ModWebAuthService, ModWebUser
 from node_auth import (
     NodeAccessGrant,
@@ -399,8 +399,8 @@ class NodeRequestAuth:
 
 _NODE_API_SCOPE_WEB_LEVELS: dict[NodeApiScope, Power_Level] = {
     NodeApiScope.APPS_READ: Power_Level.visitor,
-    NodeApiScope.MAP_READ: Power_Level.visitor,
-    NodeApiScope.MAP_WRITE: Power_Level.user,
+    NodeApiScope.MAP_READ: MAP_READ_ACCESS,
+    NodeApiScope.MAP_WRITE: MAP_WRITE_ACCESS,
     NodeApiScope.CHAT_READ: Power_Level.visitor,
     NodeApiScope.CHAT_WRITE: Power_Level.visitor,
     NodeApiScope.CHAT_INJECT: Power_Level.root,

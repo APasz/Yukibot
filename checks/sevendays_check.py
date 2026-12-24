@@ -1703,7 +1703,7 @@ class SevenDaysPlayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(snapshot.players[0].name, "Zoë, the Builder")
             self.assertEqual(snapshot.players[0].entity_id, 177)
             assert snapshot.players[0].position is not None
-            self.assertEqual(snapshot.players[0].position.to_mapping(), {"x": -100.25, "z": 250.0})
+            self.assertEqual(snapshot.players[0].position.model_dump(), {"x": -100.25, "z": 250.0})
             await players.match_players("Total of 2 in the game")
             self.assertIsNone(players.map_snapshot(save=Path("/test-save")))
         finally:

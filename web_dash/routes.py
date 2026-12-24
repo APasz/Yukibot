@@ -29,6 +29,7 @@ from web_api.app_installer_routes import create_app_installer_router
 from web_api.properties_routes import create_properties_router
 from node_api.mod import mod_download_scopes, reject_download_publication, required_mod_download_level
 from web_api.config_routes import create_config_router
+from web_api.map_routes import create_map_router
 from web_api.update_routes import create_update_router
 from web_api.save_routes import create_save_router
 from web_api.mod_routes import create_mod_router
@@ -50,6 +51,7 @@ from .app_installer import ModWebAppInstallerMixin
 from .assets import CacheableTextAsset, cacheable_text_asset
 from .app_properties import ModWebPropertiesMixin
 from .app_configs import ModWebConfigsMixin
+from .app_maps import ModWebMapsMixin
 from .app_saves import ModWebSavesMixin
 from .app_mods import ModWebModsMixin
 from .chat import ModWebChatMixin
@@ -130,7 +132,6 @@ class _ModWebGZipMiddleware(GZipMiddleware):
     )
     _EXCLUDED_API_PATH_PARTS: tuple[str, ...] = (
         "/download",
-        "/map/",
         "/minecraft/recipes/item-icon",
     )
 
@@ -139,7 +140,9 @@ class _ModWebGZipMiddleware(GZipMiddleware):
         # Resumable archives use byte offsets in the original ZIP on both hops.
         if path.startswith(cls._EXCLUDED_PATH_PREFIXES) or path.endswith("/mods/archive"):
             return True
-        if not (path.startswith("/api/node/") or path.startswith(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
+        if path.startswith(("/api/node/", "/api/workspace/")) and "/map/worlds/" in path and "/tiles/" in path:
+            return True
+        if not path.startswith(("/api/node/", f"{_SAME_ORIGIN_NODE_PROXY_BASE}/")):
             return False
         return any(part in path for part in cls._EXCLUDED_API_PATH_PARTS)
 
@@ -163,6 +166,7 @@ class ModWebRoutesMixin(
     ModWebChatMixin,
     ModWebPropertiesMixin,
     ModWebConfigsMixin,
+    ModWebMapsMixin,
     ModWebSavesMixin,
     ModWebModsMixin,
 ):
@@ -245,6 +249,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_properties_router(self))
         nicegui_app.include_router(create_mod_router(self))
         nicegui_app.include_router(create_config_router(self))
+        nicegui_app.include_router(create_map_router(self))
         nicegui_app.include_router(create_update_router(self))
         nicegui_app.include_router(create_save_router(self))
         nicegui_app.include_router(create_monitor_router(self))
@@ -644,178 +649,6 @@ class ModWebRoutesMixin(
             node = self._remote_node_link(node_name)
             apps = await self._remote_apps_async(node, user)
             return {"node": node.node_name, "apps": [entry.to_mapping() for entry in apps]}
-
-        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/manifest")
-        async def _proxy_map_manifest(node_name: str, app_name: str, request: Request) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/manifest",
-                scopes=(NodeApiScope.MAP_READ,),
-                user=user, request=request, passthrough_errors=True,
-            )
-
-        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/annotations")
-        async def _proxy_map_annotations(node_name: str, app_name: str, request: Request) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/annotations",
-                scopes=(NodeApiScope.MAP_READ,),
-                user=user, request=request, passthrough_errors=True,
-            )
-
-        @nicegui_app.post(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/annotations")
-        async def _proxy_create_map_annotation(
-            node_name: str,
-            app_name: str,
-            payload: dict[str, object],
-            request: Request,
-        ) -> dict[str, object]:
-            user = self._require_http_user(request=request, required_level=Power_Level.user)
-            node = self._remote_node_link(node_name)
-            return await self._remote_json_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/annotations",
-                scopes=(NodeApiScope.MAP_WRITE,),
-                user=user,
-                method="POST",
-                json_payload=payload,
-                passthrough_errors=True,
-            )
-
-        @nicegui_app.post(
-            f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/annotations/{{annotation_id}}/delete"
-        )
-        async def _proxy_delete_map_annotation(
-            node_name: str,
-            app_name: str,
-            annotation_id: str,
-            request: Request,
-        ) -> dict[str, object]:
-            user = self._require_http_user(request=request, required_level=Power_Level.user)
-            node = self._remote_node_link(node_name)
-            return await self._remote_json_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/annotations/{quote(annotation_id, safe='')}/delete",
-                scopes=(NodeApiScope.MAP_WRITE,),
-                user=user,
-                method="POST",
-                json_payload={},
-                passthrough_errors=True,
-            )
-
-        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/players")
-        async def _proxy_map_players(node_name: str, app_name: str, request: Request) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/players",
-                scopes=(NodeApiScope.MAP_READ,),
-                user=user, request=request, passthrough_errors=True,
-            )
-
-        @nicegui_app.get(
-            f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/worlds/{{world_name}}/settings"
-        )
-        async def _proxy_map_world_settings(
-            node_name: str,
-            app_name: str,
-            world_name: str,
-            request: Request,
-        ) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/worlds/{quote(world_name, safe='')}/settings",
-                scopes=(NodeApiScope.MAP_READ,),
-                user=user, request=request, passthrough_errors=True,
-            )
-
-        @nicegui_app.get(
-            f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/worlds/{{world_name}}/markers"
-        )
-        async def _proxy_map_world_markers(
-            node_name: str,
-            app_name: str,
-            world_name: str,
-            request: Request,
-        ) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/worlds/{quote(world_name, safe='')}/markers",
-                scopes=(NodeApiScope.MAP_READ,),
-                user=user, request=request, passthrough_errors=True,
-            )
-
-        @nicegui_app.get(
-            f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/worlds/{{world_name}}/tiles/index"
-        )
-        async def _proxy_map_tile_index(node_name: str, app_name: str, world_name: str, request: Request) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node, app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/worlds/{quote(world_name, safe='')}/tiles/index",
-                scopes=(NodeApiScope.MAP_READ,), user=user, request=request, passthrough_errors=True,
-                query={key: value for key, value in request.query_params.items()
-                       if key in {"zoom", "min_x", "max_x", "min_y", "max_y"}},
-            )
-
-        @nicegui_app.get(
-            f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/worlds/{{world_name}}/tiles/{{z}}/{{tile_name}}"
-        )
-        async def _proxy_map_world_tile(
-            node_name: str,
-            app_name: str,
-            world_name: str,
-            z: int,
-            tile_name: str,
-            request: Request,
-        ) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=(
-                    f"/apps/{quote(app_name, safe='')}/map/worlds/{quote(world_name, safe='')}/tiles/"
-                    f"{z}/{quote(tile_name, safe='')}"
-                ),
-                query={key: value for key, value in request.query_params.items() if key in {"revision", "tile_rev"}},
-                scopes=(NodeApiScope.MAP_READ,),
-                user=user, request=request, passthrough_errors=True,
-            )
-
-        @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/map/assets/{{asset_path:path}}")
-        async def _proxy_map_asset(
-            node_name: str,
-            app_name: str,
-            asset_path: str,
-            request: Request,
-        ) -> StarletteResponse:
-            user = self._require_http_user(request=request, required_level=Power_Level.visitor)
-            node = self._remote_node_link(node_name)
-            return await self._remote_stream_response_async(
-                node=node,
-                app_name=app_name,
-                path=f"/apps/{quote(app_name, safe='')}/map/assets/{quote(asset_path, safe='/')}",
-                scopes=(NodeApiScope.MAP_READ,),
-                user=user, request=request, passthrough_errors=True,
-            )
 
         @nicegui_app.get(f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{{node_name}}/apps/{{app_name}}/minecraft/recipes/item-icon")
         async def _proxy_minecraft_recipe_item_icon(

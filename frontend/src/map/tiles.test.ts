@@ -2,18 +2,21 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import L from './leaflet';
 import type * as Leaflet from 'leaflet';
+import limits from '../generated/map-limits.json';
 import { MapTileLayer } from './tiles';
 import type { TileIndex, World } from './types';
 
 const world: World = {
   name: 'save-one',
   display_name: 'Save one',
-  world_type: 'normal',
-  order: 0,
   scale: 1 / 16,
-  zoom: { max: 4, def: 4, extra: 2 },
-  spawn: { x: 0, z: 0 },
+  zoom: { max: 4, initial: 4, extra: 2 },
+  center: { x: 0, z: 0 },
   tile_size: 128,
+  bounds: null,
+  north_positive: true,
+  player_tracker: null,
+  tiles_update_interval: 15,
 };
 let map: Leaflet.Map;
 let images: HTMLImageElement[];
@@ -61,7 +64,7 @@ afterEach(() => {
 
 function layer() {
   const health = vi.fn();
-  const layer = new MapTileLayer('/map', world, true, vi.fn(), health).addTo(map);
+  const layer = new MapTileLayer('/map', world, vi.fn(), health).addTo(map);
   return { layer, health };
 }
 
@@ -86,6 +89,63 @@ it('does not allocate or download tiles for unchanged indexes', async () => {
   expect(new Headers(requests.at(-1)!.options.headers).get('If-None-Match')).toBe('"index-one"');
   expect(image.isConnected).toBe(true);
 });
+
+it('splits a large viewport into disjoint bounded pages and revalidates each one', async () => {
+  const tiles = new MapTileLayer(
+    '/map',
+    { ...world, tile_size: limits.minTileSize },
+    vi.fn(),
+    vi.fn(),
+  );
+  const size = L.point(2048, 1080);
+  vi.spyOn(map, 'getSize').mockReturnValue(size);
+  index.tiles = [];
+  await tiles.refresh(map);
+  const count = requests.length;
+  expect(count).toBeGreaterThan(1);
+  const covered = new Set<string>();
+  let total = 0;
+  for (const { url } of requests) {
+    const params = new URL(url).searchParams;
+    const minX = Number(params.get('min_x'));
+    const maxX = Number(params.get('max_x'));
+    const minY = Number(params.get('min_y'));
+    const maxY = Number(params.get('max_y'));
+    const area = (maxX - minX + 1) * (maxY - minY + 1);
+    expect(area).toBeLessThanOrEqual(limits.maxViewportTiles);
+    total += area;
+    for (let x = minX; x <= maxX; x++) for (let y = minY; y <= maxY; y++) covered.add(`${x}_${y}`);
+  }
+  expect(covered.size).toBe(total);
+  expect(covered.has('0_0')).toBe(true);
+  expect(total).toBeGreaterThanOrEqual((size.x * size.y) / limits.minTileSize ** 2);
+  unchanged = true;
+  await tiles.refresh(map);
+  expect(requests).toHaveLength(count * 2);
+  for (const { options } of requests.slice(count))
+    expect(new Headers(options.headers).get('If-None-Match')).toBe('"index-one"');
+});
+
+it.each(['pending', 'failed'])(
+  'discards a %s replacement when the original revision returns',
+  async (state) => {
+    const { layer: tiles, health } = layer();
+    await tiles.refresh(map);
+    const good = images[0]!;
+    good.dispatchEvent(new Event('load'));
+    index.tiles[0]!.revision = 'two';
+    await tiles.refresh(map);
+    const late = images[1]!;
+    if (state === 'failed') late.dispatchEvent(new Event('error'));
+    index.tiles[0]!.revision = 'one';
+    await tiles.refresh(map);
+    late.dispatchEvent(new Event('load'));
+    expect(images).toHaveLength(2);
+    expect(good.isConnected).toBe(true);
+    expect(late.isConnected).toBe(false);
+    expect(health).toHaveBeenLastCalledWith(false);
+  },
+);
 
 it('waits for indexed images before completing Leaflet tile loading', async () => {
   vi.useFakeTimers();
@@ -191,19 +251,4 @@ it('overzoom uses the native tile level and aborts superseded viewport requests'
   tiles.remove();
   await pending;
   expect(oldSignal.aborted).toBe(true);
-});
-
-it('Squaremap shares per-tile retention without requesting a native index', async () => {
-  vi.useFakeTimers();
-  const tiles = new MapTileLayer('/map', world, false, vi.fn(), vi.fn()).addTo(map);
-  const first = images[0]!;
-  first.dispatchEvent(new Event('load'));
-  await vi.advanceTimersByTimeAsync(15000);
-  const before = images.length;
-  await tiles.refresh(map);
-  expect(images.length).toBeGreaterThan(before);
-  expect(requests).toHaveLength(0);
-  expect(first.isConnected).toBe(true);
-  for (const image of images.slice(before)) image.dispatchEvent(new Event('error'));
-  expect(first.isConnected).toBe(true);
 });

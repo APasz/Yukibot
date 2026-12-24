@@ -25,6 +25,7 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
+from _file import FileStamp, file_stamp
 from _json_data import is_mapping
 from _security import Power_Level
 from apps._logs import LogPattern
@@ -41,12 +42,10 @@ from apps._settings import (
     BoolSettingSpec,
     ChoiceOption,
     ChoiceSpec,
-    FileStamp,
     IntSettingSpec,
     Setting,
     Setting_Label,
     StringSettingSpec,
-    file_stamp,
 )
 from apps._tailer import Tailer
 from config import Activity_Manager

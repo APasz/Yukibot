@@ -31,6 +31,8 @@ class Power_Level(IntEnum):
 
 
 LOG_ACCESS = Power_Level.sudo
+MAP_READ_ACCESS = Power_Level.visitor
+MAP_WRITE_ACCESS = Power_Level.user
 
 
 class Access_Control:

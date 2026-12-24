@@ -30,9 +30,10 @@ from _discord import (
     RelayOutboundFormatOptions,
     render_plain_reference_prefix,
 )
-from _file import File_Utils, atomic_write_files, require_free_disk_space
+from _file import File_Utils, FileStamp, atomic_write_files, file_stamp, require_free_disk_space
 from _json_data import decode_json
 from _security import Power_Level
+from apps._map_models import MapCoordinate, MapReadiness
 from apps._logs import LogPattern, LogSource
 from apps._app import (
     AM_Receiver,
@@ -124,7 +125,11 @@ from apps.sevendays.installation import (
     sevendays_content_userdata_root,
     undead_legacy_download_cache_directory,
 )
-from apps.sevendays.map import MapTileIndex, SevenDaysMap, SevenDaysMapCache
+from apps.sevendays.map import (
+    SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS,
+    SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS as SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS,
+    SevenDaysMapProvider, SevenDaysPlayer, SevenDaysPlayerSnapshot,
+)
 from apps.sevendays.overhaul_settings import (
     HORDE_ENEMY_EXTRA, MAX_WANDERING_HORDE_ENEMIES, SevenDaysSettingGroup, undead_legacy_settings,
 )
@@ -177,7 +182,6 @@ from apps._save_storage import (
     PreparedSave, SaveZipEntries, extract_save_member, open_save_archive, same_terrain,
 )
 from config import Activity_Manager
-from map_annotations import MapCoordinate, MapReadiness
 from relay_notices import (
     GameDeathKind,
     GameDeathNotice,
@@ -191,7 +195,6 @@ log = logging.getLogger(__name__)
 
 type GameStatValue = int | float | str | bool | None
 type SevenDaysRuntimeLogSignature = tuple[int, int, int, int]
-type SevenDaysServerConfigSignature = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,13 +255,8 @@ class _SevenDaysServerConfigSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class _SevenDaysServerConfigCache:
-    signature: SevenDaysServerConfigSignature
+    signature: FileStamp
     snapshot: _SevenDaysServerConfigSnapshot
-
-
-def _sevendays_serverconfig_signature(pointer: Path) -> SevenDaysServerConfigSignature:
-    stat = pointer.stat()
-    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
 _SEVENDAYS_NEXUSMODS_GAME_DOMAIN = "7daystodie"
@@ -338,8 +336,6 @@ _SEVENDAYS_PLAYER_DETAIL_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX
     + r"(?P<index>\d+)\. id=(?P<entity_id>\d+),\s*(?P<player>.+), pos=\((?P<position>[^)]*)\).*$",
 )
-SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS: Final[float] = 5.0
-SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS: Final[float] = 3 * SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS
 _SEVENDAYS_PLAYER_CAPACITY_RE: Pattern[str] = re.compile(
     _SEVENDAYS_CONSOLE_LINE_PREFIX
     + r"(?:Max players\s*:\s*|GamePref\.ServerMaxPlayerCount\s*=\s*)(?P<capacity>\d+)\s*$",
@@ -3058,52 +3054,35 @@ class SevenDays(App[App_Config]):
     relay_notice_player_death_supported = True
     _serverconfig_cache: _SevenDaysServerConfigCache | None = None
     _overhaul_installation: UndeadLegacyInstallation | None = None
-    _rendered_map_cache: SevenDaysMapCache | None = None
     _map_rendering_at_start: bool | None = None
 
     @property
-    def map_readiness(self) -> MapReadiness:
-        return self.map_state()[0]
+    def map_provider(self) -> SevenDaysMapProvider:
+        return self._map_provider
 
-    def map_state(self) -> tuple[MapReadiness, SevenDaysMap | None]:
-        serverconfig = self._load_serverconfig_snapshot()
+    def _map_selection(self) -> MapReadiness | tuple[Path, str]:
+        try:
+            serverconfig = self._load_serverconfig_snapshot()
+        except ET.ParseError as error:
+            raise ValueError("Cannot select a map from invalid serverconfig.xml.") from error
         enabled = _sevendays_serverconfig_bool_from_value(
             serverconfig.value("EnableMapRendering"), property_name="EnableMapRendering",
         )
         if not enabled:
-            return MapReadiness.DISABLED, None
+            return MapReadiness.DISABLED
         if self._map_rendering_at_start is False and self.check_running():
-            return MapReadiness.RESTART_REQUIRED, None
+            return MapReadiness.RESTART_REQUIRED
         save = self._save_directory_path(serverconfig=serverconfig)
         if save is None:
-            return MapReadiness.WAITING_FOR_TILES, None
-        rendered = self._get_rendered_map_cache().load(
-            save=save, world_id=self._save_root_id(PurePosixPath(save.parent.name, save.name)),
-        )
-        return (MapReadiness.READY, rendered) if rendered is not None else (MapReadiness.WAITING_FOR_TILES, None)
-
-    def rendered_tile_index(self, rendered: SevenDaysMap) -> MapTileIndex:
-        return self._get_rendered_map_cache().tile_index(rendered)
-
-    def _get_rendered_map_cache(self) -> SevenDaysMapCache:
-        if self._rendered_map_cache is None:
-            self._rendered_map_cache = SevenDaysMapCache()
-        return self._rendered_map_cache
-
-    @property
-    def rendered_map(self) -> SevenDaysMap | None:
-        return self.map_state()[1]
-
-    @property
-    def supports_map(self) -> bool:
-        return True
+            return MapReadiness.WAITING_FOR_TILES
+        require_save_path(save.parents[2], save)
+        return save, self._save_root_id(PurePosixPath(save.parent.name, save.name))
 
     def __init__(self, bot: hikari.GatewayBot, am: Activity_Manager, cfg: App_Config):
         overhaul = load_undead_legacy_installation(cfg.directory)
         self._overhaul_installation = overhaul
         self._maintenance_lock = asyncio.Lock()
         self._profile_storage_lock = Lock()
-        self._rendered_map_cache = SevenDaysMapCache()
         self.manage_embed_color = 0xB91C1C if overhaul is None else 0x73E9B2
         self.proc_name = "7DaysToDie"
         self.proc_cmd = ["7DaysToDieServer", "-nographics"]
@@ -3127,7 +3106,7 @@ class SevenDays(App[App_Config]):
 
         serverconfig = _SevenDaysServerConfigSnapshot.load(file_settings)
         self._serverconfig_cache = _SevenDaysServerConfigCache(
-            signature=_sevendays_serverconfig_signature(file_settings),
+            signature=file_stamp(file_settings),
             snapshot=serverconfig,
         )
         self._telnet_port = _sevendays_telnet_port_from_snapshot(serverconfig)
@@ -3141,6 +3120,7 @@ class SevenDays(App[App_Config]):
         self._startup_error: str | None = None
         self.am_receiver = Receiver(self)
         self._players = Players(self)
+        self._map_provider = SevenDaysMapProvider(self._map_selection, self._players.map_snapshot)
         self._activities = Activities(self)
         self._matchers = Matchers(self, on_sandbox_options=self._activities.time_provider.update_sandbox_options)
 
@@ -3193,7 +3173,7 @@ class SevenDays(App[App_Config]):
         serverconfig_path = self.directory / "serverconfig.xml"
         cached = self._serverconfig_cache
         try:
-            signature = _sevendays_serverconfig_signature(serverconfig_path)
+            signature = file_stamp(serverconfig_path)
         except FileNotFoundError:
             if cached is None or not self.update_in_progress:
                 raise
@@ -3793,9 +3773,6 @@ class SevenDays(App[App_Config]):
     def connected_player_names(self) -> tuple[str, ...]:
         return self._players.connected_player_names()
 
-    def map_player_snapshot(self, *, save: Path) -> "SevenDaysPlayerSnapshot | None":
-        return self._players.map_snapshot(save=save)
-
     @property
     def sandbox_options_path(self) -> Path:
         return self.directory / _SEVENDAYS_YUKIBOT_DATA_RELATIVE_PATH / _SEVENDAYS_SANDBOX_OPTIONS_FILE_NAME
@@ -4107,24 +4084,6 @@ def _register_console_response_matchers(
         app._console_response_resetters.add(on_reset)
 
 
-@dataclass(frozen=True, slots=True)
-class SevenDaysPlayer:
-    entity_id: int
-    name: str
-    position: MapCoordinate | None
-
-
-@dataclass(frozen=True, slots=True)
-class SevenDaysPlayerSnapshot:
-    players: tuple[SevenDaysPlayer, ...]
-    save: Path | None
-    updated_at: float
-
-    @property
-    def remaining_seconds(self) -> float:
-        return max(0.0, SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS - (time.monotonic() - self.updated_at))
-
-
 class Players:
     def __init__(self, app: SevenDays) -> None:
         self.app = app
@@ -4262,7 +4221,7 @@ class Players:
         snapshot = self._snapshot
         return tuple(player.name for player in snapshot.players) if snapshot is not None else ()
 
-    def map_snapshot(self, *, save: Path) -> SevenDaysPlayerSnapshot | None:
+    def map_snapshot(self, save: Path) -> SevenDaysPlayerSnapshot | None:
         """Return fresh positions belonging to the save this process started with."""
         snapshot = self._snapshot
         if (

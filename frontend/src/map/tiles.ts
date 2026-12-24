@@ -1,4 +1,6 @@
 import type * as Leaflet from 'leaflet';
+import type { operations } from '../generated/api';
+import limits from '../generated/map-limits.json';
 import L from './leaflet';
 import { apiUrl, fetchJson, MAP_REQUEST_TIMEOUT_MS } from './api';
 import { isBounds } from './coordinates';
@@ -15,15 +17,32 @@ interface VisibleTile {
   ready: Leaflet.DoneCallback | null;
 }
 
-interface TileArea {
-  zoom: number;
-  min_x: number;
-  max_x: number;
-  min_y: number;
-  max_y: number;
+type TileArea = operations['workspace_map_index']['parameters']['query'];
+type TilePosition = Pick<Leaflet.Coords, 'x' | 'y' | 'z'>;
+
+interface IndexPage {
+  etag: string | null;
+  revisions: Map<string, string>;
+  bounds: TileIndex['bounds'];
 }
 
-function contains(area: TileArea, coords: { x: number; y: number; z: number }): boolean {
+function* pages(area: TileArea): Generator<TileArea> {
+  const width = Math.min(area.max_x - area.min_x + 1, limits.maxViewportTiles);
+  const height = Math.floor(limits.maxViewportTiles / width);
+  for (let x = area.min_x; x <= area.max_x; x += width) {
+    for (let y = area.min_y; y <= area.max_y; y += height) {
+      yield {
+        zoom: area.zoom,
+        min_x: x,
+        max_x: Math.min(area.max_x, x + width - 1),
+        min_y: y,
+        max_y: Math.min(area.max_y, y + height - 1),
+      };
+    }
+  }
+}
+
+function contains(area: TileArea, coords: TilePosition): boolean {
   return (
     coords.z === area.zoom &&
     coords.x >= area.min_x &&
@@ -33,29 +52,52 @@ function contains(area: TileArea, coords: { x: number; y: number; z: number }): 
   );
 }
 
-const tileKey = (coords: { x: number; y: number; z: number }) =>
-  `${coords.z}/${coords.x}_${coords.y}`;
+const tileKey = (coords: TilePosition) => `${coords.z}/${coords.x}_${coords.y}`;
+
+function validatePage(area: TileArea, index: TileIndex, etag: string | null): IndexPage {
+  if (
+    index.zoom !== area.zoom ||
+    !Array.isArray(index.tiles) ||
+    (index.bounds !== null && !isBounds(index.bounds))
+  )
+    throw new Error('Tile index is invalid.');
+  const revisions = new Map<string, string>();
+  for (const tile of index.tiles) {
+    if (
+      !tile ||
+      !Number.isInteger(tile.x) ||
+      !Number.isInteger(tile.y) ||
+      typeof tile.revision !== 'string' ||
+      !tile.revision
+    )
+      throw new Error('Tile index is invalid.');
+    const coords = { x: tile.x, y: tile.y, z: index.zoom };
+    if (!contains(area, coords)) throw new Error('Tile index is invalid.');
+    const key = tileKey(coords);
+    if (revisions.has(key)) throw new Error('Tile index contains duplicate tiles.');
+    revisions.set(key, tile.revision);
+  }
+  return { revisions, bounds: index.bounds, etag };
+}
 
 /** Keep each last good image until its revision's replacement has loaded. */
 export class MapTileLayer extends L.GridLayer {
   private readonly visible = new Map<string, VisibleTile>();
   private revisions = new Map<string, string>();
   private readonly request = new AbortController();
-  private legacyRevision: string;
   private failedTiles = 0;
   private pendingRequest: AbortController | null = null;
-  private lastIndex: { url: string; etag: string | null; data: TileIndex; area: TileArea } | null =
-    null;
+  private lastArea: TileArea | null = null;
+  private indexPages = new Map<string, IndexPage>();
 
   constructor(
     private readonly baseUrl: string,
     private readonly world: World,
-    private readonly indexed: boolean,
-    private readonly onIndex: (index: TileIndex) => void,
+    private readonly onBounds: (bounds: TileIndex['bounds']) => void,
     private readonly onHealth: (failed: boolean) => void,
   ) {
     super({
-      tileSize: world.tile_size ?? 512,
+      tileSize: world.tile_size,
       minZoom: 0,
       maxNativeZoom: world.zoom.max,
       maxZoom: world.zoom.max + world.zoom.extra,
@@ -63,9 +105,6 @@ export class MapTileLayer extends L.GridLayer {
       updateWhenZooming: false,
       keepBuffer: 2,
     });
-    this.legacyRevision = String(
-      Math.floor(Date.now() / ((world.tiles_update_interval ?? 15) * 1000)),
-    );
     this.on('tileunload', (event: Leaflet.TileEvent) => {
       const key = tileKey(event.coords);
       const tile = this.visible.get(key);
@@ -90,13 +129,11 @@ export class MapTileLayer extends L.GridLayer {
       timer: null,
       ready: done,
     };
-    this.visible.set(tileKey(coords), tile);
-    this.updateTile(tile);
-    if (
-      this.lastIndex &&
-      contains(this.lastIndex.area, coords) &&
-      !this.revisions.has(tileKey(coords))
-    ) {
+    const key = tileKey(coords);
+    this.visible.set(key, tile);
+    const revision = this.revisions.get(key);
+    if (revision) this.updateTile(tile, revision);
+    else if (this.lastArea && contains(this.lastArea, coords)) {
       // Leaflet registers the tile after createTile returns.
       queueMicrotask(() => this.completeTile(tile));
     }
@@ -141,10 +178,13 @@ export class MapTileLayer extends L.GridLayer {
     this.failedTiles += failed ? 1 : -1;
   }
 
-  private updateTile(tile: VisibleTile): void {
-    const revision = this.indexed ? this.revisions.get(tileKey(tile.coords)) : this.legacyRevision;
-    if (!revision || revision === tile.revision || revision === tile.desiredRevision) return;
+  private updateTile(tile: VisibleTile, revision: string): void {
+    if (revision === tile.desiredRevision) return;
     this.cancelImage(tile);
+    if (revision === tile.revision) {
+      this.setTileFailed(tile, false);
+      return;
+    }
     const image = new Image();
     tile.pending = image;
     tile.desiredRevision = revision;
@@ -166,13 +206,13 @@ export class MapTileLayer extends L.GridLayer {
     image.onerror = () => {
       if (this.request.signal.aborted || tile.pending !== image) return;
       this.cancelImage(tile);
-      this.setTileFailed(tile, this.indexed || tile.revision !== null);
+      this.setTileFailed(tile, true);
       this.completeTile(tile, new Error('Map tile could not be loaded.'));
       this.reportHealth();
     };
     tile.timer = window.setTimeout(() => {
       this.cancelImage(tile);
-      this.setTileFailed(tile, this.indexed || tile.revision !== null);
+      this.setTileFailed(tile, true);
       this.completeTile(tile, new Error('Map tile request timed out.'));
       this.reportHealth();
     }, MAP_REQUEST_TIMEOUT_MS);
@@ -184,13 +224,6 @@ export class MapTileLayer extends L.GridLayer {
   }
 
   async refresh(map: Leaflet.Map): Promise<void> {
-    if (!this.indexed) {
-      this.legacyRevision = String(
-        Math.floor(Date.now() / ((this.world.tiles_update_interval ?? 15) * 1000)),
-      );
-      for (const tile of this.visible.values()) this.updateTile(tile);
-      return;
-    }
     const zoom = Math.min(this.world.zoom.max, Math.max(0, Math.round(map.getZoom())));
     const tileSize = this.getTileSize();
     const center = map.project(map.getCenter(), zoom);
@@ -204,65 +237,67 @@ export class MapTileLayer extends L.GridLayer {
       min_y: Math.floor(bounds.min.y / tileSize.y) - 2,
       max_y: Math.floor((bounds.max.y - 1) / tileSize.y) + 2,
     };
-    const url = apiUrl(
-      this.baseUrl,
-      `/worlds/${encodeURIComponent(this.world.name)}/tiles/index`,
-      area,
-    );
     this.pendingRequest?.abort();
     const controller = new AbortController();
     this.pendingRequest = controller;
     try {
-      const cached = this.lastIndex?.url === url ? this.lastIndex : null;
-      const result = await fetchJson<TileIndex>(url, {
-        signal: AbortSignal.any([this.request.signal, controller.signal]),
-        headers: cached?.etag ? { 'If-None-Match': cached.etag } : {},
-      });
-      if (this.request.signal.aborted || this.pendingRequest !== controller) return;
-      const index = result?.data ?? cached?.data;
-      if (!index) throw new Error('Tile index response is missing.');
-      if (result) {
-        if (
-          index.zoom !== zoom ||
-          !Array.isArray(index.tiles) ||
-          (index.bounds !== null && !isBounds(index.bounds))
-        )
-          throw new Error('Tile index is invalid.');
-        const revisions = new Map<string, string>();
-        for (const tile of index.tiles) {
-          if (
-            !tile ||
-            !Number.isInteger(tile.x) ||
-            !Number.isInteger(tile.y) ||
-            typeof tile.revision !== 'string' ||
-            !tile.revision ||
-            !contains(area, { ...tile, z: zoom })
-          )
-            throw new Error('Tile index is invalid.');
-          const key = tileKey({ ...tile, z: zoom });
-          if (revisions.has(key)) throw new Error('Tile index contains duplicate tiles.');
-          revisions.set(key, tile.revision);
+      const signal = AbortSignal.any([this.request.signal, controller.signal]);
+      const next = new Map<string, IndexPage>();
+      let changed = false;
+      let page: IndexPage | undefined;
+      for (const range of pages(area)) {
+        const url = apiUrl(
+          this.baseUrl,
+          `/worlds/${encodeURIComponent(this.world.name)}/tiles/index`,
+          range,
+        );
+        const cached = this.indexPages.get(url);
+        const result = await fetchJson<TileIndex>(url, {
+          signal,
+          headers: cached?.etag ? { 'If-None-Match': cached.etag } : {},
+        });
+        if (signal.aborted) return;
+        page = result ? validatePage(range, result.data, result.etag) : cached;
+        if (!page) throw new Error('Tile index response is missing.');
+        if (result) changed = true;
+        next.set(url, page);
+      }
+      if (!page) return;
+      // Publish only after every page has passed validation.
+      changed ||= next.size !== this.indexPages.size;
+      if (changed) {
+        this.indexPages = next;
+        this.lastArea = area;
+        if (next.size === 1) this.revisions = page.revisions;
+        else {
+          this.revisions = new Map();
+          for (const { revisions } of next.values())
+            for (const [key, revision] of revisions) this.revisions.set(key, revision);
         }
-        // Commit only fully validated responses; a bad response must not poison revalidation.
-        this.lastIndex = { url, etag: result.etag, data: index, area };
-        this.revisions = revisions;
       }
-      for (const tile of this.visible.values()) {
-        if (!contains(area, tile.coords)) continue;
-        if (!this.revisions.has(tileKey(tile.coords))) {
-          this.cancelImage(tile);
-          tile.element.replaceChildren();
-          tile.revision = null;
-          this.setTileFailed(tile, false);
-          this.completeTile(tile);
-        } else this.updateTile(tile);
-      }
-      this.onIndex(index);
+      if (changed || this.failedTiles) this.refreshVisible(area);
+      this.onBounds(page.bounds);
       this.reportHealth();
     } catch (error) {
       if (!controller.signal.aborted && !this.request.signal.aborted) throw error;
     } finally {
       if (this.pendingRequest === controller) this.pendingRequest = null;
+    }
+  }
+
+  private refreshVisible(area: TileArea): void {
+    for (const [key, tile] of this.visible) {
+      if (!contains(area, tile.coords)) continue;
+      const revision = this.revisions.get(key);
+      if (revision) {
+        this.updateTile(tile, revision);
+      } else {
+        this.cancelImage(tile);
+        if (tile.revision) tile.element.replaceChildren();
+        tile.revision = null;
+        this.setTileFailed(tile, false);
+        if (tile.ready) this.completeTile(tile);
+      }
     }
   }
 }

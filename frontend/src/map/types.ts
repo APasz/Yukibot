@@ -11,17 +11,8 @@ export type World = Manifest['worlds'][number] & WorldSettings & { scale: number
 export type Tool = 'pan' | 'marker' | 'line';
 export type Tone = 'info' | 'success' | 'warning' | 'error';
 
-export interface Player extends Coordinate {
-  uuid?: string;
-  name: string;
-  display_name?: string;
-  world: string;
-}
-
-export interface PlayerResponse {
-  players: Player[];
-  max_age_seconds?: number;
-}
+export type Player = components['schemas']['MapPlayer'];
+export type PlayerResponse = components['schemas']['MapPlayerList'];
 
 export interface MapConfig {
   containerId: string;
@@ -52,7 +43,7 @@ export interface MapConfig {
 
 export interface MapApi {
   mount(config: MapConfig): void;
-  deleteAnnotation(containerId: string, annotationId: string): Promise<void>;
+  deleteAnnotation(containerId: string, annotationId: string, revision: number): Promise<void>;
 }
 
 declare global {

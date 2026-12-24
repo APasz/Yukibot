@@ -462,8 +462,6 @@ _SQUAREMAP_CONFIG_RELATIVE_PATHS: tuple[Path, ...] = (
     Path("squaremap/config.yml"),
     Path("config/squaremap/config.yml"),
 )
-_SQUAREMAP_WEB_ROOT_RELATIVE_PATH = Path("squaremap/web")
-_SQUAREMAP_WEB_ADDRESS_RE: re.Pattern[str] = re.compile(r"^\s*web-address\s*:\s*(?P<url>.+?)\s*$")
 _SQUAREMAP_WORLD_NAME = "minecraft_overworld"
 _MINECRAFT_CRASH_SUMMARY_IGNORED_PREFIXES: tuple[str, ...] = ("Preparing crash report with UUID ",)
 
@@ -2513,27 +2511,6 @@ def _squaremap_internal_webserver_port(pointer: Path) -> int | None:
     return webserver_port
 
 
-def _load_squaremap_web_address(pointer: Path) -> str | None:
-    if not pointer.exists():
-        return None
-    try:
-        lines = pointer.read_text(encoding="utf-8").splitlines()
-    except OSError as xcp:
-        log.warning("Failed to read Squaremap config at %s: %s", pointer, xcp)
-        return None
-    for line in lines:
-        match = _SQUAREMAP_WEB_ADDRESS_RE.match(line)
-        if match is None:
-            continue
-        candidate = match.group("url").split("#", 1)[0].strip().strip("\"'")
-        parsed = urlsplit(candidate)
-        if not parsed.scheme or parsed.hostname is None:
-            log.warning("Ignoring invalid Squaremap web-address at %s: %s", pointer, candidate)
-            return None
-        return candidate
-    return None
-
-
 class Mod_MC(Mod):
     def __init__(self, cfg: Mod_Config):
         self._detected_metadata = MinecraftModMetadata()
@@ -3595,17 +3572,6 @@ class Minecraft(App[Minecraft_Config]):
     def public_map_url(self) -> str | None:
         return self._squaremap_public_url()
 
-    @property
-    def map_proxy_url(self) -> str | None:
-        return self._squaremap_proxy_url()
-
-    @property
-    def map_proxy_root_path(self) -> Path | None:
-        if not self._has_squaremap_mod():
-            return None
-        root_path = self.directory / _SQUAREMAP_WEB_ROOT_RELATIVE_PATH
-        return root_path if root_path.is_dir() else None
-
     def apply_relay_advancements_enabled(self, enabled: bool) -> None:
         self.cfg.relay_advancements = enabled
 
@@ -3620,14 +3586,6 @@ class Minecraft(App[Minecraft_Config]):
         except ValueError as xcp:
             log.warning("Failed to build squaremap public URL for %s: %s", self.name, xcp)
             return None
-
-    def _squaremap_proxy_url(self) -> str | None:
-        if not self._has_squaremap_mod():
-            return None
-        local_web_address = _load_squaremap_web_address(_squaremap_config_path(self.directory))
-        if local_web_address is not None:
-            return local_web_address
-        return self._squaremap_public_url()
 
     def _has_enabled_matching_mod(self, matcher: Callable[[str], bool]) -> bool:
         mods = self.mods

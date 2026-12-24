@@ -11,32 +11,33 @@ import struct
 import threading
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Final, cast
 
-from map_annotations import MapCoordinate
+from pydantic import TypeAdapter
 
-_INDEX = r"-?[0-9]{1,10}"
-_TILE_INDEX = re.compile(_INDEX)
-_TILE_NAME = re.compile(rf"({_INDEX})_({_INDEX})\.png")
+from _file import FileStamp, optional_file_stamp
+from apps._map_models import (
+    MAX_MAP_ZOOM, MAX_TILE_INDEX, MAX_TILE_SIZE, MIN_TILE_INDEX, MIN_TILE_SIZE, TILE_INDEX, TILE_NAME_PATTERN,
+    MapAsset, MapCoordinate, MapIndexedTile, MapManifest, MapPlayer, MapPlayerList, MapPlayerTrackerSettings,
+    MapReadiness, MapTileIndexResponse, MapTileRange, MapWorldSettings, MapWorldSummary, MapZoomSettings,
+)
+
+SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS: Final = 5.0
+SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS: Final = 3 * SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS
+_VIEWPORT = TypeAdapter(MapTileIndexResponse)
+_TILE_NAME = re.compile(TILE_NAME_PATTERN)
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 _PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 _MAP_DISCOVERY_INTERVAL_SECONDS = 2.0
 MAP_TILE_UPDATE_INTERVAL_SECONDS = 15.0
 _MAX_METADATA_BYTES = 16 * 1024
-_MAX_VIEWPORT_TILES = 4096
 log = logging.getLogger(__name__)
 
-type _FileSignature = tuple[int, int, int, int]
 
-
-def _signature(info: os.stat_result) -> _FileSignature:
-    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
-
-
-def _revision(signature: _FileSignature) -> str:
+def _revision(signature: FileStamp) -> str:
     return "-".join(f"{part:x}" for part in signature)
 
 
@@ -48,42 +49,20 @@ def matches_etag(validator: str | None, etag: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class MapTileRange:
-    zoom: int
-    min_x: int
-    max_x: int
-    min_y: int
-    max_y: int
-
-    def __post_init__(self) -> None:
-        if any(type(value) is not int for value in (self.zoom, self.min_x, self.max_x, self.min_y, self.max_y)):
-            raise ValueError("Map tile coordinates must be integers.")
-        if not 0 <= self.zoom <= 16 or self.min_x > self.max_x or self.min_y > self.max_y:
-            raise ValueError("Invalid map tile range.")
-        if (self.max_x - self.min_x + 1) * (self.max_y - self.min_y + 1) > _MAX_VIEWPORT_TILES:
-            raise ValueError(f"Map tile range exceeds {_MAX_VIEWPORT_TILES} tiles.")
-        if any(not -(1 << 31) <= value < (1 << 31) for value in (self.min_x, self.max_x, self.min_y, self.max_y)):
-            raise ValueError("Map tile coordinates are outside the supported range.")
-
-
-@dataclass(frozen=True, slots=True)
 class MapTileIndex:
     """Validated tile revisions; PNG contents remain on disk."""
 
-    tiles: dict[tuple[int, int, int], _FileSignature] = field(default_factory=dict)
+    tiles: dict[tuple[int, int, int], FileStamp] = field(default_factory=dict)
     bounds: tuple[MapCoordinate, MapCoordinate] | None = None
 
     def viewport_response(self, area: MapTileRange) -> tuple[bytes, str]:
-        tiles = [
+        tiles: list[MapIndexedTile] = [
             {"x": x, "y": y, "revision": _revision(signature)}
             for x in range(area.min_x, area.max_x + 1)
             for y in range(area.min_y, area.max_y + 1)
             if (signature := self.tiles.get((area.zoom, x, y))) is not None
         ]
-        content = json.dumps({
-            "zoom": area.zoom, "tiles": tiles,
-            "bounds": [point.to_mapping() for point in self.bounds] if self.bounds is not None else None,
-        }, separators=(",", ":")).encode()
+        content = _VIEWPORT.dump_json({"zoom": area.zoom, "tiles": tiles, "bounds": self.bounds})
         return content, f'"{hashlib.sha256(content).hexdigest()}"'
 
 
@@ -98,6 +77,7 @@ class SevenDaysMap:
     initial_zoom: int
     center: MapCoordinate
     sample_tile: Path
+    root_identity: tuple[int, int]
 
     @classmethod
     def load(cls, *, save: Path, world_id: str) -> SevenDaysMap | None:
@@ -107,6 +87,7 @@ class SevenDaysMap:
             return None
         if not root.is_relative_to(save):
             raise ValueError("7D2D map directory is outside the selected save.")
+        info = root.stat()
         metadata = _contained_path(root, root / "mapinfo.json")
         if not metadata.is_file():
             return None
@@ -120,10 +101,10 @@ class SevenDaysMap:
         payload = cast(dict[str, object], raw)
         tile_size = payload.get("blockSize")
         max_zoom = payload.get("maxZoom")
-        if type(tile_size) is not int or not 16 <= tile_size <= 2048 or tile_size & (tile_size - 1):
-            raise ValueError("7D2D map blockSize must be a power of two between 16 and 2048.")
-        if type(max_zoom) is not int or not 0 <= max_zoom <= 16:
-            raise ValueError("7D2D map maxZoom must be between 0 and 16.")
+        if type(tile_size) is not int or not MIN_TILE_SIZE <= tile_size <= MAX_TILE_SIZE or tile_size & (tile_size - 1):
+            raise ValueError(f"7D2D map blockSize must be a power of two between {MIN_TILE_SIZE} and {MAX_TILE_SIZE}.")
+        if type(max_zoom) is not int or not 0 <= max_zoom <= MAX_MAP_ZOOM:
+            raise ValueError(f"7D2D map maxZoom must be between 0 and {MAX_MAP_ZOOM}.")
         preferred_zoom = max(0, max_zoom - 2)
         zoom_levels = (preferred_zoom, *(zoom for zoom in range(max_zoom, -1, -1) if zoom != preferred_zoom))
         for zoom in zoom_levels:
@@ -141,6 +122,7 @@ class SevenDaysMap:
                     initial_zoom=zoom,
                     center=MapCoordinate(x=(column + 0.5) * scale, z=(row + 0.5) * scale),
                     sample_tile=tile,
+                    root_identity=(info.st_dev, info.st_ino),
                 )
         return None
 
@@ -153,7 +135,7 @@ class SevenDaysMap:
         self, *, zoom: int, tile_name: str, if_none_match: str | None = None,
     ) -> tuple[bytes | None, str]:
         match = _TILE_NAME.fullmatch(tile_name)
-        if match is None or not 0 <= zoom <= self.max_zoom:
+        if match is None or type(zoom) is not int or not 0 <= zoom <= self.max_zoom:
             raise ValueError("Invalid 7D2D map tile coordinates.")
         x, y = map(_parse_index, match.groups())
         if x is None or y is None:
@@ -163,26 +145,28 @@ class SevenDaysMap:
         if not path.is_file():
             raise FileNotFoundError("This map tile has not been rendered.")
         with path.open("rb") as stream:
-            signature = _signature(os.fstat(stream.fileno()))
+            signature = FileStamp.from_stat(os.fstat(stream.fileno()))
+            if not _valid_tile_size(signature.size, self.tile_size):
+                raise OSError("7D2D map tile has an invalid file size.")
             etag = f'"{_revision(signature)}"'
             if matches_etag(if_none_match, etag):
                 return None, etag
-            content = stream.read(_maximum_tile_bytes(self.tile_size) + 1)
-            if signature != _signature(os.fstat(stream.fileno())):
+            content = stream.read(signature.size)
+            if len(content) != signature.size or signature != FileStamp.from_stat(os.fstat(stream.fileno())):
                 raise OSError("7D2D map tile changed while being read; retry shortly.")
-        if not _complete_tile(content[:33], content[-12:], len(content), self.tile_size):
+        if not _complete_tile(content[:33], content[-12:], self.tile_size):
             raise OSError("7D2D map tile is incomplete or invalid; waiting for it to be rendered again.")
         return content, etag
 
     def tile_index(self, previous: MapTileIndex | None = None) -> MapTileIndex:
-        tiles: dict[tuple[int, int, int], _FileSignature] = {}
+        tiles: dict[tuple[int, int, int], FileStamp] = {}
         min_x = min_z = float("inf")
         max_x = max_z = float("-inf")
         bounds_zoom = -1
         for zoom in range(self.max_zoom + 1):
             scale = self.tile_size * (1 << (self.max_zoom - zoom))
             for x, row, path in _tiles_at_zoom(self.root, zoom):
-                signature = _file_signature(path)
+                signature = optional_file_stamp(path)
                 key = (zoom, x, -row - 1)
                 if signature is None:
                     continue
@@ -240,21 +224,20 @@ def _contained_path(root: Path, path: Path) -> Path:
 
 
 def _parse_index(value: str) -> int | None:
-    if _TILE_INDEX.fullmatch(value) is None:
+    if TILE_INDEX.fullmatch(value) is None:
         return None
     index = int(value)
-    return index if -(1 << 31) <= index < (1 << 31) else None
+    return index if MIN_TILE_INDEX <= index <= MAX_TILE_INDEX else None
 
 
-def _maximum_tile_bytes(tile_size: int) -> int:
+def _valid_tile_size(size: int, tile_size: int) -> bool:
     # Allow uncompressed 16-bit RGBA data plus PNG/zlib framing overhead.
-    return tile_size * tile_size * 8 + 65536
+    return 57 <= size <= tile_size * tile_size * 8 + 65536
 
 
-def _complete_tile(header: bytes, tail: bytes, size: int, tile_size: int) -> bool:
+def _complete_tile(header: bytes, tail: bytes, tile_size: int) -> bool:
     return (
-        57 <= size <= _maximum_tile_bytes(tile_size)
-        and len(header) == 33
+        len(header) == 33
         and header.startswith(_PNG_HEADER)
         and struct.unpack(">II", header[16:24]) == (tile_size, tile_size)
         and zlib.crc32(header[12:29]) == struct.unpack(">I", header[29:33])[0]
@@ -264,44 +247,124 @@ def _complete_tile(header: bytes, tail: bytes, size: int, tile_size: int) -> boo
 
 def _has_tile_data(path: Path, tile_size: int) -> bool:
     try:
-        if not path.is_file():
-            return False
         with path.open("rb") as stream:
             header = stream.read(33)
-            size = stream.seek(0, os.SEEK_END)
-            if size < 12:
+            if not _valid_tile_size(stream.seek(0, os.SEEK_END), tile_size):
                 return False
             stream.seek(-12, os.SEEK_END)
-            return _complete_tile(header, stream.read(12), size, tile_size)
+            return _complete_tile(header, stream.read(12), tile_size)
     except FileNotFoundError:
         return False
 
 
-def _file_signature(path: Path) -> _FileSignature | None:
-    try:
-        info = path.stat()
-    except FileNotFoundError:
-        return None
-    return _signature(info)
+@dataclass(frozen=True, slots=True)
+class SevenDaysPlayer:
+    entity_id: int
+    name: str
+    position: MapCoordinate | None
 
 
-class SevenDaysMapCache:
-    """Coalesce discovery across concurrent requests without caching tile contents."""
+@dataclass(frozen=True, slots=True)
+class SevenDaysPlayerSnapshot:
+    players: tuple[SevenDaysPlayer, ...]
+    save: Path | None
+    updated_at: float
 
-    def __init__(self) -> None:
+    @property
+    def remaining_seconds(self) -> float:
+        return max(0.0, SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS - (time.monotonic() - self.updated_at))
+
+
+class SevenDaysMapProvider:
+    """Resolve the configured save and share discovery and tile revisions across readers."""
+
+    def __init__(
+        self, selection: Callable[[], MapReadiness | tuple[Path, str]],
+        players: Callable[[Path], SevenDaysPlayerSnapshot | None],
+    ) -> None:
+        self._selection = selection
+        self._players = players
         self._lock = threading.Lock()
         self._index_lock = threading.Lock()
         self._identity: tuple[Path, str] | None = None
-        self._metadata_signature: _FileSignature | None = None
-        self._sample_signature: _FileSignature | None = None
+        self._metadata_signature: FileStamp | None = None
+        self._sample_signature: FileStamp | None = None
         self._map: SevenDaysMap | None = None
         self._expires_at = 0.0
-        self._index_identity: tuple[Path, str, int, int] | None = None
+        self._index_identity: tuple[Path, tuple[int, int], str, int, int] | None = None
         self._index = MapTileIndex()
         self._index_expires_at = 0.0
 
+    def state(self) -> tuple[MapReadiness, SevenDaysMap | None]:
+        selection = self._selection()
+        if isinstance(selection, MapReadiness):
+            return selection, None
+        save, world_id = selection
+        rendered = self._load(save=save, world_id=world_id)
+        if rendered is None:
+            return MapReadiness.WAITING_FOR_TILES, None
+        return MapReadiness.READY, rendered
+
+    def manifest(self) -> MapManifest:
+        readiness, rendered = self.state()
+        if rendered is None:
+            return MapManifest(readiness=readiness, initial_world_name=None, worlds=())
+        world = MapWorldSummary(name=rendered.world_id, display_name=rendered.display_name)
+        return MapManifest(readiness=readiness, initial_world_name=world.name, worlds=(world,))
+
+    def validate_world(self, world_name: str) -> None:
+        self._world(world_name)
+
+    def _world(self, world_name: str) -> SevenDaysMap:
+        _, rendered = self.state()
+        if rendered is None or rendered.world_id != world_name:
+            raise FileNotFoundError("The requested map is unavailable for the selected save.")
+        return rendered
+
+    def settings(self, world_name: str) -> MapWorldSettings:
+        rendered = self._world(world_name)
+        bounds = self.tile_index(rendered).bounds
+        center = rendered.center if bounds is None else MapCoordinate(
+            x=(bounds[0].x + bounds[1].x) / 2, z=(bounds[0].z + bounds[1].z) / 2,
+        )
+        return MapWorldSettings(
+            zoom=MapZoomSettings(max=rendered.max_zoom, initial=rendered.initial_zoom, extra=2),
+            center=center, bounds=bounds, tile_size=rendered.tile_size, north_positive=True,
+            player_tracker=MapPlayerTrackerSettings(
+                update_interval=SEVENDAYS_PLAYER_POLL_INTERVAL_SECONDS,
+                max_age_seconds=SEVENDAYS_PLAYER_SNAPSHOT_MAX_AGE_SECONDS,
+            ),
+            tiles_update_interval=MAP_TILE_UPDATE_INTERVAL_SECONDS,
+        )
+
+    def players(self, world_name: str) -> MapPlayerList:
+        rendered = self._world(world_name)
+        snapshot = self._players(rendered.save)
+        if snapshot is None:
+            return MapPlayerList(players=(), max_age_seconds=0)
+        return MapPlayerList(
+            players=tuple(
+                MapPlayer(id=str(player.entity_id), name=player.name, x=player.position.x, z=player.position.z)
+                for player in snapshot.players if player.position is not None
+            ),
+            max_age_seconds=snapshot.remaining_seconds,
+        )
+
+    def tile(self, world_name: str, zoom: int, tile_name: str, if_none_match: str | None = None) -> MapAsset:
+        rendered = self._world(world_name)
+        return rendered.read_tile_result(zoom=zoom, tile_name=tile_name, if_none_match=if_none_match)
+
+    def viewport(
+        self, world_name: str, area: MapTileRange, if_none_match: str | None = None,
+    ) -> MapAsset:
+        rendered = self._world(world_name)
+        if area.zoom > rendered.max_zoom:
+            raise ValueError("Invalid map tile zoom.")
+        content, etag = self.tile_index(rendered).viewport_response(area)
+        return (None if matches_etag(if_none_match, etag) else content), etag
+
     def tile_index(self, rendered: SevenDaysMap) -> MapTileIndex:
-        identity = (rendered.root, rendered.world_id, rendered.tile_size, rendered.max_zoom)
+        identity = (rendered.root, rendered.root_identity, rendered.world_id, rendered.tile_size, rendered.max_zoom)
         with self._index_lock:
             now = time.monotonic()
             if self._index_identity != identity or now >= self._index_expires_at:
@@ -311,15 +374,15 @@ class SevenDaysMapCache:
                 self._index_expires_at = time.monotonic() + MAP_TILE_UPDATE_INTERVAL_SECONDS
             return self._index
 
-    def load(self, *, save: Path, world_id: str) -> SevenDaysMap | None:
+    def _load(self, *, save: Path, world_id: str) -> SevenDaysMap | None:
         identity = (save, world_id)
         with self._lock:
             now = time.monotonic()
-            metadata_signature: _FileSignature | None = None
+            metadata_signature: FileStamp | None = None
             try:
-                metadata_signature = _file_signature(save / "map" / "mapinfo.json")
+                metadata_signature = optional_file_stamp(save / "map" / "mapinfo.json")
                 sample_signature = (
-                    _file_signature(self._map.sample_tile)
+                    optional_file_stamp(self._map.sample_tile)
                     if identity == self._identity and self._map is not None else None
                 )
                 if (
@@ -329,12 +392,12 @@ class SevenDaysMapCache:
                     return self._map
                 self._map = SevenDaysMap.load(save=save, world_id=world_id)
                 self._metadata_signature = metadata_signature
-                self._sample_signature = _file_signature(self._map.sample_tile) if self._map is not None else None
+                self._sample_signature = optional_file_stamp(self._map.sample_tile) if self._map is not None else None
             except (OSError, ValueError) as xcp:
                 log.warning("7D2D rendered map is unavailable in %s: %s", save, xcp)
                 self._map = None
                 self._metadata_signature = metadata_signature
                 self._sample_signature = None
             self._identity = identity
-            self._expires_at = now + _MAP_DISCOVERY_INTERVAL_SECONDS
+            self._expires_at = time.monotonic() + _MAP_DISCOVERY_INTERVAL_SECONDS
             return self._map

@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 from _audit import audit_log
 from _errors import require_type
-from _file import atomic_write_files
+from _file import FileStamp, atomic_write_files, file_stamp, optional_file_stamp
 from _security import Power_Level
 from apps._config import App_Config, AppVersion, normalise_app_version
 from apps._save_transactions import RECOVERY_REQUIRED, pending_import
@@ -59,26 +59,12 @@ def reference_ids(values: Iterable[str]) -> ReferenceOptions:
     return {name: name for name in sorted(values, key=lambda name: (name.casefold(), name))}
 
 
-type FileStamp = tuple[int, int, int, int, int]
-
-
-def file_stamp(path: Path) -> FileStamp:
-    info = path.stat()
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
 def watch_settings_files(*paths: Path) -> Callable[[], None]:
     """Guard files merged from disk during a save, including optional sources."""
-    def stamp(path: Path) -> FileStamp | None:
-        try:
-            return file_stamp(path)
-        except FileNotFoundError:
-            return None
-
-    originals = {path: stamp(path) for path in paths}
+    originals = {path: optional_file_stamp(path) for path in paths}
 
     def check() -> None:
-        if any(stamp(path) != original for path, original in originals.items()):
+        if any(optional_file_stamp(path) != original for path, original in originals.items()):
             raise SettingsConflictError("Configuration changed on disk during the update. Reload and try again.")
 
     return check

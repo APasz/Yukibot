@@ -1,275 +1,135 @@
-"""HTTP registration for app map and annotation routes."""
+"""Authenticated node endpoints for rendered maps."""
 
-from __future__ import annotations
+# pyright: reportUnusedFunction=false
 
-import json
-import logging
 from collections.abc import Callable
-from urllib.parse import quote
+from typing import Annotated, NamedTuple
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 
-from _async_utils import run_blocking
-from apps.sevendays.map import MapTileRange
+from _api_forms import PrivateFormRoute
+from _async_utils import run_blocking_owned
+from _security import MAP_READ_ACCESS, MAP_WRITE_ACCESS
 from apps._app import App
-from map_annotations import MapAnnotationDraft
+from apps._map_models import (
+    AnnotationId, MapAnnotation, MapAnnotationDraft, MapAnnotationEdit, MapAnnotationList, MapAnnotationSelection,
+    MapAsset, MapManifest, MapPath, MapPlayerList, MapTileIndexResponse, MapTileName, MapTileRange, MapWorldId,
+    MapWorldSettings, MapZoom,
+)
 from mod_web_auth import ModWebUser
-from .map_service import NodeMapService, NodeMapProxyResponse
-from .route_contracts import NodeAuthenticatedRouteService
 from node_auth import NodeApiScope
+from .map_service import InvalidAnnotationStore, NodeMapService
+from .request_auth import NodeRequestContext
+from .route_contracts import NodeAuthenticatedRouteService
 
-_MAP_SOURCE_HEADER_NAME = "X-Yukibot-Map-Source"
-_MAP_CACHE_UPDATED_AT_HEADER_NAME = "X-Yukibot-Map-Cache-Updated-At"
+
+class _Grant(NamedTuple):
+    app: App
+    context: NodeRequestContext
 
 
-def _response_headers(proxy_response: NodeMapProxyResponse) -> dict[str, str]:
-    headers = dict(proxy_response.headers)
-    headers[_MAP_SOURCE_HEADER_NAME] = "stale" if proxy_response.is_stale else "live"
-    if proxy_response.cache_updated_at_unix_ms is not None:
-        headers[_MAP_CACHE_UPDATED_AT_HEADER_NAME] = str(proxy_response.cache_updated_at_unix_ms)
-    return headers
+def _asset_response(asset: MapAsset, media_type: str) -> Response:
+    content, etag = asset
+    headers = {"Cache-Control": "private, no-cache", "ETag": etag, "X-Content-Type-Options": "nosniff"}
+    if content is None:
+        return Response(status_code=304, headers=headers)
+    return Response(content, media_type=media_type, headers=headers)
+
+
+async def _execute[**P, T](fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    try:
+        return await run_blocking_owned(fn, *args, **kwargs)
+    except FileNotFoundError as error:
+        raise HTTPException(404, "This map or tile is unavailable for the configured save.") from error
+    except InvalidAnnotationStore as error:
+        raise HTTPException(500, "The map annotation file is invalid. Ask an admin to check it.") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid map data or coordinates.") from error
+    except OSError as error:
+        raise HTTPException(503, "Map data is temporarily unavailable.") from error
+
 
 def register_map_routes(
-    nicegui_app: FastAPI,
-    *,
-    auth: NodeAuthenticatedRouteService,
-    resolve_app: Callable[[str], App],
+    nicegui_app: FastAPI, *, auth: NodeAuthenticatedRouteService, resolve_app: Callable[[str], App],
     map_annotation_creator_name: Callable[[App, int, ModWebUser | None], str | None],
-    maps: NodeMapService,
-    api_prefix: str,
-    traffic_log: logging.Logger,
+    maps: NodeMapService, api_prefix: str,
 ) -> None:
-    """Register app map, map-proxy, and map-annotation endpoints."""
+    prefix = f"{api_prefix}/apps/{{app_name}}/map"
+    router = APIRouter(prefix=prefix, route_class=PrivateFormRoute)
+    tiles = APIRouter(prefix=prefix)
 
-    async def _proxy_response(
-        app: App,
-        relative_path: str,
-        raw_query: str,
-        *,
-        allow_stale_on_error: bool = False,
-    ) -> NodeMapProxyResponse:
-        return await run_blocking(
-            lambda: maps.proxy_response(
-                app=app,
-                relative_path=relative_path,
-                raw_query=raw_query,
-                allow_stale_on_error=allow_stale_on_error,
-            )
-        )
+    async def access(request: Request, app_name: str) -> _Grant:
+        write = request.method == "POST"
+        scope = NodeApiScope.MAP_WRITE if write else NodeApiScope.MAP_READ
+        context = auth.require_access(request, None, app_name=app_name, scopes=(scope,))
+        level = MAP_WRITE_ACCESS if write else MAP_READ_ACCESS
+        context = await auth.require_actor_level(auth.require_actor(context), level)
+        return _Grant(resolve_app(app_name), context)
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/manifest")
-    async def _map_manifest(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
+    @router.get(MapPath.MANIFEST)
+    async def manifest(grant: Annotated[_Grant, Depends(access)]) -> MapManifest:
+        return await _execute(maps.provider(grant.app).manifest)
+
+    @router.get(MapPath.SETTINGS)
+    async def settings(grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId) -> MapWorldSettings:
+        return await _execute(maps.provider(grant.app).settings, world_name)
+
+    @router.get(MapPath.PLAYERS)
+    async def players(grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId) -> MapPlayerList:
+        return await _execute(maps.provider(grant.app).players, world_name)
+
+    @tiles.get(MapPath.INDEX, response_model=MapTileIndexResponse)
+    async def tile_index(
+        grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId, area: Annotated[MapTileRange, Query()],
+        if_none_match: Annotated[str | None, Header()] = None,
     ) -> Response:
-        traffic_log.info("Node API map manifest request: node=%s app=%s", auth.node_name, app_name)
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        manifest, source = await run_blocking(maps.build_manifest_result, app)
-        return Response(
-            content=json.dumps(manifest.to_mapping()),
-            media_type="application/json",
-            headers=_response_headers(source),
-        )
+        asset = await _execute(maps.provider(grant.app).viewport, world_name, area, if_none_match)
+        return _asset_response(asset, "application/json")
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/annotations")
-    async def _map_annotations(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API map annotation list request: node=%s app=%s", auth.node_name, app_name)
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        annotations = await run_blocking(maps.build_annotation_list, app)
-        return annotations.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/map/annotations")
-    async def _create_map_annotation(
-        app_name: str,
-        payload: dict[str, object],
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info("Node API map annotation create request: node=%s app=%s", auth.node_name, app_name)
-        context = auth.require_access(
-            request,
-            access_token,
-            app_name=app_name,
-            scopes=(NodeApiScope.MAP_WRITE,),
-        )
-        context = auth.require_actor(context)
-        actor_user_id = context.require_actor_user_id()
-        app = resolve_app(app_name)
-        draft = MapAnnotationDraft.from_mapping(payload)
-        context = auth.with_current_web_user(context, request)
-        created_by_name = map_annotation_creator_name(
-            app,
-            actor_user_id,
-            context.web_user,
-        )
-        result = await run_blocking(
-            lambda: maps.create_annotation(
-                app=app,
-                draft=draft,
-                created_by_user_id=actor_user_id,
-                created_by_name=created_by_name,
-            )
-        )
-        return result.to_mapping()
-
-    @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/map/annotations/{{annotation_id}}/delete")
-    async def _delete_map_annotation(
-        app_name: str,
-        annotation_id: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> dict[str, object]:
-        traffic_log.info(
-            "Node API map annotation delete request: node=%s app=%s annotation_id=%s",
-            auth.node_name,
-            app_name,
-            annotation_id,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_WRITE,))
-        app = resolve_app(app_name)
-        result = await run_blocking(
-            lambda: maps.delete_annotation(app=app, annotation_id=annotation_id)
-        )
-        return result.to_mapping()
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/players")
-    async def _map_players(
-        app_name: str,
-        request: Request,
-        access_token: str | None = None,
+    @tiles.get(MapPath.TILE, response_class=Response)
+    async def tile(
+        grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId, zoom: MapZoom, tile_name: MapTileName,
+        if_none_match: Annotated[str | None, Header()] = None,
     ) -> Response:
-        traffic_log.info("Node API map players request: node=%s app=%s", auth.node_name, app_name)
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        proxy_response = await run_blocking(maps.players_response, app, request.url.query)
-        return Response(
-            content=proxy_response.content,
-            media_type=proxy_response.media_type,
-            headers=_response_headers(proxy_response),
+        asset = await _execute(maps.provider(grant.app).tile, world_name, zoom, tile_name, if_none_match)
+        return _asset_response(asset, "image/png")
+
+    @router.get(MapPath.ANNOTATIONS)
+    async def annotations(grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId) -> MapAnnotationList:
+        app, context = grant
+        return await _execute(maps.annotations, app, world_name, context.require_actor_user_id())
+
+    @router.post(MapPath.ANNOTATIONS)
+    async def create(
+        grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId,
+        payload: MapAnnotationDraft,
+    ) -> MapAnnotation:
+        app, context = grant
+        actor = context.require_actor_user_id()
+        return await _execute(
+            maps.change_annotation, app, world_name, actor, payload,
+            creator_name=map_annotation_creator_name(app, actor, context.web_user),
         )
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/worlds/{{world_name}}/settings")
-    async def _map_world_settings(
-        app_name: str,
-        world_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> Response:
-        traffic_log.info(
-            "Node API map world settings request: node=%s app=%s world=%s",
-            auth.node_name,
-            app_name,
-            world_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        proxy_response = await run_blocking(maps.world_response, app, world_name, "settings", request.url.query)
-        return Response(
-            content=proxy_response.content,
-            media_type=proxy_response.media_type,
-            headers=_response_headers(proxy_response),
+    @router.post(MapPath.EDIT)
+    async def edit(
+        grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId,
+        annotation_id: AnnotationId, payload: MapAnnotationEdit,
+    ) -> MapAnnotation:
+        app, context = grant
+        return await _execute(
+            maps.change_annotation, app, world_name, context.require_actor_user_id(), payload, annotation_id=annotation_id,
         )
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/worlds/{{world_name}}/markers")
-    async def _map_world_markers(
-        app_name: str,
-        world_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> Response:
-        traffic_log.info(
-            "Node API map world markers request: node=%s app=%s world=%s",
-            auth.node_name,
-            app_name,
-            world_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        proxy_response = await run_blocking(maps.world_response, app, world_name, "markers", request.url.query)
-        return Response(
-            content=proxy_response.content,
-            media_type=proxy_response.media_type,
-            headers=_response_headers(proxy_response),
+    @router.post(MapPath.DELETE)
+    async def delete(
+        grant: Annotated[_Grant, Depends(access)], world_name: MapWorldId,
+        annotation_id: AnnotationId, payload: MapAnnotationSelection,
+    ) -> MapAnnotation:
+        app, context = grant
+        return await _execute(
+            maps.change_annotation, app, world_name, context.require_actor_user_id(), payload, annotation_id=annotation_id,
         )
 
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/worlds/{{world_name}}/tiles/{{z}}/{{tile_name}}")
-    async def _map_world_tile(
-        app_name: str,
-        world_name: str,
-        z: int,
-        tile_name: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> Response:
-        traffic_log.info(
-            "Node API map tile request: node=%s app=%s world=%s z=%s tile=%s",
-            auth.node_name,
-            app_name,
-            world_name,
-            z,
-            tile_name,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        proxy_response = await run_blocking(
-            maps.tile_response, app, world_name, z, tile_name, request.url.query,
-            if_none_match=request.headers.get("if-none-match"),
-        )
-        return Response(
-            content=proxy_response.content,
-            media_type=proxy_response.media_type,
-            headers=_response_headers(proxy_response),
-            status_code=proxy_response.status_code,
-        )
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/worlds/{{world_name}}/tiles/index")
-    async def _map_tile_index(
-        app_name: str, world_name: str, request: Request,
-        zoom: int, min_x: int, max_x: int, min_y: int, max_y: int,
-        access_token: str | None = None,
-    ) -> Response:
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        try:
-            area = MapTileRange(zoom=zoom, min_x=min_x, max_x=max_x, min_y=min_y, max_y=max_y)
-        except ValueError as xcp:
-            raise HTTPException(400, str(xcp)) from xcp
-        result = await run_blocking(maps.tile_index_response, app, world_name, area, request.headers.get("if-none-match"))
-        return Response(
-            content=result.content, media_type=result.media_type,
-            headers=_response_headers(result), status_code=result.status_code,
-        )
-
-    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/map/assets/{{asset_path:path}}")
-    async def _map_asset(
-        app_name: str,
-        asset_path: str,
-        request: Request,
-        access_token: str | None = None,
-    ) -> Response:
-        traffic_log.info(
-            "Node API map asset request: node=%s app=%s asset=%s",
-            auth.node_name,
-            app_name,
-            asset_path,
-        )
-        auth.require_access(request, access_token, app_name=app_name, scopes=(NodeApiScope.MAP_READ,))
-        app = resolve_app(app_name)
-        proxy_response = await _proxy_response(
-            app,
-            f"images/{quote(asset_path, safe='/')}",
-            request.url.query,
-        )
-        return Response(
-            content=proxy_response.content,
-            media_type=proxy_response.media_type,
-            headers=_response_headers(proxy_response),
-        )
+    nicegui_app.include_router(router)
+    nicegui_app.include_router(tiles)

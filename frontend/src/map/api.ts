@@ -2,8 +2,6 @@ export const MAP_REQUEST_TIMEOUT_MS = 15000;
 
 export interface JsonResult<T> {
   data: T;
-  source: 'live' | 'stale';
-  updatedAt: number | null;
   etag: string | null;
 }
 
@@ -54,11 +52,8 @@ export async function fetchJson<T>(
     }
     const data: T = await response.json();
     signal.throwIfAborted();
-    const updatedAt = Number(response.headers.get('X-Yukibot-Map-Cache-Updated-At'));
     return {
       data,
-      source: response.headers.get('X-Yukibot-Map-Source') === 'stale' ? 'stale' : 'live',
-      updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : null,
       etag: response.headers.get('ETag'),
     };
   } finally {

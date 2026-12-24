@@ -1,0 +1,8 @@
+{
+  "maxViewportTiles": 4096,
+  "maxAnnotationPoints": 4096,
+  "minTileSize": 16,
+  "maxTileSize": 2048,
+  "maxZoom": 16,
+  "maxExtraZoom": 8
+}

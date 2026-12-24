@@ -62,7 +62,7 @@ describe('bounded JSON requests', () => {
     expect(json).not.toHaveBeenCalled();
   });
 
-  it('propagates API errors and cache freshness', async () => {
+  it('propagates API errors and entity tags', async () => {
     vi.stubGlobal(
       'fetch',
       vi
@@ -77,16 +77,12 @@ describe('bounded JSON requests', () => {
       vi.fn().mockResolvedValue(
         new Response('{}', {
           headers: {
-            'X-Yukibot-Map-Source': 'stale',
-            'X-Yukibot-Map-Cache-Updated-At': '1234',
             ETag: '"one"',
           },
         }),
       ),
     );
     expect(await fetchJson('/cached')).toMatchObject({
-      source: 'stale',
-      updatedAt: 1234,
       etag: '"one"',
     });
   });

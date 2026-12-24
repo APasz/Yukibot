@@ -107,7 +107,7 @@ class NodeHttpError(RuntimeError):
         return message, ()
 
 
-def _remote_map_unavailable_error(
+def _remote_unavailable_error(
     *,
     node: ModWebNodeLink,
     error: Exception,
@@ -115,14 +115,10 @@ def _remote_map_unavailable_error(
 ) -> Exception:
     timed_out = isinstance(error, asyncio.TimeoutError)
     reason = "did not respond in time" if timed_out else "is temporarily unavailable"
-    recovery = (
-        "The map will retry automatically."
-        if automatic_retry
-        else "Refresh the map to check whether the change was applied before trying again."
-    )
-    return _http_exception(
-        504 if timed_out else 503, f"{node.label} {reason}. {recovery}"
-    )
+    detail = f"{node.label} {reason}."
+    if not automatic_retry:
+        detail += " Check whether the change was applied before trying again."
+    return _http_exception(504 if timed_out else 503, detail)
 
 
 class NodeHttpTransport:
@@ -264,7 +260,7 @@ class NodeHttpTransport:
                     if method == "GET":
                         self.record_failure(node)
                     if passthrough_errors:
-                        raise _remote_map_unavailable_error(
+                        raise _remote_unavailable_error(
                             node=node,
                             error=xcp,
                             automatic_retry=method == "GET",
@@ -282,7 +278,11 @@ class NodeHttpTransport:
                 )
                 await asyncio.sleep(_REMOTE_NODE_GET_RETRY_DELAY_SECONDS)
             except NodeHttpError as xcp:
-                if method == "GET" and xcp.status_code in {500, 502, 503, 504}:
+                # An invalid annotation store or unavailable map file is local to that resource.
+                if method == "GET" and (
+                    xcp.status_code in {502, 504}
+                    or (xcp.status_code in {500, 503} and NodeApiScope.MAP_READ not in scopes)
+                ):
                     self.record_failure(node)
                 if passthrough_errors:
                     raise _http_exception(xcp.status_code, xcp.detail) from xcp
@@ -371,6 +371,7 @@ class NodeHttpTransport:
         json_payload: Mapping[str, object] | None = None,
         timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
         request: Request | None = None,
+        if_none_match: str | None = None,
         passthrough_errors: bool = False,
     ) -> StarletteResponse:
         transfer_id: int | None = None
@@ -418,6 +419,8 @@ class NodeHttpTransport:
                 ):
                     if (value := request.headers.get(header)) is not None:
                         upstream_headers[header] = value
+            if if_none_match is not None:
+                upstream_headers["If-None-Match"] = if_none_match
             timeout_config = self.client_timeout(timeout, streaming=True)
             if json_payload is None:
                 response_context = session.get(
@@ -432,7 +435,7 @@ class NodeHttpTransport:
                 response: aiohttp.ClientResponse = await response_context.__aenter__()
             except (aiohttp.ClientError, asyncio.TimeoutError) as xcp:
                 if passthrough_errors:
-                    raise _remote_map_unavailable_error(
+                    raise _remote_unavailable_error(
                         node=node, error=xcp, automatic_retry=True
                     ) from xcp
                 raise RuntimeError(
@@ -477,8 +480,6 @@ class NodeHttpTransport:
                         "Last-Modified",
                         "Accept-Ranges",
                         "Content-Range",
-                        "X-Yukibot-Map-Source",
-                        "X-Yukibot-Map-Cache-Updated-At",
                     )
                     if (header_value := response.headers.get(header_name))
                 }

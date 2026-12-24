@@ -395,11 +395,7 @@ class NodeApiService:
             runtime_http_exception=self._runtime_http_exception,
             traffic_log=traffic_log,
         )
-        self.maps = map_service.NodeMapService(
-            node_name=lambda: self.node_name,
-            http_exception=_http_exception,
-            logger=log,
-        )
+        self.maps = map_service.NodeMapService(self._require_acl)
         self._mod_service = mod_service.NodeModService(
             node_name=lambda: self.node_name,
             require_acl=self._require_acl,
@@ -654,7 +650,6 @@ class NodeApiService:
             map_annotation_creator_name=self._map_annotation_creator_name,
             maps=self.maps,
             api_prefix=_NODE_API_PREFIX,
-            traffic_log=traffic_log,
         )
 
         downloads = self._downloads

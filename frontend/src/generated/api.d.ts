@@ -638,15 +638,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/contracts/map/manifest": {
+    "/api/workspace/{node_name}/{app_name}/map/manifest": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Contract Only */
-        get: operations["contract_only_contracts_map_manifest_get"];
+        /** Manifest */
+        get: operations["workspace_map_manifest"];
         put?: never;
         post?: never;
         delete?: never;
@@ -655,15 +655,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/contracts/map/annotations": {
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/settings": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Contract Only */
-        get: operations["contract_only_contracts_map_annotations_get"];
+        /** Settings */
+        get: operations["workspace_map_settings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -672,15 +672,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/contracts/map/draft": {
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/players": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Contract Only */
-        get: operations["contract_only_contracts_map_draft_get"];
+        /** Players */
+        get: operations["workspace_map_players"];
         put?: never;
         post?: never;
         delete?: never;
@@ -689,15 +689,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/contracts/map/tiles": {
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/annotations": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Contract Only */
-        get: operations["contract_only_contracts_map_tiles_get"];
+        /** Annotations */
+        get: operations["workspace_map_annotations"];
+        put?: never;
+        /** Create */
+        post: operations["workspace_create_map_annotation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/annotations/{annotation_id}/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Edit */
+        post: operations["workspace_edit_map_annotation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/annotations/{annotation_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete */
+        post: operations["workspace_delete_map_annotation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/tiles/index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Index */
+        get: operations["workspace_map_index"];
         put?: never;
         post?: never;
         delete?: never;
@@ -706,15 +758,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/contracts/map/world": {
+    "/api/workspace/{node_name}/{app_name}/map/worlds/{world_name}/tiles/{zoom}/{tile_name}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Contract Only */
-        get: operations["contract_only_contracts_map_world_get"];
+        /** Tile */
+        get: operations["workspace_map_tile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3223,10 +3275,6 @@ export interface components {
         LogSource: "Yukibot" | "Game" | "Mods" | "Crash reports" | "Updates";
         /** MapAnnotation */
         MapAnnotation: {
-            /** Annotation Id */
-            annotation_id: string;
-            /** World Name */
-            world_name: string;
             shape: components["schemas"]["MapAnnotationShape"];
             /** Label */
             label: string;
@@ -3234,17 +3282,19 @@ export interface components {
             color_hex: string;
             /** Points */
             points: components["schemas"]["MapCoordinate"][];
+            /** Annotation Id */
+            annotation_id: string;
+            /** Revision */
+            revision: number;
             /** Created At Unix Ms */
             created_at_unix_ms: number;
-            /** Created By User Id */
-            created_by_user_id?: number | null;
             /** Created By Name */
-            created_by_name?: string | null;
+            created_by_name: string | null;
+            /** Can Modify */
+            can_modify: boolean;
         };
         /** MapAnnotationDraft */
         MapAnnotationDraft: {
-            /** World Name */
-            world_name: string;
             shape: components["schemas"]["MapAnnotationShape"];
             /** Label */
             label: string;
@@ -3253,16 +3303,23 @@ export interface components {
             /** Points */
             points: components["schemas"]["MapCoordinate"][];
         };
+        /** MapAnnotationEdit */
+        MapAnnotationEdit: {
+            /** Revision */
+            revision: number;
+            draft: components["schemas"]["MapAnnotationDraft"];
+        };
         /** MapAnnotationList */
         MapAnnotationList: {
-            /** App Name */
-            app_name: string;
-            /** App Friendly */
-            app_friendly: string;
-            /** Node Name */
-            node_name: string;
+            /** Can Create */
+            can_create: boolean;
             /** Annotations */
             annotations: components["schemas"]["MapAnnotation"][];
+        };
+        /** MapAnnotationSelection */
+        MapAnnotationSelection: {
+            /** Revision */
+            revision: number;
         };
         /**
          * MapAnnotationShape
@@ -3287,42 +3344,37 @@ export interface components {
         };
         /** MapManifest */
         MapManifest: {
-            /** App Name */
-            app_name: string;
-            /** App Friendly */
-            app_friendly: string;
-            /** Node Name */
-            node_name: string;
-            /** Public Map Url */
-            public_map_url: string | null;
-            /** Icon Base Url */
-            icon_base_url: string;
+            readiness: components["schemas"]["MapReadiness"];
             /** Initial World Name */
-            initial_world_name: string;
+            initial_world_name: string | null;
             /** Worlds */
             worlds: components["schemas"]["MapWorldSummary"][];
-            /** @default squaremap */
-            provider: components["schemas"]["MapProvider"];
-            /** @default ready */
-            readiness: components["schemas"]["MapReadiness"];
-            /**
-             * Supports Tile Index
-             * @default false
-             */
-            supports_tile_index: boolean;
+        };
+        /** MapPlayer */
+        MapPlayer: {
+            /** X */
+            x: number;
+            /** Z */
+            z: number;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** MapPlayerList */
+        MapPlayerList: {
+            /** Players */
+            players: components["schemas"]["MapPlayer"][];
+            /** Max Age Seconds */
+            max_age_seconds: number;
         };
         /** MapPlayerTrackerSettings */
         MapPlayerTrackerSettings: {
-            /** Enabled */
-            enabled: boolean;
+            /** Update Interval */
+            update_interval: number;
             /** Max Age Seconds */
-            max_age_seconds?: number;
+            max_age_seconds: number;
         };
-        /**
-         * MapProvider
-         * @enum {string}
-         */
-        MapProvider: "squaremap" | "sevendays";
         /**
          * MapReadiness
          * @enum {string}
@@ -3343,21 +3395,19 @@ export interface components {
         /** MapWorldSettings */
         MapWorldSettings: {
             zoom: components["schemas"]["MapZoomSettings"];
-            spawn: components["schemas"]["MapCoordinate"];
-            /** Tile Size */
-            tile_size?: number;
-            /** North Positive */
-            north_positive?: boolean;
+            center: components["schemas"]["MapCoordinate"];
             /** Bounds */
-            bounds?: [
+            bounds: [
                 components["schemas"]["MapCoordinate"],
                 components["schemas"]["MapCoordinate"]
             ] | null;
-            player_tracker?: components["schemas"]["MapPlayerTrackerSettings"];
-            /** Marker Update Interval */
-            marker_update_interval?: number;
+            /** Tile Size */
+            tile_size: number;
+            /** North Positive */
+            north_positive: boolean;
+            player_tracker: components["schemas"]["MapPlayerTrackerSettings"] | null;
             /** Tiles Update Interval */
-            tiles_update_interval?: number;
+            tiles_update_interval: number;
         };
         /** MapWorldSummary */
         MapWorldSummary: {
@@ -3365,17 +3415,13 @@ export interface components {
             name: string;
             /** Display Name */
             display_name: string;
-            /** World Type */
-            world_type: string;
-            /** Order */
-            order: number;
         };
         /** MapZoomSettings */
         MapZoomSettings: {
             /** Max */
             max: number;
-            /** Def */
-            def: number;
+            /** Initial */
+            initial: number;
             /** Extra */
             extra: number;
         };
@@ -7622,11 +7668,14 @@ export interface operations {
             };
         };
     };
-    contract_only_contracts_map_manifest_get: {
+    workspace_map_manifest: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -7640,13 +7689,92 @@ export interface operations {
                     "application/json": components["schemas"]["MapManifest"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
-    contract_only_contracts_map_annotations_get: {
+    workspace_map_settings: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapWorldSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_map_players: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapPlayerList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_map_annotations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -7660,16 +7788,33 @@ export interface operations {
                     "application/json": components["schemas"]["MapAnnotationList"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
-    contract_only_contracts_map_draft_get: {
+    workspace_create_map_annotation: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+            };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapAnnotationDraft"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -7677,16 +7822,113 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MapAnnotationDraft"];
+                    "application/json": components["schemas"]["MapAnnotation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
     };
-    contract_only_contracts_map_tiles_get: {
+    workspace_edit_map_annotation: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+                annotation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapAnnotationEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapAnnotation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_delete_map_annotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+                annotation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapAnnotationSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapAnnotation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_map_index: {
+        parameters: {
+            query: {
+                zoom: number;
+                min_x: number;
+                max_x: number;
+                min_y: number;
+                max_y: number;
+            };
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -7700,13 +7942,37 @@ export interface operations {
                     "application/json": components["schemas"]["MapTileIndexResponse"];
                 };
             };
+            /** @description Unchanged viewport */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
-    contract_only_contracts_map_world_get: {
+    workspace_map_tile: {
         parameters: {
             query?: never;
-            header?: never;
-            path?: never;
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path: {
+                node_name: string;
+                app_name: string;
+                world_name: string;
+                zoom: number;
+                tile_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -7717,7 +7983,23 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MapWorldSettings"];
+                    "image/png": string;
+                };
+            };
+            /** @description Unchanged tile */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

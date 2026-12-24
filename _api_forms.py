@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
+MAX_JSON_FORM_BYTES: Final = 2 * 1024 * 1024
 NO_STORE_HEADERS: Final[Mapping[str, str]] = {"Cache-Control": "no-store"}
 
 

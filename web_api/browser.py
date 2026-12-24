@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from starlette.routing import compile_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from _api_forms import NO_STORE_HEADERS, PrivateFormRoute
+from _api_forms import MAX_JSON_FORM_BYTES, NO_STORE_HEADERS, PrivateFormRoute
 from .browser_contracts import (
     FRONTEND_ROOT as FRONTEND_ROOT,
     BrowserDeployment as BrowserDeployment,
@@ -45,7 +45,7 @@ SINGLE_FILE_UPLOAD = _upload_schema(multiple=False)
 _UPLOAD_PATHS = tuple(compile_path(path)[0] for path in (
     MODS_PREFIX + WORKSPACE_UPLOAD_SUFFIX, SAVES_PREFIX + WORKSPACE_UPLOAD_SUFFIX, CONFIGS_PREFIX + MOD_SETTINGS_UPLOAD,
 ))
-MAX_BROWSER_JSON_BYTES = 2 * 1024 * 1024
+MAX_BROWSER_JSON_BYTES = MAX_JSON_FORM_BYTES
 SIGN_IN_PATH = "/auth/signin"
 USER_SETTINGS_PATH = "/mod-web/settings"
 _AUTH_ACTION_PATHS = frozenset({

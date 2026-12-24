@@ -47,6 +47,7 @@ from apps._config import (
 from apps._config_files import AppConfigFileRoot, ConfigFiles
 from apps._config_models import ConfigDocument
 from apps._console import ConsoleAction, ConsoleResponseSource
+from apps._map_models import MapProvider
 from apps._mod import Mod, Mod_Manager
 from apps._mod_catalog import LocalModSource, ModCatalog, ModInventorySource
 from apps._names import NameGroup
@@ -1177,24 +1178,16 @@ class App(Generic[ConfigT], ABC):
         return None
 
     @property
-    def map_proxy_url(self) -> str | None:
-        return self.public_map_url
-
-    @property
-    def map_proxy_root_path(self) -> Path | None:
+    def map_provider(self) -> MapProvider | None:
         return None
 
     @property
     def supports_map(self) -> bool:
-        return self.public_map_url is not None
+        return self.map_provider is not None
 
     @property
     def map_annotations_path(self) -> Path:
         return self.directory / ".yukibot" / "map_annotations.json"
-
-    @property
-    def map_cache_path(self) -> Path:
-        return self.directory / ".yukibot" / "map_cache.json"
 
     @property
     def has_mod_manager(self) -> Mod_Manager:

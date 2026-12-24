@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import AsyncGenerator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -17,10 +16,8 @@ from aiohttp import web
 
 import config
 from _authority import AuthorityClient
-from apps._app import App
 from http_sessions import ThreadLocalHttpSessions
 from mod_web_auth import ModWebUser
-from node_api.map_service import NodeMapService
 from node_api.route_contracts import NODE_LATENCY_WARNING_MS, PORTAL_NODE_LATENCY_REFRESH_INTERVAL_SECONDS
 from node_api.service import NodeApiService, PortalNodeLatencyProbe
 from node_auth import NodeApiScope
@@ -196,16 +193,13 @@ def test_sync_sessions_are_thread_local_and_invalidated_on_close() -> None:
         sessions.close()
 
 
-def test_authority_and_map_calls_reuse_connections_and_preserve_request_data() -> None:
-    peers: dict[str, set[tuple[str, int]]] = {"authority": set(), "map": set()}
+def test_authority_calls_reuse_connections_and_preserve_request_data() -> None:
+    peers: set[tuple[str, int]] = set()
 
     async def handler(request: web.Request) -> web.Response:
         assert request.transport is not None
         peer = cast(tuple[str, int], request.transport.get_extra_info("peername"))
-        kind = "map" if request.path.endswith(".png") else "authority"
-        peers[kind].add(peer)
-        if kind == "map":
-            return web.Response(body=b"tile", content_type="image/png")
+        peers.add(peer)
         assert request.headers["Authorization"] == "Bearer test-token"
         payload = await request.json() if request.method == "POST" else {"ok": True}
         return web.json_response({"data": payload})
@@ -214,31 +208,19 @@ def test_authority_and_map_calls_reuse_connections_and_preserve_request_data() -
         application = web.Application()
         application.router.add_route("*", "/{path:.*}", handler)
         sessions = ThreadLocalHttpSessions()
-        maps = NodeMapService(
-            node_name=lambda: "test", http_exception=lambda _status, detail: RuntimeError(detail),
-            logger=logging.getLogger(__name__),
-        )
         async with _serve(application) as base_url:
             def requests_in_worker() -> None:
                 for _ in range(5):
                     client = AuthorityClient(base_url=base_url, token="test-token", timeout=1.0)
                     assert client.get_json("/get") == {"data": {"ok": True}}
                     assert client.post_json("/post", {"value": 42}) == {"data": {"value": 42}}
-                app = cast(App, Mock(
-                    spec=App, public_map_url=base_url, map_proxy_url=base_url, map_proxy_root_path=None,
-                ))
-                for _ in range(10):
-                    response = maps.proxy_response(app=app, relative_path="tiles/world/0/tile.png")
-                    assert response.content == b"tile"
-                    assert response.media_type == "image/png"
 
             try:
                 with patch("_authority._http_sessions", sessions):
                     await asyncio.to_thread(requests_in_worker)
             finally:
                 sessions.close()
-                maps.close()
-        assert {kind: len(connections) for kind, connections in peers.items()} == {"authority": 1, "map": 1}
+        assert len(peers) == 1
 
     asyncio.run(exercise())
 
@@ -374,7 +356,7 @@ def test_failed_probe_batches_can_be_retried(portal_service: NodeApiService) -> 
         assert probe.await_count == 2
 
 
-def test_shutdown_cancels_shared_probes_and_closes_map_sessions(portal_service: NodeApiService) -> None:
+def test_shutdown_cancels_shared_probes_and_clears_map_stores(portal_service: NodeApiService) -> None:
     async def exercise() -> None:
         entered = asyncio.Event()
 

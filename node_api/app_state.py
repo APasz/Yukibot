@@ -466,8 +466,6 @@ class NodeAppEntry:
 
     def __post_init__(self) -> None:
         self.install_profile.validate_scope(self.scope)
-        if self.map_url is not None:
-            object.__setattr__(self, "supports_map", True)
 
     def property_values(self) -> AppPropertyValues:
         points = self.resource_points

@@ -270,6 +270,7 @@ class ModWebServiceSupport:
         json_payload: Mapping[str, object] | None = None,
         timeout: float | tuple[float, float] = _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
         request: Request | None = None,
+        if_none_match: str | None = None,
         passthrough_errors: bool = False,
     ) -> StarletteResponse:
         return await self._node_transport.stream_response(
@@ -282,6 +283,7 @@ class ModWebServiceSupport:
             json_payload=json_payload,
             timeout=timeout,
             request=request,
+            if_none_match=if_none_match,
             passthrough_errors=passthrough_errors,
         )
 

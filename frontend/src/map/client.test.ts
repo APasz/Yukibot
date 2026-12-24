@@ -33,19 +33,18 @@ const config: MapConfig = {
   publicMapUrl: null,
   canWrite: true,
 };
-const summary = { name: 'save-one', display_name: 'Save one', world_type: 'normal', order: 0 };
+const summary = { name: 'save-one', display_name: 'Save one' };
 let manifest: Manifest;
 const initialSettings: WorldSettings = {
-  zoom: { max: 4, def: 2, extra: 2 },
-  spawn: { x: 0, z: 0 },
+  zoom: { max: 4, initial: 2, extra: 2 },
+  center: { x: 0, z: 0 },
   tile_size: 128,
   north_positive: true,
-  player_tracker: { enabled: true, max_age_seconds: 15 },
+  player_tracker: { update_interval: 5, max_age_seconds: 15 },
   bounds: [
     { x: -1024, z: -1024 },
     { x: 1024, z: 1024 },
   ],
-  marker_update_interval: 5,
   tiles_update_interval: 15,
 };
 let settings: WorldSettings;
@@ -109,19 +108,12 @@ beforeEach(() => {
     clientHeight: { get: () => canvasSize.height },
   });
   manifest = {
-    app_name: 'sevendays',
-    app_friendly: '7D2D',
-    node_name: 'erin',
-    public_map_url: null,
-    icon_base_url: './assets',
     initial_world_name: summary.name,
-    provider: 'sevendays',
     readiness: 'ready',
-    supports_tile_index: true,
     worlds: [summary],
   };
   players = {
-    players: [{ uuid: '177', name: 'Zoë <3', world: summary.name, x: -100, z: 250 }],
+    players: [{ id: '177', name: 'Zoë <3', x: -100, z: 250 }],
     max_age_seconds: 15,
   };
   annotations = [];
@@ -139,10 +131,9 @@ beforeEach(() => {
       if (annotationFailure) return Promise.reject(annotationFailure);
       return (
         annotationDelay?.then((result) => result.clone()) ??
-        Promise.resolve(response({ annotations }))
+        Promise.resolve(response({ can_create: true, annotations }))
       );
     }
-    if (path.endsWith('/markers')) return Promise.resolve(response([]));
     if (path.endsWith('/tiles/index'))
       return Promise.resolve(
         response({
@@ -273,16 +264,15 @@ it('keeps unresolved errors visible through a manual refresh and successful acti
 
   await refresh();
   expect(element('status').textContent).toBe('Annotations offline');
-  await controller.deleteAnnotation('point-one');
+  await controller.deleteAnnotation('a'.repeat(32), 1);
   expect(element('status').textContent).toBe('Annotations offline');
 
-  release(response({ annotations }));
+  release(response({ can_create: true, annotations }));
   await settle();
   expect(element('status').textContent).toBe('');
 });
 
-it('keeps polling a Squaremap manifest until the map becomes ready', async () => {
-  manifest.provider = 'squaremap';
+it('keeps polling the manifest until the map becomes ready', async () => {
   manifest.readiness = 'waiting_for_tiles';
   manifest.worlds = [];
   await mount();
@@ -296,10 +286,9 @@ it('keeps polling a Squaremap manifest until the map becomes ready', async () =>
   expect(element('players').textContent).toContain('Zoë <3');
 });
 
-it.each(['/manifest', '/settings', '/players', '/annotations', '/markers', '/tiles/index'])(
+it.each(['/manifest', '/settings', '/players', '/annotations', '/tiles/index'])(
   'clears a recovered %s error during automatic polling',
   async (suffix) => {
-    if (suffix === '/markers') manifest.provider = 'squaremap';
     await mount();
     const original = fetcher.getMockImplementation()!;
     let offline = true;
@@ -319,35 +308,8 @@ it.each(['/manifest', '/settings', '/players', '/annotations', '/markers', '/til
   },
 );
 
-it.each(['/manifest', '/settings'])(
-  'retries a failed Squaremap %s refresh automatically until it recovers',
-  async (suffix) => {
-    manifest.provider = 'squaremap';
-    await mount();
-    const original = fetcher.getMockImplementation()!;
-    let offline = true;
-    fetcher.mockImplementation((url, options) =>
-      offline && String(url).endsWith(suffix)
-        ? Promise.reject(new Error('Metadata unavailable'))
-        : original(url, options),
-    );
-    await refresh();
-    expect(element('status').textContent).toBe('Metadata unavailable');
-    offline = false;
-    await advance(16000);
-    expect(element('status').textContent).toBe('');
-    const metadataRequests = fetcher.mock.calls.filter(([url]) =>
-      String(url).endsWith('/manifest'),
-    ).length;
-    await advance(16000);
-    expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/manifest'))).toHaveLength(
-      metadataRequests,
-    );
-  },
-);
-
 it('restores an unresolved player error when annotations recover', async () => {
-  settings.marker_update_interval = 60;
+  settings.player_tracker!.update_interval = 60;
   await mount();
   const original = fetcher.getMockImplementation()!;
   let playersOffline = true;
@@ -411,10 +373,10 @@ it.each(['retry', 'switch saves'] as const)(
     mutation = async () => {
       throw new Error('Could not delete point');
     };
-    await controller.deleteAnnotation('point-one');
+    await controller.deleteAnnotation('a'.repeat(32), 1);
     expect(element('status').textContent).toBe('Could not delete point');
     mutation = async () => response({});
-    if (action === 'retry') await controller.deleteAnnotation('point-one');
+    if (action === 'retry') await controller.deleteAnnotation('a'.repeat(32), 1);
     else {
       manifest.worlds = [{ ...summary, name: 'save-two' }];
       manifest.initial_world_name = 'save-two';
@@ -423,22 +385,6 @@ it.each(['retry', 'switch saves'] as const)(
     await expectAnnotationReadRecovery();
   },
 );
-
-it('renders terrain from an older native node and adopts indexing after its upgrade', async () => {
-  delete (manifest as Partial<Manifest>).supports_tile_index;
-  const images: HTMLImageElement[] = [];
-  vi.stubGlobal('Image', function () {
-    const image = document.createElement('img');
-    images.push(image);
-    return image;
-  });
-  await mount();
-  expect(images.some((image) => image.src.includes('/worlds/save-one/tiles/'))).toBe(true);
-  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/tiles/index'))).toBe(false);
-  manifest.supports_tile_index = true;
-  await advance(15000);
-  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/tiles/index'))).toBe(true);
-});
 
 it('updates players and terrain while annotations are stalled, and reuses player markers', async () => {
   let release!: (value: Response) => void;
@@ -453,7 +399,7 @@ it('updates players and terrain while annotations are stalled, and reuses player
   players.players[0]!.x = 200;
   await advance(5000);
   expect(document.querySelector('.mod-map-player-label')).toBe(label);
-  release(response({ annotations: [] }));
+  release(response({ can_create: true, annotations: [] }));
   await settle();
 });
 
@@ -497,29 +443,25 @@ it('removes departed players from their layer group without retaining old marker
   expect(playersGroup?.getLayers()).toHaveLength(0);
 });
 
-it.each([false, undefined] as const)(
-  'applies tracker setting %s for the same world without discarding the view or draft',
-  async (enabled) => {
-    await mount();
-    const center = controller.map.getCenter();
-    element('point').click();
-    mapClick(10, 10);
-    element<HTMLInputElement>('label').value = 'Keep this draft';
-    settings.player_tracker = enabled === undefined ? undefined : { enabled };
-    settings.marker_update_interval = 20;
-    await refresh();
-    expect(element('players').hidden).toBe(true);
-    expect(document.querySelector('.mod-map-player-label')).toBeNull();
-    expect(element('prompt').hidden).toBe(false);
-    expect(element<HTMLInputElement>('label').value).toBe('Keep this draft');
-    expect(controller.map.getCenter()).toEqual(center);
-    const polls = fetcher.mock.calls.filter(([url]) => String(url).endsWith('/players')).length;
-    await advance(20000);
-    expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/players'))).toHaveLength(
-      polls,
-    );
-  },
-);
+it('disables tracking for the same world without discarding the view or draft', async () => {
+  await mount();
+  const center = controller.map.getCenter();
+  element('point').click();
+  mapClick(10, 10);
+  element<HTMLInputElement>('label').value = 'Keep this draft';
+  settings.player_tracker = null;
+  await refresh();
+  expect(element('players').hidden).toBe(true);
+  expect(document.querySelector('.mod-map-player-label')).toBeNull();
+  expect(element('prompt').hidden).toBe(false);
+  expect(element<HTMLInputElement>('label').value).toBe('Keep this draft');
+  expect(controller.map.getCenter()).toEqual(center);
+  const polls = fetcher.mock.calls.filter(([url]) => String(url).endsWith('/players')).length;
+  await advance(20000);
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/players'))).toHaveLength(
+    polls,
+  );
+});
 
 it('keeps the active provider when refreshed world settings fail to load', async () => {
   await mount();
@@ -529,7 +471,6 @@ it('keeps the active provider when refreshed world settings fail to load', async
       ? Promise.reject(new Error('Settings unavailable'))
       : original(url, options),
   );
-  manifest.provider = 'squaremap';
   await refresh();
   expect(element('status').textContent).toContain('Settings unavailable');
   const indexes = fetcher.mock.calls.filter(([url]) => String(url).includes('/tiles/index')).length;
@@ -537,7 +478,32 @@ it('keeps the active provider when refreshed world settings fail to load', async
   expect(
     fetcher.mock.calls.filter(([url]) => String(url).includes('/tiles/index')).length,
   ).toBeGreaterThan(indexes);
-  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/markers'))).toHaveLength(0);
+});
+
+it('clears an obsolete save even when the replacement settings fail to load', async () => {
+  await mount();
+  element('point').click();
+  mapClick(10, 20);
+  const next = { ...summary, name: 'save-two', display_name: 'Save two' };
+  manifest.worlds = [next];
+  manifest.initial_world_name = next.name;
+  const original = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((url, options) =>
+    String(url).endsWith('/settings')
+      ? Promise.reject(new Error('Settings unavailable'))
+      : original(url, options),
+  );
+  await refresh();
+  expect(element('status').textContent).toContain('Settings unavailable');
+  expect(element('prompt').hidden).toBe(true);
+  expect(element('players').hidden).toBe(true);
+  expect(document.querySelector('.mod-map-player-label')).toBeNull();
+  expect(element<HTMLSelectElement>('world').value).toBe('');
+  expect(element<HTMLButtonElement>('point').disabled).toBe(true);
+  fetcher.mockImplementation(original);
+  await refresh();
+  expect(element<HTMLSelectElement>('world').value).toBe(next.name);
+  expect(element('status').textContent).toBe('');
 });
 
 it('restores the selected world when a world switch fails', async () => {
@@ -571,7 +537,7 @@ it('does not resurrect players when tracking is disabled during a pending poll',
       : original(url, options),
   );
   await advance(5000);
-  settings.player_tracker = { enabled: false };
+  settings.player_tracker = null;
   await refresh();
   release(response(players));
   await settle();
@@ -579,17 +545,49 @@ it('does not resurrect players when tracking is disabled during a pending poll',
   expect(document.querySelector('.mod-map-player-label')).toBeNull();
 });
 
+it('uses the selected world, annotation revision and returned permissions', async () => {
+  await mount();
+  const id = 'a'.repeat(32);
+  await controller.deleteAnnotation(id, 3);
+  const deletion = fetcher.mock.calls.find(([url]) => String(url).endsWith('/delete'))!;
+  expect(new URL(String(deletion[0])).pathname).toBe(
+    '/map/worlds/save-one/annotations/' + id + '/delete',
+  );
+  expect(JSON.parse(String(deletion[1].body))).toEqual({ revision: 3 });
+  annotationDelay = Promise.resolve(response({ can_create: false, annotations: [] }));
+  await refresh();
+  expect(element<HTMLButtonElement>('point').disabled).toBe(true);
+  expect(element<HTMLButtonElement>('line').disabled).toBe(true);
+});
+
+it('keeps a draft without submitting it when write access is withdrawn', async () => {
+  await mount();
+  element('point').click();
+  mapClick(10, 20);
+  element<HTMLInputElement>('label').value = 'My draft';
+  annotationDelay = Promise.resolve(response({ can_create: false, annotations: [] }));
+  await refresh();
+  expect(element<HTMLButtonElement>('save').disabled).toBe(true);
+  element('prompt-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  expect(fetcher.mock.calls.some(([, options]) => options.method === 'POST')).toBe(false);
+  annotationDelay = null;
+  await refresh();
+  expect(element<HTMLButtonElement>('save').disabled).toBe(false);
+  expect(element<HTMLInputElement>('label').value).toBe('My draft');
+});
+
 it('does not redraw unchanged annotations and treats their labels as text', async () => {
   annotations = [
     {
       annotation_id: 'one',
-      world_name: summary.name,
       shape: 'marker',
       points: [{ x: 0, z: 0 }],
       label: '<img src=x onerror=alert(1)>',
       color_hex: '#22C55E',
       created_at_unix_ms: 1,
-      created_by_user_id: 42,
+      can_modify: true,
+      revision: 1,
       created_by_name: '<script>name</script>',
     },
   ];
@@ -641,39 +639,6 @@ it('keeps overlay backgrounds click-through when Canvas is supported', async () 
   expect(context).not.toHaveBeenCalled();
 });
 
-it('renders interactive Squaremap icons above source geometry', async () => {
-  manifest.provider = 'squaremap';
-  manifest.supports_tile_index = false;
-  const original = fetcher.getMockImplementation()!;
-  fetcher.mockImplementation((url, options) =>
-    String(url).endsWith('/markers')
-      ? Promise.resolve(
-          response([
-            {
-              markers: {
-                icon: { type: 'icon', icon: 'base', point: { x: 0, z: 0 }, popup: 'Source base' },
-                line: {
-                  type: 'polyline',
-                  points: [
-                    { x: 0, z: 0 },
-                    { x: 100, z: 100 },
-                  ],
-                },
-              },
-            },
-          ]),
-        )
-      : original(url, options),
-  );
-  await mount();
-  const source = controller.map.getPane(MAP_PANES.source.name)!;
-  const icons = controller.map.getPane(MAP_PANES.sourceIcons.name)!;
-  expect(source.querySelector('path')).not.toBeNull();
-  expect(Number(icons.style.zIndex)).toBeGreaterThan(Number(source.style.zIndex));
-  icons.querySelector('img')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-  expect(document.querySelector('.leaflet-popup-content')?.textContent).toBe('Source base');
-});
-
 it('retains a failed annotation label and draft, and can retry successfully', async () => {
   await mount();
   element('point').click();
@@ -697,7 +662,6 @@ it('retains a failed annotation label and draft, and can retry successfully', as
   expect(saved).toEqual([
     expect.objectContaining({
       label: 'My base',
-      world_name: summary.name,
       points: [{ x: 256, z: 512 }],
     }),
   ]);
@@ -720,7 +684,7 @@ it('releases saved draft controls while the subsequent annotation read is stalle
   mapClick(30, 40);
   expect(element('prompt').hidden).toBe(false);
   expect(element<HTMLInputElement>('label').disabled).toBe(false);
-  release(response({ annotations: [] }));
+  release(response({ can_create: true, annotations: [] }));
   await settle();
 });
 
@@ -874,6 +838,7 @@ it('clears an old world draft and player positions after save selection changes'
   const next = { ...summary, name: 'save-two', display_name: 'Save two' };
   manifest.worlds = [next];
   manifest.initial_world_name = next.name;
+  players.players = [];
   await advance(15000);
   expect(element('prompt').hidden).toBe(true);
   expect(element('players').textContent).toBe('No live player positions.');
@@ -897,7 +862,7 @@ it('polls the newly selected world immediately after aborting an old player requ
   const next = { ...summary, name: 'save-two' };
   manifest.worlds = [next];
   manifest.initial_world_name = next.name;
-  players.players = [{ name: 'New world player', uuid: 'new', world: next.name, x: 10, z: 20 }];
+  players.players = [{ name: 'New world player', id: 'new', x: 10, z: 20 }];
   await refresh();
   expect(element('players').textContent).toContain('New world player');
 });

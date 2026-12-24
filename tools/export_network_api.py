@@ -15,6 +15,7 @@ from pydantic import TypeAdapter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from apps import _map_models as maps  # noqa: E402
 from mod_web_theme import DEFAULT_MOD_WEB_THEME  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
 from web_api.aliases_routes import create_aliases_router  # noqa: E402
@@ -25,6 +26,7 @@ from web_api.properties_routes import create_properties_router  # noqa: E402
 from web_api.mod_models import ModPanelFeed  # noqa: E402
 from web_api.mod_routes import create_mod_router  # noqa: E402
 from web_api.config_routes import create_config_router  # noqa: E402
+from web_api.map_routes import create_map_router  # noqa: E402
 from web_api.update_routes import create_update_router  # noqa: E402
 from web_api.save_routes import create_save_router  # noqa: E402
 from web_api.chat_routes import create_chat_router  # noqa: E402
@@ -51,13 +53,6 @@ from web_api.notification_models import (  # noqa: E402
     NotificationHistory,
     NotificationPayload,
     notification_catalog,
-)
-from map_annotations import (  # noqa: E402
-    MapAnnotationDraft,
-    MapAnnotationList,
-    MapManifest,
-    MapTileIndexResponse,
-    MapWorldSettings,
 )
 
 
@@ -105,15 +100,11 @@ def main() -> None:
     application.include_router(create_status_router())
     application.include_router(create_user_settings_router())
     application.include_router(create_home_router())
+    application.include_router(create_map_router())
 
     def contract_only() -> None:
         raise RuntimeError("Schema-only route.")
 
-    for name, model in (
-        ("manifest", MapManifest), ("annotations", MapAnnotationList), ("draft", MapAnnotationDraft),
-        ("tiles", MapTileIndexResponse), ("world", MapWorldSettings),
-    ):
-        application.add_api_route(f"/contracts/map/{name}", contract_only, response_model=model)
     for name, model in (
         ("payload", NotificationPayload), ("event", NotificationEvent),
         ("history", NotificationHistory), ("catalog", NotificationCatalog),
@@ -141,6 +132,14 @@ def main() -> None:
         ("mod-feed.schema.json", ModPanelFeed.model_json_schema()),
         ("console-output.schema.json", ConsoleOutput.model_json_schema()),
         ("openapi.json", application.openapi()),
+        ("map-limits.json", {
+            "maxViewportTiles": maps.MAX_VIEWPORT_TILES,
+            "maxAnnotationPoints": maps.MAX_ANNOTATION_POINTS,
+            "minTileSize": maps.MIN_TILE_SIZE,
+            "maxTileSize": maps.MAX_TILE_SIZE,
+            "maxZoom": maps.MAX_MAP_ZOOM,
+            "maxExtraZoom": maps.MAX_EXTRA_ZOOM,
+        }),
         ("report.schema.json", NetworkReportInput.model_json_schema()),
         ("alias-profile.schema.json", AliasProfile.model_json_schema()),
         ("status-document.schema.json", TypeAdapter(StatusPageDocument).json_schema()),

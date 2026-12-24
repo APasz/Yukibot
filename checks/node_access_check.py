@@ -110,7 +110,7 @@ def test_entry_rejects_invalid_wire_types_and_inconsistent_metadata(
         NodeAppEntry.from_mapping({**legacy_entry, field: invalid})
 
 
-def test_entry_upgrades_old_release_and_map_metadata(
+def test_entry_upgrades_old_release_and_keeps_public_maps_separate(
     legacy_entry: dict[str, object],
 ) -> None:
     payload = {
@@ -121,7 +121,7 @@ def test_entry_upgrades_old_release_and_map_metadata(
         "client_pack_published_changelog": "Initial release",
     }
     entry = NodeAppEntry.from_mapping(payload)
-    assert entry.supports_map
+    assert not entry.supports_map
     assert entry.client_pack_releases == (
         ClientPackRelease(version="1", changelog="Initial release"),
     )
