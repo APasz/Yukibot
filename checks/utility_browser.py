@@ -4,9 +4,19 @@ import os
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Locator, Page, expect, sync_playwright
 
 from checks.user_settings_frontend_check import SettingsFixture, settings_server
+
+
+def check_expression_limit(field: Locator, limit: int) -> None:
+    """Truncation at the limit would silently drop the last digit from +90."""
+    expect(field).to_have_attribute("maxlength", str(limit))
+    original = field.input_value()
+    field.select_text()
+    field.page.keyboard.insert_text("2".ljust(limit - 2) + "+90")
+    expect(field).to_have_value(original)
+    expect(field).to_have_attribute("aria-invalid", "true")
 
 
 @contextmanager

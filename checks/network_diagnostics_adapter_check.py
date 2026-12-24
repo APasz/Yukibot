@@ -4,8 +4,7 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -38,14 +37,13 @@ from web_api.network_models import (
     NetworkBandwidthDuration,
 )
 from web_api.network_reports import NetworkReportStore
-from web_dash.nicegui_protocols import ModWebRouteUi, _cast_mod_web_route_ui
+from web_dash.nicegui_protocols import _cast_mod_web_route_ui
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitorSnapshot,
 )
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
-from user_preferences import ModWebUserSettings
 from web_dash.user_plate import user_plate_action_icons_by_label
 
 
@@ -73,37 +71,16 @@ def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Le
     icons = user_plate_action_icons_by_label()
     assert all(link.icon == icons[link.label] for link in account.utilities)
     assert utilities["Log out"] == "/auth/logout"
-    for label, dialog in (("Standard drinks", "standard_drinks"), ("Currency", "currency"), ("Discord Time", "discord_time")):
+    for label, dialog in (
+        ("Standard drinks", "standard_drinks"), ("Currency", "currency"),
+        ("Discord Time", "discord_time"), ("Unit converter", "unit_converter"),
+    ):
         link = next(link for link in account.utilities if link.label == label)
         assert link.dialog == dialog and not link.new_tab
         assert link.href == f"/mod-web/settings?utility={dialog}"
     assert not next(link for link in account.utilities if link.label == "Log out").new_tab
     assert ("Install App" in utilities) == (level >= Power_Level.sudo)
     assert ("Mirrors" in utilities) == (level >= Power_Level.user)
-
-
-@pytest.mark.parametrize("requested", [
-    "unit_converter", "discord_time", "settings", "standard_drinks", "currency", "log_out", "install_app", "unknown",
-])
-def test_standalone_utility_links_only_open_requested_panels(requested: str) -> None:
-    service = ModWebService()
-    user = ModWebUser(123, "Player", None, None)
-    opener = Mock()
-    browser_ui = MagicMock()
-    with (
-        patch.object(config, "INDEV", False),
-        patch.object(service, "_user_has_level", return_value=False),
-        patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
-        patch.object(service, "_build_unit_converter_panel", return_value=opener),
-    ):
-        service._render_user_utility_launcher(
-            ui=cast(ModWebRouteUi, browser_ui), user=user, requested_utility=requested
-        )
-    if requested == "unit_converter":
-        browser_ui.timer.assert_called_once_with(0, opener, once=True)
-    else:
-        browser_ui.timer.assert_not_called()
-    browser_ui.navigate.to.assert_not_called()
 
 
 def links() -> tuple[ModWebNodeLink, ...]:

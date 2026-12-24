@@ -1,11 +1,15 @@
 """Authenticated measurement catalogue, calculations and account settings."""
 
+import os
 from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
+from playwright.sync_api import expect
 
 from checks.user_settings_frontend_check import SettingsFixture, settings as settings
+from checks.utility_browser import check_expression_limit, guest_page
+from country import Country
 from unit_amounts import (
     DEFAULT_SIGNIFICANT_FIGURES,
     MAX_SIGNIFICANT_FIGURES,
@@ -13,6 +17,7 @@ from unit_amounts import (
     MAX_UNIT_EXPRESSION_LENGTH,
 )
 from unit_definitions import MAX_UNITS_PER_CATEGORY, UnitCategory, units_for_category
+from user_preferences import ModWebUserSettings, UnitCategorySettings, UnitConverterSettings
 from web_api.browser import MAX_BROWSER_JSON_BYTES, UNITS_PREFIX
 from web_api.unit_routes import create_unit_router
 
@@ -187,3 +192,271 @@ def test_invalid_preferences_cannot_replace_saved_settings(
     rejected = client.put("/api/user-settings", headers=_GUEST, json={**original, "values": values})
     assert rejected.status_code == 422
     assert client.get(_CONFIG, headers=_GUEST).json()["profile"] == original
+
+
+browser_check = pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
+
+
+@browser_check
+@pytest.mark.parametrize(("width", "mobile"), [(320, True), (390, True), (1280, False)])
+def test_unit_dialog_expression_and_validation(calculator: SettingsFixture, width: int, mobile: bool) -> None:
+    with guest_page(calculator, width, mobile) as page:
+        page.goto("/mod-web?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        source = dialog.get_by_role("combobox", name="From", exact=True)
+        amount = dialog.get_by_label("Amount", exact=True)
+        total = dialog.locator(".subtotal .value")
+        kilometre = dialog.get_by_role("button", name="Copy Kilometre", exact=True)
+        expect(total).to_have_text("1 m")
+        amount.fill(_REQUEST["amount"])
+        expect(total).to_have_text("12 m")
+        expect(kilometre).to_have_text("0.012 km")
+        toolbar = dialog.locator(".tools")
+        position = toolbar.bounding_box()
+        amount.fill("1,234")
+        hint = dialog.locator(".field-error:popover-open")
+        expect(hint).to_contain_text("Ambiguous amount")
+        expect(amount).to_have_accessible_description(hint.inner_text())
+        expect(amount).to_have_css("outline-width", "2px")
+        expect(dialog.locator(".notice.error, .copy:enabled")).to_have_count(0)
+        expect(total).to_have_text("—")
+        assert toolbar.bounding_box() == position
+        amount.press("Tab")
+        expect(hint).to_have_count(0)
+        amount.focus()
+        expect(hint).to_be_visible()
+        amount.fill(_REQUEST["amount"])
+        expect(kilometre).to_be_enabled()
+        expect(amount).to_have_attribute("aria-invalid", "false")
+        dialog.get_by_role("button", name="Use Kilometre as source").press("Enter")
+        expect(source).to_have_value("km")
+        expect(amount).to_be_focused()
+        expect(amount).to_have_value(_REQUEST["amount"])
+        expect(total).to_have_text("12 km")
+        expect(kilometre).to_have_count(0)
+        dialog.get_by_role("button", name="Use Mile as source").click()
+        expect(total).to_have_text("12 mi")
+        expect(amount).to_have_value(_REQUEST["amount"])
+        expect(source).to_be_enabled()
+        assert dialog.locator(".dialog-body").evaluate("e => e.scrollWidth <= e.clientWidth")
+        assert dialog.locator(".dialog-heading").evaluate("e => e.scrollWidth <= e.clientWidth")
+
+
+@browser_check
+def test_unit_dialog_rejects_overlong_edits_without_truncation(calculator: SettingsFixture) -> None:
+    with guest_page(calculator, 760, False) as page:
+        page.goto("/mod-web/settings?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        amount = dialog.get_by_label("Amount", exact=True)
+        total = dialog.locator(".subtotal .value")
+        expect(total).to_have_text("1 m")
+        check_expression_limit(amount, MAX_UNIT_EXPRESSION_LENGTH)
+        expect(dialog.locator(".field-error:popover-open")).to_contain_text(f"{MAX_UNIT_EXPRESSION_LENGTH} characters")
+        expect(total).to_have_text("—")
+        expect(dialog.locator(".copy:enabled")).to_have_count(0)
+        expression = "2".ljust(MAX_UNIT_EXPRESSION_LENGTH - 2) + "+9"
+        page.keyboard.insert_text(expression)
+        expect(total).to_have_text("11 m")
+        expect(amount).to_have_attribute("aria-invalid", "false")
+        amount.press("End")
+        amount.press("0")
+        expect(amount).to_have_value(expression)
+        expect(total).to_have_text("—")
+        dialog.get_by_role("button", name="Reset").click()
+        expect(total).to_have_text("1 m")
+
+
+@browser_check
+def test_unit_dialog_reveals_failures_and_filtered_rows(calculator: SettingsFixture) -> None:
+    with guest_page(calculator, 760, False) as page:
+        page.set_viewport_size({"width": 760, "height": 620})
+        page.goto("/mod-web/settings?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        dialog.get_by_role("combobox", name="Category").select_option("volume")
+        total = dialog.locator(".subtotal .value")
+        expect(total).to_have_text("1 L")
+        body = dialog.locator(".dialog-body")
+        body.evaluate("e => e.scrollTop = e.scrollHeight")
+        page.route(f"**{_CALCULATE}", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}), times=1)
+        amount = dialog.get_by_label("Amount", exact=True)
+        amount.fill("12")
+        retry = dialog.get_by_role("button", name="Retry")
+        expect(retry).to_be_in_viewport()
+        expect(amount).to_be_focused()
+        retry.click()
+        expect(total).to_have_text("12 L")
+        body.evaluate("e => e.scrollTop = e.scrollHeight")
+        dialog.get_by_role("searchbox").fill("u")
+        assert body.evaluate("e => e.scrollTop === 0")
+
+
+@browser_check
+@pytest.mark.parametrize(("width", "mobile"), [(320, True), (1280, False)])
+def test_unit_dialog_group_contrast_and_full_precision(calculator: SettingsFixture, width: int, mobile: bool) -> None:
+    with guest_page(calculator, width, mobile) as page:
+        page.goto("/mod-web/settings?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        category = dialog.get_by_role("combobox", name="Category")
+        category.select_option("data_rate")
+        source = dialog.get_by_role("combobox", name="From", exact=True)
+        groups = source.locator("optgroup")
+        expect(groups).to_have_count(2)
+        assert groups.evaluate_all("""groups => groups.every(group => {
+            const label = getComputedStyle(group);
+            const option = getComputedStyle(group.querySelector('option'));
+            return label.backgroundColor === option.backgroundColor && label.color === option.color
+                && label.backgroundColor !== 'rgba(0, 0, 0, 0)' && label.color !== label.backgroundColor;
+        })""")
+        category.select_option("volume")
+        dialog.get_by_label("Significant figures").select_option(label="20 sig. figs.")
+        quart = dialog.get_by_role("button", name="Copy US quart").locator(".value")
+        expect(quart).to_have_text("1.0566882094325936615 qt")
+        assert quart.evaluate("""value => {
+            const text = document.createRange();
+            text.selectNodeContents(value);
+            return text.getBoundingClientRect().height <= parseFloat(getComputedStyle(value).lineHeight);
+        }""")
+
+
+@browser_check
+def test_unit_dialog_preferences_filters_and_copy(calculator: SettingsFixture) -> None:
+    _, store, *_ = calculator
+    with guest_page(calculator, 760, False) as page:
+        page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value:{writeText:async t=>{window.copied=t}}})")
+        calculations: list[str] = []
+        page.on("request", lambda request: calculations.append(request.url) if request.url.endswith(_CALCULATE) else None)
+        page.goto("/mod-web/settings")
+        page.get_by_label("Country", exact=True).select_option("JP")
+
+        def open_converter() -> None:
+            page.get_by_label("Utilities", exact=True).click()
+            page.locator(".utility-menu").get_by_role("link", name="Unit converter").click()
+
+        open_converter()
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        category = dialog.get_by_role("combobox", name="Category")
+        source = dialog.get_by_role("combobox", name="From", exact=True)
+        digits = dialog.get_by_label("Significant figures")
+        rows = dialog.locator(".results .row")
+        category.select_option("volume")
+        source.select_option("ml")
+        dialog.get_by_label("Amount", exact=True).fill("750 + 20%")
+        digits.select_option(label="4 sig. figs.")
+        copy = dialog.get_by_role("button", name="Copy US cup")
+        expect(copy).to_have_text("3.804 cup")
+        copy.click()
+        assert page.evaluate("window.copied").startswith("3.804077")
+        count = len(calculations)
+        for name in ("US cup", "Australian cup"):
+            dialog.get_by_role("button", name="Pin " + name).press("Enter")
+            expect(rows.first).to_contain_text(name)
+            expect(dialog.get_by_role("button", name="Unpin " + name)).to_be_focused()
+        dialog.get_by_role("searchbox").fill("cup")
+        dialog.get_by_label("Only show pinned units").click()
+        expect(rows).to_have_count(2)
+        dialog.get_by_label("Filter by system").select_option("australian")
+        expect(rows).to_have_count(1)
+        dialog.get_by_role("searchbox").fill("spoon")
+        dialog.get_by_role("button", name="Clear filters").click()
+        expect(dialog.get_by_role("searchbox")).to_be_focused()
+        assert len(calculations) == count
+        dialog.get_by_role("button", name="Use Australian cup as source").click()
+        expect(rows.first).to_contain_text("US cup")
+        dialog.get_by_role("button", name="Reset").click()
+        expect(category).to_have_value("length")
+        expect(dialog.get_by_label("Amount", exact=True)).to_have_value("1")
+        dialog.get_by_label("Close dialog").click()
+        open_converter()
+        category.select_option("volume")
+        expect(source).to_have_value("au_cup")
+        expect(digits).to_have_value("4")
+        source.select_option("ml")
+        expect(rows.first).to_contain_text("Australian cup")
+        dialog.get_by_label("Close dialog").click()
+        page.get_by_role("button", name="Save changes").click()
+        expect(page.locator(".save-status")).to_have_text("Saved")
+        saved = store.get(user_id=42)
+        assert saved.country == Country.JAPAN
+        assert saved.unit_converter.categories[0].pinned == ("au_cup", "us_cup")
+        assert saved.unit_converter.categories[0].source == "ml"
+        assert saved.unit_converter.significant_figures == 4
+
+
+@browser_check
+def test_unit_dialog_infinity_and_manual_copy(calculator: SettingsFixture) -> None:
+    with guest_page(calculator, 390, True) as page:
+        page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value:undefined})")
+        page.goto("/mod-web/settings?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        amount = dialog.get_by_label("Amount", exact=True)
+        dialog.get_by_role("combobox", name="From", exact=True).select_option("km")
+        amount.fill("1e300")
+        metres = dialog.get_by_role("button", name="Copy Metre", exact=True)
+        expect(metres).to_contain_text("1e+303")
+        metres.click()
+        expect(dialog.get_by_label("Clipboard unavailable")).to_have_value("1e+303")
+        dialog.get_by_role("combobox", name="Category").select_option("fuel_economy")
+        amount.fill("0")
+        mpg = dialog.get_by_role("button", name="Copy Miles per US gallon")
+        expect(mpg).to_contain_text("∞")
+        expect(mpg).to_be_disabled()
+        expect(dialog.get_by_label("Clipboard unavailable")).to_have_count(0)
+        dialog.get_by_role("button", name="Use Miles per US gallon as source").click()
+        expect(amount).to_have_value("0")
+        expect(dialog.locator(".subtotal .value")).to_have_text("0 mpg (US)")
+
+
+@browser_check
+def test_unit_dialog_preserves_keyboard_focus_during_copy_and_unpin(calculator: SettingsFixture) -> None:
+    with guest_page(calculator, 760, False) as page:
+        page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: () => new Promise((resolve, reject) => {window.denyCopy = reject})}
+        })""")
+        page.goto("/mod-web/settings?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        search = dialog.get_by_role("searchbox")
+        dialog.get_by_role("button", name="Copy Foot", exact=True).click()
+        search.fill("ft")
+        page.evaluate("window.denyCopy()")
+        expect(dialog.get_by_label("Clipboard unavailable")).to_be_visible()
+        expect(search).to_be_focused()
+        dialog.get_by_role("button", name="Pin Foot", exact=True).press("Enter")
+        unpin = dialog.get_by_role("button", name="Unpin Foot", exact=True)
+        expect(unpin).to_be_enabled()
+        dialog.get_by_label("Only show pinned units").click()
+        unpin.press("Enter")
+        expect(dialog.get_by_role("button", name="Clear filters")).to_be_visible()
+        expect(search).to_be_focused()
+
+
+@browser_check
+def test_unit_conflict_reloads_preferences_without_losing_expression(calculator: SettingsFixture) -> None:
+    _, store, *_ = calculator
+    with guest_page(calculator, 760, False) as page:
+        page.goto("/mod-web/settings?utility=unit_converter")
+        dialog = page.get_by_role("dialog", name="Unit converter")
+        amount = dialog.get_by_label("Amount", exact=True)
+        amount.fill("2 + 3")
+        newer = ModWebUserSettings(
+            country=Country.JAPAN,
+            unit_converter=UnitConverterSettings(
+                categories=(UnitCategorySettings(category=UnitCategory.LENGTH, source="mi", pinned=("ft",)),),
+            ),
+        )
+        store.set(user_id=42, settings=newer)
+        pin = dialog.get_by_role("button", name="Pin Kilometre", exact=True)
+        pin.click()
+        reload = dialog.get_by_role("button", name="Reload preferences")
+        expect(reload).to_be_visible()
+        expect(pin).to_be_disabled()
+        expect(dialog.locator(".row.pinned")).to_have_count(0)
+        reload.click()
+        expect(dialog.locator(".subtotal .value")).to_have_text("5 mi")
+        expect(amount).to_have_value("2 + 3")
+        expect(dialog.locator(".results .row").first).to_contain_text("Foot")
+        assert store.get(user_id=42) == newer
+        pin.click()
+        expect(dialog.get_by_role("button", name="Unpin Kilometre", exact=True)).to_be_enabled()
+        saved = store.get(user_id=42)
+        assert saved.country == newer.country
+        assert saved.unit_converter.categories[0].pinned == ("km", "ft")

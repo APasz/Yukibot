@@ -80,26 +80,6 @@
 .monitor .start-status[data-tone='warning'] {
   color: var(--mod-warning-text);
 }
-.monitor .connection-notice {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 14px;
-  padding: 5px 10px;
-  border-inline: 3px solid var(--mod-warning);
-  background: var(--mod-card-2);
-}
-.monitor .connection-notice strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.monitor:has(.connection-notice) :is(button, select, input, textarea) {
-  scroll-margin-top: 5rem;
-}
 .monitor .editor {
   --panel-padding: 0px;
   --panel-heading-space: 0px;

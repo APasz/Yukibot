@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from user_preferences import ModWebUserPlateAction
 from web_api.browser import BrowserDeployment, BrowserIdentity, BrowserUtilityLink
 from web_api.network_models import (
     NETWORK_LIMITS,
@@ -53,7 +54,8 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
         level_tone="red",
         utilities=(
             BrowserUtilityLink(
-                label="Unit converter", href="/mod-web?utility=unit_converter", new_tab=True
+                label="Unit converter", href="/mod-web/settings?utility=unit_converter",
+                dialog=ModWebUserPlateAction.UNIT_CONVERTER,
             ),
         ),
     )
@@ -212,10 +214,10 @@ def test_responsive_workspace_preserves_recording_and_inspection(width: int) -> 
             expect(account.locator("img")).to_be_visible()
             page.get_by_label("Utilities", exact=True).click()
             expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
-                "href", "/mod-web?utility=unit_converter"
+                "href", "/mod-web/settings?utility=unit_converter"
             )
             expect(page.get_by_role("link", name="Unit converter")).to_have_attribute(
-                "target", "_blank"
+                "aria-haspopup", "dialog"
             )
             page.keyboard.press("Escape")
             expect(page.get_by_role("link", name="Unit converter")).not_to_be_visible()

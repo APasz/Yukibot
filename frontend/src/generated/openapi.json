@@ -7564,7 +7564,8 @@
                 "enum": [
                   "standard_drinks",
                   "currency",
-                  "discord_time"
+                  "discord_time",
+                  "unit_converter"
                 ]
               },
               {

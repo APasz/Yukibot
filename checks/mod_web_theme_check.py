@@ -90,30 +90,8 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-section-tabs .q-tab:focus-visible", css)
         self.assertIn(".mod-app-hero-starting::after", css)
         self.assertIn(".mod-app-hero-running::after", css)
-        self.assertIn(".mod-app-card-link::before", css)
-        self.assertIn(".mod-app-card-disabled::before", css)
-        self.assertIn(".mod-app-card-crashed::before", css)
-        self.assertIn(".mod-app-card-open-corner", css)
-        self.assertIn("clip-path: polygon(100% 0, 100% 100%, 0 0);", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-app-card-tab-link \{.*?position: relative;.*?border-color: var\(--mod-accent\) !important;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-app-card-tab-link::after \{.*?background: #050507;.*?"
-            r"clip-path: polygon\(100% 0, 100% 100%, 0 0\);",
-        )
-        self.assertIn(".mod-app-card:hover", css)
-        self.assertIn(".mod-app-card:focus-visible", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-app-card \{.*?transition: border-color 150ms ease;.*?\}"
-            r".*?\.mod-app-card:hover \{.*?border-color: var\(--mod-border-hot\) !important;\s*\}",
-        )
-        self.assertIn(".mod-node-card:hover", css)
-        self.assertIn(".mod-card-link:not(.mod-app-card-link):hover", css)
-        self.assertIn(".mod-card-link:focus-visible", css)
+        self.assertNotIn(".mod-home-", css)
+        self.assertNotIn(".mod-app-card", css)
         self.assertIn(".mod-badge-link", css)
         self.assertIn(".mod-badge-avatar", css)
         self.assertRegex(css, r"(?s)\.mod-badge-avatar \{.*?padding: 0 !important;.*?overflow: hidden;")
@@ -122,38 +100,7 @@ class ModWebThemeTests(unittest.TestCase):
             r"(?s)\.mod-badge-avatar-media > img \{.*?inset: 0;.*?width: 100%;.*?height: 100%;.*?object-fit: cover;",
         )
         self.assertIn(".mod-app-activity-alert", css)
-        self.assertIn(".mod-home-section-grid", css)
-        self.assertIn(".mod-home-section", css)
-        self.assertIn(".mod-home-section-avatar", css)
         self.assertIn(".mod-app-installer-node-avatar", css)
-        self.assertIn("container-name: mod-home-section", css)
-        self.assertIn("container-name: mod-app-card", css)
-        self.assertIn(".mod-home-app-count-badge", css)
-        self.assertIn(".mod-home-node-badge-list", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-home-edge-badge-row \{.*?display: grid !important;.*?"
-            r"grid-template-columns: max-content minmax\(0, 1fr\);",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-home-node-badge-list \{.*?column-gap: 0\.5rem;.*?row-gap: 0;",
-        )
-        self.assertIn(".mod-home-hero-header", css)
-        self.assertIn(".mod-home-hero-title", css)
-        self.assertIn(
-            ".mod-home-hero-actionable:hover:not(:has(.mod-home-node-card:hover))",
-            css,
-        )
-        self.assertIn(
-            "html:not(.mod-pointer-navigation) :is(.mod-home-hero-actionable, .mod-home-node-card-actionable):focus-visible",
-            css,
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-home-node-grid \{.*?display: grid !important;.*?"
-            r"repeat\(auto-fit, minmax\(min\(19rem, 100%\), 1fr\)\);",
-        )
         self.assertIn(".mod-stat-section", css)
         self.assertIn(".mod-stat-section-label", css)
         self.assertIn(".mod-stat-tone-purple", css)
@@ -180,16 +127,6 @@ class ModWebThemeTests(unittest.TestCase):
             css,
             r"(?s)\.mod-config-search \{.*?flex: 0 1 auto;.*?min-width: min\(15rem, 100%\);",
         )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-home-section-grid \{.*?repeat\(auto-fit, minmax\(min\(34rem, 100%\), 1fr\)\);",
-        )
-        self.assertIn("@container mod-app-card (max-width: 38rem)", css)
-        self.assertIn(".mod-app-card-starting::before", css)
-        self.assertIn(".mod-app-card-starting::after", css)
-        self.assertIn(".mod-app-card-running::before", css)
-        self.assertIn(".mod-app-card-stopping::before", css)
-        self.assertIn(".mod-app-card-stopping::after", css)
         self.assertIn(".mod-section-tabs .q-tab__icon", css)
         self.assertIn("@keyframes mod-page-enter", css)
         self.assertIn("@keyframes mod-live-value-pulse-a", css)
@@ -215,54 +152,13 @@ class ModWebThemeTests(unittest.TestCase):
             r"animation-duration: 0\.01ms !important;",
         )
         self.assertIn("font-variant-numeric: tabular-nums;", css)
-        self.assertIn("mod-app-card-strip-starting 900ms linear infinite", css)
-        self.assertIn("mod-app-card-strip-running 2.4s ease-in-out infinite", css)
-        self.assertIn("mod-app-card-strip-stopping 900ms linear infinite", css)
         self.assertIn("mod-app-hero-border-starting 1.35s ease-in-out infinite", css)
         self.assertIn("mod-app-hero-border-running 2.4s ease-in-out infinite", css)
         self.assertIn("height: 3px;", css)
         self.assertIn("0 0 / 220% 100% no-repeat", css)
         self.assertIn("background-position: 100% 0;", css)
-        self.assertIn("--mod-app-rail-width: 0.72rem;", css)
-        self.assertIn("width: var(--mod-app-rail-width);", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-app-card-crashed::before \{.*?var\(--mod-app-strip-color, var\(--mod-border-hot\)\);",
-        )
-        self.assertIn("var(--mod-card) 40% 56%", css)
-        self.assertIn("transform: translateY(1.25rem);", css)
-        self.assertIn(") left top / 1rem 1.25rem repeat-y", css)
-        self.assertIn(") right top / 1rem 1.25rem repeat-y", css)
-        self.assertIn("transform: translateY(1.25rem);", css)
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-app-card-starting::after \{.*?-45deg,.*?45deg,.*?"
-            r"animation: mod-app-card-strip-starting 900ms linear infinite;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)\.mod-app-card-stopping::after \{.*?45deg,.*?-45deg,.*?"
-            r"animation: mod-app-card-strip-stopping 900ms linear infinite;",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)@keyframes mod-app-card-strip-starting \{.*?0% \{.*?"
-            r"translateY\(1\.25rem\).*?100% \{.*?translateY\(0\)",
-        )
-        self.assertRegex(
-            css,
-            r"(?s)@keyframes mod-app-card-strip-stopping \{.*?0% \{.*?"
-            r"translateY\(0\).*?100% \{.*?translateY\(1\.25rem\)",
-        )
         self.assertNotIn("data:image/svg+xml", css)
-        self.assertNotIn(".mod-app-card-stopping.mod-app-card-live::before", css)
-        self.assertNotIn(".mod-app-card-starting.mod-app-card-live::before", css)
         self.assertIn("min-height: 3.35rem;", css)
-        self.assertIn("font-size: 1.34rem !important;", css)
-        self.assertNotIn(".mod-app-card-subtitle", css)
-        self.assertNotIn(".mod-app-card:hover, .mod-node-card:hover", css)
-        self.assertNotIn("mod-app-card-strip-running 2.4s ease-in-out infinite alternate", css)
-        self.assertIn(".mod-app-card-api-pill", css)
         self.assertIn(".mod-action-border-accent", css)
         self.assertIn(".mod-toolbar-chat-button", css)
         self.assertIn(".mod-user-avatar", css)
@@ -583,11 +479,6 @@ class ModWebThemeTests(unittest.TestCase):
         self.assertIn(".mod-chat-entry-time", css)
         self.assertIn(".mod-chat-entry-menu", css)
         self.assertIn(".mod-chat-entry-menu-item", css)
-        self.assertIn(".mod-unit-conversion-option", css)
-        self.assertRegex(css, r"(?s)\.mod-unit-conversion-system \{.*?text-align: right;")
-        self.assertIn(".mod-unit-conversion-filter-heading:focus-within", css)
-        self.assertIn(".mod-unit-conversion-amount-heading", css)
-        self.assertIn(".mod-unit-conversion-source", css)
         self.assertIn(".mod-chat-reference", css)
         self.assertIn(".mod-chat-reference-label", css)
         self.assertIn(".mod-chat-message::before", css)

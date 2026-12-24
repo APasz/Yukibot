@@ -67,14 +67,12 @@
   const active = $derived(tabs.some((tab) => tab.id === requested) ? requested : 'overview');
   const hardware = $derived(snapshot?.hardware);
   const starts = $derived(startStatus(hardware?.blocked));
-  const discordWarning = $derived.by(() => {
-    const state = hardware?.discord_state;
-    if (!state || state === 'starting' || !discordStates[state].tone) return null;
-    return discordStates[state].label;
-  });
   const status = $derived.by(() => {
-    if (online) return hardware?.high_latency || discordWarning ? 'Degraded' : 'Online';
-    return connected && snapshot?.availability === 'offline' ? 'Offline' : 'Connecting';
+    if (!online)
+      return connected && snapshot?.availability === 'offline' ? 'Offline' : 'Connecting';
+    const state = hardware?.discord_state;
+    const discordWarning = state && state !== 'starting' && discordStates[state].tone;
+    return hardware?.high_latency || discordWarning ? 'Degraded' : 'Online';
   });
   const discordSections: Section[] = ['discord'];
   const sections = $derived(
@@ -157,7 +155,9 @@
           <div class="node-details">
             {#if !avatar}<Icon name="server" />{/if}
             <h2 style:color={config.color}>{config.label}</h2>
-            <span class="state"><Icon name={online ? 'signal' : 'history'} />{status}</span>
+            <span class="state" role="status"
+              ><Icon name={online ? 'signal' : 'history'} />{status}</span
+            >
             {#if online}<HomePing url={config.probe_url} settings={config} />{/if}
             <TooltipControl
               class="start-status"
@@ -181,23 +181,6 @@
           {/each}
         {/if}
       </header>
-      {#if status !== 'Online'}
-        <div class="notice warning connection-notice" role="status">
-          <strong
-            ><Icon name="alert" />{status}{!online && config.operator
-              ? ' · Changes disabled'
-              : ''}</strong
-          >
-          {#if online}
-            {#if hardware?.high_latency}<span
-                >High portal latency · {hardware.portal_latency_ms} ms</span
-              >{/if}
-            {#if discordWarning}<span>Discord {discordWarning}</span>{/if}
-          {:else if !snapshot.sample}
-            <span>Waiting for telemetry…</span>
-          {/if}
-        </div>
-      {/if}
       {#if tabs.length > 1}<Tabs
           id="monitor"
           label="Node sections"

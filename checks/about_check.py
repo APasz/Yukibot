@@ -114,6 +114,7 @@ def test_about_keeps_authorized_account_navigation(about: AboutFixture, level: P
     assert utilities["About"]["href"] == "/auth/about"
     assert utilities["Log out"]["href"] == "/auth/logout"
     assert utilities["Discord Time"]["dialog"] == "discord_time"
+    assert utilities["Unit converter"]["dialog"] == "unit_converter"
     assert ("Install App" in utilities) == (level >= Power_Level.sudo)
     assert ("Aliases" in utilities) == (level >= Power_Level.visitor)
     assert ("Network" in utilities) == (level >= Power_Level.visitor)

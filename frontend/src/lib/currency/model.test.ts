@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { newDraft, targetCurrencies, togglePin, type Configuration } from './model';
+import { comparisonTargets, togglePin } from '../comparisons';
+import { newDraft, type Configuration } from './model';
 
 const options: Configuration['currencies'] = [
   { code: 'AUD', name: 'Australian dollar', symbol: 'A$' },
@@ -27,12 +28,12 @@ describe('currency comparisons', () => {
 
   it('hides the source without losing a pin or combining currencies with the same symbol', () => {
     const pins = ['SEK', 'NOK'] as const;
-    expect(targetCurrencies(options, 'SEK', pins).map((item) => item.code)).toEqual([
+    expect(comparisonTargets(options, 'SEK', pins).map((item) => item.code)).toEqual([
       'NOK',
       'AUD',
       'DKK',
     ]);
-    expect(targetCurrencies(options, 'AUD', pins).map((item) => item.code)).toEqual([
+    expect(comparisonTargets(options, 'AUD', pins).map((item) => item.code)).toEqual([
       'SEK',
       'NOK',
       'DKK',

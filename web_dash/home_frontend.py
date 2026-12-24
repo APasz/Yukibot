@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from fastapi import HTTPException, Request
 
@@ -34,6 +35,7 @@ from .constants import (
     _HOME_NODE_LATENCY_REFRESH_INTERVAL_SECONDS,
     _HOME_NODE_LATENCY_TIMEOUT_SECONDS,
     _PORTAL_HEALTH_PATH,
+    _SAME_ORIGIN_NODE_PROXY_BASE,
     log,
 )
 from .home import ModWebHomeMixin
@@ -45,6 +47,7 @@ from .workspace import workspace_tabs
 
 HOME_UPDATE_INTERVAL_SECONDS = 0.25
 _FEATURE_ORDER = {WorkspaceSection.CHAT: 0}
+_API_SECTIONS = (WorkspaceSection.MODS, WorkspaceSection.CONFIGS, WorkspaceSection.SAVES, WorkspaceSection.SETTINGS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,17 +187,20 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         )
 
     def _home_app_view(
-        self, entry: NodeAppEntry, user: ModWebUser, *, level: Power_Level, node_name: str, api: bool
+        self, entry: NodeAppEntry, *, level: Power_Level, node_name: str, api: bool
     ) -> HomeApp:
         href = self._app_list_view_url(
             self.node_app_path(node_name, entry.name), show_api_actions=api
         )
+        tabs = workspace_tabs(entry, level)
         api_links: tuple[HomeCapability, ...] = ()
         if api:
-            link = self._app_link_from_entry(entry=entry, user=user, node_name=node_name)
+            root = f"{_SAME_ORIGIN_NODE_PROXY_BASE}/{quote(node_name, safe='')}/apps/{quote(entry.name, safe='')}"
+            labels = {tab.id: tab.label for tab in tabs}
             api_links = tuple(
-                HomeCapability(id=action.label, label=action.label, href=action.url)
-                for action in ModWebHomeMixin._app_card_api_actions(link)
+                HomeCapability(id=labels[section], label=labels[section], href=f"{root}/{section}")
+                for section in _API_SECTIONS
+                if section in labels
             )
 
         def popout(section: WorkspaceSection) -> str | None:
@@ -214,7 +220,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                 popout_href=popout(tab.id),
                 feature_order=_FEATURE_ORDER.get(tab.id),
             )
-            for tab in workspace_tabs(entry, level)
+            for tab in tabs
         )
         state = _app_state(entry)
         fault = entry.runtime_fault
@@ -311,7 +317,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
                     level,
                     tuple(
                         self._home_app_view(
-                            entry, user, level=level, node_name=node.node_name, api=api
+                            entry, level=level, node_name=node.node_name, api=api
                         )
                         for entry in entries
                     ),

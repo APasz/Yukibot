@@ -25,17 +25,13 @@ class UserPlateActionSpec:
         return self.action if self.action in BROWSER_UTILITY_DIALOGS else None
 
     @property
-    def legacy_panel(self) -> bool:
-        return self.url is None and self.dialog is None
-
-    @property
     def href(self) -> str:
-        """Link to a page or open an existing utility on the dashboard."""
+        """Link to a page or open a calculator on the guest-accessible Settings page."""
         if self.url:
             return self.url
-        # Settings is accessible to authenticated guests, including those without Home access.
-        path = USER_SETTINGS_PATH if self.dialog else "/mod-web"
-        return f"{path}?utility={self.action.value}"
+        if self.dialog is None:
+            raise ValueError(f"Missing destination for {self.action}.")
+        return f"{USER_SETTINGS_PATH}?utility={self.action.value}"
 
 
 _USER_PLATE_ACTION_SPECS: tuple[UserPlateActionSpec, ...] = (

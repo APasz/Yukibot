@@ -16,7 +16,6 @@ from apps._install_types import AppInstallProfile
 from apps._names import NameGroup
 from .nicegui_protocols import ModWebNotificationType
 from .runtime_imports import (
-    AppRuntimeFault,
     AppTitleFont,
     Button,
     Callable,
@@ -36,7 +35,6 @@ from .runtime_imports import (
     NodeAppMutationAction,
     NodeAppResourcePointSummary,
     NodeAppRuntimeSummary,
-    NodeAppTransitionState,
     NodeBlueprintList,
     NodeChatRoomSnapshot,
     ConfigCatalogue,
@@ -157,13 +155,6 @@ class _ModWebNotificationTrayItem:
 
 
 @dataclass(frozen=True, slots=True)
-class _ModWebAppCardBadgeSpec:
-    text: str
-    tone: BadgeTone
-    tab_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class _ModWebLoginAdministrator:
     user_id: int
     display_name: str
@@ -203,17 +194,6 @@ class _ModWebAppHeroRuntimeDetails:
     relay_badge: _ModWebBadgeSpec
     version_badge: _ModWebBadgeSpec
     player_count_badge: _ModWebBadgeSpec | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _ModWebAppRuntimeState:
-    running: bool
-    enabled: bool
-    transition_state: NodeAppTransitionState
-    player_count: int | None
-    player_capacity: int | None
-    connected_player_names: tuple[str, ...]
-    runtime_fault: AppRuntimeFault | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -573,38 +553,6 @@ class ModWebFileSortOrder(Enum):
 
 
 @dataclass(frozen=True, slots=True)
-class ModWebAppLink:
-    name: str
-    friendly: str
-    node_name: str
-    running: bool
-    enabled: bool
-    color_hex: str | None
-    supports_mods: bool
-    supports_configs: bool
-    supports_saves: bool
-    supports_settings: bool
-    url: str
-    api_url: str | None
-    configs_api_url: str | None
-    transition_state: NodeAppTransitionState = NodeAppTransitionState.NONE
-    player_count: int | None = None
-    player_capacity: int | None = None
-    connected_player_names: tuple[str, ...] = ()
-    runtime_fault: AppRuntimeFault | None = None
-    app_scope: str | None = field(default=None, kw_only=True)
-    saves_api_url: str | None = None
-    settings_api_url: str | None = None
-    map_url: str | None = field(default=None, kw_only=True)
-    supports_blueprints: bool = field(default=False, kw_only=True)
-    supports_console_actions: bool = field(default=False, kw_only=True)
-    supports_chat: bool = field(default=False, kw_only=True)
-    chat_url: str | None = field(default=None, kw_only=True)
-    runtime_changed: bool = field(default=False, kw_only=True)
-    tabs: tuple["ModWebAppTabDefinition", ...] = field(default=(), kw_only=True)
-
-
-@dataclass(frozen=True, slots=True)
 class ModWebNodeLink:
     node_name: str
     label: str
@@ -616,14 +564,6 @@ class ModWebNodeLink:
     presence_stream_url: str | None = field(default=None, kw_only=True)
     presence_health_url: str | None = field(default=None, kw_only=True)
     portal_node_latencies_url: str | None = field(default=None, kw_only=True)
-
-
-@dataclass(frozen=True, slots=True)
-class ModWebNodeAppSection:
-    node: ModWebNodeLink
-    app_links: tuple[ModWebAppLink, ...]
-    error: str | None = None
-    is_connecting: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -836,14 +776,10 @@ class ModWebAppTabDefinition:
     tab_id: str
     label: str
     page_order: int
-    app_card_order: int
-    app_card_tone: BadgeTone
     icon: str = "extension"
-    show_on_app_card: bool = True
     builtin_kind: ModWebAppSectionKind | None = None
     render_handler_name: str | None = None
     badge_handler_name: str | None = None
-    app_card_badge_handler_name: str | None = None
     action_handler_name: str | None = None
 
     def __post_init__(self) -> None:
@@ -856,16 +792,14 @@ class ModWebAppTabDefinition:
             raise ValueError("App tab definitions require a label.")
         if not icon:
             raise ValueError("App tab definitions require an icon.")
-        if self.page_order < 0 or self.app_card_order < 0:
-            raise ValueError("App tab definition orders must be non-negative.")
+        if self.page_order < 0:
+            raise ValueError("App tab order must be non-negative.")
         if (self.builtin_kind is None) == (self.render_handler_name is None):
             raise ValueError("App tab definitions require exactly one render source.")
         if self.render_handler_name is not None and not self.render_handler_name.strip():
             raise ValueError("App tab definitions require a non-empty render handler name.")
         if self.badge_handler_name is not None and not self.badge_handler_name.strip():
             raise ValueError("App tab badge handler names must be non-empty when provided.")
-        if self.app_card_badge_handler_name is not None and not self.app_card_badge_handler_name.strip():
-            raise ValueError("App tab app-card badge handler names must be non-empty when provided.")
         if self.action_handler_name is not None and not self.action_handler_name.strip():
             raise ValueError("App tab action handler names must be non-empty when provided.")
         object.__setattr__(self, "tab_id", tab_id)
@@ -875,8 +809,6 @@ class ModWebAppTabDefinition:
             object.__setattr__(self, "render_handler_name", self.render_handler_name.strip())
         if self.badge_handler_name is not None:
             object.__setattr__(self, "badge_handler_name", self.badge_handler_name.strip())
-        if self.app_card_badge_handler_name is not None:
-            object.__setattr__(self, "app_card_badge_handler_name", self.app_card_badge_handler_name.strip())
         if self.action_handler_name is not None:
             object.__setattr__(self, "action_handler_name", self.action_handler_name.strip())
 
@@ -886,19 +818,13 @@ class ModWebAppTabDefinition:
         *,
         builtin_kind: ModWebAppSectionKind,
         page_order: int,
-        app_card_order: int,
-        app_card_tone: BadgeTone,
         icon: str = "extension",
-        show_on_app_card: bool = True,
     ) -> "ModWebAppTabDefinition":
         return cls(
             tab_id=builtin_kind.value,
             label=builtin_kind.label,
             page_order=page_order,
-            app_card_order=app_card_order,
-            app_card_tone=app_card_tone,
             icon=icon,
-            show_on_app_card=show_on_app_card,
             builtin_kind=builtin_kind,
         )
 
@@ -909,26 +835,18 @@ class ModWebAppTabDefinition:
         tab_id: str,
         label: str,
         page_order: int,
-        app_card_order: int,
-        app_card_tone: BadgeTone,
         render_handler_name: str,
         icon: str = "extension",
-        show_on_app_card: bool = True,
         badge_handler_name: str | None = None,
-        app_card_badge_handler_name: str | None = None,
         action_handler_name: str | None = None,
     ) -> "ModWebAppTabDefinition":
         return cls(
             tab_id=tab_id,
             label=label,
             page_order=page_order,
-            app_card_order=app_card_order,
-            app_card_tone=app_card_tone,
             icon=icon,
-            show_on_app_card=show_on_app_card,
             render_handler_name=render_handler_name,
             badge_handler_name=badge_handler_name,
-            app_card_badge_handler_name=app_card_badge_handler_name,
             action_handler_name=action_handler_name,
         )
 
@@ -973,16 +891,8 @@ class ModWebConfigEditorLayout:
         raise ValueError("Single-file config layout does not use a selector.")
 
 
-@dataclass(frozen=True, slots=True)
-class ModWebHomeNodeSummary:
-    node: ModWebNodeLink
-    app_count: int
-    system_summary: NodeSystemSummary | None
-
-
 __all__: tuple[str, ...] = (
     "ModDownloadKind",
-    "ModWebAppLink",
     "ModWebAppSectionKind",
     "ModWebAppTabContext",
     "ModWebAppTabDefinition",
@@ -990,10 +900,8 @@ __all__: tuple[str, ...] = (
     "ModWebConfigEditorLayout",
     "ModWebConfigEditorShape",
     "ModWebDirectUploadTarget",
-    "ModWebHomeNodeSummary",
     "ModWebNotificationTrayItemKind",
     "ModWebNotificationTrayItemState",
-    "ModWebNodeAppSection",
     "ModWebNodeLink",
     "ModWebNodeStatus",
     "ModWebOverviewPageModel",
@@ -1006,10 +914,8 @@ __all__: tuple[str, ...] = (
     "ModWebSettingControlKind",
     "ModWebTitleStat",
     "ModWebTitleStatLine",
-    "_ModWebAppCardBadgeSpec",
     "_ModWebAppHeroCornerBindings",
     "_ModWebAppHeroRuntimeDetails",
-    "_ModWebAppRuntimeState",
     "_ModWebBadgeSpec",
     "_ModWebChatPanelSignal",
     "_ModWebFakeChatMessageMode",

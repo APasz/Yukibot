@@ -232,7 +232,6 @@ from web_dash.constants import (
     _PORTAL_HEALTH_PATH,
     _REMOTE_NODE_DOWNLOAD_REQUEST_TIMEOUT,
     _REMOTE_NODE_LONG_MUTATION_TIMEOUT_SECONDS,
-    _REMOTE_NODE_OVERVIEW_REQUEST_TIMEOUT_SECONDS,
     _REMOTE_NODE_REQUEST_TIMEOUT_SECONDS,
 )
 from web_dash.monitor_controls import (
@@ -248,7 +247,6 @@ from web_dash.nicegui_protocols import ModWebUi, _cast_mod_web_route_ui
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitor,
-    RemoteNodeMonitorSnapshot,
 )
 from web_dash.routes import _ModWebGZipMiddleware
 from web_dash.service import ModWebService
@@ -256,7 +254,6 @@ from web_dash.page_data import AppPageData
 from web_dash.stream_broker import SharedAsyncStreamBroker
 from web_dash.types import (
     ModDownloadKind,
-    ModWebAppLink,
     ModWebAppSectionKind,
     ModWebAppTabContext,
     ModWebAppTabDefinition,
@@ -266,12 +263,10 @@ from web_dash.types import (
     ModWebConsoleStdoutUpdate,
     ModWebDirectUploadTarget,
     ModWebFileSortOrder,
-    ModWebHomeNodeSummary,
     ModWebMinecraftItemRegistrySummary,
     ModWebMinecraftRecipeBookSummary,
     ModWebModlistFormat,
     ModWebModSortOrder,
-    ModWebNodeAppSection,
     ModWebNodeLink,
     ModWebNodeStatus,
     ModWebNotificationTrayItemKind,
@@ -285,7 +280,6 @@ from web_dash.types import (
     ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
     RemoteNodeCircuitOpenError,
-    _ModWebAppCardBadgeSpec,
     _ModWebBadgeSpec,
     _ModWebChatPanelSignal,
     _ModWebFakeChatMessageMode,
@@ -298,6 +292,7 @@ from web_dash.types import (
 )
 from web_dash.ui_helpers import distinct_status_detail
 from web_dash.user_plate import user_plate_action_options
+from web_dash.utils import _format_uptime_seconds
 from user_settings_store import ModWebUserSettingsStore
 from user_preferences import (
     ModWebAppearanceSettings,
@@ -2265,130 +2260,6 @@ class ModWebTests(unittest.TestCase):
             chat_url="/mod-web/chat/minecraft_alpha",
         )
 
-    def test_build_home_node_stat_specs_groups_metrics_per_node(self) -> None:
-        node_stats = ModWebService()._build_home_node_stat_specs(
-            (
-                ModWebHomeNodeSummary(
-                    node=ModWebNodeLink(
-                        node_name="yuki",
-                        label="Yuki",
-                        url="/",
-                        api_base_url="/api/node",
-                        api_url="/api/node/apps",
-                        is_current=True,
-                    ),
-                    app_count=3,
-                    system_summary=NodeSystemSummary(
-                        cpu_percent=22,
-                        ram_percent=44,
-                        ram_used_bytes=8 * 1024**3,
-                        ram_total_bytes=16 * 1024**3,
-                        storage_percent=55,
-                        storage_free_bytes=100 * 1024**3,
-                        storage_total_bytes=200 * 1024**3,
-                        bot_uptime_seconds=2 * 60 * 60,
-                        uptime_seconds=24 * 60 * 60,
-                        running_names=("Factorio Lab", "Minecraft Alpha"),
-                    ),
-                ),
-                ModWebHomeNodeSummary(
-                    node=ModWebNodeLink(
-                        node_name="erin",
-                        label="Erin",
-                        url="/mod-web/nodes/erin",
-                        api_base_url="https://erin.example/api/node",
-                        api_url="/api/node-proxy/erin/apps",
-                        is_current=False,
-                    ),
-                    app_count=2,
-                    system_summary=NodeSystemSummary(
-                        cpu_percent=91,
-                        ram_percent=19,
-                        ram_used_bytes=719 * 1024**2,
-                        ram_total_bytes=3700 * 1024**2,
-                        storage_percent=99,
-                        storage_free_bytes=1 * 1024**3,
-                        storage_total_bytes=786 * 1024**3 // 10,
-                        bot_uptime_seconds=30,
-                        running_names=(),
-                    ),
-                ),
-            )
-        )
-
-        self.assertEqual([stat.node_label for stat in node_stats], ["Yuki", "Erin"])
-        self.assertEqual(node_stats[0].status_text, "2 Running")
-        self.assertEqual(node_stats[0].status_tone, "purple")
-        self.assertEqual(node_stats[0].card_tone, "purple")
-        self.assertEqual(
-            [(metric.label, metric.icon, metric.value, metric.tone) for metric in node_stats[0].metrics],
-            [
-                ("CPU", "speed", "22%", "grey"),
-                ("RAM", "memory", "44%", "purple"),
-                ("Disk", "storage", "55%", "purple"),
-                ("Bot Uptime", "smart_toy", "2h 0m", "black"),
-            ],
-        )
-        self.assertIsNone(node_stats[0].node_subtitle)
-        self.assertEqual(node_stats[0].running_text, "Factorio Lab, Minecraft Alpha")
-        self.assertIsNone(node_stats[0].running_tooltip)
-        self.assertIsNone(node_stats[1].status_text)
-        self.assertEqual(node_stats[1].status_tone, "black")
-        self.assertEqual(node_stats[1].card_tone, "black")
-        self.assertEqual(node_stats[1].running_text, "Nothin Running")
-        self.assertEqual(node_stats[1].running_tone, "grey")
-        self.assertEqual(node_stats[1].metrics[2].value, "99%")
-        self.assertEqual(node_stats[1].metrics[2].tone, "red")
-        self.assertEqual(node_stats[1].metrics[3].value, "<1m")
-
-    def test_node_display_subtitle_omits_case_only_duplicates(self) -> None:
-        subtitle: str | None = ModWebService._node_display_subtitle(label="Erin", node_name="erin")
-
-        self.assertIsNone(subtitle)
-
-    def test_node_display_subtitle_keeps_distinct_node_name(self) -> None:
-        subtitle: str | None = ModWebService._node_display_subtitle(label="Production", node_name="erin-prod")
-
-        self.assertEqual(subtitle, "erin-prod")
-
-    def test_home_node_nickname_has_priority_over_node_label(self) -> None:
-        service = ModWebService()
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/nodes/yuki",
-            api_base_url="https://yuki.example/api/node",
-            api_url="/api/node-proxy/yuki/apps",
-            is_current=False,
-        )
-        snapshot = config.BotMetadataSnapshot(
-            profile=config.BotMetadataProfile(
-                id="900",
-                label="Yuki",
-                bot_profile=config.BotProfileName.YUKI,
-            ),
-            features=config.BotMetadataFeatures(),
-        )
-
-        live_member = SimpleNamespace(nickname="Katoku Test")
-        live_bot = SimpleNamespace(
-            cache=SimpleNamespace(get_member=Mock(return_value=live_member)),
-            get_me=Mock(return_value=SimpleNamespace(id=900)),
-        )
-        with (
-            patch.object(service, "_known_bot_snapshot_for_node", return_value=snapshot),
-            patch.object(service, "_mod_web_bot", return_value=live_bot),
-            patch.object(identity, "Name_Cache") as name_cache,
-        ):
-            display_label = service._home_node_display_label(node)
-
-        self.assertEqual(display_label, "Katoku Test")
-        name_cache.assert_not_called()
-        self.assertEqual(
-            service._home_node_display_subtitle(node=node, display_label=display_label),
-            "Yuki",
-        )
-
     def test_app_start_blocked_remote_uses_app_name_identity(self) -> None:
         self.assertTrue(
             ModWebService._app_start_blocked_remote(
@@ -2422,44 +2293,12 @@ class ModWebTests(unittest.TestCase):
             )
         )
 
-    def test_node_status_badge_marks_current_node_alive(self) -> None:
-        section: ModWebNodeAppSection = ModWebNodeAppSection(
-            node=ModWebNodeLink(
-                node_name="yuki",
-                label="Yuki",
-                url="/",
-                api_base_url="/api/node",
-                api_url="/api/node/apps",
-                is_current=True,
-            ),
-            app_links=(),
-        )
-
-        self.assertEqual(ModWebService._node_status_badge_text(section), "Yuki: Alive")
-        self.assertEqual(ModWebService._node_status_badge_tone(section), "black")
-
-    def test_node_status_badge_marks_unavailable_node_down(self) -> None:
-        section: ModWebNodeAppSection = ModWebNodeAppSection(
-            node=ModWebNodeLink(
-                node_name="erin",
-                label="Erin",
-                url="/mod-web/nodes/erin",
-                api_base_url="https://erin.example/api/node",
-                api_url="/api/node-proxy/erin/apps",
-                is_current=False,
-            ),
-            app_links=(),
-            error="timeout",
-        )
-
-        self.assertEqual(ModWebService._node_status_badge_text(section), "Erin: Down")
-        self.assertEqual(ModWebService._node_status_badge_tone(section), "red")
-
-    def test_home_node_latency_badges_javascript_embeds_presence_stream_urls(
+    def test_node_presence_badges_javascript_embeds_stream_urls(
         self,
     ) -> None:
-        script = ModWebService._home_node_latency_badges_javascript(
-            (
+        script = ModWebService._node_presence_badges_javascript(
+            controller_key="testPresence",
+            badge_specs=(
                 _ModWebNodePresenceBadgeSpec(
                     node_name="yuki",
                     badge_element_id=100,
@@ -2511,7 +2350,7 @@ class ModWebTests(unittest.TestCase):
         self.assertIn('"show_latency":false', script)
         self.assertIn('"tooltip_mode":"discord"', script)
         self.assertIn('"tooltip_mode":"portal"', script)
-        self.assertIn("modWebHomeNodeLatency", script)
+        self.assertIn("testPresence", script)
         self.assertIn("new WebSocket", script)
         self.assertIn("sample_id", script)
         self.assertIn("type: 'ping'", script)
@@ -2554,39 +2393,7 @@ class ModWebTests(unittest.TestCase):
         self.assertIn("return latencyMs === null ? 'unavailable (commands synced)' : formatTooltipLatency(latencyMs);", script)
         self.assertIn("!spec.portal_node_latencies_url", script)
 
-    def test_home_node_latency_badge_measures_remote_latency_from_the_browser(self) -> None:
-        service = ModWebService()
-        section = ModWebNodeAppSection(
-            node=ModWebNodeLink(
-                node_name="erin",
-                label="Erin",
-                url="/mod-web/nodes/erin",
-                api_base_url="https://erin.example/api/node",
-                api_url="/api/node-proxy/erin/apps",
-                is_current=False,
-                latency_probe_url="https://erin.example/api/node/ping",
-                presence_stream_url="https://erin.example/api/node/presence/stream",
-            ),
-            app_links=(),
-        )
-        badge_spec = service._home_node_latency_badge_spec(
-            badge_element=cast(Any, SimpleNamespace(id=100)),
-            text_element=cast(Any, SimpleNamespace(id=101)),
-            tooltip_element=cast(Any, SimpleNamespace(id=102)),
-            section=section,
-            extra_classes="mod-node-status-badge",
-        )
-
-        self.assertIsNotNone(badge_spec)
-        if badge_spec is None:
-            self.fail("Expected a browser-measured latency badge spec.")
-        self.assertIsNone(badge_spec.presence_stream_url)
-        self.assertIsNone(badge_spec.presence_health_url)
-        self.assertEqual(badge_spec.direct_latency_probe_url, "https://erin.example/api/node/ping")
-        self.assertIsNone(badge_spec.portal_node_latencies_url)
-        self.assertTrue(badge_spec.show_latency)
-
-    def test_custom_node_names_preserve_portal_and_discord_badge_tooltips(self) -> None:
+    def test_custom_node_names_preserve_portal_and_discord_identity(self) -> None:
         portal_snapshot = config.BotMetadataSnapshot(
             profile=config.BotMetadataProfile(
                 id="900",
@@ -2640,64 +2447,6 @@ class ModWebTests(unittest.TestCase):
         ):
             self.assertTrue(service._node_is_portal(portal_node))
             self.assertTrue(service._node_has_discord_bot(yuki_node))
-            self.assertEqual(
-                service._home_node_badge_tooltip_mode(ModWebNodeAppSection(node=portal_node, app_links=())),
-                "portal",
-            )
-            self.assertEqual(
-                service._home_node_badge_tooltip_mode(ModWebNodeAppSection(node=yuki_node, app_links=())),
-                "discord",
-            )
-
-    def test_node_capability_badges_report_supported_features(self) -> None:
-        badges = ModWebService._node_capability_badges(
-            app_links=(
-                ModWebAppLink(
-                    name="minecraft_alpha",
-                    friendly="Minecraft Alpha",
-                    node_name="yuki",
-                    running=True,
-                    enabled=True,
-                    color_hex=None,
-                    supports_mods=True,
-                    supports_configs=True,
-                    supports_saves=False,
-                    supports_settings=False,
-                    url="/mod-web/mods/minecraft_alpha",
-                    api_url=None,
-                    configs_api_url=None,
-                    supports_console_actions=True,
-                ),
-                ModWebAppLink(
-                    name="factorio_beta",
-                    friendly="Factorio Beta",
-                    node_name="yuki",
-                    running=False,
-                    enabled=True,
-                    color_hex=None,
-                    supports_mods=False,
-                    supports_configs=False,
-                    supports_saves=True,
-                    supports_settings=False,
-                    url="/mod-web/mods/factorio_beta",
-                    api_url=None,
-                    configs_api_url=None,
-                ),
-            ),
-            unavailable_count=1,
-        )
-
-        self.assertEqual(
-            badges,
-            (
-                _ModWebBadgeSpec(text="1 Modly", tone="purple"),
-                _ModWebBadgeSpec(text="1 Savely", tone="black"),
-                _ModWebBadgeSpec(text="1 Configy", tone="black"),
-                _ModWebBadgeSpec(text="1 Consolely", tone="black"),
-                _ModWebBadgeSpec(text="0 Chatty", tone="purple"),
-                _ModWebBadgeSpec(text="1 unavailable", tone="red"),
-            ),
-        )
 
     def test_interactive_badge_uses_badge_link_for_urls(self) -> None:
         service = ModWebService()
@@ -2706,7 +2455,6 @@ class ModWebTests(unittest.TestCase):
 
         with (
             patch.object(ModWebService, "_badge_link", return_value=badge_element) as render_badge_link,
-            patch.object(ModWebService, "_attach_text_tooltip") as attach_text_tooltip,
             patch.object(ModWebService, "_badge") as render_badge,
         ):
             returned_badge = service._interactive_badge(
@@ -2715,7 +2463,7 @@ class ModWebTests(unittest.TestCase):
             tone="red",
             url="/mod-web/nodes/erin",
             tooltip_text="View Erin node.",
-            extra_classes="mod-node-status-badge",
+            extra_classes="example-class",
             )
 
         self.assertIs(returned_badge, badge_element)
@@ -2724,11 +2472,10 @@ class ModWebTests(unittest.TestCase):
             text="Erin: Down",
             tone="red",
             url="/mod-web/nodes/erin",
-            extra_classes="mod-node-status-badge",
+            extra_classes="example-class",
             tooltip_text="View Erin node.",
         )
         render_badge.assert_not_called()
-        attach_text_tooltip.assert_not_called()
 
     def test_primary_guild_bot_role_color_hex_uses_cached_top_role_color(self) -> None:
         service: ModWebService = ModWebService()
@@ -3351,22 +3098,6 @@ class ModWebTests(unittest.TestCase):
 
         self.assertIsNone(deployment_commit_url(summary))
 
-    def test_node_bot_avatar_markup_supports_extra_class(self) -> None:
-        service = ModWebService()
-        with patch.object(
-            service,
-            "_node_bot_avatar_uri",
-            return_value="https://cdn.example.com/yuki.png",
-        ):
-            markup = service._node_bot_avatar_markup(
-                node_name="yuki",
-                display_name="Yuki",
-                extra_class="custom-avatar",
-            )
-
-        self.assertIn('class="mod-user-avatar custom-avatar"', markup)
-        self.assertIn('alt="Yuki bot avatar"', markup)
-
     def test_restart_anchor_uses_named_timezones(self) -> None:
         timestamp = restart_anchor_timestamp(
             Day.WEDNESDAY,
@@ -3622,9 +3353,9 @@ class ModWebTests(unittest.TestCase):
         asyncio.run(exercise())
 
     def test_format_uptime_seconds_compacts_duration(self) -> None:
-        self.assertEqual(ModWebService._format_uptime_seconds(59), "<1m")
-        self.assertEqual(ModWebService._format_uptime_seconds(3661), "1h 1m")
-        self.assertEqual(ModWebService._format_uptime_seconds(90061), "1d 1h 1m")
+        self.assertEqual(_format_uptime_seconds(59), "<1m")
+        self.assertEqual(_format_uptime_seconds(3661), "1h 1m")
+        self.assertEqual(_format_uptime_seconds(90061), "1d 1h 1m")
 
     def test_details_steam_update_preset_resolves_scope_default(self) -> None:
         preset = steam_update_preset_for_scope("sevendays")
@@ -4292,101 +4023,6 @@ class ModWebTests(unittest.TestCase):
         self.assertTrue(_ModWebGZipMiddleware._should_skip_compression("/mod-web/assets/fonts/test.woff2"))
         self.assertFalse(_ModWebGZipMiddleware._should_skip_compression("/mod-web/assets/theme.css"))
 
-    def test_app_links_include_dedicated_chat_link_for_local_chat_relay_apps(
-        self,
-    ) -> None:
-        service: ModWebService = ModWebService()
-        user: ModWebUser = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        entry = NodeAppEntry(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node="yuki",
-            running=False,
-            enabled=True,
-            supports_mods=False,
-            supports_configs=False,
-            supports_chat=True,
-            color_hex="#22C55E",
-        )
-
-        with patch.object(ModWebService, "_remote_apps_async", AsyncMock(return_value=(entry,))):
-            links: tuple[ModWebAppLink, ...] = asyncio.run(service._app_links(user))
-
-        self.assertEqual(len(links), 1)
-        self.assertTrue(links[0].enabled)
-        self.assertEqual(links[0].color_hex, "#22C55E")
-        self.assertTrue(links[0].supports_chat)
-        self.assertEqual(links[0].chat_url, "/mod-web/nodes/yuki/chat/minecraft_alpha")
-        self.assertIsNone(links[0].player_count)
-
-    def test_app_links_include_player_count_for_running_local_apps(self) -> None:
-        service: ModWebService = ModWebService()
-        user: ModWebUser = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        entry = NodeAppEntry(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node="yuki",
-            running=True,
-            enabled=True,
-            supports_mods=False,
-            supports_configs=False,
-            supports_chat=True,
-            color_hex="#22C55E",
-            player_count=4,
-            player_capacity=12,
-        )
-
-        with patch.object(ModWebService, "_remote_apps_async", AsyncMock(return_value=(entry,))):
-            links: tuple[ModWebAppLink, ...] = asyncio.run(service._app_links(user))
-
-        self.assertEqual(len(links), 1)
-        self.assertEqual(links[0].player_count, 4)
-        self.assertEqual(links[0].player_capacity, 12)
-
-    def test_app_links_resolve_missing_remote_app_color_from_scope(self) -> None:
-        service: ModWebService = ModWebService()
-        user: ModWebUser = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        entry = NodeAppEntry(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node="yuki",
-            running=False,
-            enabled=True,
-            supports_mods=False,
-            supports_configs=False,
-            supports_chat=True,
-            color_hex=None,
-            scope="minecraft",
-        )
-
-        with patch.object(ModWebService, "_remote_apps_async", AsyncMock(return_value=(entry,))):
-            links: tuple[ModWebAppLink, ...] = asyncio.run(service._app_links(user))
-
-        self.assertEqual(len(links), 1)
-        self.assertEqual(links[0].color_hex, "#22C55E")
-
-    def test_app_links_resolve_missing_gmod_color_from_scope(self) -> None:
-        service: ModWebService = ModWebService()
-        user: ModWebUser = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        entry = NodeAppEntry(
-            name="gmod_alpha",
-            friendly="GMod Alpha",
-            node="yuki",
-            running=False,
-            enabled=True,
-            supports_mods=False,
-            supports_configs=False,
-            supports_chat=True,
-            color_hex=None,
-            scope="gmod",
-        )
-
-        with patch.object(ModWebService, "_remote_apps_async", AsyncMock(return_value=(entry,))):
-            links: tuple[ModWebAppLink, ...] = asyncio.run(service._app_links(user))
-
-        self.assertEqual(len(links), 1)
-        self.assertEqual(links[0].color_hex, "#1194F0")
-
     def test_remote_apps_from_payload_replaces_generic_default_app_color(self) -> None:
         payload: dict[str, object] = {
             "apps": [
@@ -4409,48 +4045,6 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].color_hex, "#F59E0B")
-
-    def test_remote_app_links_include_dedicated_chat_link_for_remote_chat_relay_apps(
-        self,
-    ) -> None:
-        service: ModWebService = ModWebService()
-        node: ModWebNodeLink = ModWebNodeLink(
-            node_name="erin",
-            label="Erin",
-            url="/mod-web/nodes/erin",
-            api_base_url="https://erin.example/api/node",
-            api_url="/api/node-proxy/erin/apps",
-            is_current=False,
-        )
-        user: ModWebUser = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        entry: NodeAppEntry = NodeAppEntry(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node="erin",
-            running=False,
-            enabled=False,
-            supports_mods=True,
-            supports_configs=False,
-            supports_console_actions=True,
-            supports_chat=True,
-            color_hex="#DC2626",
-        )
-
-        with patch.object(ModWebService, "_remote_apps_async", AsyncMock(return_value=(entry,))) as remote_apps:
-            links: tuple[ModWebAppLink, ...] = asyncio.run(service._remote_app_links(node, user))
-
-        self.assertEqual(len(links), 1)
-        self.assertFalse(links[0].enabled)
-        self.assertEqual(links[0].color_hex, "#DC2626")
-        self.assertTrue(links[0].supports_console_actions)
-        self.assertTrue(links[0].supports_chat)
-        self.assertEqual(links[0].chat_url, "/mod-web/nodes/erin/chat/minecraft_alpha")
-        self.assertIsNone(links[0].player_count)
-        remote_apps.assert_awaited_once_with(
-            node,
-            user,
-            timeout=_REMOTE_NODE_OVERVIEW_REQUEST_TIMEOUT_SECONDS,
-        )
 
     def test_remote_apps_uses_standard_request_timeout(self) -> None:
         service: ModWebService = ModWebService()
@@ -5030,363 +4624,6 @@ class ModWebTests(unittest.TestCase):
             [ModWebPageLoadWarning(title="Saves unavailable", detail="Satisfactory API is unavailable.")],
         )
 
-    def test_home_app_sections_render_offline_monitor_state_for_people(self) -> None:
-        service: ModWebService = ModWebService()
-        user: ModWebUser = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        local_node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/",
-            api_base_url="/api/node",
-            api_url="/api/node/apps",
-            is_current=True,
-        )
-        remote_node = ModWebNodeLink(
-            node_name="erin",
-            label="Erin",
-            url="/mod-web/nodes/erin",
-            api_base_url="https://erin.example/api/node",
-            api_url="/api/node-proxy/erin/apps",
-            is_current=False,
-        )
-
-        try:
-            raise RuntimeError("Remote node request failed: url=https://erin.example/api/node/apps") from (
-                requests.ConnectionError("Connection refused")
-            )
-        except RuntimeError as xcp:
-            remote_failure = xcp
-
-        snapshots = {
-            local_node.node_name: RemoteNodeMonitorSnapshot(
-                node=local_node,
-                availability=RemoteNodeAvailability.ONLINE,
-                app_entries=(),
-            ),
-            remote_node.node_name: RemoteNodeMonitorSnapshot(
-                node=remote_node,
-                availability=RemoteNodeAvailability.OFFLINE,
-                last_error=remote_failure,
-            ),
-        }
-        with (
-            patch.object(ModWebService, "_node_links", return_value=(local_node, remote_node)),
-            patch.object(
-                ModWebService,
-                "_remote_node_monitor_snapshot",
-                side_effect=lambda *, node: snapshots[node.node_name],
-            ),
-        ):
-            sections = asyncio.run(service._home_app_sections(user))
-
-        self.assertEqual(len(sections), 2)
-        self.assertIsNone(sections[0].error)
-        self.assertEqual(
-            sections[1].error,
-            "This node is unreachable right now. It may be offline or still waking up.",
-        )
-
-    def test_home_app_sections_render_connecting_monitor_state_without_remote_request(self) -> None:
-        service: ModWebService = ModWebService()
-        user: ModWebUser = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-        local_node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/",
-            api_base_url="/api/node",
-            api_url="/api/node/apps",
-            is_current=True,
-        )
-
-        with (
-            patch.object(ModWebService, "_node_links", return_value=(local_node,)),
-            patch.object(
-                ModWebService,
-                "_remote_node_monitor_snapshot",
-                return_value=RemoteNodeMonitorSnapshot(
-                    node=local_node,
-                    availability=RemoteNodeAvailability.CONNECTING,
-                ),
-            ),
-        ):
-            sections = asyncio.run(service._home_app_sections(user))
-
-        self.assertEqual(
-            sections,
-            (
-                ModWebNodeAppSection(
-                    node=local_node,
-                    app_links=(),
-                    error="Portal is connecting to this node.",
-                    is_connecting=True,
-                ),
-            ),
-        )
-
-    def test_home_app_card_target_uses_app_page_for_visitors(self) -> None:
-        service: ModWebService = ModWebService()
-        with TemporaryDirectory() as tmp:
-            pointer = Path(tmp) / "users.json"
-            pointer.write_text('{"visitor": [42]}')
-            service.set_acl(Access_Control(pointer))
-
-        app: ModWebAppLink = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            supports_chat=True,
-            chat_url="/mod-web/chat/minecraft_alpha",
-        )
-        user: ModWebUser = ModWebUser(discord_id=42, username="visitor", global_name=None, avatar_hash=None)
-
-        target = service._home_app_card_target(app=app, user=user, show_api_actions=False)
-
-        self.assertEqual(target, "/mod-web/mods/minecraft_alpha")
-
-    def test_render_home_page_sections_wraps_nodes_in_section_grid(self) -> None:
-        class FakeContainer:
-            def __init__(self, *, kind: str, ui: "FakeUi") -> None:
-                self.kind = kind
-                self.ui = ui
-                self.class_value: str | None = None
-                self.style_value: str | None = None
-                self.events: list[str] = []
-                self.props_values: list[str] = []
-
-            def classes(self, value: str) -> "FakeContainer":
-                self.class_value = value
-                return self
-
-            def style(self, value: str) -> "FakeContainer":
-                self.style_value = value
-                return self
-
-            def props(self, value: str) -> "FakeContainer":
-                self.props_values.append(value)
-                return self
-
-            def on(
-                self,
-                event_name: str,
-                handler: object,
-                *,
-                js_handler: str | None = None,
-            ) -> "FakeContainer":
-                del handler, js_handler
-                self.events.append(event_name)
-                return self
-
-            def __enter__(self) -> "FakeContainer":
-                return self
-
-            def __exit__(
-                self,
-                exc_type: type[BaseException] | None,
-                exc: BaseException | None,
-                traceback: object | None,
-            ) -> bool:
-                del exc_type, exc, traceback
-                return False
-
-        class FakeLabel:
-            def __init__(self, text: str) -> None:
-                self.text = text
-                self.class_value: str | None = None
-                self.style_value: str | None = None
-
-            def classes(self, value: str) -> "FakeLabel":
-                self.class_value = value
-                return self
-
-            def style(self, value: str) -> "FakeLabel":
-                self.style_value = value
-                return self
-
-        class FakeUi:
-            def __init__(self) -> None:
-                self.elements: list[FakeContainer] = []
-                self.cards: list[FakeContainer] = []
-                self.labels: list[FakeLabel] = []
-                self.html_fragments: list[str] = []
-                self.navigate = SimpleNamespace(to=lambda target_url: target_url)
-
-            def column(self) -> FakeContainer:
-                container = FakeContainer(kind="column", ui=self)
-                self.elements.append(container)
-                return container
-
-            def row(self) -> FakeContainer:
-                container = FakeContainer(kind="row", ui=self)
-                self.elements.append(container)
-                return container
-
-            def element(self, tag: str) -> FakeContainer:
-                container = FakeContainer(kind=tag, ui=self)
-                self.elements.append(container)
-                return container
-
-            def icon(self, name: str) -> FakeContainer:
-                container = FakeContainer(kind=f"icon:{name}", ui=self)
-                self.elements.append(container)
-                return container
-
-            def card(self) -> FakeContainer:
-                card = FakeContainer(kind="card", ui=self)
-                self.cards.append(card)
-                self.elements.append(card)
-                return card
-
-            def label(self, text: str) -> FakeLabel:
-                label = FakeLabel(text)
-                self.labels.append(label)
-                return label
-
-            def html(self, content: str) -> FakeContainer:
-                self.html_fragments.append(content)
-                container = FakeContainer(kind="html", ui=self)
-                self.elements.append(container)
-                return container
-
-            def tooltip(self, text: str) -> None:
-                del text
-
-        service = ModWebService()
-        ui = FakeUi()
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/mod-web/node/yuki",
-            api_base_url="https://example.invalid/api",
-            api_url="https://example.invalid/api/node/apps",
-            is_current=True,
-        )
-        apps = (
-            ModWebAppLink(
-                name="minecraft_alpha",
-                friendly="Minecraft Alpha",
-                node_name="yuki",
-                running=False,
-                enabled=True,
-                color_hex="#22C55E",
-                supports_mods=True,
-                supports_configs=False,
-                supports_saves=False,
-                supports_settings=False,
-                url="/mod-web/mods/minecraft_alpha",
-                api_url=None,
-                configs_api_url=None,
-            ),
-            ModWebAppLink(
-                name="factorio_alpha",
-                friendly="Factorio Alpha",
-                node_name="yuki",
-                running=True,
-                enabled=True,
-                color_hex="#F97316",
-                supports_mods=False,
-                supports_configs=True,
-                supports_saves=True,
-                supports_settings=False,
-                url="/mod-web/mods/factorio_alpha",
-                api_url=None,
-                configs_api_url="/api/node/apps/factorio_alpha/configs",
-            ),
-        )
-        section = ModWebNodeAppSection(node=node, app_links=apps)
-        node_summary = ModWebHomeNodeSummary(
-            node=node,
-            app_count=len(apps),
-            system_summary=NodeSystemSummary(
-                cpu_percent=20,
-                ram_percent=30,
-                ram_used_bytes=3,
-                ram_total_bytes=10,
-                storage_percent=40,
-                storage_free_bytes=20,
-                storage_total_bytes=30,
-                cpu_points_available=4,
-                cpu_points_capacity=6,
-                ram_points_available=5,
-                ram_points_capacity=8,
-            ),
-        )
-        user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-
-        with patch.object(ModWebService, "_render_app_card_content") as render_app_card_content:
-            service._render_home_page_sections(
-                ui=cast(ModWebUi, cast(object, ui)),
-                sections=(section,),
-                node_summaries=(node_summary,),
-                user=user,
-                show_api_actions=False,
-            )
-
-        self.assertIn(
-            "mod-home-section-grid w-full",
-            [element.class_value for element in ui.elements if element.kind == "div"],
-        )
-        self.assertIn(
-            "mod-home-section w-full gap-3",
-            [element.class_value for element in ui.elements if element.kind == "column"],
-        )
-        self.assertEqual(len(ui.cards), 2)
-        self.assertTrue(all("role=link tabindex=0" in card.props_values for card in ui.cards))
-        self.assertTrue(all({"click", "keydown.enter", "keydown.space"}.issubset(card.events) for card in ui.cards))
-        self.assertEqual(render_app_card_content.call_count, 2)
-        self.assertIn("4/6", [label.text for label in ui.labels])
-        self.assertIn("5/8", [label.text for label in ui.labels])
-        self.assertIn("icon:speed", [element.kind for element in ui.elements])
-        self.assertIn("icon:memory", [element.kind for element in ui.elements])
-        self.assertEqual(len(ui.html_fragments), 1)
-        self.assertIn('class="mod-user-avatar mod-home-section-avatar"', ui.html_fragments[0])
-
-    def test_node_resource_point_badges_show_available_capacity(self) -> None:
-        node = ModWebNodeLink(
-            node_name="yuki",
-            label="Yuki",
-            url="/",
-            api_base_url="/api/node",
-            api_url="/api/node/apps",
-            is_current=True,
-        )
-        badges = ModWebService._node_resource_point_badges(
-            ModWebHomeNodeSummary(
-                node=node,
-                app_count=3,
-                system_summary=NodeSystemSummary(
-                    cpu_percent=20,
-                    ram_percent=30,
-                    ram_used_bytes=3,
-                    ram_total_bytes=10,
-                    storage_percent=40,
-                    storage_free_bytes=20,
-                    storage_total_bytes=30,
-                    cpu_points_available=6,
-                    cpu_points_capacity=12,
-                    ram_points_available=2,
-                    ram_points_capacity=8,
-                ),
-            )
-        )
-
-        self.assertEqual(
-            badges,
-            (
-                _ModWebBadgeSpec(text="6/12", tone="black", icon="speed", tooltip_text="CPU"),
-                _ModWebBadgeSpec(text="2/8", tone="warn", icon="memory", tooltip_text="RAM"),
-            ),
-        )
-
     def test_app_resource_point_badges_show_startup_override_only_when_different(
         self,
     ) -> None:
@@ -5435,359 +4672,6 @@ class ModWebTests(unittest.TestCase):
                 ),
             ),
         )
-
-    def test_app_card_badges_follow_standard_order(self) -> None:
-        service = ModWebService()
-        app: ModWebAppLink = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=True,
-            supports_saves=True,
-            supports_settings=True,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url="/api/node/apps/minecraft_alpha/mods",
-            configs_api_url="/api/node/apps/minecraft_alpha/configs",
-            saves_api_url="/api/node/apps/minecraft_alpha/saves",
-            settings_api_url="/api/node/apps/minecraft_alpha/settings",
-            supports_console_actions=True,
-            supports_chat=True,
-            chat_url="/mod-web/chat/minecraft_alpha",
-        )
-
-        badges = service._app_card_badges(app)
-
-        self.assertEqual(
-            [badge.text for badge in badges],
-            ["Saves", "Configs", "Settings", "Console", "Mods", "Chat"],
-        )
-        self.assertEqual(
-            [badge.tone for badge in badges],
-            ["grey", "grey", "grey", "grey", "purple", "purple"],
-        )
-        self.assertEqual(
-            [badge.tab_id for badge in badges],
-            [
-                "saves",
-                "configs",
-                "settings",
-                "console",
-                "mods",
-                "chat",
-            ],
-        )
-
-    def test_hidden_app_tabs_can_contribute_home_app_card_badges(self) -> None:
-        class HiddenTabBadgeService(ModWebService):
-            def _additional_app_tab_definitions(
-                self,
-                *,
-                context: ModWebAppTabContext,
-                is_detail_page: bool,
-            ) -> tuple[ModWebAppTabDefinition, ...]:
-                del is_detail_page
-                if context.app_name != "minecraft_alpha":
-                    return ()
-                return (
-                    ModWebAppTabDefinition.custom(
-                        tab_id="map",
-                        label="Map",
-                        page_order=650,
-                        app_card_order=650,
-                        app_card_tone="purple",
-                        show_on_app_card=False,
-                        render_handler_name="_render_map_tab",
-                        app_card_badge_handler_name="_map_app_card_badges",
-                    ),
-                )
-
-            @staticmethod
-            def _render_map_tab(
-                *,
-                ui: ModWebUi,
-                model: ModWebBasePageModel,
-                user: ModWebUser,
-                tab: ModWebAppTabDefinition,
-            ) -> None:
-                del ui, model, user, tab
-                return None
-
-            @staticmethod
-            def _map_app_card_badges(
-                *,
-                app: ModWebAppLink,
-                tab: ModWebAppTabDefinition,
-            ) -> tuple[_ModWebAppCardBadgeSpec, ...]:
-                del app
-                return (_ModWebAppCardBadgeSpec(text="Live Map", tone="purple", tab_id=tab.tab_id),)
-
-        service = HiddenTabBadgeService()
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url="/api/node/apps/minecraft_alpha/mods",
-            configs_api_url=None,
-        )
-
-        badges = service._app_card_badges(app)
-
-        self.assertEqual([badge.text for badge in badges], ["Mods", "Live Map"])
-        self.assertEqual([badge.tab_id for badge in badges], ["mods", "map"])
-
-    def test_blueprint_hidden_tab_contributes_home_app_card_badge(self) -> None:
-        service = ModWebService()
-        app = ModWebAppLink(
-            name="satisfactory_alpha",
-            friendly="Satisfactory Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#F59E0B",
-            supports_mods=False,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/satisfactory_alpha",
-            api_url=None,
-            configs_api_url=None,
-            supports_blueprints=True,
-        )
-
-        badges = service._app_card_badges(app)
-
-        self.assertEqual([badge.text for badge in badges], ["Blueprints"])
-        self.assertEqual([badge.tab_id for badge in badges], ["blueprints"])
-        self.assertEqual([badge.tone for badge in badges], ["grey"])
-
-    def test_app_card_badge_target_preserves_app_list_query_and_sets_requested_tab(
-        self,
-    ) -> None:
-        service: ModWebService = ModWebService()
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=True,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha?view=compact",
-            api_url=None,
-            configs_api_url=None,
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        target = service._app_card_badge_target(
-            app=app,
-            badge=_ModWebAppCardBadgeSpec(
-                text="Configs",
-                tone="black",
-                tab_id="configs",
-            ),
-            show_api_actions=True,
-        )
-
-        self.assertEqual(target, "/mod-web/mods/minecraft_alpha?view=compact&dev_api=1&tab=configs")
-
-    def test_app_card_badge_target_routes_chat_badges_to_the_chat_tab(self) -> None:
-        service: ModWebService = ModWebService()
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            supports_chat=True,
-            chat_url="/mod-web/chat/minecraft_alpha",
-        )
-
-        target = service._app_card_badge_target(
-            app=app,
-            badge=_ModWebAppCardBadgeSpec(
-                text="Chat",
-                tone="purple",
-                tab_id="chat",
-            ),
-            show_api_actions=False,
-        )
-
-        self.assertEqual(target, "/mod-web/mods/minecraft_alpha?tab=chat")
-
-    def test_app_link_with_runtime_updates_dynamic_fields(self) -> None:
-        service = ModWebService()
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=False,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            player_count=None,
-            player_capacity=None,
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        updated = service._app_link_with_runtime(
-            app,
-            NodeAppRuntimeSummary(
-                running=True,
-                enabled=True,
-                version="1.21.1",
-                player_count=5,
-                player_capacity=20,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-                transition_state=NodeAppTransitionState.STARTING,
-                connected_player_names=("Yoko", "Bea"),
-            ),
-        )
-
-        self.assertTrue(updated.enabled)
-        self.assertEqual(updated.transition_state, NodeAppTransitionState.STARTING)
-        self.assertEqual(updated.player_count, 5)
-        self.assertEqual(updated.player_capacity, 20)
-        self.assertEqual(updated.connected_player_names, ("Yoko", "Bea"))
-        self.assertEqual(updated.url, app.url)
-
-    def test_app_card_link_classes_uses_starting_state_class(self) -> None:
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            transition_state=NodeAppTransitionState.STARTING,
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        classes = ModWebService()._app_card_link_classes(app)
-
-        self.assertIn("mod-app-card-starting", classes)
-        self.assertNotIn("mod-app-card-running", classes)
-        self.assertNotIn("mod-app-card-stopping", classes)
-
-    def test_app_card_link_classes_uses_running_state_class_when_stable(self) -> None:
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=True,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            transition_state=NodeAppTransitionState.NONE,
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        classes = ModWebService()._app_card_link_classes(app)
-
-        self.assertIn("mod-app-card-running", classes)
-        self.assertNotIn("mod-app-card-starting", classes)
-        self.assertNotIn("mod-app-card-stopping", classes)
-
-    def test_app_card_link_classes_use_crash_rail_when_runtime_fault_exists(
-        self,
-    ) -> None:
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            runtime_fault=AppRuntimeFault(
-                kind=AppRuntimeFaultKind.CRASH,
-                summary="Failed to start the minecraft server",
-            ),
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        self.assertIn("mod-app-card-crashed", ModWebService()._app_card_link_classes(app))
-
-    def test_app_card_link_classes_uses_stopping_state_class(self) -> None:
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=True,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=False,
-            supports_saves=False,
-            supports_settings=False,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url=None,
-            configs_api_url=None,
-            transition_state=NodeAppTransitionState.STOPPING,
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        classes = ModWebService()._app_card_link_classes(app)
-
-        self.assertIn("mod-app-card-stopping", classes)
-        self.assertNotIn("mod-app-card-starting", classes)
-        self.assertNotIn("mod-app-card-running", classes)
 
     def test_app_hero_card_classes_use_starting_state_class(self) -> None:
         classes = ModWebService()._app_hero_card_classes(
@@ -6242,61 +5126,6 @@ class ModWebTests(unittest.TestCase):
 
         self.assertIsNone(render_hero.call_args.kwargs["refresh_async_app_stats"])
         subscribe_updates.assert_called_once()
-
-    def test_app_card_badges_omit_no_mods_placeholder(self) -> None:
-        service = ModWebService()
-        app = ModWebAppLink(
-            name="factorio",
-            friendly="Factorio",
-            node_name="erin",
-            running=False,
-            enabled=False,
-            color_hex="#DC2626",
-            supports_mods=False,
-            supports_configs=True,
-            supports_saves=True,
-            supports_settings=False,
-            url="/mod-web/nodes/erin/mods/factorio",
-            api_url=None,
-            configs_api_url="/api/node-proxy/erin/apps/factorio/configs",
-            saves_api_url="/api/node-proxy/erin/apps/factorio/saves",
-            settings_api_url=None,
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        badges = service._app_card_badges(app)
-
-        self.assertEqual([badge.text for badge in badges], ["Saves", "Configs"])
-        self.assertNotIn("no mods", [badge.text.casefold() for badge in badges])
-
-    def test_app_card_api_actions_group_supported_json_links(self) -> None:
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#22C55E",
-            supports_mods=True,
-            supports_configs=True,
-            supports_saves=True,
-            supports_settings=True,
-            url="/mod-web/mods/minecraft_alpha",
-            api_url="/api/node/apps/minecraft_alpha/mods",
-            configs_api_url="/api/node/apps/minecraft_alpha/configs",
-            saves_api_url="/api/node/apps/minecraft_alpha/saves",
-            settings_api_url="/api/node/apps/minecraft_alpha/settings",
-            supports_chat=False,
-            chat_url=None,
-        )
-
-        actions = ModWebService._app_card_api_actions(app)
-
-        self.assertEqual(
-            [action.label for action in actions],
-            ["Mods", "Configs", "Saves", "Settings"],
-        )
 
     def test_app_list_view_url_preserves_existing_query_and_toggle(self) -> None:
         enabled_url = ModWebService._app_list_view_url(
@@ -16684,7 +15513,6 @@ class ModWebTests(unittest.TestCase):
 
         self.assertEqual([tab.tab_id for tab in tabs], ["mods", "generation"])
         self.assertEqual(generation_tab.icon, "public")
-        self.assertFalse(generation_tab.show_on_app_card)
 
     def test_page_tabs_include_hidden_minecraft_recipes_when_enabled_kubejs_exists(
         self,
@@ -16727,7 +15555,6 @@ class ModWebTests(unittest.TestCase):
             [tab.tab_id for tab in tabs],
             ["mods", "configs", "settings", "saves", "recipes", "console"],
         )
-        self.assertFalse(recipes_tab.show_on_app_card)
         self.assertEqual(
             service._page_section_badges(
                 model=model,
@@ -16825,7 +15652,6 @@ class ModWebTests(unittest.TestCase):
         sandbox_tab = next(tab for tab in tabs if tab.tab_id == "sandbox")
 
         self.assertEqual([tab.tab_id for tab in tabs], ["mods", "sandbox", "console"])
-        self.assertFalse(sandbox_tab.show_on_app_card)
         self.assertEqual(
             service._page_section_badges(
                 model=model,
@@ -17910,8 +16736,6 @@ class ModWebTests(unittest.TestCase):
             tab_id="recipes",
             label="Recipes",
             page_order=425,
-            app_card_order=675,
-            app_card_tone="black",
             render_handler_name="_render_minecraft_recipes_section",
         )
 
@@ -18048,16 +16872,12 @@ class ModWebTests(unittest.TestCase):
                 tab_id="Map",
                 label="Map",
                 page_order=100,
-                app_card_order=100,
-                app_card_tone="purple",
                 render_handler_name="_render_map_tab",
             ),
             ModWebAppTabDefinition.custom(
                 tab_id=" map ",
                 label="Map Overview",
                 page_order=200,
-                app_card_order=200,
-                app_card_tone="black",
                 render_handler_name="_render_map_overview_tab",
             ),
         )
@@ -18085,8 +16905,6 @@ class ModWebTests(unittest.TestCase):
                         tab_id="map",
                         label="Map",
                         page_order=650,
-                        app_card_order=650,
-                        app_card_tone="purple",
                         render_handler_name="_render_map_tab",
                         badge_handler_name="_map_tab_badges",
                         action_handler_name="_map_tab_actions",
@@ -18484,32 +17302,6 @@ class ModWebTests(unittest.TestCase):
             ModWebService._console_action_runtime_badge(action=offline_safe_action, app_stats=stopped_stats)
         )
         self.assertTrue(ModWebService._console_action_can_execute(action=offline_safe_action, app_stats=stopped_stats))
-
-    def test_app_card_runtime_badge_uses_crash_state(self) -> None:
-        app = ModWebAppLink(
-            name="minecraft_alpha",
-            friendly="Minecraft Alpha",
-            node_name="yuki",
-            running=False,
-            enabled=True,
-            color_hex="#336699",
-            supports_mods=True,
-            supports_configs=True,
-            supports_saves=True,
-            supports_settings=True,
-            url="/mod-web/apps/minecraft_alpha",
-            api_url="/api/node/apps/minecraft_alpha/mods",
-            configs_api_url="/api/node/apps/minecraft_alpha/configs",
-            runtime_fault=AppRuntimeFault(
-                kind=AppRuntimeFaultKind.CRASH,
-                summary="Failed to start the minecraft server",
-            ),
-        )
-
-        self.assertEqual(
-            ModWebService._app_card_runtime_badge(app),
-            _ModWebBadgeSpec(text="Crashed", tone="red"),
-        )
 
     def test_console_action_result_for_selection_hides_other_action_feedback(
         self,
@@ -19095,15 +17887,7 @@ class ModWebTests(unittest.TestCase):
     def test_render_user_header_menu_branch_includes_alias_item(self) -> None:
         class FakeContainer:
             def __init__(self) -> None:
-                self.text: str | None = None
-                self.rows: list[dict[str, str]] = []
-                self.columns: list[dict[str, str]] = []
-                self.visible: bool | None = None
                 self.props_value: str | None = None
-                self.handlers: dict[str, Callable[[object | None], object]] = {}
-
-            def clear(self) -> None:
-                return None
 
             def classes(
                 self,
@@ -19120,47 +17904,6 @@ class ModWebTests(unittest.TestCase):
                 self.props_value = value
                 return self
 
-            def style(
-                self,
-                value: str | None = None,
-                *,
-                add: str | None = None,
-                remove: str | None = None,
-            ) -> "FakeContainer":
-                del value, add, remove
-                return self
-
-            def on(
-                self,
-                event: str,
-                handler: object | None = None,
-                *,
-                js_handler: str | None = None,
-            ) -> "FakeContainer":
-                del js_handler
-                if handler is not None:
-                    self.handlers[event] = cast(Callable[[object | None], object], handler)
-                return self
-
-            def add_slot(self, name: str, template: str | None = None) -> "FakeContainer":
-                del name, template
-                return self
-
-            def set_text(self, text: str) -> None:
-                self.text = text
-
-            def update(self) -> None:
-                return None
-
-            def open(self) -> None:
-                return None
-
-            def close(self) -> None:
-                return None
-
-            def set_visibility(self, visible: bool) -> None:
-                self.visible = visible
-
             def __enter__(self) -> "FakeContainer":
                 return self
 
@@ -19173,52 +17916,11 @@ class ModWebTests(unittest.TestCase):
                 del exc_type, exc, traceback
                 return False
 
-        class FakeDialog(FakeContainer):
-            def __init__(self) -> None:
-                super().__init__()
-                self.value = False
-
-            def open(self) -> None:
-                self.value = True
-
-            def close(self) -> None:
-                return None
-
         class FakeButton(FakeContainer):
             def __init__(self, text: str) -> None:
                 super().__init__()
                 self.text = text
                 self.on_click: Callable[[object | None], object] | None = None
-
-            def set_enabled(self, enabled: bool) -> None:
-                del enabled
-                return None
-
-        class FakeInput(FakeContainer):
-            def __init__(self, value: object) -> None:
-                super().__init__()
-                self.id = 1
-                self.value = value
-                self.options: dict[str, str] = {}
-                self._props: dict[str, object] = {}
-                self.changed: Callable[[], None] | None = None
-
-            def on_value_change(self, callback: Callable[[], None]) -> None:
-                self.changed = callback
-
-            def set_value(self, value: object) -> None:
-                if self.value != value:
-                    self.value = value
-                    if self.changed:
-                        self.changed()
-
-            def set_options(self, options: dict[str, str], *, value: str | None = None) -> None:
-                self.options = options
-                self.set_value(value)
-
-            def add_slot(self, name: str, template: str | None = None) -> "FakeInput":
-                del name, template
-                return self
 
         class FakeUi:
             def __init__(self) -> None:
@@ -19226,33 +17928,10 @@ class ModWebTests(unittest.TestCase):
                 self.buttons: list[FakeButton] = []
                 self.icons: list[str] = []
                 self.tooltips: list[str] = []
-                self.dialogs: list[FakeDialog] = []
-                self.inputs: list[FakeInput] = []
-                self.selects: list[FakeInput] = []
-                self.tables: list[FakeContainer] = []
-                self.labels: list[FakeContainer] = []
                 self.navigated_to: list[str] = []
                 self.navigate = SimpleNamespace(reload=lambda: None, to=self.navigated_to.append)
 
-            def row(self) -> FakeContainer:
-                return FakeContainer()
-
-            def column(self) -> FakeContainer:
-                return FakeContainer()
-
-            def card(self) -> FakeContainer:
-                return FakeContainer()
-
-            def dialog(self) -> FakeDialog:
-                dialog = FakeDialog()
-                self.dialogs.append(dialog)
-                return dialog
-
             def menu(self) -> FakeContainer:
-                return FakeContainer()
-
-            def element(self, tag: str) -> FakeContainer:
-                del tag
                 return FakeContainer()
 
             def item_section(self) -> FakeContainer:
@@ -19262,43 +17941,9 @@ class ModWebTests(unittest.TestCase):
                 self.icons.append(name)
                 return FakeContainer()
 
-            def html(self, text: str) -> FakeContainer:
-                del text
-                return FakeContainer()
-
-            def label(self, text: str) -> FakeContainer:
-                label = FakeContainer()
-                label.text = text
-                self.labels.append(label)
-                return label
-
             def tooltip(self, text: str) -> FakeContainer:
                 self.tooltips.append(text)
                 return FakeContainer()
-
-            def input(self, *args: object, **kwargs: object) -> FakeInput:
-                del args
-                input_control = FakeInput(kwargs.get("value"))
-                self.inputs.append(input_control)
-                return input_control
-
-            def select(self, *args: object, **kwargs: object) -> FakeInput:
-                del args
-                select_control = FakeInput(kwargs.get("value"))
-                self.selects.append(select_control)
-                return select_control
-
-            def checkbox(self, *args: object, **kwargs: object) -> FakeInput:
-                del args
-                return FakeInput(kwargs.get("value", False))
-
-            def table(self, *args: object, **kwargs: object) -> FakeContainer:
-                del args
-                table = FakeContainer()
-                table.rows = cast(list[dict[str, str]], kwargs["rows"])
-                table.columns = cast(list[dict[str, str]], kwargs["columns"])
-                self.tables.append(table)
-                return table
 
             def button(self, text: str = "", **kwargs: object) -> FakeButton:
                 button = FakeButton(text)
@@ -19311,10 +17956,6 @@ class ModWebTests(unittest.TestCase):
                 item.on_click = cast(Callable[[object | None], None], kwargs["on_click"])
                 self.menu_items.append(item)
                 return item
-
-            def notify(self, message: str, *, type: str | None = None) -> None:
-                del message, type
-                return None
 
         service = ModWebService()
         service._backend.user_settings_for = Mock(
@@ -19418,6 +18059,7 @@ class ModWebTests(unittest.TestCase):
             ("Currency", "/mod-web/settings?utility=currency"),
             ("Standard drinks", "/mod-web/settings?utility=standard_drinks"),
             ("Discord Time", "/mod-web/settings?utility=discord_time"),
+            ("Unit converter", "/mod-web/settings?utility=unit_converter"),
         ):
             with self.subTest(menu_item=label):
                 callback = next(item.on_click for item in ui.menu_items if item.text == label)
@@ -19426,53 +18068,6 @@ class ModWebTests(unittest.TestCase):
                 self.assertEqual(ui.navigated_to[-1], destination)
         ui.navigated_to.clear()
 
-        unit_converter_item = next(item for item in ui.menu_items if item.text == "Unit converter")
-        if unit_converter_item.on_click is None:
-            raise AssertionError("Unit converter menu item is missing a click handler.")
-        unit_converter_item.on_click(None)
-        self.assertTrue(ui.dialogs[-1].value)
-        self.assertEqual(ui.labels[-2].text, "1 m · Metre")
-        self.assertEqual(ui.tables[-1].rows[0]["unit"], "Centimetre (cm)")
-        metre_row = next(row for row in ui.tables[-1].rows if row["unit"] == "Metre (m)")
-        self.assertEqual(metre_row, {"unit": "Metre (m)", "system": "SI", "amount": "1 m"})
-        unit_amount_input, unit_filter, system_filter = ui.inputs[-3:]
-        unit_amount_input.set_value("2.5")
-        self.assertEqual(ui.labels[-2].text, "2.5 m · Metre")
-        metre_row = next(row for row in ui.tables[-1].rows if row["unit"] == "Metre (m)")
-        self.assertEqual(metre_row["amount"], "2.5 m")
-        all_rows = ui.tables[-1].rows
-        unit_filter.set_value("kilometre")
-        self.assertEqual(
-            ui.tables[-1].rows,
-            [{"unit": "Kilometre (km)", "system": "SI", "amount": "0.0025 km"}],
-        )
-        unit_amount_input.set_value("5")
-        self.assertEqual([row["amount"] for row in ui.tables[-1].rows], ["0.005 km"])
-        unit_amount_input.set_value("2.5")
-        unit_filter.set_value(None)
-        self.assertEqual(ui.tables[-1].rows, all_rows)
-        system_filter.set_value("US customary")
-        self.assertTrue(ui.tables[-1].rows)
-        self.assertEqual({row["system"] for row in ui.tables[-1].rows}, {"US customary"})
-        system_filter.set_value("")
-        unit_category_input = ui.selects[-2]
-        unit_category_input.set_value("volume")
-        self.assertEqual(
-            ui.tables[-1].rows[1],
-            {"unit": "Litre (L)", "system": "SI", "amount": "2.5 L"},
-        )
-        unit_amount_input.set_value("1,234")
-        self.assertIn("Ambiguous amount", ui.labels[-2].text)
-        self.assertEqual(ui.tables[-1].rows, [])
-        unit_amount_input.set_value("2*(3+2)")
-        unit_category_input.set_value("length")
-        self.assertEqual(ui.labels[-2].text, "10 m · Metre")
-        ui.selects[-1].set_value("mi")
-        self.assertEqual(ui.labels[-2].text, "10 mi · Mile")
-        count = len(ui.dialogs)
-        unit_converter_item.on_click(None)
-        self.assertEqual(len(ui.dialogs), count)
-        self.assertEqual(ui.labels[-2].text, "1 m · Metre")
         aliases_item = next(item for item in ui.menu_items if item.text == "Aliases")
         if aliases_item.on_click is None:
             raise AssertionError("Aliases menu item is missing a click handler.")

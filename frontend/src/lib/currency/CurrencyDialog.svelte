@@ -1,16 +1,19 @@
 <script lang="ts">
   import { getAbortSignal } from 'svelte';
-  import CalculatorDialog, { calculatorDebounceMs, restoreFocus } from '../CalculatorDialog.svelte';
+  import CalculatorDialog, {
+    calculatorDebounceMs,
+    expressionInput,
+    restoreFocus,
+  } from '../CalculatorDialog.svelte';
   import Icon from '../Icon.svelte';
   import { api, ApiError, readSignal, requireData, validatedData } from '../api';
   import { pause } from '../async';
   import { saveSettings } from '../user-settings-api';
   import type { SettingsSaved } from '../user-settings';
+  import { comparisonTargets, togglePin } from '../comparisons';
   import BackupQuote from './BackupQuote.svelte';
   import {
     newDraft,
-    targetCurrencies,
-    togglePin,
     type Comparison,
     type Configuration,
     type Currency,
@@ -29,6 +32,7 @@
   let opening = $state.raw<{ input: CurrencyRequest; refresh: boolean }>();
   let latest = $state.raw<{ input: CurrencyRequest; data: Comparison }>();
   let failure = $state.raw<unknown>();
+  let lengthIssue = $state<string>();
   let pinFailure = $state.raw<unknown>();
   let pinOperation = $state<Currency | 'reload'>();
   let retries = $state(0);
@@ -39,18 +43,18 @@
   const busy = $derived(pinOperation !== undefined);
   // The provider and unit rates remain valid while a new amount is being entered.
   const rates = $derived(latest?.data);
-  const current = $derived(latest?.input === request);
+  const current = $derived(!lengthIssue && latest?.input === request);
   const comparison = $derived(current ? rates : undefined);
   const invalid = $derived(
-    failure instanceof ApiError && failure.status === 422 ? failure.message : null,
+    lengthIssue ?? (failure instanceof ApiError && failure.status === 422 ? failure.message : null),
   );
   const pins = $derived(profile?.values.pinned_currencies ?? []);
   const targets = $derived(
-    config && source ? targetCurrencies(config.currencies, source, pins) : [],
+    config && source ? comparisonTargets(config.currencies, source, pins) : [],
   );
   const values = $derived(new Map(rates?.rows.map((row) => [row.code, row])));
   const sameSource = $derived(latest?.input.source === source);
-  const pending = $derived(!comparison && !failure);
+  const pending = $derived(!comparison && !failure && !invalid);
 
   async function configuration(signal?: AbortSignal) {
     return requireData(await api.GET('/api/currency/config', { signal: readSignal(signal) }));
@@ -64,6 +68,7 @@
 
   function reset() {
     if (!config) return;
+    lengthIssue = undefined;
     draft = newDraft(config);
     editor?.focus();
     editor?.select();
@@ -182,7 +187,7 @@
           <input
             bind:this={editor}
             bind:value={draft.amount}
-            maxlength={config.max_expression_length}
+            {...expressionInput(config.max_expression_length, (issue) => (lengthIssue = issue))}
             title="Enter an amount or one adjustment, e.g. 10+2 or 10-5%."
             autocomplete="off"
             spellcheck={false}

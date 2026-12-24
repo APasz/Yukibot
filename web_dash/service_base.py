@@ -106,15 +106,12 @@ from .stream_broker import (
 from .remote_node_monitor import RemoteNodeMonitor, RemoteNodeMonitorSnapshot, node_state_source
 from .types import (
     ModWebConsoleStdoutUpdate,
-    ModWebAppLink,
     ModWebAppTabDefinition,
     ModWebBasePageModel,
     ModWebDirectUploadTarget,
-    ModWebHomeNodeSummary,
     ModWebMinecraftItemRegistrySummary,
     ModWebMinecraftRecipeBookSummary,
     ModWebModSortOrder,
-    ModWebNodeAppSection,
     ModWebNodeLink,
     ModWebOverviewPageModel,
     ModWebPageModel,
@@ -122,7 +119,6 @@ from .types import (
     ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
     RemoteChatBrokerEvent,
-    _ModWebAppCardBadgeSpec,
     _ModWebBadgeSpec,
     _ModWebModUpdateBatchResult,
     _ModWebModUpdateCacheEntry,
@@ -371,18 +367,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_app_footprint_value"]) -> Callable[..., str]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_app_card_badges"]) -> Callable[[ModWebAppLink], tuple[_ModWebAppCardBadgeSpec, ...]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_link_from_entry"]) -> Callable[..., ModWebAppLink]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_link_tabs"]) -> Callable[..., tuple[ModWebAppTabDefinition, ...]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_app_link_with_tabs"]) -> Callable[..., ModWebAppLink]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_app_list_api_actions_enabled"]) -> Callable[..., bool]: ...
 
     @overload
@@ -411,9 +395,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_guarded_reload"]) -> Callable[..., None]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_attach_text_tooltip"]) -> Callable[..., None]: ...
 
     @overload
     def __getattr__(self, name: Literal["_attach_badge_tooltip"]) -> Callable[..., None]: ...
@@ -466,9 +447,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_build_framework_error_response"]
     ) -> Callable[..., Awaitable[StarletteResponse]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_build_home_title_stats"]) -> Callable[..., tuple[ModWebTitleStat, ...]]: ...
 
     @overload
     def __getattr__(
@@ -558,9 +536,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_hero_header_classes"]) -> Callable[..., str]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_home_section_from_monitor_snapshot"]) -> Callable[..., ModWebNodeAppSection]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_hero_header_main_classes"]) -> Callable[..., str]: ...
 
     @overload
@@ -576,16 +551,6 @@ class ModWebServiceSupport:
     def __getattr__(
         self, name: Literal["_kubejs_recipe_addon_labels"]
     ) -> Callable[[tuple[str, ...]], tuple[str, ...]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_home_app_sections"]
-    ) -> Callable[..., Awaitable[tuple[ModWebNodeAppSection, ...]]]: ...
-
-    @overload
-    def __getattr__(
-        self, name: Literal["_home_node_summaries"]
-    ) -> Callable[..., Awaitable[tuple[ModWebHomeNodeSummary, ...]]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_interactive_badge"]) -> Callable[..., Element]: ...
@@ -685,9 +650,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["_node_bot_avatar_uri"]) -> Callable[..., str]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_node_bot_avatar_markup"]) -> Callable[..., str]: ...
 
     @overload
     def __getattr__(self, name: Literal["_node_bot_user_id"]) -> Callable[..., int | None]: ...
@@ -1122,9 +1084,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["status_recovery"]) -> Callable[[Request, str, str | None], Awaitable[StatusRecoveryState]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_render_home_page"]) -> Callable[..., Awaitable[None]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["browser_identity"]) -> Callable[[Request], BrowserIdentity]: ...
 
     @overload
@@ -1135,9 +1094,6 @@ class ModWebServiceSupport:
 
     @overload
     def __getattr__(self, name: Literal["dev_preview_configuration"]) -> Callable[[], DevPreviewConfiguration]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["signed_in"]) -> Callable[[Request], bool]: ...
 
     @overload
     def __getattr__(self, name: Literal["sign_in_configuration"]) -> Callable[[str], SignInConfiguration]: ...
@@ -1221,9 +1177,6 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_replace_browser_search_query"]) -> Callable[..., None]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_running_value"]) -> Callable[..., str]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_require_http_user"]) -> Callable[..., ModWebUser]: ...
 
     @overload
@@ -1273,22 +1226,10 @@ class ModWebServiceSupport:
     def __getattr__(self, name: Literal["_system_cpu_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_system_bot_uptime_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_system_ram_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
 
     @overload
-    def __getattr__(self, name: Literal["_system_ram_percent_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
-
-    @overload
     def __getattr__(self, name: Literal["_system_storage_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_system_storage_percent_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
-
-    @overload
-    def __getattr__(self, name: Literal["_system_uptime_entry"]) -> Callable[..., tuple[str, BadgeTone]]: ...
 
     @overload
     def __getattr__(self, name: Literal["_tab_section_body_classes"]) -> Callable[..., str]: ...
@@ -1367,6 +1308,9 @@ class ModWebServiceSupport:
     @property
     def _auth(self) -> ModWebAuthService:
         return self._backend.auth
+
+    def signed_in(self, request: Request) -> bool:
+        return self._auth.enabled and self._auth.current_user(request) is not None
 
     @property
     def _node_api(self) -> NodeApiService:

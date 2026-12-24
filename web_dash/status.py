@@ -6,14 +6,12 @@ from .status_appearance import ModWebUserAppearanceMixin
 from .status_chat_preview import ModWebStatusChatPreviewMixin
 from .status_notifications import ModWebStatusNotificationsMixin
 from .status_pages import ModWebStatusPagesMixin
-from .status_unit_converter import ModWebStatusUnitConverterMixin
 from .status_utility_launcher import ModWebStatusUtilityLauncherMixin
 
 
 class ModWebStatusMixin(
     ModWebStatusPagesMixin,
     ModWebStatusUtilityLauncherMixin,
-    ModWebStatusUnitConverterMixin,
     ModWebStatusNotificationsMixin,
     ModWebStatusChatPreviewMixin,
     ModWebUserAppearanceMixin,

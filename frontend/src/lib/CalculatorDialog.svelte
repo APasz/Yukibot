@@ -3,6 +3,22 @@
 
   export const calculatorDebounceMs = 150;
 
+  /** Reject the entire edit before native maxlength can truncate a pasted calculation. */
+  export function expressionInput(maxlength: number, report: (issue?: string) => void) {
+    return {
+      maxlength,
+      onbeforeinput(event: InputEvent & { currentTarget: HTMLInputElement }) {
+        const { currentTarget: input, data } = event;
+        if (!data) return;
+        const selected = (input.selectionEnd ?? 0) - (input.selectionStart ?? 0);
+        if (input.value.length - selected + data.length <= maxlength) return;
+        event.preventDefault();
+        report(`Edit rejected. Use at most ${maxlength} characters.`);
+      },
+      oninput: () => report(),
+    };
+  }
+
   /** A settings write temporarily disables the focused control. Respect focus moved meanwhile. */
   export async function restoreFocus(control: Element | null) {
     await tick();
@@ -48,7 +64,9 @@
 
   let retryButton = $state<HTMLButtonElement>();
   $effect(() => {
-    if (retryButton && !busy && document.activeElement === document.body) retryButton.focus();
+    if (!retryButton || busy) return;
+    if (document.activeElement === document.body) retryButton.focus();
+    retryButton.closest('.notice')?.scrollIntoView({ block: 'nearest' });
   });
 </script>
 

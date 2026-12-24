@@ -29,7 +29,10 @@ type BrowserUtilityIcon = Literal[
 
 
 BrowserUtilityDialog = Literal[
-    ModWebUserPlateAction.STANDARD_DRINKS, ModWebUserPlateAction.CURRENCY, ModWebUserPlateAction.DISCORD_TIME,
+    ModWebUserPlateAction.STANDARD_DRINKS,
+    ModWebUserPlateAction.CURRENCY,
+    ModWebUserPlateAction.DISCORD_TIME,
+    ModWebUserPlateAction.UNIT_CONVERTER,
 ]
 BROWSER_UTILITY_DIALOGS: tuple[BrowserUtilityDialog, ...] = get_args(BrowserUtilityDialog)
 

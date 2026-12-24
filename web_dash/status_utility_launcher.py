@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol, cast
+from typing import cast
 
 from nicegui.element import Element
 
@@ -32,10 +32,6 @@ class _UtilityActionSpec:
     plate_action: ModWebUserPlateAction | None = None
 
 
-class _UtilityPanelBuilder(Protocol):
-    def _build_unit_converter_panel(self, *, ui: ModWebUi) -> _UtilityAction: ...
-
-
 class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
     def _render_user_utility_launcher(
         self,
@@ -43,10 +39,7 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
         ui: ModWebUi,
         user: ModWebUser,
         include_mirrors: bool = False,
-        requested_utility: str | None = None,
     ) -> None:
-        panels: _UtilityPanelBuilder = cast(_UtilityPanelBuilder, cast(object, self))
-
         def _link_action(href: str) -> _UtilityAction:
             def _open() -> None:
                 ui.navigate.to(href)
@@ -98,22 +91,12 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
                     _UtilityActionSpec(label="Clear Transfers", icon=None, action=_clear_transfers),
                 )
             )
-        panel_actions: dict[ModWebUserPlateAction, _UtilityAction] = {
-            ModWebUserPlateAction.UNIT_CONVERTER: panels._build_unit_converter_panel(ui=ui),
-        }
         for spec in available_user_plate_actions(
             has_level=lambda level: self._user_has_level(user, level), include_mirrors=include_mirrors
         ):
-            if spec.legacy_panel:
-                callback = panel_actions[spec.action]
-                # Never auto-run links such as logout from a query parameter.
-                if requested_utility == spec.action.value:
-                    ui.timer(0, callback, once=True)
-            else:
-                callback = _link_action(spec.href)
             action_specs.append(
                 _UtilityActionSpec(
-                    label=spec.label, icon=spec.icon, action=callback, plate_action=spec.action
+                    label=spec.label, icon=spec.icon, action=_link_action(spec.href), plate_action=spec.action
                 )
             )
 

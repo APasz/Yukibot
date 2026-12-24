@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { expressionInput } from '../CalculatorDialog.svelte';
   import Icon from '../Icon.svelte';
   import type { ValidationIssue } from '../api';
   import { rowColour, type Draft } from './model';
@@ -10,6 +11,7 @@
     units,
     maxLength,
     issues,
+    onLengthIssue,
     remove,
   }: {
     draft: Draft;
@@ -17,18 +19,24 @@
     units: Snippet;
     maxLength: number;
     issues: readonly ValidationIssue[];
+    onLengthIssue: (issue?: ValidationIssue) => void;
     remove?: () => void;
   } = $props();
   const id = $props.id();
   const name = $derived('Drink ' + (index + 1));
   const fields = $derived(issues.map(({ path }) => path.at(-1)));
 
-  const expression = $derived({
-    maxlength: maxLength,
-    inputmode: 'decimal',
-    title: 'Enter a number, or use + and × to add and multiply.',
-    onfocus: selectZero,
-  } as const);
+  function expression(field: 'volume_millilitres' | 'alcohol_by_volume_percent' | 'amount') {
+    return {
+      ...expressionInput(maxLength, (message) =>
+        onLengthIssue(message ? { path: ['body', 'rows', index, field], message } : undefined),
+      ),
+      inputmode: 'decimal',
+      title: 'Enter a number, or use + and × to add and multiply.',
+      onfocus: selectZero,
+      'aria-invalid': fields.includes(field),
+    } as const;
+  }
 
   function selectZero(event: FocusEvent & { currentTarget: HTMLInputElement }) {
     if (event.currentTarget.value === '0') event.currentTarget.select();
@@ -56,27 +64,21 @@
       <label class="field-cell">
         <span class="field-label">Volume (mL)</span>
         <input
-          {...expression}
-          aria-invalid={fields.includes('volume_millilitres')}
+          {...expression('volume_millilitres')}
           bind:value={draft.beverage.volume_millilitres}
         />
       </label>
       <label class="field-cell">
         <span class="field-label">ABV (%)</span>
         <input
-          {...expression}
-          aria-invalid={fields.includes('alcohol_by_volume_percent')}
+          {...expression('alcohol_by_volume_percent')}
           bind:value={draft.beverage.alcohol_by_volume_percent}
         />
       </label>
     {:else}
       <label class="field-cell">
         <span class="field-label">Amount</span>
-        <input
-          {...expression}
-          aria-invalid={fields.includes('amount')}
-          bind:value={draft.standard_drinks.amount}
-        />
+        <input {...expression('amount')} bind:value={draft.standard_drinks.amount} />
       </label>
       <label class="field-cell">
         <span class="field-label">Definition</span>

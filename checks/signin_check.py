@@ -33,7 +33,7 @@ from mod_web_auth import (
     _OAUTH_STATE_COOKIE_NAME,
     _SESSION_COOKIE_NAME,
 )
-from web_api.browser import safe_next_path, sign_in_url
+from web_api.browser import BROWSER_UTILITY_DIALOGS, safe_next_path, sign_in_url
 from web_api.home_routes import LEGACY_UTILITIES_PATH
 from web_api.signin_routes import SignInNodeState, create_signin_router
 from web_dash.backend import ModWebDashboardBackend
@@ -444,10 +444,6 @@ def dashboard(signin: SignInFixture) -> Iterator[SignInFixture]:
     ):
         service._register_routes(nicegui_app=application, ui=_cast_mod_web_route_ui(ui))
 
-        @application.get(LEGACY_UTILITIES_PATH)
-        def protected_page() -> dict[str, bool]:
-            return {"reached": True}
-
         with TestClient(application) as client:
             yield client, service
 
@@ -485,15 +481,18 @@ def test_signed_out_entry_points_redirect_before_rendering(
     assert "_nicegui" not in response.text
 
 
-def test_signed_in_requests_keep_the_protected_page(dashboard: SignInFixture) -> None:
+@pytest.mark.parametrize("query", ["", "?utility=unknown&tab=mods", "?utility=log_out"])
+def test_retired_utility_page_returns_to_home(dashboard: SignInFixture, query: str) -> None:
     client, service = dashboard
     session = service._auth._create_session(ModWebUser(42, "Riley", None, None))
     client.cookies.set(_SESSION_COOKIE_NAME, session.session_id)
-    assert client.get(LEGACY_UTILITIES_PATH, follow_redirects=False).json() == {"reached": True}
-    assert client.get(f"{LEGACY_UTILITIES_PATH}?utility=unit_converter", follow_redirects=False).json() == {"reached": True}
+    response = client.get(LEGACY_UTILITIES_PATH + query, follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/mod-web" + query
+    assert response.headers["cache-control"] == "no-store"
 
 
-@pytest.mark.parametrize("utility", ["standard_drinks", "currency", "discord_time", "settings"])
+@pytest.mark.parametrize("utility", [*BROWSER_UTILITY_DIALOGS, "settings"])
 def test_migrated_bookmarks_bypass_the_legacy_page(dashboard: SignInFixture, utility: str) -> None:
     client, service = dashboard
     session = service._auth._create_session(ModWebUser(42, "Riley", None, None))

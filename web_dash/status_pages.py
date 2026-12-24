@@ -263,9 +263,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             return None
         return user
 
-    def signed_in(self, request: Request) -> bool:
-        return self._auth.enabled and self._auth.current_user(request) is not None
-
     def sign_in_configuration(self, next_path: str) -> SignInConfiguration:
         administrators = self._login_administrators()
         return SignInConfiguration(
@@ -630,9 +627,7 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
             self._forbidden_page_config(current_level=current_level, required_level=required_level), status_code=403
         )
 
-    def _render_user_header(
-        self, *, ui: ModWebUi, user: ModWebUser, requested_utility: str | None = None
-    ) -> None:
+    def _render_user_header(self, *, ui: ModWebUi, user: ModWebUser) -> None:
         display_name: str = self._web_display_name(user)
         avatar_uri: str = self._user_avatar_uri(user)
         self._render_user_transfer_overlay(ui=ui, user=user)
@@ -648,7 +643,6 @@ class ModWebStatusPagesMixin(ModWebStatusFeatureSupport):
                     self._render_user_utility_launcher(
                         ui=ui,
                         user=user,
-                        requested_utility=requested_utility,
                         include_mirrors=(
                             self._user_has_level(user, Power_Level.user) and config.mirror_hosting_enabled()
                         ),

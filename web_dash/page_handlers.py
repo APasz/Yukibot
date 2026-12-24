@@ -8,7 +8,6 @@ from web_api.status_content import exception_detail_text
 from web_api.status_models import StatusRecoveryState
 
 from .constants import (
-    _REMOTE_NODE_OVERVIEW_REQUEST_TIMEOUT_SECONDS,
     _REMOTE_NODE_PRESENCE_REQUEST_TIMEOUT,
     log,
 )
@@ -45,11 +44,9 @@ from .runtime_imports import (
 )
 from .service_base import ModWebServiceSupport
 from .types import (
-    ModWebAppLink,
     ModWebBasePageModel,
     ModWebMinecraftItemRegistrySummary,
     ModWebMinecraftRecipeBookSummary,
-    ModWebNodeAppSection,
     ModWebNodeLink,
     ModWebNodeStatus,
     ModWebPageLoadWarning,
@@ -228,30 +225,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
                         raise result
             finally:
                 await self._close_remote_http_client()
-
-    async def _app_links(self, user: ModWebUser) -> tuple[ModWebAppLink, ...]:
-        current_node = self._current_node_link()
-        return await self._remote_app_links(current_node, user)
-
-    async def _remote_app_links(
-        self,
-        node: ModWebNodeLink,
-        user: ModWebUser,
-        *,
-        timeout: float = _REMOTE_NODE_OVERVIEW_REQUEST_TIMEOUT_SECONDS,
-    ) -> tuple[ModWebAppLink, ...]:
-        entries = await self._remote_apps_async(node, user, timeout=timeout)
-        return tuple(self._app_link_from_entry(entry=entry, user=user, node_name=node.node_name) for entry in entries)
-
-    async def _home_app_sections(
-        self,
-        user: ModWebUser,
-    ) -> tuple[ModWebNodeAppSection, ...]:
-        sections: list[ModWebNodeAppSection | None] = [None] * len(self._node_links())
-        for index, node in enumerate(self._node_links()):
-            snapshot = self._remote_node_monitor_snapshot(node=node)
-            sections[index] = self._home_section_from_monitor_snapshot(snapshot=snapshot, user=user)
-        return tuple(cast(tuple[ModWebNodeAppSection, ...], tuple(sections)))
 
     async def _probe_node_status_async(
         self,

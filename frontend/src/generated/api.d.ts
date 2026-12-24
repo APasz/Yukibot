@@ -2449,7 +2449,7 @@ export interface components {
              */
             new_tab: boolean;
             /** Dialog */
-            dialog?: ("standard_drinks" | "currency" | "discord_time") | null;
+            dialog?: ("standard_drinks" | "currency" | "discord_time" | "unit_converter") | null;
         };
         /** CapacityEdit */
         CapacityEdit: {

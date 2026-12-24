@@ -108,7 +108,7 @@
     background: var(--mod-card-2);
   }
   @media (max-width: 759px) and (min-height: 480px) {
-    :global(.monitor:not(:has(.connection-notice))) .preview {
+    .preview {
       position: sticky;
       top: 0;
       z-index: 1;

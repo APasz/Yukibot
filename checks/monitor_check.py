@@ -563,9 +563,12 @@ def test_editors_and_schedules(
         assert update.await_count == 2
 
 
-@pytest.mark.skipif(
+browser_check = pytest.mark.skipif(
     not os.environ.get("YUKIBOT_HOME_BROWSER"), reason="Opt-in browser checks."
 )
+
+
+@browser_check
 @pytest.mark.parametrize(("use_24_hour", "locale"), [(True, "en-US"), (False, "en-GB")])
 def test_monitor_clock(
     home_server: tuple[str, ModWebService],
@@ -637,9 +640,7 @@ def test_monitor_clock(
         page.close()
 
 
-@pytest.mark.skipif(
-    not os.environ.get("YUKIBOT_HOME_BROWSER"), reason="Opt-in browser checks."
-)
+@browser_check
 def test_monitor_partial_load_and_refresh(
     home_server: tuple[str, ModWebService], monitor: Monitor, browser: Browser
 ) -> None:
@@ -683,9 +684,31 @@ def test_monitor_partial_load_and_refresh(
         page.close()
 
 
-@pytest.mark.skipif(
-    not os.environ.get("YUKIBOT_HOME_BROWSER"), reason="Opt-in browser checks."
-)
+@browser_check
+def test_monitor_reconnect_uses_one_toast(
+    home_server: tuple[str, ModWebService], monitor: Monitor, browser: Browser
+) -> None:
+    base, _ = home_server
+    page = browser.new_page(extra_http_headers={"x-test-auth": "yes"})
+    try:
+        events = f"**{API}/events"
+        page.route(events, lambda route: route.abort())
+        page.goto(base + NODE.url)
+        toast = page.locator(".notification-stack article")
+        expect(toast).to_have_count(1)
+        expect(toast).to_contain_text("Monitoring will reconnect automatically.")
+        state = page.locator(".node-heading").get_by_role("status")
+        expect(state).to_have_text("Connecting")
+        expect(page.locator(".monitor > .notice")).to_have_count(0)
+        page.unroute(events)
+        toast.get_by_role("button", name="Retry").click()
+        expect(state).to_have_text("Online")
+        expect(toast).to_have_count(0)
+    finally:
+        page.close()
+
+
+@browser_check
 def test_monitor_browser(
     home_server: tuple[str, ModWebService],
     monitor: Monitor,
@@ -791,13 +814,10 @@ def test_monitor_browser(
         expect(form.get_by_role("alert")).to_have_count(1)
         field.fill("68")
         expect(form.get_by_role("alert")).to_have_count(0)
-        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        state = page.locator(".node-heading").get_by_role("status")
         monitor.set_online(False)
-        notice = page.locator(".connection-notice")
-        expect(notice).to_have_text("Offline · Changes disabled")
-        expect(notice).to_have_css("border-left-width", "3px")
-        expect(notice).to_have_css("border-right-width", "3px")
-        expect(notice).to_be_in_viewport()
+        expect(state).to_have_text("Offline")
+        expect(page.locator(".monitor > .notice")).to_have_count(0)
         expect(save).to_be_disabled()
         page.get_by_role("tab", name="Overview").click()
         expect(slider).to_be_visible()
@@ -813,13 +833,13 @@ def test_monitor_browser(
             return_value={NODE.node_name: probe},
         ):
             monitor.set_online(True)
-            expect(notice).to_contain_text("Degraded")
-            expect(notice).to_be_in_viewport()
+            expect(state).to_have_text("Degraded")
+            expect(page.locator(".monitor > .notice")).to_have_count(0)
             expect(save).to_be_enabled()
             monitor.set_online(False)
-            expect(notice).to_contain_text("Offline")
+            expect(state).to_have_text("Offline")
         monitor.set_online(True)
-        expect(notice).to_have_count(0)
+        expect(state).to_have_text("Online")
         expect(save).to_be_enabled()
         save.click()
         expect(page.get_by_text("Saved", exact=True)).to_be_visible()

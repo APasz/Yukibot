@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import CalculatorClipboard from '../CalculatorClipboard.svelte';
   import Icon from '../Icon.svelte';
   import { discordClock } from '../time';
   import {
@@ -35,9 +35,7 @@
   let now = $state(Date.now());
   const relative = $derived(latest ? clock.timestamp(latest.epoch * 1000, 'R', now) : '');
   const local = $derived(latest && wallMilliseconds(latest.local_time));
-  let manual = $state<HTMLInputElement>();
-  let feedback = $state.raw<{ style: Style; code: string; failed: boolean }>();
-  let copying = $state(false);
+  let clipboard = $state<CalculatorClipboard>();
 
   $effect(() => {
     if (!visible || !result) return;
@@ -45,34 +43,6 @@
     const timer = window.setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(timer);
   });
-
-  $effect(() => {
-    result;
-    feedback = undefined;
-  });
-
-  $effect(() => {
-    if (!feedback || feedback.failed) return;
-    const timer = window.setTimeout(() => (feedback = undefined), 1600);
-    return () => clearTimeout(timer);
-  });
-
-  async function copy(style: Style, code: string) {
-    if (copying || !result) return;
-    const source = result;
-    copying = true;
-    try {
-      await navigator.clipboard.writeText(code);
-      if (result === source) feedback = { style, code, failed: false };
-    } catch {
-      if (result !== source) return;
-      feedback = { style, code, failed: true };
-      await tick();
-      manual?.select();
-    } finally {
-      copying = false;
-    }
-  }
 </script>
 
 <svelte:document onvisibilitychange={() => (visible = !document.hidden)} />
@@ -83,23 +53,13 @@
     <span>Preview</span>
     <span class="code-label">Discord code</span>
   </div>
-  {#if feedback?.failed}
-    <label class="field-cell manual">
-      <span class="field-label">Clipboard unavailable. Copy this Discord code manually.</span>
-      <input
-        readonly
-        bind:this={manual}
-        value={feedback.code}
-        onclick={(event) => event.currentTarget.select()}
-      />
-    </label>
-  {/if}
+  <CalculatorClipboard bind:this={clipboard} {result} label="Discord code" />
   {#each formats as { style, label } (style)}
     {@const active = style === preferred}
     {@const preview =
       local === undefined ? '' : style === 'R' ? relative : clock.timestamp(local, style)}
     {@const code = latest && discordCode(latest.tokens, style)}
-    {@const copied = feedback?.style === style && !feedback.failed}
+    {@const copied = clipboard?.copied(style)}
     {@const preference = active ? label + ' is the default' : 'Set ' + label + ' as default'}
     <div class="row" class:active>
       <button
@@ -123,7 +83,7 @@
         aria-describedby={`${id}-${style}`}
         title={current ? code : undefined}
         disabled={!current || !code}
-        onclick={() => code && copy(style, code)}
+        onclick={() => code && clipboard?.copy(style, code)}
       >
         <span id={`${id}-${style}`} data-reserve={current ? undefined : preview}
           >{current ? preview : ''}</span
@@ -133,9 +93,6 @@
       </button>
     </div>
   {/each}
-  <span class="sr-only" role="status"
-    >{feedback && !feedback.failed ? 'Copied ' + feedback.code : ''}</span
-  >
 </div>
 
 <style>
@@ -166,9 +123,6 @@
   }
   .heading > span:first-child {
     padding-left: var(--inset);
-  }
-  .manual {
-    border-top: 1px solid var(--mod-border);
   }
   .row button {
     display: grid;

@@ -88,7 +88,6 @@ class ModWebNetworkMixin(ModWebServiceSupport):
                 label=spec.label,
                 href=spec.href,
                 icon=spec.icon,
-                new_tab=spec.legacy_panel,
                 dialog=spec.dialog,
             )
             for spec in actions

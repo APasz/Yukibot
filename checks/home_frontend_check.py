@@ -29,7 +29,7 @@ from node_api.app_state import (
 from node_api.route_contracts import NODE_LATENCY_WARNING_MS
 from node_api.service import PortalNodeLatencyProbe
 from node_api.system import NodeSystemSummary
-from web_api.browser import BrowserIdentity
+from web_api.browser import BROWSER_UTILITY_DIALOGS, BrowserIdentity
 from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
 from web_api.monitor_routes import create_monitor_router
 from web_dash.home_frontend import _same_view
@@ -241,6 +241,40 @@ def test_offline_projection_retains_apps_and_point_budgets_without_probes(
     assert "api_base_url" not in response.text
 
 
+@pytest.mark.parametrize(
+    ("level", "labels"),
+    [
+        (Power_Level.admin, ["Mods", "Configs", "Saves", "Settings"]),
+        (Power_Level.visitor, ["Mods"]),
+    ],
+)
+def test_developer_links_follow_workspace_access_in_api_order(
+    home: tuple[TestClient, ModWebService], level: Power_Level, labels: list[str]
+) -> None:
+    _, service = home
+    app = service._home_app_view(
+        replace(ENTRY, name="test app"), level=level, node_name="test node", api=True
+    )
+    assert [link.label for link in app.api_links] == labels
+    assert [link.href for link in app.api_links] == [
+        f"/api/node-proxy/test%20node/apps/test%20app/{label.lower()}" for label in labels
+    ]
+
+
+@pytest.mark.parametrize(("scope", "color"), [("minecraft", "#22C55E"), ("gmod", "#1194F0")])
+def test_home_app_preserves_scope_color_player_count_and_chat_link(
+    home: tuple[TestClient, ModWebService], scope: str, color: str
+) -> None:
+    _, service = home
+    app = service._home_app_view(
+        replace(ENTRY, scope=scope, color_hex=None), level=Power_Level.user, node_name=NODE.node_name, api=False
+    )
+    assert app.color == color
+    assert (app.player_count, app.player_capacity) == (2, 20)
+    chat = next(tab for tab in app.capabilities if tab.id == "chat")
+    assert chat.popout_href == "/mod-web/nodes/erin/chat/survival"
+
+
 def test_latency_and_uptime_are_presented_without_extra_probes(
     home: tuple[TestClient, ModWebService],
 ) -> None:
@@ -319,22 +353,16 @@ def test_portal_uses_browser_health_probe_without_a_self_subscription(
         probes.assert_not_called()
 
 
-def test_legacy_utilities_keep_their_query(
+def test_utility_bookmarks_keep_their_query(
     home: tuple[TestClient, ModWebService],
 ) -> None:
     client, _ = home
-    response = client.get(
-        "/mod-web?utility=unit_converter&foo=bar", follow_redirects=False
-    )
-    assert response.status_code == 303
-    assert (
-        response.headers["location"]
-        == "/mod-web/legacy-utilities?utility=unit_converter&foo=bar"
-    )
-    for utility in ("standard_drinks", "currency", "discord_time"):
+    for utility in BROWSER_UTILITY_DIALOGS:
         result = client.get(f"/mod-web?utility={utility}&foo=bar", follow_redirects=False)
         assert result.status_code == 303
         assert result.headers["location"] == f"/mod-web/settings?utility={utility}&foo=bar"
+    unknown = client.get("/mod-web?utility=log_out", headers={"x-test-auth": "yes"}, follow_redirects=False)
+    assert unknown.status_code == 200
 
 
 def test_cache_round_trip_is_private_and_bound_to_the_api_origin(
@@ -721,7 +749,6 @@ def test_home_reports_live_runtime_while_an_app_is_being_disabled(
     _, service = home
     view = service._home_app_view(
         replace(ENTRY, enabled=False, running=running, transition_state=transition),
-        ModWebUser(42, "Finch", None, None),
         level=Power_Level.admin,
         node_name=NODE.node_name,
         api=False,
@@ -737,7 +764,7 @@ def test_home_shows_live_verification_without_exposing_provider_output(home: tup
         summary="private summary", detail="private detail", log_lines=("private log",),
     )
     view = service._home_app_view(
-        replace(ENTRY, update_progress=UpdateProgress.current(status)), ModWebUser(42, "Finch", None, None),
+        replace(ENTRY, update_progress=UpdateProgress.current(status)),
         level=Power_Level.visitor, node_name=NODE.node_name, api=False,
     )
     assert view.update and view.update.label == "Verify / repair" and view.update.percent is None
@@ -815,8 +842,7 @@ def test_system_samples_reuse_cards_without_hiding_acl_or_point_changes(
                 assert '"available":3' in await anext(stream)
                 assert cards.call_count == 1
                 level.return_value = Power_Level.visitor
-                with patch.object(service, "_user_has_level", return_value=False):
-                    restricted = await anext(stream)
+                restricted = await anext(stream)
                 assert restricted.startswith("event: snapshot")
                 assert "/survival/configs" not in restricted
                 assert cards.call_count == 2

@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 import currency_conversion as conversion
 from checks.user_settings_frontend_check import SettingsFixture
 from checks.user_settings_frontend_check import settings as settings
-from checks.utility_browser import guest_page
+from checks.utility_browser import check_expression_limit, guest_page
 from country import Country
 from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH
 from currency_definitions import Currency
@@ -160,6 +160,9 @@ def test_currency_dialog(calculator: SettingsFixture, width: int, mobile: bool) 
         assert not calculations
         expect(dialog.locator(".pinned")).to_have_count(0)
         assert page.url.endswith("/mod-web/settings?foo=bar#test")
+        check_expression_limit(amount, MAX_CURRENCY_EXPRESSION_LENGTH)
+        expect(dialog.get_by_role("alert")).to_contain_text(f"{MAX_CURRENCY_EXPRESSION_LENGTH} characters")
+        expect(dialog.locator(".subtotal")).to_contain_text("—")
         amount.fill("1,234")
         expect(dialog.get_by_role("alert")).to_contain_text("Ambiguous amount")
         amount.fill(_REQUEST["amount"])

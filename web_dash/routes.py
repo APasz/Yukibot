@@ -12,7 +12,6 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import Receive, Scope, Send
 
 from computercraft_mirror import COMPUTERCRAFT_MIRROR_INSTALLER
-from _async_utils import run_blocking
 from mirror_models import MirrorError, MirrorRevisionUnavailable
 from font_assets import font_assets
 from mod_web_theme import MOD_WEB_THEME_STYLESHEET
@@ -37,7 +36,7 @@ from web_api.mod_routes import create_mod_router
 from web_api.workspace_routes import create_workspace_router
 from web_api.chat_routes import create_chat_router
 from web_api.monitor_routes import create_monitor_router
-from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router, utility_redirect
+from web_api.home_routes import create_home_router
 from web_api.mirrors_routes import create_mirrors_router
 from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
 from web_api.network_routes import create_network_router
@@ -302,14 +301,6 @@ class ModWebRoutesMixin(
                     redirect_target,
                 )
                 return redirect
-
-            if request.method in {"GET", "HEAD"} and request.url.path == LEGACY_UTILITIES_PATH:
-                if not await run_blocking(self.signed_in, request):
-                    return RedirectResponse(
-                        sign_in_url(self._request_path(request)), status_code=303, headers=BROWSER_NO_STORE_HEADERS
-                    )
-                if target := utility_redirect(request):
-                    return target
 
             response = await call_next(request)
             # NiceGUI terminal timeouts bypass its page-exception hook.
@@ -911,16 +902,4 @@ class ModWebRoutesMixin(
                     path=file_path,
                     media_type="application/octet-stream",
                     headers={"Cache-Control": cache_control},
-                )
-
-        @ui.page(LEGACY_UTILITIES_PATH)
-        async def _home_page(request: Request) -> None:
-            traffic_log.info("Rendering mod web home page")
-            user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)
-            if user is not None:
-                await self._render_home_page(
-                    ui=ui,
-                    user=user,
-                    request=request,
-                    show_api_actions=self._app_list_api_actions_enabled(request),
                 )

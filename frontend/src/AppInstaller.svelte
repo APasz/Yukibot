@@ -1469,10 +1469,6 @@
     font-weight: 600;
     line-height: var(--wizard-line-height);
   }
-  .step-field :is(option, optgroup) {
-    color: var(--mod-text);
-    background: var(--mod-card);
-  }
   .step-field option:disabled {
     color: var(--mod-muted);
   }

@@ -5,10 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .names import NAMES_EDITOR_APP_SCOPES
-from .runtime_imports import BadgeTone, replace
+from .runtime_imports import replace
 from .service_base import ModWebServiceSupport
 from .types import (
-    ModWebAppLink,
     ModWebAppSectionKind,
     ModWebAppTabContext,
     ModWebAppTabDefinition,
@@ -34,18 +33,16 @@ _KUBEJS_RECIPE_ADDON_LABELS: dict[str, str] = {
 @dataclass(frozen=True, slots=True)
 class _BuiltinTabPresentation:
     page_order: int
-    app_card_order: int
-    app_card_tone: BadgeTone
     icon: str
 
 
 _BUILTIN_TAB_PRESENTATIONS: dict[ModWebAppSectionKind, _BuiltinTabPresentation] = {
-    ModWebAppSectionKind.MODS: _BuiltinTabPresentation(100, 500, "purple", "extension"),
-    ModWebAppSectionKind.CONFIGS: _BuiltinTabPresentation(200, 200, "grey", "description"),
-    ModWebAppSectionKind.SETTINGS: _BuiltinTabPresentation(300, 300, "grey", "tune"),
-    ModWebAppSectionKind.SAVES: _BuiltinTabPresentation(400, 100, "grey", "save"),
-    ModWebAppSectionKind.CONSOLE: _BuiltinTabPresentation(500, 400, "grey", "terminal"),
-    ModWebAppSectionKind.CHAT: _BuiltinTabPresentation(600, 600, "purple", "forum"),
+    ModWebAppSectionKind.MODS: _BuiltinTabPresentation(100, "extension"),
+    ModWebAppSectionKind.CONFIGS: _BuiltinTabPresentation(200, "description"),
+    ModWebAppSectionKind.SETTINGS: _BuiltinTabPresentation(300, "tune"),
+    ModWebAppSectionKind.SAVES: _BuiltinTabPresentation(400, "save"),
+    ModWebAppSectionKind.CONSOLE: _BuiltinTabPresentation(500, "terminal"),
+    ModWebAppSectionKind.CHAT: _BuiltinTabPresentation(600, "forum"),
 }
 
 
@@ -55,16 +52,8 @@ class ModWebTabsMixin(ModWebServiceSupport):
             return self._sorted_page_tabs(model.tabs)
         return self._resolved_page_tabs(model)
 
-    def _app_link_tabs(self, app: ModWebAppLink) -> tuple[ModWebAppTabDefinition, ...]:
-        if app.tabs:
-            return self._sorted_app_card_tabs(app.tabs)
-        return self._resolved_app_link_tabs(app)
-
     def _page_model_with_tabs(self, model: ModWebBasePageModel) -> ModWebBasePageModel:
         return replace(model, tabs=self._resolved_page_tabs(model))
-
-    def _app_link_with_tabs(self, app: ModWebAppLink) -> ModWebAppLink:
-        return replace(app, tabs=self._resolved_app_link_tabs(app))
 
     def _resolved_page_tabs(self, model: ModWebBasePageModel) -> tuple[ModWebAppTabDefinition, ...]:
         context: ModWebAppTabContext = self._page_tab_context(model)
@@ -76,14 +65,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
             )
         )
         return self._sorted_page_tabs(definitions)
-
-    def _resolved_app_link_tabs(self, app: ModWebAppLink) -> tuple[ModWebAppTabDefinition, ...]:
-        context: ModWebAppTabContext = self._app_link_tab_context(app)
-        definitions: tuple[ModWebAppTabDefinition, ...] = (
-            self._built_in_app_link_tab_definitions(app)
-            + self._additional_app_tab_definitions(context=context, is_detail_page=False)
-        )
-        return self._sorted_app_card_tabs(definitions)
 
     def _additional_app_tab_definitions(
         self,
@@ -98,13 +79,9 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     tab_id="blueprints",
                     label="Blueprints",
                     page_order=450,
-                    app_card_order=650,
-                    app_card_tone="grey",
                     icon="account_tree",
-                    show_on_app_card=False,
                     render_handler_name="_render_blueprints_section",
                     badge_handler_name="_blueprint_tab_badges",
-                    app_card_badge_handler_name="_blueprint_app_card_badges",
                 )
             )
         if is_detail_page and self._minecraft_recipes_tab_available(context):
@@ -113,10 +90,7 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     tab_id="recipes",
                     label="Recipes",
                     page_order=425,
-                    app_card_order=675,
-                    app_card_tone="grey",
                     icon="menu_book",
-                    show_on_app_card=False,
                     render_handler_name="_render_minecraft_recipes_section",
                     badge_handler_name="_minecraft_recipes_tab_badges",
                 )
@@ -127,10 +101,7 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     tab_id="names",
                     label="Names",
                     page_order=430,
-                    app_card_order=675,
-                    app_card_tone="grey",
                     icon="badge",
-                    show_on_app_card=False,
                     render_handler_name="_render_names_section",
                 )
             )
@@ -140,10 +111,7 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     tab_id="generation",
                     label="Generation",
                     page_order=225,
-                    app_card_order=675,
-                    app_card_tone="grey",
                     icon="public",
-                    show_on_app_card=False,
                     render_handler_name="_render_factorio_generation_section",
                     badge_handler_name="_factorio_generation_tab_badges",
                 )
@@ -154,10 +122,7 @@ class ModWebTabsMixin(ModWebServiceSupport):
                     tab_id="sandbox",
                     label="Sandbox",
                     page_order=475,
-                    app_card_order=675,
-                    app_card_tone="grey",
                     icon="sports_esports",
-                    show_on_app_card=False,
                     render_handler_name="_render_sevendays_sandbox_options_section",
                     badge_handler_name="_sevendays_sandbox_options_tab_badges",
                 )
@@ -186,14 +151,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
             supports_blueprints=model.blueprints is not None,
             supports_names=model.name_groups is not None,
             supports_sevendays_sandbox_options=model.sevendays_sandbox_options is not None,
-        )
-
-    @staticmethod
-    def _app_link_tab_context(app: ModWebAppLink) -> ModWebAppTabContext:
-        return ModWebAppTabContext(
-            app_name=app.name,
-            app_scope=app.app_scope,
-            supports_blueprints=app.supports_blueprints,
         )
 
     @classmethod
@@ -277,30 +234,12 @@ class ModWebTabsMixin(ModWebServiceSupport):
             definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.CHAT))
         return tuple(definitions)
 
-    def _built_in_app_link_tab_definitions(self, app: ModWebAppLink) -> tuple[ModWebAppTabDefinition, ...]:
-        definitions: list[ModWebAppTabDefinition] = []
-        if app.supports_saves:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.SAVES))
-        if app.supports_configs:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.CONFIGS))
-        if app.supports_settings:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.SETTINGS))
-        if app.supports_console_actions:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.CONSOLE))
-        if app.supports_mods:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.MODS))
-        if app.supports_chat:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.CHAT))
-        return tuple(definitions)
-
     @staticmethod
     def _builtin_tab_definition(section_kind: ModWebAppSectionKind) -> ModWebAppTabDefinition:
         presentation: _BuiltinTabPresentation = _BUILTIN_TAB_PRESENTATIONS[section_kind]
         return ModWebAppTabDefinition.builtin(
             builtin_kind=section_kind,
             page_order=presentation.page_order,
-            app_card_order=presentation.app_card_order,
-            app_card_tone=presentation.app_card_tone,
             icon=presentation.icon,
         )
 
@@ -321,20 +260,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
                 definitions,
                 key=lambda definition: (
                     definition.page_order,
-                    definition.label.casefold(),
-                    definition.tab_id.casefold(),
-                ),
-            )
-        )
-
-    @staticmethod
-    def _sorted_app_card_tabs(definitions: tuple[ModWebAppTabDefinition, ...]) -> tuple[ModWebAppTabDefinition, ...]:
-        ModWebTabsMixin._validate_unique_tab_ids(definitions)
-        return tuple(
-            sorted(
-                definitions,
-                key=lambda definition: (
-                    definition.app_card_order,
                     definition.label.casefold(),
                     definition.tab_id.casefold(),
                 ),

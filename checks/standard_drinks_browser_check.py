@@ -11,8 +11,9 @@ from playwright.sync_api import Locator, Page, expect
 
 from checks.user_settings_frontend_check import SettingsFixture
 from checks.user_settings_frontend_check import settings as settings
-from checks.utility_browser import guest_page
+from checks.utility_browser import check_expression_limit, guest_page
 from country import Country
+from standard_drinks import MAX_DRINK_EXPRESSION_LENGTH
 from user_preferences import ModWebUserPlateAction, ModWebUserPlateSettings, ModWebUserSettings
 from web_api.standard_drinks_routes import create_standard_drinks_router
 
@@ -108,6 +109,9 @@ def test_mixed_rows_drafts_ranges_and_sources(calculator_page: Page, width: int)
     }""")
     amount = second.get_by_label("Amount")
     expect(amount).to_have_value("0")
+    check_expression_limit(amount, MAX_DRINK_EXPRESSION_LENGTH)
+    expect(second.get_by_role("alert")).to_contain_text(f"{MAX_DRINK_EXPRESSION_LENGTH} characters")
+    expect(total).not_to_contain_text("7.89 g pure alcohol")
     amount.fill("1 + 1")
     expect(total).to_contain_text("2.66–2.79 CH drinks")
     expect(total).to_contain_text("27.89–31.89 g pure alcohol")

@@ -120,12 +120,10 @@ from .service_base import ModWebServiceSupport
 from .types import (
     ModWebBasePageModel,
     ModWebDirectUploadTarget,
-    ModWebHomeNodeSummary,
     ModWebMinecraftItemRegistrySummary,
     ModWebMinecraftRecipeBookSummary,
     ModWebMinecraftRecipeEntry,
     ModWebMinecraftRecipeOperationKind,
-    ModWebNodeAppSection,
     ModWebNodeLink,
     ModWebOverviewPageModel,
     ModWebPageLoadWarning,
@@ -133,9 +131,8 @@ from .types import (
     ModWebSevenDaysSandboxOptionEntry,
     ModWebSevenDaysSandboxOptionsSummary,
     ModWebTitleStat,
-    ModWebTitleStatLine,
 )
-from .utils import _format_uptime_seconds, _http_exception, _is_executor_shutdown_error
+from .utils import _http_exception, _is_executor_shutdown_error
 
 if TYPE_CHECKING:
     from nicegui.elements.upload_files import FileUpload
@@ -2170,23 +2167,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             return "purple"
         return "grey"
 
-    @classmethod
-    def _running_tone(cls, running_count: int, total_count: int) -> BadgeTone:
-        if total_count <= 0 or running_count <= 0:
-            return "warn"
-        if running_count < total_count:
-            return "grey"
-        return "purple"
-
-    @staticmethod
-    def _running_value(running_names: tuple[str, ...]) -> str:
-        if not running_names:
-            return "None"
-        preview: tuple[str, ...] = running_names[:2]
-        if len(running_names) <= len(preview):
-            return ", ".join(preview)
-        return f"{', '.join(preview)} +{len(running_names) - len(preview)}"
-
     @staticmethod
     def _storage_value(*, percent: int, free_bytes: int, total_bytes: int) -> str:
         free_text: str = Utilities.humanise_bytes(free_bytes, precision=1)
@@ -2204,15 +2184,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         return f"{percent}% · {used_text} / {total_text}"
 
     @classmethod
-    def _system_running_entry(
-        cls, *, system_summary: NodeSystemSummary | None, app_count: int
-    ) -> tuple[str, BadgeTone]:
-        if system_summary is None:
-            return ("Unavailable", "red")
-        running_names = system_summary.running_names
-        return (cls._running_value(running_names), cls._running_tone(len(running_names), app_count))
-
-    @classmethod
     def _system_percent_entry(
         cls,
         *,
@@ -2228,16 +2199,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
     @classmethod
     def _system_cpu_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
         percent: int | None = None if system_summary is None else system_summary.cpu_percent
-        return cls._system_percent_entry(system_summary=system_summary, percent=percent)
-
-    @classmethod
-    def _system_ram_percent_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
-        percent: int | None = None if system_summary is None else system_summary.ram_percent
-        return cls._system_percent_entry(system_summary=system_summary, percent=percent)
-
-    @classmethod
-    def _system_storage_percent_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
-        percent: int | None = None if system_summary is None else system_summary.storage_percent
         return cls._system_percent_entry(system_summary=system_summary, percent=percent)
 
     @classmethod
@@ -2279,51 +2240,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
         )
 
     @classmethod
-    def _system_bot_uptime_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
-        if system_summary is None:
-            return ("Unavailable", "red")
-        bot_uptime_seconds: int | None = system_summary.bot_uptime_seconds
-        if bot_uptime_seconds is None:
-            return ("Unavailable", "grey")
-        return (cls._format_uptime_seconds(bot_uptime_seconds), "black")
-
-    @classmethod
-    def _system_uptime_entry(cls, system_summary: NodeSystemSummary | None) -> tuple[str, BadgeTone]:
-        if system_summary is None:
-            return ("Unavailable", "red")
-        bot_uptime_seconds: int | None = system_summary.bot_uptime_seconds
-        system_uptime_seconds: int | None = system_summary.uptime_seconds
-        if bot_uptime_seconds is None and system_uptime_seconds is None:
-            return ("Unavailable", "grey")
-        if bot_uptime_seconds is None:
-            if system_uptime_seconds is None:
-                raise RuntimeError("System uptime unexpectedly missing.")
-            return (cls._format_uptime_seconds(system_uptime_seconds), "black")
-        if system_uptime_seconds is None:
-            return (cls._format_uptime_seconds(bot_uptime_seconds), "black")
-        return (
-            f"{cls._format_uptime_seconds(bot_uptime_seconds)} | {cls._format_uptime_seconds(system_uptime_seconds)}",
-            "black",
-        )
-
-    @staticmethod
-    def _format_uptime_seconds(total_seconds: int) -> str:
-        return _format_uptime_seconds(total_seconds)
-
-    @staticmethod
-    def _dominant_tone(tones: tuple[BadgeTone, ...]) -> BadgeTone:
-        if not tones:
-            return "grey"
-        rank: dict[BadgeTone, int] = {
-            "black": 0,
-            "grey": 1,
-            "purple": 2,
-            "warn": 3,
-            "red": 4,
-        }
-        return max(tones, key=lambda tone: rank[tone])
-
-    @classmethod
     def _build_system_title_stats(cls, system_summary: NodeSystemSummary | None) -> tuple[ModWebTitleStat, ...]:
         cpu_value, cpu_tone = cls._system_cpu_entry(system_summary)
         ram_value, ram_tone = cls._system_ram_entry(system_summary)
@@ -2333,121 +2249,6 @@ class ModWebModelsMixin(ModWebServiceSupport):
             ModWebTitleStat(label="CPU", value=cpu_value, tone=cpu_tone),
             ModWebTitleStat(label="RAM", value=ram_value, tone=ram_tone),
             ModWebTitleStat(label="Storage", value=storage_value, tone=storage_tone),
-        )
-
-    async def _home_node_summaries(
-        self,
-        *,
-        sections: tuple[ModWebNodeAppSection, ...],
-        user: ModWebUser,
-        system_summaries_by_node: Mapping[str, NodeSystemSummary | None] | None = None,
-    ) -> tuple[ModWebHomeNodeSummary, ...]:
-        summaries: list[ModWebHomeNodeSummary | None] = [None] * len(sections)
-        remote_jobs: list[tuple[int, ModWebNodeAppSection]] = []
-        for index, section in enumerate[ModWebNodeAppSection](sections):
-            if section.error is not None:
-                summaries[index] = ModWebHomeNodeSummary(
-                    node=section.node,
-                    app_count=len(section.app_links),
-                    system_summary=None,
-                )
-            elif system_summaries_by_node is not None:
-                summaries[index] = ModWebHomeNodeSummary(
-                    node=section.node,
-                    app_count=len(section.app_links),
-                    system_summary=system_summaries_by_node.get(section.node.node_name),
-                )
-            else:
-                remote_jobs.append((index, section))
-
-        async def _remote_summary(index: int, section: ModWebNodeAppSection) -> tuple[int, ModWebHomeNodeSummary]:
-            system_summary = await self._remote_node_system_summary_or_none_async(
-                section.node,
-                user,
-                error_context="Remote mod web home system summary failed",
-            )
-            return (
-                index,
-                ModWebHomeNodeSummary(
-                    node=section.node,
-                    app_count=len(section.app_links),
-                    system_summary=system_summary,
-                ),
-            )
-
-        for index, summary in await asyncio.gather(
-            *(_remote_summary(index, section) for index, section in remote_jobs)
-        ):
-            summaries[index] = summary
-
-        return tuple[ModWebHomeNodeSummary, ...](summary for summary in summaries if summary is not None)
-
-    @classmethod
-    def _build_home_title_stats(cls, node_summaries: tuple[ModWebHomeNodeSummary, ...]) -> tuple[ModWebTitleStat, ...]:
-        running_lines: list[ModWebTitleStatLine] = []
-        running_tones: list[BadgeTone] = []
-        cpu_lines: list[ModWebTitleStatLine] = []
-        cpu_tones: list[BadgeTone] = []
-        ram_lines: list[ModWebTitleStatLine] = []
-        ram_tones: list[BadgeTone] = []
-        storage_lines: list[ModWebTitleStatLine] = []
-        storage_tones: list[BadgeTone] = []
-        uptime_lines: list[ModWebTitleStatLine] = []
-        uptime_tones: list[BadgeTone] = []
-
-        for node_summary in node_summaries:
-            node_label: str = node_summary.node.label
-            running_value, running_tone = cls._system_running_entry(
-                system_summary=node_summary.system_summary,
-                app_count=node_summary.app_count,
-            )
-            cpu_value, cpu_tone = cls._system_cpu_entry(node_summary.system_summary)
-            ram_value, ram_tone = cls._system_ram_entry(node_summary.system_summary)
-            storage_value, storage_tone = cls._system_storage_entry(node_summary.system_summary)
-            uptime_value, uptime_tone = cls._system_uptime_entry(node_summary.system_summary)
-
-            running_lines.append(ModWebTitleStatLine(label=node_label, value=running_value))
-            running_tones.append(running_tone)
-            cpu_lines.append(ModWebTitleStatLine(label=None, value=cpu_value))
-            cpu_tones.append(cpu_tone)
-            ram_lines.append(ModWebTitleStatLine(label=None, value=ram_value))
-            ram_tones.append(ram_tone)
-            storage_lines.append(ModWebTitleStatLine(label=None, value=storage_value))
-            storage_tones.append(storage_tone)
-            uptime_lines.append(ModWebTitleStatLine(label=None, value=uptime_value))
-            uptime_tones.append(uptime_tone)
-
-        return (
-            ModWebTitleStat(
-                label="Running",
-                value="Unavailable",
-                tone=cls._dominant_tone(tuple[BadgeTone, ...](running_tones)),
-                lines=tuple[ModWebTitleStatLine, ...](running_lines),
-            ),
-            ModWebTitleStat(
-                label="CPU",
-                value="Unavailable",
-                tone=cls._dominant_tone(tuple[BadgeTone, ...](cpu_tones)),
-                lines=tuple[ModWebTitleStatLine, ...](cpu_lines),
-            ),
-            ModWebTitleStat(
-                label="RAM",
-                value="Unavailable",
-                tone=cls._dominant_tone(tuple[BadgeTone, ...](ram_tones)),
-                lines=tuple[ModWebTitleStatLine, ...](ram_lines),
-            ),
-            ModWebTitleStat(
-                label="Storage",
-                value="Unavailable",
-                tone=cls._dominant_tone(tuple[BadgeTone, ...](storage_tones)),
-                lines=tuple[ModWebTitleStatLine, ...](storage_lines),
-            ),
-            ModWebTitleStat(
-                label="Uptime",
-                value="Unavailable",
-                tone=cls._dominant_tone(tuple[BadgeTone, ...](uptime_tones)),
-                lines=tuple[ModWebTitleStatLine, ...](uptime_lines),
-            ),
         )
 
     @classmethod

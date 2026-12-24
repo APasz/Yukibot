@@ -28,7 +28,9 @@
   let config = $state.raw<Configuration>();
   let drafts = $state<Draft[]>([]);
   let displayUnit = $state('');
-  let result = $state.raw<Calculation>();
+  let calculation = $state.raw<Calculation>();
+  let lengthIssue = $state.raw<ValidationIssue>();
+  const result = $derived(lengthIssue ? undefined : calculation);
   let failure = $state.raw<unknown>();
   let retry = $state(0);
   let resets = $state(0);
@@ -52,14 +54,13 @@
   );
   const rowIssues = $derived.by(() => {
     const issues = new Map<number, ValidationIssue[]>();
-    if (failure instanceof ApiError) {
-      for (const issue of failure.issues) {
-        const [, key, index] = issue.path;
-        if (key !== 'rows' || typeof index !== 'number') continue;
-        const row = issues.get(index) ?? [];
-        row.push(issue);
-        issues.set(index, row);
-      }
+    const errors = lengthIssue ? [lengthIssue] : failure instanceof ApiError ? failure.issues : [];
+    for (const issue of errors) {
+      const [, key, index] = issue.path;
+      if (key !== 'rows' || typeof index !== 'number') continue;
+      const row = issues.get(index) ?? [];
+      row.push(issue);
+      issues.set(index, row);
     }
     return issues;
   });
@@ -93,7 +94,8 @@
     const signal = getAbortSignal();
     const body = config && drinkRequest(displayUnit, drafts);
     failure = undefined;
-    result = undefined;
+    calculation = undefined;
+    lengthIssue = undefined;
 
     async function load() {
       try {
@@ -114,7 +116,7 @@
             signal: readSignal(signal),
           }),
         );
-        if (!signal.aborted) result = data;
+        if (!signal.aborted) calculation = data;
       } catch (error) {
         if (!signal.aborted) failure = error;
       }
@@ -148,6 +150,7 @@
               {units}
               maxLength={config.max_expression_length}
               issues={rowIssues.get(index) ?? []}
+              onLengthIssue={(issue) => (lengthIssue = issue)}
               remove={drafts.length > 1 ? () => removeDrink(index) : undefined}
             />
           {/each}
@@ -160,7 +163,7 @@
             <span class="field-label">Standard drinks in</span>
             <select bind:value={displayUnit}>{@render units()}</select>
           </label>
-          <div class="total" aria-live="polite" aria-busy={!result && !failure}>
+          <div class="total" aria-live="polite" aria-busy={!result && !failure && !lengthIssue}>
             <strong>{totalLabel} {displayUnit} {totalLabel === '1' ? 'drink' : 'drinks'}</strong>
             <span>{rangeLabel(result?.pure_alcohol_grams)} g pure alcohol</span>
           </div>

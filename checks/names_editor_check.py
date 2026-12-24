@@ -170,7 +170,6 @@ def test_names_tab_and_direct_link_are_available_for_initial_game_scopes(scope: 
     assert bool(names_tabs) is available
     if names_tabs:
         assert names_tabs[0].render_handler_name == "_render_names_section"
-        assert not names_tabs[0].show_on_app_card
     request = Request({"type": "http", "query_string": b"tab=names"})
     entry = NodeAppEntry(
         name=model.app_name,

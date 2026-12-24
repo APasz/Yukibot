@@ -14,6 +14,7 @@
     standard_drinks: () => import('./standard-drinks/StandardDrinksDialog.svelte'),
     currency: () => import('./currency/CurrencyDialog.svelte'),
     discord_time: () => import('./discord-time/DiscordTimeDialog.svelte'),
+    unit_converter: () => import('./units/UnitConverterDialog.svelte'),
   } satisfies Record<NonNullable<Utility['dialog']>, () => Promise<unknown>>;
 
   let accountNav = $state<HTMLElement>();
