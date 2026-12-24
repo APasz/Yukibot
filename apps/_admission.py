@@ -16,6 +16,7 @@ class AppStartBlockerKind(enum.StrEnum):
     PLATFORM = "platform"
     ALREADY_RUNNING = "already_running"
     UPDATING = "updating"
+    UPDATE_REQUIRED = "update_required"
     SAME_SCOPE = "same_scope"
     NETWORK_PORT = "network_port"
     CPU_POINTS = "cpu_points"
@@ -312,6 +313,11 @@ class AppAdmission:
             return AppStartBlocker(
                 kind=AppStartBlockerKind.UPDATING,
                 message=f"Cannot start {app.friendly} while it is updating or verifying.",
+            )
+        if app.update_guard.required:
+            return AppStartBlocker(
+                kind=AppStartBlockerKind.UPDATE_REQUIRED,
+                message=f"Cannot start {app.friendly} after an incomplete installation. Run Update successfully first.",
             )
         if blocked_by := self._scope_conflict(app, active_apps):
             return AppStartBlocker(

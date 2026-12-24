@@ -59,7 +59,8 @@ from apps._save_transactions import (
 from apps._save_files import AppSaveEntry, AppSaveRoot, list_app_save_files
 from apps._settings import App_Settings, Settings_Manager, reference_ids
 from apps._steam import SteamGameServerLoginTokenStatus, normalise_steam_game_server_login_token
-from apps._updater import AppUpdateInfo, AppUpdateStatus, SteamCmd_Update_Manager, Update_Manager
+from apps._update_models import AppUpdateInfo, AppUpdateStatus, UpdateProgress
+from apps._updater import SteamCmd_Update_Manager, UpdateGuard, Update_Manager
 from config import Activity_Manager
 from identity import Name_Cache
 from relay_notices import PlayerSessionAction, PlayerSessionNotice, RelayNoticeSource, render_pack_text
@@ -451,6 +452,7 @@ class App(Generic[ConfigT], ABC):
         if self.preferred_name_platform is None and cfg.steam_update is not None:
             self.preferred_name_platform = "steam"
         self.directory = cfg.directory
+        self._update_guard = UpdateGuard(self.directory)
         self.chat_channel = hikari.Snowflake(cfg.chat_channel) if cfg.chat_channel else None
         self.chat_channels = tuple[Snowflake, ...](hikari.Snowflake(channel_id) for channel_id in cfg.chat_channels)
         self.chat_channel_override = hikari.Snowflake(cfg.chat_channel_override) if cfg.chat_channel_override else None
@@ -603,8 +605,6 @@ class App(Generic[ConfigT], ABC):
 
     @property
     def version_display(self) -> str:
-        if self.updater and self.updater.version is not None:
-            return self.updater.stringise(self.updater.version)
         if self.cfg.version is not None:
             return self.cfg.version.display_value
         return "none"
@@ -699,7 +699,15 @@ class App(Generic[ConfigT], ABC):
     def update_status(self) -> AppUpdateStatus | None:
         if self.updater is None:
             return None
-        return self.updater.status()
+        return self.updater.status(include_logs=False)
+
+    _update_guard: UpdateGuard | None = None
+
+    @property
+    def update_guard(self) -> UpdateGuard:
+        if self._update_guard is None:
+            self._update_guard = UpdateGuard(self.directory)
+        return self._update_guard
 
     @property
     def update_in_progress(self) -> bool:
@@ -707,8 +715,12 @@ class App(Generic[ConfigT], ABC):
         return status is not None and status.running
 
     @property
-    def supports_update_tab(self) -> bool:
-        return self.update_info is not None
+    def supports_updates(self) -> bool:
+        return self.updater is not None
+
+    @property
+    def update_progress(self) -> UpdateProgress | None:
+        return UpdateProgress.current(self.update_status)
 
     @property
     def steam_game_server_login_token_status(self) -> SteamGameServerLoginTokenStatus | None:

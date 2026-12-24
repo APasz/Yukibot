@@ -20,9 +20,10 @@ from apps.factorio.releases import (
     _ensure_factorio_binary_executable,
     _factorio_platform_build,
     _load_json_object,
-    detect_factorio_version,
+    require_factorio_release,
     download_factorio_release,
     extract_factorio_release,
+    factorio_version_text,
     fetch_factorio_releases,
     run_factorio_command,
 )
@@ -184,7 +185,9 @@ async def prepare_factorio_install(
     report: Callable[[str], None],
 ) -> AppVersion:
     versions = await fetch_factorio_releases()
-    version_text = ".".join(map(str, versions[branch]))
+    if branch not in versions:
+        raise ValueError(f"Factorio {branch.display_label} has no available headless release.")
+    version_text = factorio_version_text(versions[branch])
     report(f"Downloading Factorio {version_text} ({branch.display_label}).")
     archive = directory / ".factorio-download.tar.xz"
     last_reported_percent = -1
@@ -204,9 +207,7 @@ async def prepare_factorio_install(
         await run_blocking_cancellable(cancelled, _extract_installation, directory, archive, cancelled)
     finally:
         archive.unlink(missing_ok=True)
-    version = detect_factorio_version(directory=directory)
-    if version is None or version.semantic_main != version_text:
-        raise RuntimeError(f"Factorio archive does not match requested version {version_text}.")
+    version = require_factorio_release(directory, version_text)
     report("Verifying Factorio with a disposable world.")
     await verify_factorio_installation(directory)
     _prepare_server_settings(directory, friendly_name=friendly_name, credentials=credentials)

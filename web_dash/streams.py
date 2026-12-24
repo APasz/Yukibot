@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from apps._update_models import UpdateProgress
 from _async_utils import run_blocking
 
 from .constants import (
@@ -13,8 +14,6 @@ from .constants import (
 from .json_helpers import _json_object_from_text
 from .runtime_imports import (
     App,
-    AppUpdateInfo,
-    AppUpdateStatus,
     Awaitable,
     Callable,
     ModWebUser,
@@ -422,8 +421,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
     ) -> None:
         previous_app_stats: NodeAppRuntimeSummary | None = None
         previous_system_summary: NodeSystemSummary | None = None
-        previous_update_info: AppUpdateInfo | None = None
-        previous_update_status: AppUpdateStatus | None = None
+        previous_update_progress: UpdateProgress | None = None
         while True:
             try:
                 app_entry, app_stats, system_summary = await asyncio.gather(
@@ -441,16 +439,13 @@ class ModWebStreamsMixin(ModWebServiceSupport):
                     system_summary=system_summary,
                     previous_app_stats=previous_app_stats,
                     previous_system_summary=previous_system_summary,
-                    update_info=app_entry.update_info,
-                    update_status=app_entry.update_status,
-                    previous_update_info=previous_update_info,
-                    previous_update_status=previous_update_status,
+                    update_progress=app_entry.update_progress,
+                    previous_update_progress=previous_update_progress,
                 )
                 previous_app_stats = app_stats
                 if system_summary is not None:
                     previous_system_summary = system_summary
-                previous_update_info = app_entry.update_info
-                previous_update_status = app_entry.update_status
+                previous_update_progress = app_entry.update_progress
                 if event is not None:
                     on_update(event)
             except asyncio.CancelledError:
@@ -610,14 +605,12 @@ class ModWebStreamsMixin(ModWebServiceSupport):
         system_summary: NodeSystemSummary | None,
         previous_app_stats: NodeAppRuntimeSummary | None,
         previous_system_summary: NodeSystemSummary | None,
-        update_info: AppUpdateInfo | None,
-        update_status: AppUpdateStatus | None,
-        previous_update_info: AppUpdateInfo | None,
-        previous_update_status: AppUpdateStatus | None,
+        update_progress: UpdateProgress | None,
+        previous_update_progress: UpdateProgress | None,
     ) -> NodeAppStateStreamEvent | None:
         runtime_changed = previous_app_stats != app_stats
         system_changed = system_summary is not None and previous_system_summary != system_summary
-        update_changed = previous_update_info != update_info or previous_update_status != update_status
+        update_changed = previous_update_progress != update_progress
         if not runtime_changed and not system_changed and not update_changed:
             return None
         return NodeAppStateStreamEvent(
@@ -627,8 +620,7 @@ class ModWebStreamsMixin(ModWebServiceSupport):
             update_changed=update_changed,
             app_stats=app_stats if runtime_changed else None,
             system_summary=system_summary if system_changed else None,
-            update_info=update_info if update_changed else None,
-            update_status=update_status if update_changed else None,
+            update_progress=update_progress if update_changed else None,
         )
 
     @staticmethod

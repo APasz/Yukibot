@@ -40,7 +40,6 @@ class _BuiltinTabPresentation:
 
 
 _BUILTIN_TAB_PRESENTATIONS: dict[ModWebAppSectionKind, _BuiltinTabPresentation] = {
-    ModWebAppSectionKind.UPDATE: _BuiltinTabPresentation(150, 350, "grey", "system_update_alt"),
     ModWebAppSectionKind.MODS: _BuiltinTabPresentation(100, 500, "purple", "extension"),
     ModWebAppSectionKind.CONFIGS: _BuiltinTabPresentation(200, 200, "grey", "description"),
     ModWebAppSectionKind.SETTINGS: _BuiltinTabPresentation(300, 300, "grey", "tune"),
@@ -279,8 +278,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
 
     def _built_in_page_tab_definitions(self, model: ModWebBasePageModel) -> tuple[ModWebAppTabDefinition, ...]:
         definitions: list[ModWebAppTabDefinition] = []
-        if model.supports_updates:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.UPDATE))
         if isinstance(model, ModWebPageModel):
             definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.MODS))
         if model.supports_configs:
@@ -297,8 +294,6 @@ class ModWebTabsMixin(ModWebServiceSupport):
 
     def _built_in_app_link_tab_definitions(self, app: ModWebAppLink) -> tuple[ModWebAppTabDefinition, ...]:
         definitions: list[ModWebAppTabDefinition] = []
-        if app.supports_updates:
-            definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.UPDATE))
         if app.supports_saves:
             definitions.append(self._builtin_tab_definition(ModWebAppSectionKind.SAVES))
         if app.supports_configs:

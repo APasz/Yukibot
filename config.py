@@ -1388,7 +1388,11 @@ def steamcmd_command_prefix(command_path: str) -> tuple[str, ...]:
     stripped = command_path.strip()
     if not stripped:
         raise ValueError("SteamCMD path must not be empty.")
-    if stripped.casefold().endswith(".sh"):
+    # Discovery runs from a log directory, whereas install and update use game directories.
+    script = stripped.casefold().endswith(".sh")
+    if (script or os.path.dirname(stripped)) and not os.path.isabs(stripped):
+        stripped = str((BOT_CONFIGURATION_PATH.parent / stripped).absolute())
+    if script:
         return ("bash", stripped)
     return (stripped,)
 

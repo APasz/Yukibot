@@ -13,7 +13,6 @@ class AppDetailsUpdate(AppPropertyValues):
     """Apply the node's capability and resource rules to a property edit."""
 
     steam_update_enabled: bool | None = None
-    steam_update_selected_branch: str | None = None
 
     @field_validator("title_font_preset")
     @classmethod

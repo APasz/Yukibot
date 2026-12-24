@@ -82,8 +82,6 @@ class ModWebPageHandlersMixin(ModWebServiceSupport):
         available_tab_ids: list[str] = []
         if app_entry.supports_mods:
             available_tab_ids.append("mods")
-        if app_entry.supports_updates:
-            available_tab_ids.append("update")
         if app_entry.supports_configs:
             available_tab_ids.append("configs")
         if app_entry.supports_settings and can_manage_app:

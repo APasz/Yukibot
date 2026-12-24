@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from _security import Power_Level
 from apps._app import ChatRelaySupport
-from apps._updater import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus
+from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppActivityProviderEntry,
@@ -27,6 +27,7 @@ from apps._config_models import ConfigCatalogue
 from node_auth import NodeApiScope
 from user_preferences import ModWebUserSettings
 from web_api.browser_contracts import BrowserIdentity
+from web_api.update_routes import create_update_router
 from web_api.workspace_routes import create_workspace_router
 from web_api.workspace_shell import (
     ConsoleConnection,
@@ -187,12 +188,12 @@ def test_workspace_replays_update_progress_to_a_second_viewer_and_clears_it_on_c
         finish = asyncio.Event()
 
         async def listen(*, on_update: Callable[[NodeAppStateStreamEvent], None], **_: object) -> None:
-            on_update(NodeAppStateStreamEvent.initial(app_name=app.app_name, app_stats=stats, update_status=running))
+            on_update(NodeAppStateStreamEvent.initial(app_name=app.app_name, app_stats=stats, update_progress=UpdateProgress.current(running)))
             on_update(NodeAppStateStreamEvent.runtime(app_name=app.app_name, app_stats=stats))
             sent.set()
             await finish.wait()
             on_update(NodeAppStateStreamEvent.update(
-                app_name=app.app_name, update_info=None, update_status=replace(running, state=AppUpdateState.SUCCEEDED)
+                app_name=app.app_name, update_progress=None
             ))
             await asyncio.Future[None]()
 
@@ -230,6 +231,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
     service = ModWebService()
     app = FastAPI()
     app.include_router(create_workspace_router(service))
+    app.include_router(create_update_router(service))
     entry = NodeAppEntry(
         name="example",
         friendly="Example",
@@ -239,6 +241,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         enabled=True,
         supports_mods=True,
         supports_saves=True,
+        supports_updates=True,
         supports_configs=True,
         supports_settings=True,
         supports_console_actions=True,
@@ -292,6 +295,11 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         backend.user_level.return_value = Power_Level.user
         assert [tab.id for tab in config().tabs] == ["settings", "console", "mods", "saves", "chat"]
         backend.user_level.return_value = Power_Level.admin
+        assert "update" not in [tab.id for tab in config().tabs]
+        assert client.get(BASE + "/update/catalogue").status_code == 403
+        assert client.post(BASE + "/update/start", json={
+            "action": "update", "expected_branch_id": "public", "update_branch_id": "public", "revision": "a" * 64,
+        }).status_code == 403
         log_id = "a" * 24
         for suffix in ("", "/archive", f"/{log_id}/preview", f"/{log_id}/download"):
             assert client.get(BASE + "/logs" + suffix).status_code == 403
@@ -306,7 +314,7 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
         assert response.status_code == 403
         read.return_value = replace(
             entry, supports_mods=False, supports_saves=False, supports_chat=False, supports_configs=False,
-            supports_console_actions=False, supports_settings=False,
+            supports_console_actions=False, supports_settings=False, supports_updates=False,
         )
         assert client.get(BASE + "/settings").status_code == 404
         output_only = config()
@@ -330,6 +338,68 @@ def test_workspace_and_console_authorize_the_current_viewer_and_app() -> None:
             assert response.status_code == 503
             assert "temporarily unavailable" in response.json()["detail"]
             assert "private-node" not in response.text
+
+
+def test_update_requires_same_origin_and_keeps_credentials_out_of_responses() -> None:
+    from apps._update_models import AppUpdateInfo, AppUpdateProviderKind, UpdateCatalogue
+    from node_api.app_state import NODE_APP_MUTATION_ADAPTER, NodeAppUpdateRequest
+
+    service = ModWebService()
+    app = FastAPI()
+    app.include_router(create_update_router(service))
+    info = AppUpdateInfo(
+        provider_kind=AppUpdateProviderKind.STEAMCMD, provider_label="SteamCMD", selected_branch_id="public",
+        branches=(), allows_custom_branch=True,
+    )
+    catalogue = UpdateCatalogue(
+        info=info, revision=info.revision, checked_at_unix_ms=1234, blocked=None, can_view_logs=False, attempt=None,
+    )
+    secret = "beta-secret"
+    body = dict(
+        action="update", expected_branch_id="public", update_branch_id="hidden", custom_branch=True,
+        revision=info.revision, beta_password=secret, confirm_downgrade=True,
+    )
+    with (
+        TestClient(app) as client,
+        patch.object(service, "_require_http_user", return_value=USER) as require,
+        patch.object(service, "_remote_node_link", return_value=NODE),
+        patch.object(service, "_remote_json_async", new=AsyncMock(return_value=catalogue.model_dump(mode="json"))) as send,
+    ):
+        for suffix, refresh in (("", "true"), ("?refresh=false", "false")):
+            reply = client.get(BASE + "/update/catalogue" + suffix)
+            assert UpdateCatalogue.model_validate_json(reply.content) == catalogue
+            assert "no-store" in reply.headers["cache-control"]
+            assert require.call_args.kwargs["required_level"] is Power_Level.sudo
+            assert send.await_args.kwargs["path"] == f"/apps/example/update/catalogue?refresh={refresh}"
+            assert send.await_args.kwargs["scopes"] == (NodeApiScope.APP_MANAGE,)
+
+        url = BASE + "/update/start"
+        assert client.post(url, json=body, headers={"Origin": "https://other.test"}).status_code == 403
+        for invalid_password in ("+" + secret, " " + secret, secret + "\n", secret + " ", secret * 24):
+            invalid = client.post(url, json={**body, "beta_password": invalid_password})
+            assert invalid.status_code == 422 and secret not in invalid.text
+            assert "no-store" in invalid.headers["cache-control"]
+        assert send.await_count == 2
+        send.return_value = dict(
+            app_name="example", app_friendly="Example", node="erin", action="update", message="Started.", app_stats=None,
+        )
+        reply = client.post(url, json=body)
+        assert reply.json() == {"message": "Started."}
+        assert "no-store" in reply.headers["cache-control"]
+        assert require.call_args.kwargs["required_level"] is Power_Level.sudo
+        assert send.await_args.kwargs["path"] == "/apps/example/mutate"
+        assert send.await_args.kwargs["json_payload"] == body
+        mutation = NODE_APP_MUTATION_ADAPTER.validate_python(body)
+        assert isinstance(mutation, NodeAppUpdateRequest)
+        assert secret not in repr(mutation) and secret not in mutation.model_dump_json()
+
+        send.side_effect = NodeHttpError(url="http://private-node", status_code=412, detail="Recheck the target.")
+        stale = client.post(url, json=body)
+        assert stale.status_code == 412 and stale.json() == {"detail": "Recheck the target."}
+        send.side_effect = RuntimeError("private-node is unavailable")
+        unavailable = client.get(BASE + "/update/catalogue")
+        assert unavailable.status_code == 502 and "private-node" not in unavailable.text
+        assert not send.await_args.kwargs.get("passthrough_errors")
 
 
 def test_missing_instance_stops_workspace_retries_after_legacy_lookup() -> None:

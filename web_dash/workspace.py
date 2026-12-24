@@ -15,12 +15,14 @@ from _async_utils import run_blocking
 from _security import LOG_ACCESS, Access_Control, Power_Level
 from apps._setting_models import SettingReferencePage, SettingReferenceQuery, SettingsEdit
 from apps._console import ConsoleResponseSource
+from apps._update_models import UpdateCatalogue, UpdateCommand, UpdateStarted
 from apps._logs import LogListing, LogPreview
 from node_auth import NodeApiScope
 from node_api.logs import LogArchive, LogId
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppEntry,
+    NodeAppUpdateRequest,
     NodeAppMutationAction,
     NodeAppRuntimeSummary,
     NodeAppStateStreamEvent,
@@ -63,6 +65,9 @@ _CONSOLE = WorkspaceTab(id=WorkspaceSection.CONSOLE, label="Console")
 _MODS = WorkspaceTab(id=WorkspaceSection.MODS, label="Mods")
 _SAVES = WorkspaceTab(id=WorkspaceSection.SAVES, label="Saves")
 _CONFIGS = WorkspaceTab(id=WorkspaceSection.CONFIGS, label="Configs")
+_UPDATE_LEVEL = required_app_mutation_level(NodeAppMutationAction.UPDATE)
+# Allow the publisher's 30-second discovery timeout to return a useful error.
+_UPDATE_TIMEOUT_SECONDS = 45.0
 _CHAT = WorkspaceTab(id=WorkspaceSection.CHAT, label="Chat")
 
 
@@ -133,6 +138,29 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
             return user, self._remote_node_link(node_name)
 
         return await run_blocking(resolve)
+
+    async def update_catalogue(
+        self, request: Request, node_name: str, app_name: str, *, refresh: bool,
+    ) -> UpdateCatalogue:
+        user, node = await self.workspace_access(request, node_name, level=_UPDATE_LEVEL)
+        with node_request():
+            payload = await self._remote_json_async(
+                node=node, app_name=app_name, user=user, scopes=(NodeApiScope.APP_MANAGE,),
+                path=f"/apps/{quote(app_name, safe='')}/update/catalogue?refresh={str(refresh).lower()}",
+                timeout=_UPDATE_TIMEOUT_SECONDS,
+            )
+            return UpdateCatalogue.model_validate(payload)
+
+    async def start_update(
+        self, request: Request, node_name: str, app_name: str, command: UpdateCommand,
+    ) -> UpdateStarted:
+        user, node = await self.workspace_access(request, node_name, level=_UPDATE_LEVEL)
+        mutation = NodeAppUpdateRequest.model_validate(command.transport_payload())
+        with node_request():
+            result = await self._remote_app_mutation_async(
+                node, app_name, mutation, user, timeout_seconds=_UPDATE_TIMEOUT_SECONDS,
+            )
+        return UpdateStarted(message=result.message)
 
     async def stream_workspace_upload[T: BaseModel](
         self, request: Request, node: ModWebNodeLink, app_name: str, user: ModWebUser, *,
@@ -276,7 +304,7 @@ class ModWebWorkspaceMixin(ModWebServiceSupport):
         def app_changed(event: NodeAppStateStreamEvent) -> None:
             nonlocal stats, system, progress
             if event.is_initial or event.update_changed:
-                current = UpdateProgress.current(event.update_status)
+                current = event.update_progress
                 if current != progress:
                     progress = current
                     changed.set()

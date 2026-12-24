@@ -963,17 +963,11 @@ class App_Manager(metaclass=config.Singleton):
             return preset.normalise_config(current_steam_update)
         if not details.steam_update_enabled:
             return None
-        selected_branch = details.steam_update_selected_branch
         if current_steam_update is not None:
-            if selected_branch is None:
-                return current_steam_update if preset is None else preset.normalise_config(current_steam_update)
-            if preset is not None:
-                selected_branch = preset.validate_selected_branch(selected_branch)
-            next_steam_update = current_steam_update.with_selected_branch(selected_branch, add_if_missing=True)
-            return next_steam_update if preset is None else preset.normalise_config(next_steam_update)
+            return current_steam_update if preset is None else preset.normalise_config(current_steam_update)
         if preset is None:
             raise ValueError(f"{app.friendly} does not support Steam update configuration.")
-        return preset.build_config(selected_branch=selected_branch)
+        return preset.build_config()
 
     @staticmethod
     def steam_update_configuration_would_change(
@@ -1064,8 +1058,12 @@ class App_Manager(metaclass=config.Singleton):
         previous_steam_update: SteamUpdateConfig | None,
         next_steam_update: SteamUpdateConfig | None,
     ) -> None:
-        if previous_steam_update != next_steam_update and app.update_in_progress:
+        if previous_steam_update == next_steam_update:
+            return
+        if app.update_in_progress:
             raise ValueError("Cannot change Steam update configuration while an update is running.")
+        if previous_steam_update is not None and next_steam_update is None and app.update_guard.required:
+            raise ValueError("Run Update successfully before disabling Steam updates.")
 
     def _sync_app_steam_updater(
         self,

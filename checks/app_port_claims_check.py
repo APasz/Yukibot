@@ -265,7 +265,7 @@ class AppPortClaimTests(unittest.TestCase):
 
             known_claims = app.listening_port_claims
             known_save_roots = app.save_file_roots
-            app.updater = SimpleNamespace(status=lambda: SimpleNamespace(running=True))
+            app.updater = SimpleNamespace(status=lambda *, include_logs: SimpleNamespace(running=True))
             serverconfig_path.unlink()
 
             self.assertEqual(app.listening_port_claims, known_claims)

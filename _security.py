@@ -14,14 +14,11 @@ from _authority import AuthorityResource
 log = logging.getLogger(__name__)
 
 
-def _owner_group() -> tuple[str, str]:
+def _owner_group() -> tuple[int, int]:
     """Resolve POSIX ownership only when a Linux app needs to apply it."""
     if os.name != "posix":
         raise NotImplementedError("POSIX file ownership is unavailable on this platform.")
-    import grp
-    import pwd
-
-    return pwd.getpwuid(os.geteuid()).pw_name, grp.getgrgid(os.getegid()).gr_name
+    return os.geteuid(), os.getegid()
 
 
 class Power_Level(IntEnum):

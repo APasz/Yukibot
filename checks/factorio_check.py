@@ -1,13 +1,13 @@
 import asyncio
 import hashlib
 import json
+import os
 import signal
 import subprocess
 import tarfile
 import threading
 import unittest
 import zipfile
-from collections import Counter
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,11 +29,11 @@ from apps._config import (
 from apps._console import ConsoleResponseSource, execute_console_action
 from apps._mod import Mod_Manager
 from apps._platform import AppPlatform, LINUX_ARM64, LINUX_X86_64
-from apps._updater import (
+from apps._updater import UpdateGuard
+from apps._update_models import (
     AppUpdateOperationKind,
     AppUpdateProviderKind,
     AppUpdateState,
-    AppUpdateTarget,
     UpdateBranchConflict,
 )
 from apps.factorio import (
@@ -77,7 +77,9 @@ from apps.factorio import (
     resolve_factorio_mod_portal_candidates,
 )
 from apps.factorio.node_api import build_factorio_generation_state
+from apps.factorio.releases import require_factorio_release
 from checks.factorio_helpers import factorio_app
+from checks.update_helpers import reviewed_target, start_update
 
 
 async def _run_blocking_directly(
@@ -101,11 +103,18 @@ def _factorio_portal_metadata_from_session(
     return get_metadata
 
 
+def _write_factorio_metadata(directory: Path, version: str = "2.0.67") -> None:
+    metadata = directory / "data/base/info.json"
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text(json.dumps({"version": version}), encoding="utf-8")
+
+
 class _FakeFactorioUpdateApp:
     def __init__(self, temp_path: Path) -> None:
         self.friendly = "Factorio Alpha"
         self.scope = "factorio"
         self.directory = temp_path
+        self.update_guard = UpdateGuard(temp_path)
         self.dir_log = temp_path / "logs"
         self.dir_log.mkdir(parents=True, exist_ok=True)
         self.mods = None
@@ -1086,6 +1095,8 @@ class FactorioVersionDetectionTests(unittest.TestCase):
             )
 
             version = detect_factorio_version(directory=root)
+            with self.assertRaisesRegex(RuntimeError, "does not match requested version"):
+                require_factorio_release(root, "1.1.107")
 
         self.assertEqual(version, AppVersion(main="1.1.107"))
 
@@ -1303,14 +1314,14 @@ class FactorioUpdaterTests(unittest.TestCase):
     def test_cancellation_finishes_the_archive_worker_before_releasing_its_lock(self) -> None:
         async def run(root: Path) -> None:
             app = _FakeFactorioUpdateApp(root)
-            updater = Factorio_Updater(app, base=True)
-            competing = Factorio_Updater(_FakeFactorioUpdateApp(root / "other"), base=True)
+            updater = Factorio_Updater(app)
+            competing = Factorio_Updater(_FakeFactorioUpdateApp(root / "other"))
             archive = root / "release.tar.xz"
             archive.touch()
             entered = threading.Event()
             release = threading.Event()
 
-            def install(_archive: Path) -> None:
+            def install(_archive: Path, _version: str) -> None:
                 entered.set()
                 if not release.wait(timeout=5):
                     raise RuntimeError("Archive worker was not released.")
@@ -1321,7 +1332,8 @@ class FactorioUpdaterTests(unittest.TestCase):
                 patch.object(updater, "download_release", new=AsyncMock(return_value=archive)),
                 patch.object(updater, "_install_release_archive", side_effect=install),
             ):
-                task = asyncio.create_task(updater.update_selected())
+                await updater.refresh()
+                task = start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater))
                 try:
                     async def started() -> None:
                         while not entered.is_set():
@@ -1333,13 +1345,13 @@ class FactorioUpdaterTests(unittest.TestCase):
                     self.assertFalse(task.done(), "Cancellation released a running archive worker.")
                     self.assertTrue(archive.exists(), "Archive was deleted while its worker still needed it.")
                     with self.assertRaisesRegex(RuntimeError, "already in progress"):
-                        competing._begin_selected_operation(AppUpdateOperationKind.UPDATE)
+                        competing._reserve_provider(AppUpdateOperationKind.UPDATE)
                 finally:
                     release.set()
                     await asyncio.gather(task, return_exceptions=True)
                     if competing._held_scope_update_lock is not None:
                         competing._release_scope_update_lock()
-                self.assertEqual(updater.version, (2, 1, 25))
+                self.assertEqual(app.applied_versions[-1], AppVersion(main="2.1.25"))
                 self.assertEqual(updater.status().state, AppUpdateState.SUCCEEDED)
                 self.assertFalse(archive.exists())
                 self.assertEqual(app.persisted, 1)
@@ -1347,9 +1359,9 @@ class FactorioUpdaterTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             asyncio.run(run(Path(temporary)))
 
-    def test_cancellation_during_release_discovery_finishes_status(self) -> None:
+    def test_cancellation_during_release_discovery_does_not_start_installation(self) -> None:
         async def run(root: Path) -> None:
-            updater = Factorio_Updater(_FakeFactorioUpdateApp(root), base=True)
+            updater = Factorio_Updater(_FakeFactorioUpdateApp(root))
             entered = asyncio.Event()
 
             async def discover() -> dict[FactorioUpdateBranch, tuple[int, ...]]:
@@ -1361,13 +1373,13 @@ class FactorioUpdaterTests(unittest.TestCase):
                 patch.object(AppPlatform, "current", return_value=LINUX_X86_64),
                 patch.object(updater, "fetch_latest_versions", new=discover),
             ):
-                task = asyncio.create_task(updater.update_selected())
+                task = asyncio.create_task(updater.refresh())
                 await asyncio.wait_for(entered.wait(), timeout=5)
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
             self.assertFalse(updater.status().running)
-            self.assertEqual(updater.status().state, AppUpdateState.FAILED)
+            self.assertEqual(updater.status().state, AppUpdateState.IDLE)
             self.assertIsNone(updater._held_scope_update_lock)
 
         with TemporaryDirectory() as temporary:
@@ -1387,7 +1399,7 @@ class FactorioUpdaterTests(unittest.TestCase):
         async def download() -> None:
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
-                updater = Factorio_Updater(_FakeFactorioUpdateApp(root), base=True)
+                updater = Factorio_Updater(_FakeFactorioUpdateApp(root))
                 for target, download_target in ((LINUX_X86_64, "linux64"), (LINUX_ARM64, "linux-arm64")):
                     for branch in FactorioUpdateBranch:
                         response = MagicMock(status=200, content_length=7)
@@ -1415,7 +1427,7 @@ class FactorioUpdaterTests(unittest.TestCase):
         async def download() -> None:
             with TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
-                updater = Factorio_Updater(_FakeFactorioUpdateApp(root), base=True)
+                updater = Factorio_Updater(_FakeFactorioUpdateApp(root))
                 original_files = set(root.rglob("*"))
                 with patch("apps.factorio.aiohttp.ClientSession") as session:
                     for version in ("", "stable", "../2.1.25", "2.1.25/headless/linux64"):
@@ -1440,54 +1452,153 @@ class FactorioUpdaterTests(unittest.TestCase):
     def test_factorio_updater_info_defaults_to_stable_branch(self) -> None:
         with TemporaryDirectory() as temp_dir:
             app = _FakeFactorioUpdateApp(Path(temp_dir))
-            updater = Factorio_Updater(app, base=True)
+            updater = Factorio_Updater(app)
 
+            releases = {FactorioUpdateBranch.STABLE: (2, 0, 67), FactorioUpdateBranch.EXPERIMENTAL: (2, 0, 68)}
+            with patch.object(updater, "fetch_latest_versions", new=AsyncMock(return_value=releases)):
+                asyncio.run(updater.refresh())
             update_info = updater.info()
 
         self.assertEqual(update_info.provider_kind, AppUpdateProviderKind.FACTORIO)
         self.assertEqual(update_info.selected_branch_id, "stable")
-        self.assertEqual(update_info.selected_branch_label, "Stable")
         self.assertEqual([branch.branch_id for branch in update_info.branches], ["stable", "experimental"])
-        self.assertTrue(update_info.supports_verify)
-        self.assertEqual(update_info.supports_verify, updater.supports_verify)
+        self.assertTrue(all(b.verify_blocked for b in update_info.branches))
+
+    def test_factorio_missing_channel_requires_update_even_when_versions_match(self) -> None:
+        latest = _factorio_latest_headless_versions({"stable": {"headless": "2.0.67"}})
+        with self.assertRaisesRegex(ValueError, "headless"):
+            _factorio_latest_headless_versions({"experimental": {}})
+
+        async def exercise(app: _FakeFactorioUpdateApp) -> None:
+            previous = FactorioUpdateBranch.EXPERIMENTAL
+            app.cfg.factorio_update = FactorioUpdateConfig(selected_branch=previous, installed_branch=previous)
+            updater = Factorio_Updater(app)
+            _write_factorio_metadata(app.directory, "2.0.67")
+            with patch.object(updater, "fetch_latest_versions", new=AsyncMock(return_value=latest)):
+                await updater.refresh()
+            with self.assertRaises(UpdateBranchConflict):
+                start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater))
+            target = reviewed_target(updater, "stable")
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                start_update(updater, AppUpdateOperationKind.VERIFY, target)
+            with (
+                patch.object(updater, "download_release", new=AsyncMock(return_value=app.directory / "test.tar.xz")),
+                patch.object(updater, "_install_release_archive") as install,
+            ):
+                await start_update(updater, AppUpdateOperationKind.UPDATE, target)
+            install.assert_called_once()
+            self.assertEqual(updater.info().selected_branch_id, "stable")
+            self.assertIsNone(updater.info().branches[0].verify_blocked)
+
+        with TemporaryDirectory() as directory:
+            asyncio.run(exercise(_FakeFactorioUpdateApp(Path(directory))))
+
+    def test_factorio_review_uses_current_files_and_requires_the_binary_to_skip_installation(self) -> None:
+        async def exercise(root: Path) -> None:
+            app = _FakeFactorioUpdateApp(root)
+            app.cfg.factorio_update = FactorioUpdateConfig(installed_branch=FactorioUpdateBranch.STABLE)
+            _write_factorio_metadata(root)
+            updater = Factorio_Updater(app)
+            release = {FactorioUpdateBranch.STABLE: (2, 0, 67)}
+            with patch.object(updater, "fetch_latest_versions", new=AsyncMock(return_value=release)):
+                await updater.refresh()
+            target = reviewed_target(updater)
+            binary = root / "bin/x64/factorio"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            with patch.object(updater, "download_release", side_effect=TimeoutError) as download:
+                await start_update(updater, AppUpdateOperationKind.UPDATE, target)
+                download.assert_not_called()
+                _write_factorio_metadata(root, "2.0.68")
+                with self.assertRaises(UpdateBranchConflict):
+                    start_update(updater, AppUpdateOperationKind.UPDATE, target)
+                self.assertTrue(updater.info().branches[0].confirm_downgrade)
+                _write_factorio_metadata(root)
+                binary.unlink()
+                with self.assertRaises(TimeoutError):
+                    await start_update(updater, AppUpdateOperationKind.UPDATE, target)
+                download.assert_awaited_once()
+
+        with TemporaryDirectory() as directory, patch.object(AppPlatform, "current", return_value=LINUX_X86_64):
+            asyncio.run(exercise(Path(directory)))
+
+    def test_factorio_recovery_reinstalls_even_if_the_version_already_matches(self) -> None:
+        async def exercise(root: Path) -> None:
+            app = _FakeFactorioUpdateApp(root)
+            app.cfg.factorio_update = FactorioUpdateConfig(installed_branch=FactorioUpdateBranch.STABLE)
+            updater = Factorio_Updater(app)
+            _write_factorio_metadata(app.directory, "2.0.66")
+            release = {FactorioUpdateBranch.STABLE: (2, 0, 67)}
+            with patch.object(updater, "fetch_latest_versions", new=AsyncMock(return_value=release)):
+                await updater.refresh()
+            with (
+                patch.object(updater, "download_release", side_effect=TimeoutError),
+                self.assertRaises(TimeoutError),
+            ):
+                await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater))
+            self.assertFalse(UpdateGuard(root).required)
+            stage = root / "staged"
+            binary = stage / "bin/x64/factorio"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"server")
+            _write_factorio_metadata(stage, "2.0.65")
+            with (
+                patch.object(AppPlatform, "current", return_value=LINUX_X86_64),
+                patch.object(updater, "download_release", new=AsyncMock(return_value=root / "test.tar.xz")),
+                patch.object(updater, "_extract_archive_root", return_value=stage),
+                patch.object(updater, "_apply_directory_ownership"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "does not match requested version"):
+                    await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater))
+                self.assertFalse(UpdateGuard(root).required)
+                _write_factorio_metadata(stage)
+                with (
+                    patch.object(updater, "_overlay_directory", side_effect=OSError("disk full")),
+                    self.assertRaisesRegex(OSError, "disk full"),
+                ):
+                    await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater))
+                self.assertTrue(UpdateGuard(root).required)
+                _write_factorio_metadata(app.directory, "2.0.67")
+                await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater))
+            self.assertEqual((root / "bin/x64/factorio").read_bytes(), b"server")
+            self.assertFalse(UpdateGuard(root).required)
+
+        with TemporaryDirectory() as directory:
+            asyncio.run(exercise(Path(directory)))
 
     def test_factorio_rejects_stale_target_and_releases_scope_on_save_failure(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            app = _FakeFactorioUpdateApp(Path(temp_dir))
-            updater = Factorio_Updater(app, base=True)
+        async def exercise(app: _FakeFactorioUpdateApp) -> None:
+            updater = Factorio_Updater(app)
             previous = app.cfg.factorio_update
-            target = AppUpdateTarget(expected_branch_id="stable", update_branch_id="experimental")
-            with patch.object(app, "persist_instance_config_overrides", side_effect=OSError("disk full")):
-                with self.assertRaisesRegex(OSError, "disk full"):
-                    updater.start_operation(AppUpdateOperationKind.UPDATE, target)
-            self.assertEqual(app.cfg.factorio_update, previous)
-            branch = updater._begin_selected_operation(AppUpdateOperationKind.UPDATE, target)
-            self.assertIs(branch, FactorioUpdateBranch.EXPERIMENTAL)
-            updater._release_operation()
-            for kind in AppUpdateOperationKind:
+            releases = {FactorioUpdateBranch.STABLE: (2, 0, 67), FactorioUpdateBranch.EXPERIMENTAL: (2, 0, 68)}
+            with patch.object(updater, "fetch_latest_versions", new=AsyncMock(return_value=releases)):
+                await updater.refresh()
+                target = reviewed_target(updater, "experimental")
+                _write_factorio_metadata(app.directory, "2.0.69")
                 with self.assertRaises(UpdateBranchConflict):
-                    updater.start_operation(kind, target)
-            self.assertFalse(updater.status().running)
-            self.assertEqual(app.persisted, 1)
+                    start_update(updater, AppUpdateOperationKind.UPDATE, target)
+                with self.assertRaisesRegex(RuntimeError, "downgrade"):
+                    start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater, "experimental"))
+                with (
+                    patch.object(app, "persist_instance_config_overrides", side_effect=OSError("disk full")),
+                    patch.object(updater, "download_release", new=AsyncMock(return_value=app.directory / "test.tar.xz")),
+                    patch.object(updater, "_install_release_archive"),
+                    self.assertRaisesRegex(RuntimeError, "could not be saved"),
+                ):
+                    await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater, "experimental", confirm=True))
+                self.assertEqual(app.cfg.factorio_update, previous)
+                self.assertIsNone(updater._held_scope_update_lock)
+                self.assertFalse(updater.status().running)
 
-    def test_factorio_updater_select_branch_persists_choice(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            app = _FakeFactorioUpdateApp(Path(temp_dir))
-            updater = Factorio_Updater(app, base=True)
-
-            update_info = updater.select_branch("experimental")
-
-        self.assertEqual(app.cfg.factorio_update, FactorioUpdateConfig(selected_branch=FactorioUpdateBranch.EXPERIMENTAL))
-        self.assertEqual(app.persisted, 1)
-        self.assertEqual(update_info.selected_branch_id, "experimental")
-        self.assertEqual(update_info.selected_branch_label, "Experimental")
+            asyncio.run(exercise(_FakeFactorioUpdateApp(Path(temp_dir))))
 
     def test_factorio_updater_update_selected_persists_installed_branch_and_version(self) -> None:
         async def _run() -> None:
             with TemporaryDirectory() as temp_dir:
                 app = _FakeFactorioUpdateApp(Path(temp_dir))
                 app.cfg.factorio_update = FactorioUpdateConfig(selected_branch=FactorioUpdateBranch.EXPERIMENTAL)
-                updater = Factorio_Updater(app, base=True)
+                updater = Factorio_Updater(app)
                 archive_path = app.directory / "factorio-experimental-2.0.68.tar.xz"
                 archive_path.write_bytes(b"archive")
                 with (
@@ -1508,7 +1619,8 @@ class FactorioUpdaterTests(unittest.TestCase):
                     ),
                     patch.object(updater, "_install_release_archive") as install_mock,
                 ):
-                    result = await updater.update_selected()
+                    await updater.refresh()
+                    result = await start_update(updater, AppUpdateOperationKind.UPDATE, reviewed_target(updater))
 
                 self.assertEqual(result.version_text, "2.0.68")
                 self.assertEqual(
@@ -1520,7 +1632,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                 )
                 self.assertEqual(app.applied_versions[-1], AppVersion(main="2.0.68"))
                 self.assertEqual(app.persisted, 1)
-                install_mock.assert_called_once_with(archive_path)
+                install_mock.assert_called_once_with(archive_path, "2.0.68")
                 self.assertEqual(updater.status().state, AppUpdateState.SUCCEEDED)
 
         asyncio.run(_run())
@@ -1530,8 +1642,9 @@ class FactorioUpdaterTests(unittest.TestCase):
             with TemporaryDirectory() as temp_dir:
                 app = _FakeFactorioUpdateApp(Path(temp_dir))
                 app.cfg.factorio_update = FactorioUpdateConfig(selected_branch=FactorioUpdateBranch.EXPERIMENTAL)
-                updater = Factorio_Updater(app, base=True)
-                updater.version = (2, 0, 68)
+                updater = Factorio_Updater(app)
+                app.cfg.factorio_update.installed_branch = FactorioUpdateBranch.EXPERIMENTAL
+                _write_factorio_metadata(app.directory, "2.0.68")
                 archive_path = app.directory / "factorio-experimental-2.0.68.tar.xz"
                 archive_path.write_bytes(b"archive")
                 with (
@@ -1552,7 +1665,8 @@ class FactorioUpdaterTests(unittest.TestCase):
                     ) as download_mock,
                     patch.object(updater, "_install_release_archive") as install_mock,
                 ):
-                    result = await updater.verify_selected()
+                    await updater.refresh()
+                    result = await start_update(updater, AppUpdateOperationKind.VERIFY, reviewed_target(updater))
 
                 self.assertEqual(result.kind, AppUpdateOperationKind.VERIFY)
                 self.assertEqual(result.version_text, "2.0.68")
@@ -1561,7 +1675,7 @@ class FactorioUpdaterTests(unittest.TestCase):
                     branch=FactorioUpdateBranch.EXPERIMENTAL,
                     version_text="2.0.68",
                 )
-                install_mock.assert_called_once_with(archive_path)
+                install_mock.assert_called_once_with(archive_path, "2.0.68")
                 self.assertEqual(
                     app.cfg.factorio_update,
                     FactorioUpdateConfig(
@@ -1574,34 +1688,53 @@ class FactorioUpdaterTests(unittest.TestCase):
 
         asyncio.run(_run())
 
-    def test_factorio_updater_reapplies_directory_ownership_after_install(self) -> None:
+    @unittest.skipUnless(os.name == "posix", "Factorio uses POSIX file ownership.")
+    def test_factorio_updater_only_changes_mismatched_ownership_after_install(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            (root / "bin").mkdir()
-            (root / "bin" / "factorio").write_text("binary", encoding="utf-8")
-            (root / "data").mkdir()
-            (root / "data" / "server-settings.json").write_text("{}", encoding="utf-8")
+            binary = root / "bin/factorio"
+            binary.parent.mkdir()
+            binary.touch()
+            (root / "link").symlink_to(binary)
+            uid, gid = root.stat().st_uid, root.stat().st_gid
+            with patch("apps.factorio.os.chown") as chown:
+                with patch("apps.factorio._owner_group", return_value=(uid, gid)):
+                    Factorio_Updater._apply_directory_ownership(root)
+                chown.assert_not_called()
+                with patch("apps.factorio._owner_group", return_value=(uid + 1, gid)):
+                    Factorio_Updater._apply_directory_ownership(root)
+                self.assertCountEqual(
+                    chown.call_args_list,
+                    [call(path, uid + 1, gid, follow_symlinks=False) for path in (root, binary.parent, binary)],
+                )
 
-            with (
-                patch("apps.factorio._owner_group", return_value=("yuki", "games")),
-                patch("apps.factorio.shutil.chown") as chown_mock,
-            ):
-                Factorio_Updater._apply_directory_ownership(root)
+    @unittest.skipUnless(os.name == "posix", "Factorio uses POSIX file links.")
+    def test_factorio_overlay_preserves_local_data_and_never_writes_through_links(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source, target = root / "stage", root / "instance"
+            for parent in (source, target):
+                (parent / "data").mkdir(parents=True)
+            local = target / "data/local"
+            local.write_bytes(b"local")
+            binary = target / "data/game"
+            binary.write_bytes(b"old")
+            sibling = root / "sibling"
+            sibling.hardlink_to(binary)
+            (source / "data/game").write_bytes(b"new")
+            Factorio_Updater._overlay_directory(source, target)
+            self.assertEqual(binary.read_bytes(), b"new")
+            self.assertEqual(local.read_bytes(), b"local")
+            self.assertEqual(sibling.read_bytes(), b"old")
 
-        expected_paths = Counter(
-            {
-                str(root): 1,
-                str(root / "bin"): 1,
-                str(root / "bin" / "factorio"): 1,
-                str(root / "data"): 1,
-                str(root / "data" / "server-settings.json"): 1,
-            }
-        )
-        actual_paths = Counter(str(call.args[0]) for call in chown_mock.call_args_list)
-        self.assertEqual(actual_paths, expected_paths)
-        for chown_call in chown_mock.call_args_list:
-            self.assertEqual(chown_call.kwargs["user"], "yuki")
-            self.assertEqual(chown_call.kwargs["group"], "games")
+            outside = root / "outside"
+            outside.mkdir()
+            (target / "data/linked").symlink_to(outside, target_is_directory=True)
+            (source / "data/linked").mkdir()
+            (source / "data/linked/file").touch()
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                Factorio_Updater._overlay_directory(source, target)
+            self.assertFalse((outside / "file").exists())
 
     def test_factorio_binary_permission_repair_restores_execute_bits(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -1635,21 +1768,21 @@ class FactorioUpdaterTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             app = _FakeFactorioUpdateApp(root)
-            updater = Factorio_Updater(app, base=True)
+            updater = Factorio_Updater(app)
             archive_path = root / "factorio.tar.xz"
             source_root = root / "source"
             source_binary = source_root / "factorio" / "bin" / "x64" / "factorio"
             source_binary.parent.mkdir(parents=True)
             source_binary.write_text("binary", encoding="utf-8")
             source_binary.chmod(0o644)
+            _write_factorio_metadata(source_root / "factorio")
             with tarfile.open(archive_path, mode="w:xz") as archive:
                 archive.add(source_root / "factorio", arcname="factorio")
             with (
                 patch.object(AppPlatform, "current", return_value=LINUX_X86_64),
-                patch("apps.factorio._owner_group", return_value=("yuki", "games")),
-                patch("apps.factorio.shutil.chown"),
+                patch.object(updater, "_apply_directory_ownership"),
             ):
-                updater._install_release_archive(archive_path)
+                updater._install_release_archive(archive_path, "2.0.67")
 
             installed_binary = root / "bin" / "x64" / "factorio"
             self.assertEqual(installed_binary.stat().st_mode & 0o777, 0o755)
@@ -1657,35 +1790,34 @@ class FactorioUpdaterTests(unittest.TestCase):
     def test_factorio_updater_rejects_concurrent_scope_operation(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            first = Factorio_Updater(_FakeFactorioUpdateApp(root / "first"), base=True)
-            second = Factorio_Updater(_FakeFactorioUpdateApp(root / "second"), base=True)
+            first = Factorio_Updater(_FakeFactorioUpdateApp(root / "first"))
+            second = Factorio_Updater(_FakeFactorioUpdateApp(root / "second"))
 
-            first._begin_selected_operation(AppUpdateOperationKind.UPDATE)
+            first._reserve_provider(AppUpdateOperationKind.UPDATE)
             try:
                 with self.assertRaisesRegex(RuntimeError, "scope `factorio`"):
-                    second._begin_selected_operation(AppUpdateOperationKind.VERIFY)
+                    second._reserve_provider(AppUpdateOperationKind.VERIFY)
             finally:
-                first._operation_running = False
                 first._release_scope_update_lock()
 
     def test_installing_an_arm_release_preserves_the_expected_binary_permissions(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             app = _FakeFactorioUpdateApp(root / "installed")
-            updater = Factorio_Updater(app, base=True)
+            updater = Factorio_Updater(app)
             source = root / "source/factorio/bin/arm64/factorio"
             source.parent.mkdir(parents=True)
             source.write_bytes(b"ARM binary")
             source.chmod(0o644)
+            _write_factorio_metadata(root / "source/factorio")
             archive_path = root / "arm.tar.xz"
             with tarfile.open(archive_path, "w:xz") as archive:
                 archive.add(root / "source/factorio", arcname="factorio")
             with (
                 patch.object(AppPlatform, "current", return_value=LINUX_ARM64),
-                patch("apps.factorio._owner_group", return_value=("yuki", "games")),
-                patch("apps.factorio.shutil.chown"),
+                patch.object(updater, "_apply_directory_ownership"),
             ):
-                updater._install_release_archive(archive_path)
+                updater._install_release_archive(archive_path, "2.0.67")
             installed = app.directory / "bin/arm64/factorio"
             self.assertEqual(installed.read_bytes(), b"ARM binary")
             self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
@@ -1695,7 +1827,7 @@ class FactorioUpdaterTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             app = _FakeFactorioUpdateApp(root / "installed")
-            updater = Factorio_Updater(app, base=True)
+            updater = Factorio_Updater(app)
             installed = app.directory / "bin/arm64/factorio"
             installed.parent.mkdir(parents=True)
             installed.write_bytes(b"keep installed ARM binary")
@@ -1710,17 +1842,17 @@ class FactorioUpdaterTests(unittest.TestCase):
                 archive.add(root / "source/factorio", arcname="factorio")
             with patch.object(AppPlatform, "current", return_value=LINUX_ARM64):
                 with self.assertRaisesRegex(FileNotFoundError, "bin/arm64/factorio"):
-                    updater._install_release_archive(archive_path)
+                    updater._install_release_archive(archive_path, "2.0.67")
             self.assertEqual(installed.read_bytes(), b"keep installed ARM binary")
             self.assertEqual(settings.read_bytes(), b"keep settings")
             self.assertFalse((app.directory / "bin/x64").exists())
 
     def test_unsupported_architectures_cannot_start_an_update(self) -> None:
         with TemporaryDirectory() as temp_dir:
-            updater = Factorio_Updater(_FakeFactorioUpdateApp(Path(temp_dir)), base=True)
+            updater = Factorio_Updater(_FakeFactorioUpdateApp(Path(temp_dir)))
             with patch.object(AppPlatform, "current", side_effect=ValueError("Unsupported CPU architecture: riscv64")):
                 with self.assertRaisesRegex(ValueError, "Unsupported CPU architecture"):
-                    updater._begin_selected_operation(AppUpdateOperationKind.UPDATE)
+                    updater._reserve_provider(AppUpdateOperationKind.UPDATE)
             self.assertFalse(updater.status().running)
 
 

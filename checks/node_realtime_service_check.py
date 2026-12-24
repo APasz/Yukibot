@@ -301,8 +301,7 @@ class NodeRealtimeServiceTests(unittest.TestCase):
                     object,
                     SimpleNamespace(
                         name="minecraft_alpha",
-                        update_info=None,
-                        update_status=None,
+                        update_progress=None,
                     ),
                 ),
             )
@@ -394,8 +393,7 @@ class NodeRealtimeServiceTests(unittest.TestCase):
             ),
             NodeAppStateStreamEvent.update(
                 app_name="MINECRAFT_ALPHA",
-                update_info=None,
-                update_status=None,
+                update_progress=None,
             ),
         )
 

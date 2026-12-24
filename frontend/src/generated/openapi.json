@@ -4666,6 +4666,128 @@
         }
       }
     },
+    "/api/workspace/{node_name}/{app_name}/update/catalogue": {
+      "get": {
+        "tags": [
+          "update"
+        ],
+        "summary": "Catalogue",
+        "operationId": "workspace_update_catalogue",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Refresh"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCatalogue"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/{node_name}/{app_name}/update/start": {
+      "post": {
+        "tags": [
+          "update"
+        ],
+        "summary": "Start",
+        "operationId": "workspace_update_start",
+        "parameters": [
+          {
+            "name": "node_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Node Name"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStarted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
       "get": {
         "tags": [
@@ -5974,6 +6096,309 @@
           32,
           "all"
         ]
+      },
+      "AppUpdateBranchState": {
+        "properties": {
+          "branch_id": {
+            "type": "string",
+            "title": "Branch Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "build_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Id"
+          },
+          "password_required": {
+            "type": "boolean",
+            "title": "Password Required",
+            "default": false
+          },
+          "password_saved": {
+            "type": "boolean",
+            "title": "Password Saved",
+            "default": false
+          },
+          "confirm_downgrade": {
+            "type": "boolean",
+            "title": "Confirm Downgrade",
+            "default": false
+          },
+          "verify_blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verify Blocked"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "branch_id",
+          "label"
+        ],
+        "title": "AppUpdateBranchState"
+      },
+      "AppUpdateInfo": {
+        "properties": {
+          "provider_kind": {
+            "$ref": "#/components/schemas/AppUpdateProviderKind"
+          },
+          "provider_label": {
+            "type": "string",
+            "title": "Provider Label"
+          },
+          "selected_branch_id": {
+            "type": "string",
+            "title": "Selected Branch Id"
+          },
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/AppUpdateBranchState"
+            },
+            "type": "array",
+            "title": "Branches"
+          },
+          "installed_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed Version"
+          },
+          "app_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Id"
+          },
+          "installed_build_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed Build Id"
+          },
+          "installed_branch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed Branch Id"
+          },
+          "allows_custom_branch": {
+            "type": "boolean",
+            "title": "Allows Custom Branch",
+            "default": false
+          },
+          "custom_verify_available": {
+            "type": "boolean",
+            "title": "Custom Verify Available",
+            "default": false
+          },
+          "recovery_required": {
+            "type": "boolean",
+            "title": "Recovery Required",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider_kind",
+          "provider_label",
+          "selected_branch_id",
+          "branches"
+        ],
+        "title": "AppUpdateInfo"
+      },
+      "AppUpdateOperationKind": {
+        "type": "string",
+        "enum": [
+          "update",
+          "verify"
+        ],
+        "title": "AppUpdateOperationKind"
+      },
+      "AppUpdateProviderKind": {
+        "type": "string",
+        "enum": [
+          "steamcmd",
+          "factorio"
+        ],
+        "title": "AppUpdateProviderKind"
+      },
+      "AppUpdateState": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "running",
+          "succeeded",
+          "failed"
+        ],
+        "title": "AppUpdateState"
+      },
+      "AppUpdateStatus": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/AppUpdateState"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "operation_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppUpdateOperationKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_branch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Branch Id"
+          },
+          "custom_branch": {
+            "type": "boolean",
+            "title": "Custom Branch",
+            "default": false
+          },
+          "previous_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Version"
+          },
+          "resulting_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resulting Version"
+          },
+          "progress_percent": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Percent"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "log_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Log Lines",
+            "default": []
+          },
+          "started_at_unix_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At Unix Ms"
+          },
+          "finished_at_unix_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At Unix Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "summary"
+        ],
+        "title": "AppUpdateStatus"
       },
       "ApplyTiming": {
         "type": "string",
@@ -17765,6 +18190,117 @@
         "title": "TuplePosition",
         "description": "Position is the identity. Labels may repeat or be omitted."
       },
+      "UpdateCatalogue": {
+        "properties": {
+          "info": {
+            "$ref": "#/components/schemas/AppUpdateInfo"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/UpdateRevision"
+          },
+          "checked_at_unix_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At Unix Ms"
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked"
+          },
+          "can_view_logs": {
+            "type": "boolean",
+            "title": "Can View Logs"
+          },
+          "attempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppUpdateStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "info",
+          "revision",
+          "checked_at_unix_ms",
+          "blocked",
+          "can_view_logs",
+          "attempt"
+        ],
+        "title": "UpdateCatalogue"
+      },
+      "UpdateCommand": {
+        "properties": {
+          "expected_branch_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Expected Branch Id"
+          },
+          "update_branch_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Update Branch Id"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/UpdateRevision"
+          },
+          "confirm_downgrade": {
+            "type": "boolean",
+            "title": "Confirm Downgrade",
+            "default": false
+          },
+          "custom_branch": {
+            "type": "boolean",
+            "title": "Custom Branch",
+            "default": false
+          },
+          "beta_password": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1,
+                "format": "password",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Beta Password"
+          },
+          "action": {
+            "$ref": "#/components/schemas/AppUpdateOperationKind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_branch_id",
+          "update_branch_id",
+          "revision",
+          "action"
+        ],
+        "title": "UpdateCommand"
+      },
       "UpdateProgress": {
         "properties": {
           "label": {
@@ -17792,6 +18328,24 @@
           "percent"
         ],
         "title": "UpdateProgress"
+      },
+      "UpdateRevision": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "UpdateStarted": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "UpdateStarted"
       },
       "UploadArchiveSource": {
         "properties": {

@@ -4,9 +4,11 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
-import signal
 import shutil
+import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -94,18 +96,15 @@ from apps._settings import (
     watch_settings_files,
 )
 from apps._tailer import Tailer
-from apps._updater import (
+from apps._update_models import (
     AppUpdateBranchState,
     AppUpdateInfo,
     AppUpdateOperationKind,
-    AppUpdateOperationResult,
     AppUpdateProviderKind,
     AppUpdateState,
-    AppUpdateStatus,
     AppUpdateTarget,
-    UpdateManagerApp,
-    Update_Manager,
 )
+from apps._updater import AppUpdateOperationResult, UpdateManagerApp, Update_Manager
 from config import Activity_Manager
 from relay_notices import (
     GameDeathKind,
@@ -120,7 +119,6 @@ from relay_notices import (
 
 from apps.factorio.releases import (
     _FACTORIO_PLATFORM_BUILDS,
-    _FACTORIO_UPDATE_BRANCHES,
     _json_object,
     _load_json_object,
     _ensure_factorio_binary_executable,
@@ -132,7 +130,11 @@ from apps.factorio.releases import (
     detect_factorio_version as detect_factorio_version,
     download_factorio_release,
     extract_factorio_release,
+    factorio_base_version,
+    factorio_version_text,
     fetch_factorio_releases,
+    normalise_factorio_download_version,
+    require_factorio_release,
     run_factorio_command,
 )
 
@@ -1962,7 +1964,7 @@ class Factorio(App[App_Config]):
         self.act_err_threshold = 100
         self._lock: Path = self.directory / ".lock"
 
-        self.updater = Factorio_Updater(self, base=True)
+        self.updater = Factorio_Updater(self)
         self.apply_version(detect_factorio_version(directory=cfg.directory), persist=False)
 
         self._relay: RconClient = RconClient(self.check_running, _FACTORIO_RCON_PORT)
@@ -2577,112 +2579,42 @@ class Factorio_Updater(Update_Manager):
     _scope_update_locks: dict[str, threading.Lock] = {}
     _scope_update_locks_guard = threading.Lock()
 
-    @property
-    def supports_verify(self) -> bool:
-        return True
-
-    def __init__(self, app: UpdateManagerApp, *, base: bool = False, mods: bool = False) -> None:
-        super().__init__(app, base=base, mods=mods)
-        self.version: tuple[int, ...] | None = None
-        app_version: AppVersion | None = detect_factorio_version(directory=app.directory)
-        if app_version is not None:
-            self.version = _parse_factorio_version_text(app_version.semantic_main, label="local Factorio version")
-        if self.version:
-            log.info(f"Factorio local version: {self.stringise(self.version)}")
-        else:
-            log.warning(f"Could not determine Factorio version: {app.directory / _FACTORIO_LOG}")
+    def __init__(self, app: UpdateManagerApp) -> None:
+        super().__init__(app)
         self._held_scope_update_lock: threading.Lock | None = None
 
-    def info(self) -> AppUpdateInfo:
-        update_config = self._factorio_update_config()
-        selected_branch = update_config.selected_branch
-        installed_branch = update_config.installed_branch
-        return AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.FACTORIO,
-            provider_label="Factorio.com",
-            selected_branch_id=selected_branch.value,
-            selected_branch_label=selected_branch.display_label,
-            branches=tuple(
-                AppUpdateBranchState(
-                    branch_id=branch.value,
-                    label=branch.display_label,
-                    selected=branch is selected_branch,
-                )
-                for branch in _FACTORIO_UPDATE_BRANCHES
-            ),
-            supports_verify=self.supports_verify,
-            installed_branch_id=installed_branch.value if installed_branch is not None else None,
-        )
-
-    def select_branch(self, branch_id: str) -> AppUpdateInfo:
-        with self._state_lock:
-            self._require_update_idle()
-            self._select_branch_locked(self._factorio_update_config(), branch_id)
-        return self.info()
-
-    def _select_branch_locked(self, update_config: FactorioUpdateConfig, branch_id: str) -> FactorioUpdateBranch:
-        branch = update_config.branch(branch_id)
-        if branch is not update_config.selected_branch:
-            previous = self.app.cfg.factorio_update
-            self.app.cfg.factorio_update = update_config.model_copy(update={"selected_branch": branch})
-            try:
-                self.app.persist_instance_config_overrides()
-            except Exception:
-                self.app.cfg.factorio_update = previous
-                raise
-            log.info("Selected Factorio update branch for %s: %s", self.app.friendly, branch.value)
-        return branch
-
-    def status(self) -> AppUpdateStatus:
-        with self._state_lock:
-            return self._status
-
-    def start_operation(self, kind: AppUpdateOperationKind, target: AppUpdateTarget) -> AppUpdateOperationResult:
-        branch = self._begin_selected_operation(kind, target)
-        log.info("Starting Factorio %s task: app=%s branch=%s", kind.value, self.app.friendly, branch.value)
-        self._launch_operation(self._run_started_operation(kind=kind, branch=branch))
-        return AppUpdateOperationResult(
-            kind=kind,
-            message=f"Started {kind.value} for {self.app.friendly} on Factorio branch {branch.display_label}.",
-            selected_branch_id=branch.value,
-            selected_branch_label=branch.display_label,
-        )
-
-    async def update_selected(self) -> AppUpdateOperationResult:
-        branch = self._begin_selected_operation(AppUpdateOperationKind.UPDATE)
-        return await self._run_started_operation(kind=AppUpdateOperationKind.UPDATE, branch=branch)
-
-    async def verify_selected(self) -> AppUpdateOperationResult:
-        branch = self._begin_selected_operation(AppUpdateOperationKind.VERIFY)
-        return await self._run_started_operation(kind=AppUpdateOperationKind.VERIFY, branch=branch)
-
-    async def base(self) -> str | None:
-        result = await self.update_selected()
-        return result.version_text
-
-    def _begin_selected_operation(
-        self, kind: AppUpdateOperationKind, target: AppUpdateTarget | None = None,
-    ) -> FactorioUpdateBranch:
+    async def _discover(self) -> tuple[AppUpdateBranchState, ...]:
         Factorio.require_supported_platform()
-        if self.app.check_running():
-            raise RuntimeError(f"{self.app.friendly} must be stopped before {kind.value}.")
-        with self._state_lock:
-            self._require_update_idle()
-            update_config = self._factorio_update_config()
-            branch = update_config.selected_branch
-            if target is not None:
-                target.require_current(branch.value)
-            scope_lock = self._acquire_scope_update_lock(kind)
-            try:
-                if target is not None:
-                    branch = self._select_branch_locked(update_config, target.update_branch_id)
-                self._mark_running_locked(kind)
-            except BaseException:
-                scope_lock.release()
-                raise
-            self._held_scope_update_lock = scope_lock
-        self._append_log(f"Selected branch: {branch.display_label} ({branch.value})")
-        return branch
+        versions = await self.fetch_latest_versions()
+        return tuple(
+            AppUpdateBranchState(branch_id=branch.value, label=branch.display_label, version=factorio_version_text(version))
+            for branch, version in versions.items()
+        )
+
+    def info(self) -> AppUpdateInfo:
+        config = self._factorio_update_config()
+        installed = config.installed_branch
+        version = factorio_base_version(self.app.directory)
+        branches: list[AppUpdateBranchState] = []
+        for branch, verify_blocked in self._review_branches(installed):
+            if branch.version is None:
+                raise ValueError("Missing Factorio release version.")
+            available = _parse_factorio_version_text(branch.version, label="Factorio release")
+            branches.append(branch.model_copy(update={
+                "confirm_downgrade": version is not None and available < version,
+                "verify_blocked": verify_blocked,
+            }))
+        return AppUpdateInfo(
+            provider_kind=AppUpdateProviderKind.FACTORIO, provider_label="Factorio.com",
+            selected_branch_id=config.selected_branch.value, branches=tuple(branches),
+            installed_version=factorio_version_text(version) if version is not None else None,
+            installed_branch_id=installed.value if installed is not None else None,
+            recovery_required=self.app.update_guard.required,
+        )
+
+    def _reserve_provider(self, kind: AppUpdateOperationKind) -> None:
+        Factorio.require_supported_platform()
+        self._held_scope_update_lock = self._acquire_scope_update_lock(kind)
 
     def _acquire_scope_update_lock(self, kind: AppUpdateOperationKind) -> threading.Lock:
         scope = self.app.scope
@@ -2705,113 +2637,61 @@ class Factorio_Updater(Update_Manager):
         if scope_update_lock is not None:
             scope_update_lock.release()
 
-    async def _run_started_operation(
-        self,
-        *,
-        kind: AppUpdateOperationKind,
-        branch: FactorioUpdateBranch,
+    async def _execute(
+        self, kind: AppUpdateOperationKind, branch: AppUpdateBranchState, target: AppUpdateTarget,
     ) -> AppUpdateOperationResult:
+        del target
+        channel = FactorioUpdateBranch(branch.branch_id)
+        version = branch.version
+        if version is None:
+            raise ValueError("Missing Factorio release version.")
+        config = self._factorio_update_config()
+        previous = self._installation_before_operation
+        if (
+            kind is AppUpdateOperationKind.UPDATE
+            and not previous.recovery_required
+            and previous.installed_version == version
+            and config.installed_branch is channel
+            and config.selected_branch is channel
+            and (self.app.directory / _factorio_platform_build().binary_path).is_file()
+        ):
+            return AppUpdateOperationResult(
+                kind=kind, message=f"{self.app.friendly} is already on {channel.display_label} {version}.",
+                version_text=version,
+            )
+
+        self._append_log(f"Selected {channel.display_label} release: {version}")
+        archive_path = await self.download_release(branch=channel, version_text=version)
         try:
             self._update_running_status(
-                summary=f"Checking latest {branch.display_label.lower()} release...",
-                detail="Fetching Factorio release metadata.",
-                progress_percent=5.0,
+                summary="Installing release...", detail=f"Extracting {archive_path.name}.", progress_percent=80.0,
             )
-            latest_versions = await self.fetch_latest_versions()
-            latest = latest_versions[branch]
-            latest_version_text = self.stringise(latest)
-            if self.version is not None:
-                if latest < self.version:
-                    current_version_text = self.stringise(self.version)
-                    raise RuntimeError(
-                        f"Selected {branch.display_label.lower()} release {latest_version_text} is older than the "
-                        f"installed version {current_version_text}; downgrades are not supported."
-                    )
-                if latest == self.version and kind is AppUpdateOperationKind.UPDATE:
-                    message = f"No new {branch.display_label.lower()} update found for {self.app.friendly}."
-                    self._finish_operation(
-                        state=AppUpdateState.SUCCEEDED,
-                        summary=message,
-                        detail=f"{self.app.friendly} is already on {latest_version_text}.",
-                        progress_percent=100.0,
-                    )
-                    return AppUpdateOperationResult(
-                        kind=kind,
-                        message=message,
-                        version_text=latest_version_text,
-                        selected_branch_id=branch.value,
-                        selected_branch_label=branch.display_label,
-                    )
-
-            self._append_log(f"Latest {branch.display_label.lower()} version: {latest_version_text}")
-            archive_path = await self.download_release(branch=branch, version_text=latest_version_text)
-            try:
-                self._update_running_status(
-                    summary="Installing update...",
-                    detail=f"Extracting {archive_path.name}.",
-                    progress_percent=80.0,
-                )
-                # File replacement must finish before releasing its archive or scope lock.
-                install_task = asyncio.create_task(run_blocking(self._install_release_archive, archive_path))
-                installation_cancelled = await wait_with_deferred_cancellation(install_task)
-            finally:
-                File_Utils.remove(archive_path, silent=True, resolve=False)
-
-            self.version = latest
-            self.app.apply_version(AppVersion(main=latest_version_text), persist=False)
-            update_config = self._factorio_update_config().model_copy(update={"installed_branch": branch})
-            self.app.cfg.factorio_update = update_config
-            self.app.persist_instance_config_overrides()
-
-            if kind is AppUpdateOperationKind.VERIFY:
-                message = (
-                    f"Verified {self.app.friendly} on Factorio branch {branch.display_label} "
-                    f"by reinstalling {latest_version_text}."
-                )
-            else:
-                message = f"Updated {self.app.friendly} on Factorio branch {branch.display_label} to {latest_version_text}."
-            self._finish_operation(
-                state=AppUpdateState.SUCCEEDED,
-                summary=message,
-                detail="Factorio release installed successfully.",
-                progress_percent=100.0,
-            )
-            if installation_cancelled:
-                raise asyncio.CancelledError
-            return AppUpdateOperationResult(
-                kind=kind,
-                message=message,
-                version_text=latest_version_text,
-                selected_branch_id=branch.value,
-                selected_branch_label=branch.display_label,
-            )
-        except asyncio.CancelledError:
-            if self.status().running:
-                self._finish_operation(
-                    state=AppUpdateState.FAILED,
-                    summary=f"{kind.value.title()} cancelled for {self.app.friendly}.",
-                    detail="The operation stopped before installing the release.",
-                )
-            raise
-        except Exception as xcp:
-            self._finish_operation(
-                state=AppUpdateState.FAILED,
-                summary=f"{kind.value.title()} failed for {self.app.friendly}.",
-                detail=str(xcp),
-            )
-            log.warning(
-                "Factorio %s failed: app=%s branch=%s error=%s",
-                kind.value,
-                self.app.friendly,
-                branch.value,
-                xcp,
-            )
-            raise
+            # File replacement must finish before releasing its archive or scope lock.
+            install_task = asyncio.create_task(run_blocking(self._install_release_archive, archive_path, version))
+            installation_cancelled = await wait_with_deferred_cancellation(install_task)
         finally:
-            self._release_operation()
+            File_Utils.remove(archive_path, silent=True, resolve=False)
+
+        settings = config
+        if kind is AppUpdateOperationKind.UPDATE:
+            settings = config.model_copy(update={"installed_branch": channel, "selected_branch": channel})
+        self._commit_installation(kind, AppVersion(main=version), settings)
+        if kind is AppUpdateOperationKind.VERIFY:
+            message = f"Verified {self.app.friendly} on {channel.display_label} by reinstalling {version}."
+        else:
+            message = f"Updated {self.app.friendly} on {channel.display_label} to {version}."
+        if installation_cancelled:
+            self._finish_operation(
+                state=AppUpdateState.SUCCEEDED, summary=message, detail=None,
+                progress_percent=100.0, resulting_version=version,
+            )
+            raise asyncio.CancelledError
+        return AppUpdateOperationResult(
+            kind=kind, message=message, version_text=version,
+        )
 
     async def download_release(self, *, branch: FactorioUpdateBranch, version_text: str) -> Path:
-        version_text = self.stringise(_parse_factorio_version_text(version_text, label="Factorio download version"))
+        version_text = normalise_factorio_download_version(version_text)
         archive_path = _factorio_download_archive_path(tmp_dir=config.DIR_TMP, branch=branch, version_text=version_text)
         self._append_log(f"Downloading {_factorio_download_url(version_text)}")
 
@@ -2836,28 +2716,30 @@ class Factorio_Updater(Update_Manager):
 
     _extract_archive_root = staticmethod(extract_factorio_release)
 
-    @staticmethod
-    def _overlay_directory(source_root: Path, target_root: Path) -> None:
+    @classmethod
+    def _overlay_directory(cls, source_root: Path, target_root: Path) -> None:
+        """Move staged files into place while preserving files outside the release."""
         for source in source_root.iterdir():
             target = target_root / source.name
-            if source.is_dir():
-                shutil.copytree(source, target, dirs_exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+            if target.is_symlink():
+                raise ValueError(f"Cannot install a Factorio release over a symbolic link: {target}")
+            if source.info.is_dir() and target.is_dir():
+                cls._overlay_directory(source, target)
+            else:
+                source.move(target)
 
-    def _install_release_archive(self, archive_path: Path) -> None:
+    def _install_release_archive(self, archive_path: Path, version: str) -> None:
         binary_path = _factorio_platform_build().binary_path
-        with tempfile.TemporaryDirectory(prefix="yukibot-factorio-update-") as temp_dir:
+        # Stage on the installation volume so replacements normally need only a rename.
+        with tempfile.TemporaryDirectory(dir=self.app.directory, prefix=".yukibot-factorio-update-") as temp_dir:
             staging_dir = Path(temp_dir)
             extracted_root = self._extract_archive_root(archive_path, staging_dir)
             _ensure_factorio_binary_executable(extracted_root / binary_path)
+            require_factorio_release(extracted_root, version)
+            self.app.update_guard.begin()
             self._overlay_directory(extracted_root, self.app.directory)
         self._apply_directory_ownership(self.app.directory)
         self._append_log(f"Installed archive into {self.app.directory}")
-
-    async def mods(self) -> list[str] | None:
-        await super().mods()
 
     def _factorio_update_config(self) -> FactorioUpdateConfig:
         update_config = self.app.cfg.factorio_update
@@ -2871,11 +2753,6 @@ class Factorio_Updater(Update_Manager):
             return
         with self._state_lock:
             self._log_tail.append(clean_line)
-            if self._status.state is AppUpdateState.RUNNING:
-                self._status = replace(
-                    self._status,
-                    log_lines=tuple(self._log_tail),
-                )
 
     def _update_running_status(self, *, summary: str, detail: str | None, progress_percent: float | None) -> None:
         with self._state_lock:
@@ -2886,16 +2763,16 @@ class Factorio_Updater(Update_Manager):
                 summary=summary,
                 detail=detail,
                 progress_percent=progress_percent,
-                log_lines=tuple(self._log_tail),
             )
 
     @staticmethod
     def _apply_directory_ownership(root: Path) -> None:
-        username, group_name = _owner_group()
+        uid, gid = _owner_group()
         for pointer in chain((root,), root.rglob("*")):
-            if pointer.is_symlink():
+            current = pointer.lstat()
+            if stat.S_ISLNK(current.st_mode) or (current.st_uid == uid and current.st_gid == gid):
                 continue
-            shutil.chown(pointer, user=username, group=group_name)
+            os.chown(pointer, uid, gid, follow_symlinks=False)
 
 
 class Receiver(AM_Receiver):

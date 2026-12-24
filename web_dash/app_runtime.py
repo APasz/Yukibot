@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
-from apps._updater import AppUpdateOperationKind
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppActionRequest,
@@ -34,8 +33,6 @@ _PENDING_ACTION_LABELS: Mapping[NodeAppMutationAction, str] = {
     NodeAppMutationAction.START: "Starting...",
     NodeAppMutationAction.STOP: "Stopping...",
     NodeAppMutationAction.KILL: "Killing...",
-    NodeAppMutationAction.UPDATE: "Updating...",
-    NodeAppMutationAction.VERIFY: f"{AppUpdateOperationKind.VERIFY.display_label} in progress...",
 }
 
 
@@ -306,10 +303,6 @@ class AppRuntimeToolbar:
             return f"Stop requested for {app_friendly}."
         if action is NodeAppMutationAction.KILL:
             return f"Kill requested for {app_friendly}."
-        if action is NodeAppMutationAction.UPDATE:
-            return f"Update requested for {app_friendly}."
-        if action is NodeAppMutationAction.VERIFY:
-            return f"{AppUpdateOperationKind.VERIFY.display_label} requested for {app_friendly}."
         return None
 
     @staticmethod

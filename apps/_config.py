@@ -326,7 +326,11 @@ def normalise_optional_power_level(raw: object) -> Power_Level | None:
 
 class SteamUpdateLogin(BaseModel):
     username: str = "anonymous"
-    password: str | None = None
+    password: str | None = Field(default=None, repr=False)
+
+    @property
+    def anonymous(self) -> bool:
+        return self.username.casefold() == "anonymous"
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -344,9 +348,12 @@ class SteamUpdateLogin(BaseModel):
 class SteamUpdateBranch(BaseModel):
     branch_id: str
     label: str | None = None
-    beta_password: str | None = None
+    beta_password: str | None = Field(default=None, repr=False)
+    # Discovery metadata belongs to the current Steam catalogue, not instances.json.
+    build_id: int | None = Field(default=None, gt=0, exclude=True)
+    password_required: bool = Field(default=False, exclude=True)
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, frozen=True)
 
     @field_validator("branch_id", mode="before")
     @classmethod
@@ -363,6 +370,14 @@ class SteamUpdateBranch(BaseModel):
         return self.label or self.branch_id
 
 
+class SteamCustomInstall(BaseModel):
+    """Evidence of an explicit custom Update, independent of later version detection."""
+
+    model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
+    branch_id: str = Field(min_length=1)
+    build_id: int = Field(gt=0, strict=True)
+
+
 class SteamUpdateConfig(BaseModel):
     app_id: int
     steamcmd_executable: str = "steamcmd"
@@ -371,6 +386,7 @@ class SteamUpdateConfig(BaseModel):
         default_factory=lambda: (SteamUpdateBranch(branch_id="public", label="Public"),)
     )
     selected_branch: str = "public"
+    custom_install: SteamCustomInstall | None = None
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -428,6 +444,7 @@ class SteamUpdateConfig(BaseModel):
         branch: SteamUpdateBranch | str,
         *,
         add_if_missing: bool = False,
+        custom_build_id: int | None = None,
     ) -> "SteamUpdateConfig":
         """Return this configuration with a selected, optionally newly registered Steam branch."""
         requested_branch = branch if isinstance(branch, SteamUpdateBranch) else SteamUpdateBranch(branch_id=branch)
@@ -440,7 +457,15 @@ class SteamUpdateConfig(BaseModel):
             branches = (*self.branches, selected_branch)
         else:
             branches = self.branches
-        return self.model_copy(update={"branches": branches, "selected_branch": selected_branch.branch_id})
+            if requested_branch.beta_password is not None and requested_branch.beta_password != selected_branch.beta_password:
+                replacement = selected_branch.model_copy(update={"beta_password": requested_branch.beta_password})
+                branches = tuple(replacement if item is selected_branch else item for item in branches)
+        proof = None if custom_build_id is None else SteamCustomInstall(
+            branch_id=selected_branch.branch_id, build_id=custom_build_id,
+        )
+        return self.model_copy(update={
+            "branches": branches, "selected_branch": selected_branch.branch_id, "custom_install": proof,
+        })
 
     @property
     def selected_branch_config(self) -> SteamUpdateBranch:

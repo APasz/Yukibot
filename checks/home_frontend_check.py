@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 import config
 from _security import Power_Level
-from apps._updater import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus
+from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
 from mod_web_auth import ModWebUser
 from node_api.app_state import (
     NodeAppEntry,
@@ -731,7 +731,7 @@ def test_home_shows_live_verification_without_exposing_provider_output(home: tup
         summary="private summary", detail="private detail", log_lines=("private log",),
     )
     view = service._home_app_view(
-        replace(ENTRY, update_status=status), ModWebUser(42, "Finch", None, None),
+        replace(ENTRY, update_progress=UpdateProgress.current(status)), ModWebUser(42, "Finch", None, None),
         level=Power_Level.visitor, node_name=NODE.node_name, api=False,
     )
     assert view.update and view.update.label == "Verify / repair" and view.update.percent is None

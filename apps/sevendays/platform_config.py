@@ -19,7 +19,10 @@ from apps._config import AppVersion, SteamUpdateBranch
 from apps._config_models import MAX_CONFIG_FILE_BYTES
 from apps._installation_models import AppInstanceCreateRequest
 from apps._settings import SettingsConflictError, watch_settings_files
-from apps._updater import SteamCmd_Update_Manager, UpdateManagerApp, find_steam_app_manifest, read_steam_app_manifest
+from apps._steam import SteamCmdLaunchError
+from apps._updater import (
+    SteamAppManifestState, SteamCmd_Update_Manager, UpdateManagerApp, find_steam_app_manifest, read_steam_app_manifest,
+)
 
 
 log = logging.getLogger(__name__)
@@ -194,37 +197,35 @@ class SevenDaysSteamUpdater(SteamCmd_Update_Manager):
     def _detect_installed_version(self) -> AppVersion | None:
         return self._post_update_version or super()._detect_installed_version()
 
-    async def _run_steamcmd(self, *, branch: SteamUpdateBranch, validate: bool) -> bool:
+    async def _install_branch(self, *, branch: SteamUpdateBranch, validate: bool) -> SteamAppManifestState:
         if self._maintenance_lock.locked():
             raise RuntimeError(SEVENDAYS_BUSY_MESSAGE)
         async with self._maintenance_lock:
-            return await self._run_platform_steamcmd(branch=branch, validate=validate)
+            return await self._install_platform_branch(branch=branch, validate=validate)
 
-    async def _run_platform_steamcmd(self, *, branch: SteamUpdateBranch, validate: bool) -> bool:
+    async def _install_platform_branch(self, *, branch: SteamUpdateBranch, validate: bool) -> SteamAppManifestState:
         requires_disabled_crossplatform(None, branch_id=branch.branch_id)
         self._post_update_version = None
-        previous_manifest = await run_blocking(self._read_installed_manifest)
+        previous_manifest = await run_blocking(self._safe_read_installed_manifest)
         previous: SevenDaysPlatformConfig | None = None
         pointer = self.app.directory / PLATFORM_CONFIG_NAME
         if pointer.exists() or pointer.is_symlink():
             previous = await run_blocking(load_platform_config, self.app.directory)
         succeeded = False
         try:
-            completed = await super()._run_steamcmd(branch=branch, validate=validate)
-            if completed:
-                await run_blocking_cancellable(
-                    Event(), configure_platform_file, self.app.directory, branch_id=branch.branch_id,
-                    previous_crossplatform=previous.crossplatform if previous is not None else None,
+            current_manifest = await super()._install_branch(branch=branch, validate=validate)
+            await run_blocking_cancellable(
+                Event(), configure_platform_file, self.app.directory, branch_id=branch.branch_id,
+                previous_crossplatform=previous.crossplatform if previous is not None else None,
+            )
+            if current_manifest.build_id is not None and current_manifest != previous_manifest:
+                self._post_update_version = AppVersion(
+                    steam_build=current_manifest.build_id, steam_branch=current_manifest.branch_id,
                 )
-                current_manifest = await run_blocking(self._read_installed_manifest)
-                if current_manifest is not None and current_manifest != previous_manifest:
-                    self._post_update_version = AppVersion(
-                        steam_build=current_manifest.build_id, steam_branch=current_manifest.branch_id,
-                    )
-                succeeded = True
-            return completed
-        except SettingsConflictError:
-            # Restoring the pre-update file would overwrite the concurrent edit too.
+            succeeded = True
+            return current_manifest
+        except (SettingsConflictError, SteamCmdLaunchError):
+            # Leave concurrent edits and untouched preflight files alone.
             previous = None
             raise
         finally:

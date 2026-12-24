@@ -118,16 +118,13 @@ from apps._settings import (
 )
 from apps._config_models import FactorioGenerationRevision
 from apps._steam import SteamGameServerLoginTokenStatus
+from apps._update_models import UpdateProgress
 from apps._updater import (
-    AppUpdateBranchState,
-    AppUpdateInfo,
     AppUpdateOperationKind,
     UpdateBranchConflict,
     AppUpdateOperationResult,
-    AppUpdateProviderKind,
     AppUpdateState,
     AppUpdateStatus,
-    Update_Manager,
 )
 from apps.factorio import (
     Mod_Factorio,
@@ -199,7 +196,6 @@ from node_api.app_installer import (
 from node_api.app_state import (
     NodeAppActionRequest,
     NodeAppUpdateRequest,
-    NodeAppBranchRequest,
     NodeAppDetailsRequest,
     NodeAppRenameRequest,
     NodeAppTokenRequest,
@@ -841,18 +837,6 @@ class NodeApiTests(unittest.TestCase):
             NodeApiScope.APP_MANAGE,
         )
         self.assertEqual(required_app_mutation_level(NodeAppMutationAction.VERIFY), Power_Level.sudo)
-
-    def test_app_mutation_branch_select_requires_manage_scope_and_sudo_level(
-        self,
-    ) -> None:
-        self.assertEqual(
-            required_app_mutation_scope(NodeAppMutationAction.SELECT_UPDATE_BRANCH),
-            NodeApiScope.APP_MANAGE,
-        )
-        self.assertEqual(
-            required_app_mutation_level(NodeAppMutationAction.SELECT_UPDATE_BRANCH),
-            Power_Level.sudo,
-        )
 
     def test_app_mutation_steam_game_server_login_token_requires_manage_scope_and_root_level(
         self,
@@ -2321,14 +2305,6 @@ class NodeApiTests(unittest.TestCase):
             running_names=("Minecraft Alpha",),
             running_app_ids=("minecraft_alpha",),
         )
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
         update_status = AppUpdateStatus(
             state=AppUpdateState.RUNNING,
             summary="Downloading",
@@ -2339,8 +2315,7 @@ class NodeApiTests(unittest.TestCase):
             app_name="minecraft_alpha",
             app_stats=app_stats,
             system_summary=system_summary,
-            update_info=update_info,
-            update_status=update_status,
+            update_progress=UpdateProgress.current(update_status),
         )
 
         mapped = event.to_mapping()
@@ -4524,18 +4499,9 @@ class NodeApiTests(unittest.TestCase):
             "https://example.invalid/squaremap/?world=minecraft_overworld",
         )
 
-    def test_list_apps_includes_update_info(self) -> None:
+    def test_list_apps_only_includes_public_progress(self) -> None:
         app = _build_app(Mock())
         app.updater = Mock()
-        app.updater.info.return_value = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            app_id=294420,
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
         app.updater.status.return_value = AppUpdateStatus(
             state=AppUpdateState.RUNNING,
             summary="Downloading",
@@ -4549,10 +4515,12 @@ class NodeApiTests(unittest.TestCase):
 
         self.assertEqual(len(entries), 1)
         self.assertTrue(entries[0].supports_updates)
-        assert entries[0].update_info is not None
-        self.assertEqual(entries[0].update_info.selected_branch_label, "Stable")
-        assert entries[0].update_status is not None
-        self.assertEqual(entries[0].update_status.progress_percent, 42.5)
+        self.assertTrue(service.build_property_entry(app).supports_updates)
+        app.updater.info.assert_not_called()
+        assert entries[0].update_progress is not None
+        self.assertEqual(entries[0].update_progress.percent, 42.5)
+        self.assertNotIn("Downloading", str(entries[0].to_mapping()))
+        self.assertNotIn("log_lines", str(entries[0].to_mapping()))
 
     def test_node_app_entry_rejects_incompatible_or_unknown_profiles(self) -> None:
         mapped = NodeApiService().build_app_entry(_build_app(Mock())).to_mapping()
@@ -7978,7 +7946,6 @@ class NodeApiTests(unittest.TestCase):
                         startup_cpu_points=None,
                         startup_ram_points=None,
                         steam_update_enabled=True,
-                        steam_update_selected_branch="latest_experimental",
                     ),
                     actor_user_id=42,
                 )
@@ -7997,7 +7964,6 @@ class NodeApiTests(unittest.TestCase):
         self.assertFalse(details.rcon_requires_online_players)
         self.assertEqual(details.disabled_activity_provider_ids, ("day",))
         self.assertTrue(details.steam_update_enabled)
-        self.assertEqual(details.steam_update_selected_branch, "latest_experimental")
         self.assertEqual(result.action, NodeAppMutationAction.UPDATE_DETAILS)
         self.assertEqual(result.app_friendly, "Demo Alpha")
         self.assertEqual(result.message, "Updated details for Demo Alpha.")
@@ -8023,7 +7989,7 @@ class NodeApiTests(unittest.TestCase):
             storage_total_bytes=None,
         )
 
-        async def _update_details(selected_branch: str) -> None:
+        async def _update_details(enabled: bool) -> None:
             await service.mutate_app(
                 app=app,
                 mutation=NodeAppDetailsRequest(
@@ -8036,8 +8002,7 @@ class NodeApiTests(unittest.TestCase):
                     running_ram_points=7,
                     startup_cpu_points=None,
                     startup_ram_points=None,
-                    steam_update_enabled=True,
-                    steam_update_selected_branch=selected_branch,
+                    steam_update_enabled=enabled,
                 ),
                 actor_user_id=42,
             )
@@ -8047,10 +8012,10 @@ class NodeApiTests(unittest.TestCase):
             "build_app_runtime_summary",
             new=AsyncMock(return_value=runtime_summary),
         ):
-            asyncio.run(_update_details("PUBLIC"))
+            asyncio.run(_update_details(True))
             update_details.assert_called_once()
             with self.assertRaises(HTTPException) as raised:
-                asyncio.run(_update_details("beta"))
+                asyncio.run(_update_details(False))
             self.assertEqual(raised.exception.status_code, 409)
             update_details.assert_called_once()
 
@@ -8105,7 +8070,7 @@ class NodeApiTests(unittest.TestCase):
                     await service.mutate_app(
                         app=app,
                         mutation=NodeAppUpdateRequest(
-                            action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public",
+                            action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public", revision="1" * 64,
                         ),
                         actor_user_id=42,
                     )
@@ -8141,7 +8106,7 @@ class NodeApiTests(unittest.TestCase):
                 service.mutate_app(
                     app=app,
                     mutation=NodeAppUpdateRequest(
-                        action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public",
+                        action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public", revision="1" * 64,
                     ),
                     actor_user_id=42,
                 )
@@ -8325,55 +8290,49 @@ class NodeApiTests(unittest.TestCase):
         self.assertIsNone(details.startup_cpu_points)
         self.assertEqual(details.startup_ram_points, 9)
 
-    def test_mutate_app_select_update_branch_uses_updater(self) -> None:
+    def test_catalogue_rechecks_access_after_discovery_and_respects_private_output(self) -> None:
+        from apps._logs import InstanceLogs, LogSource
+        from apps._updater import SteamCmd_Update_Manager
+
         app = _build_app(Mock())
-        info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            app_id=294420,
-            selected_branch_id="latest_experimental",
-            selected_branch_label="Experimental",
-            branches=(
-                AppUpdateBranchState(branch_id="public", label="Stable", selected=False),
-                AppUpdateBranchState(branch_id="latest_experimental", label="Experimental", selected=True),
-            ),
-            supports_verify=True,
-        )
-        select_branch = Mock(return_value=info)
-        app.updater = Mock(status=Mock(return_value=None), select_branch=select_branch)
-        manager = Mock(start_blocker=Mock(return_value=None))
+        app.cfg.logs = InstanceLogs(root_only=frozenset({LogSource.UPDATE}))
+        app.cfg.steam_update = SteamUpdateConfig(app_id=123)
+        manager = Mock(apps={app.name: app})
         service = NodeApiService()
         service.set_manager(manager)
-        _allow_permissions(service)
-
-        with patch.object(
-            service,
-            "build_app_runtime_summary",
-            new=AsyncMock(
-                return_value=NodeAppRuntimeSummary(
-                    running=False,
-                    enabled=True,
-                    version=None,
-                    player_count=None,
-                    player_capacity=None,
-                    relay_support=app.chat_relay_support,
-                    storage_percent=None,
-                    storage_free_bytes=None,
-                    storage_total_bytes=None,
-                )
-            ),
-        ):
-            result = asyncio.run(
-                service.mutate_app(
-                    app=app,
-                    mutation=NodeAppBranchRequest(update_branch_id="latest_experimental"),
-                    actor_user_id=42,
-                )
+        acl = Mock(spec=Access_Control)
+        service.set_acl(acl)
+        with TemporaryDirectory() as directory:
+            app.directory = app.dir_log = Path(directory)
+            with patch("apps._updater.config.load_bot_configuration", return_value=config.BotConfiguration()):
+                app.updater = updater = SteamCmd_Update_Manager(app)
+            updater._status = AppUpdateStatus(
+                state=AppUpdateState.FAILED, summary="private summary", detail="private details",
+                log_lines=("private line",), target_branch_id="beta",
             )
-
-        select_branch.assert_called_once_with("latest_experimental")
-        self.assertEqual(result.action, NodeAppMutationAction.SELECT_UPDATE_BRANCH)
-        self.assertEqual(result.message, "Selected update branch Experimental for Minecraft Alpha.")
+            read = service._app_mutations.update_catalogue
+            with patch.object(updater, "refresh", new=AsyncMock()) as refresh:
+                acl.can.return_value = False
+                with self.assertRaises(HTTPException) as denied:
+                    asyncio.run(read(app, 42, refresh=True))
+                self.assertEqual(denied.exception.status_code, 403)
+                refresh.assert_not_awaited()
+                acl.can.side_effect = (True, False)
+                with self.assertRaises(HTTPException) as revoked:
+                    asyncio.run(read(app, 42, refresh=True))
+                self.assertEqual(revoked.exception.status_code, 403)
+                acl.can.side_effect = lambda actor, level: level <= Power_Level.sudo
+                catalogue = asyncio.run(read(app, 42, refresh=False))
+                self.assertFalse(catalogue.can_view_logs)
+                self.assertNotIn("private", catalogue.model_dump_json())
+                assert catalogue.attempt is not None
+                self.assertEqual(catalogue.attempt.target_branch_id, "beta")
+                acl.can.side_effect = None
+                acl.can.return_value = True
+                root = asyncio.run(read(app, 42, refresh=False))
+                self.assertTrue(root.can_view_logs)
+                self.assertEqual(root.attempt, updater.status())
+                refresh.assert_awaited_once()
 
     def test_mutate_app_update_starts_provider_and_rejects_overlap(self) -> None:
         app = _build_app(Mock())
@@ -8382,10 +8341,8 @@ class NodeApiTests(unittest.TestCase):
         start_operation = Mock(return_value=AppUpdateOperationResult(
             kind=AppUpdateOperationKind.UPDATE,
             message="Updating Minecraft Alpha.",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
         ))
-        app.updater = Mock(status=status, start_operation=start_operation, on_completion=on_completion)
+        app.updater = Mock(status=status, start_operation=start_operation, on_completion=on_completion, refresh=AsyncMock())
         manager = object.__new__(App_Manager)
         manager.apps = {app.name: app}
         service = NodeApiService()
@@ -8410,7 +8367,7 @@ class NodeApiTests(unittest.TestCase):
             ),
         ):
             request = NodeAppUpdateRequest(
-                action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public",
+                action=NodeAppMutationAction.UPDATE, expected_branch_id="public", update_branch_id="public", revision="1" * 64,
             )
             manager._pending_start_names.add(app.name.casefold())
             with self.assertRaises(HTTPException) as starting:
@@ -8424,13 +8381,22 @@ class NodeApiTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
             self.assertEqual(raised.exception.status_code, 409)
-            start_operation.assert_called_once_with(AppUpdateOperationKind.UPDATE, request)
+            app.updater.review.assert_called_once_with(AppUpdateOperationKind.UPDATE, request)
+            start_operation.assert_called_once_with(app.updater.review.return_value)
             status.return_value = None
             start_operation.side_effect = UpdateBranchConflict("Branch changed")
             with self.assertRaises(HTTPException) as conflict:
                 asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
             self.assertEqual(conflict.exception.status_code, 412)
             on_completion.assert_called_once()
+
+            updater = app.updater
+            updater.refresh.side_effect = lambda: setattr(app, "updater", None)
+            updater.review.reset_mock()
+            with self.assertRaises(HTTPException) as replaced:
+                asyncio.run(service.mutate_app(app=app, mutation=request, actor_user_id=42))
+            self.assertEqual(replaced.exception.status_code, 409)
+            updater.review.assert_not_called()
 
     def test_mutate_node_capacity_requires_root_and_returns_result(self) -> None:
         manager = Mock()
@@ -8979,9 +8945,7 @@ class NodeApiTests(unittest.TestCase):
             app.player_count = AsyncMock(return_value=(2, 16))  # type: ignore[method-assign]
             app.chat_relay_outbound = True
             app.am_receiver = _DummyReceiver()
-            updater = Update_Manager(app)
-            updater.version = (1, 2, 3)
-            app.updater = updater
+            app.cfg.version = AppVersion(main="1.2.3")
             app.process = Mock()
             app.process.poll.return_value = None
             app.check_running = Mock(return_value=True)  # type: ignore[method-assign]
@@ -9636,14 +9600,6 @@ class NodeApiTests(unittest.TestCase):
                 footprint_bytes=None,
                 transition_state=NodeAppTransitionState.NONE,
             )
-            update_info = AppUpdateInfo(
-                provider_kind=AppUpdateProviderKind.STEAMCMD,
-                provider_label="SteamCMD",
-                selected_branch_id="public",
-                selected_branch_label="Stable",
-                branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-                supports_verify=True,
-            )
             idle_status = AppUpdateStatus(state=AppUpdateState.IDLE, summary="Ready")
             running_status = AppUpdateStatus(
                 state=AppUpdateState.RUNNING,
@@ -9652,7 +9608,6 @@ class NodeApiTests(unittest.TestCase):
                 progress_percent=12.5,
             )
             app.updater = Mock()
-            app.updater.info = Mock(return_value=update_info)
             app.updater.status = Mock(side_effect=(idle_status, running_status, running_status))
             notifications: list[NodeAppStateStreamEvent] = []
             second_notification = asyncio.Event()
@@ -9694,13 +9649,11 @@ class NodeApiTests(unittest.TestCase):
                     NodeAppStateStreamEvent.initial(
                         app_name=app.name,
                         app_stats=runtime_summary,
-                        update_info=update_info,
-                        update_status=idle_status,
+                        update_progress=UpdateProgress.current(idle_status),
                     ),
                     NodeAppStateStreamEvent.update(
                         app_name=app.name,
-                        update_info=update_info,
-                        update_status=running_status,
+                        update_progress=UpdateProgress.current(running_status),
                     ),
                 ],
             )

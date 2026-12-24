@@ -74,14 +74,6 @@ from apps._mod_catalog import (
     ModSourceKind,
 )
 from apps._steam import steam_update_preset_for_scope
-from apps._updater import (
-    AppUpdateBranchState,
-    AppUpdateInfo,
-    AppUpdateOperationKind,
-    AppUpdateProviderKind,
-    AppUpdateState,
-    AppUpdateStatus,
-)
 from apps.factorio.node_api import NodeModUpdateCheckResult, NodeModUpdateStatus
 from apps.minecraft import (
     Minecraft,
@@ -135,7 +127,6 @@ from node_api.app_installer import (
 from node_api.app_state import (
     NodeAppDetailsRequest,
     NodeAppTokenRequest,
-    NodeAppUpdateRequest,
     ClientPackFilePreview,
     NodeAppActivityProviderEntry,
     NodeAppEntry,
@@ -230,7 +221,6 @@ from web_dash.app_page_factorio import (
 )
 from web_dash.app_properties import title_font_style, title_fonts
 from web_dash.app_runtime import AppRuntimeToolbar
-from web_dash.app_update_options import update_branch_options
 from web_dash.assets import (
     AssetContentEncoding,
     CacheableTextAsset,
@@ -254,7 +244,6 @@ from web_dash.monitor_controls import (
 )
 from web_dash.links import current_node_app_url, mod_web_node_system_path
 from web_dash.nicegui_protocols import ModWebUi, _cast_mod_web_route_ui
-from web_dash.node_transport import NodeHttpError
 from web_dash.remote_node_monitor import (
     RemoteNodeAvailability,
     RemoteNodeMonitor,
@@ -3637,321 +3626,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(ModWebService._format_uptime_seconds(3661), "1h 1m")
         self.assertEqual(ModWebService._format_uptime_seconds(90061), "1d 1h 1m")
 
-    def test_format_update_timestamp_uses_utc(self) -> None:
-        self.assertEqual(
-            ModWebService._format_update_timestamp(0),
-            "1970-01-01 00:00:00 UTC",
-        )
-
-    def test_format_update_duration_compacts_running_and_completed_attempts(
-        self,
-    ) -> None:
-        self.assertEqual(
-            ModWebService._format_update_duration(started_at_unix_ms=0, finished_at_unix_ms=59_000),
-            "59s",
-        )
-        self.assertEqual(
-            ModWebService._format_update_duration(started_at_unix_ms=0, finished_at_unix_ms=125_000),
-            "2m 5s",
-        )
-        self.assertEqual(
-            ModWebService._format_update_duration(started_at_unix_ms=0, finished_at_unix_ms=3_661_000),
-            "1h 1m",
-        )
-
-    def test_stale_update_actions_refresh_the_tab_without_retrying(self) -> None:
-        async def exercise(button: str, action: NodeAppMutationAction) -> None:
-            service = ModWebService()
-            notify = Mock()
-            ui = MagicMock(notify=notify)
-            self._mock_refreshables(ui)
-            user = ModWebUser(discord_id=42, username="tester", global_name=None, avatar_hash=None)
-            info = AppUpdateInfo(
-                provider_kind=AppUpdateProviderKind.STEAMCMD, provider_label="SteamCMD",
-                selected_branch_id="public", selected_branch_label="Stable", supports_verify=True,
-                branches=(
-                    AppUpdateBranchState(branch_id="public", label="Stable", selected=True),
-                    AppUpdateBranchState(branch_id="beta", label="Beta", selected=False),
-                ),
-            )
-            model = replace(self._overview_model_with_config_and_chat(), update_info=info)
-            changed = replace(model, update_info=replace(info, selected_branch_id="beta", selected_branch_label="Beta"))
-            refresh = AsyncMock(return_value=changed)
-            with (
-                patch("nicegui.context.context"),
-                patch.object(service, "_user_has_level", return_value=True),
-                patch.object(service, "_render_flat_tab_header"),
-                patch.object(service, "_render_update_controls_card") as controls,
-                patch.object(service, "_render_update_status_card"),
-                patch.object(service, "_render_update_installed_card"),
-                patch.object(service, "_render_update_log"),
-                patch.object(service, "_mutate_app", side_effect=NodeHttpError(
-                    url="/mutate", status_code=412, detail="Branch changed",
-                )) as mutate,
-            ):
-                apply_model = service._render_update_section(
-                    ui=cast(ModWebUi, ui), model=model, user=user, refresh_async_runtime_model=refresh,
-                )
-                assert apply_model is not None
-                apply_model(changed)
-                self.assertEqual(controls.call_args.kwargs["selected_branch_id"], "public")
-                await controls.call_args.kwargs[button]()
-                mutate.assert_awaited_once()
-
-                def assert_request(expected_branch: str) -> None:
-                    request = cast(object, mutate.call_args.kwargs["mutation"])
-                    assert isinstance(request, NodeAppUpdateRequest)
-                    self.assertEqual(request.action, action)
-                    self.assertEqual(request.expected_branch_id, expected_branch)
-                    self.assertEqual(request.update_branch_id, "public")
-
-                assert_request("public")
-                refresh.assert_awaited_once()
-                notify.assert_called_once_with("Branch changed", type="warning")
-                self.assertEqual(controls.call_args.kwargs["selected_branch_id"], "beta")
-                controls.call_args.kwargs["on_branch_change"](SimpleNamespace(value="public"))
-                await controls.call_args.kwargs["on_refresh"]()
-                self.assertEqual(controls.call_args.kwargs["selected_branch_id"], "public")
-                await controls.call_args.kwargs[button]()
-                self.assertEqual(mutate.await_count, 2)
-                assert_request("beta")
-
-        asyncio.run(exercise("on_update", NodeAppMutationAction.UPDATE))
-        asyncio.run(exercise("on_verify", NodeAppMutationAction.VERIFY))
-
-    def test_prefer_newer_update_status_keeps_running_state_over_older_idle_snapshot(
-        self,
-    ) -> None:
-        current_status = AppUpdateStatus(
-            state=AppUpdateState.RUNNING,
-            summary="Downloading",
-            operation_kind=AppUpdateOperationKind.UPDATE,
-            progress_percent=24.0,
-            started_at_unix_ms=2_000,
-        )
-        next_status = AppUpdateStatus(
-            state=AppUpdateState.IDLE,
-            summary="Ready",
-        )
-
-        preferred = ModWebService._prefer_newer_update_status(current_status, next_status)
-
-        self.assertEqual(preferred, current_status)
-
-    def test_resolve_update_target_branch_id_falls_back_when_selection_is_stale(
-        self,
-    ) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(
-                AppUpdateBranchState(branch_id="public", label="Stable", selected=True),
-                AppUpdateBranchState(
-                    branch_id="latest_experimental",
-                    label="Experimental",
-                    selected=False,
-                ),
-            ),
-            supports_verify=True,
-        )
-
-        resolved_branch_id = ModWebService._resolve_update_target_branch_id(update_info, "removed_branch")
-
-        self.assertEqual(resolved_branch_id, "public")
-
-    def test_resolve_update_target_branch_id_accepts_known_steam_version_branch(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(
-                AppUpdateBranchState(branch_id="public", label="Stable", selected=True),
-                AppUpdateBranchState(branch_id="v3.1.0", label="Version 3.1.0 Stable", selected=False),
-            ),
-            supports_verify=True,
-        )
-
-        resolved_branch_id = ModWebService._resolve_update_target_branch_id(update_info, " V3.1.0 ")
-
-        self.assertEqual(resolved_branch_id, "v3.1.0")
-        self.assertEqual(
-            update_branch_options(update_info),
-            {
-                "public": "Stable (public)",
-                "v3.1.0": "Version 3.1.0 Stable (v3.1.0)",
-            },
-        )
-
-    def test_pending_update_target_branch_id_returns_pending_branch(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(
-                AppUpdateBranchState(branch_id="public", label="Stable", selected=True),
-                AppUpdateBranchState(
-                    branch_id="latest_experimental",
-                    label="Experimental",
-                    selected=False,
-                ),
-            ),
-            supports_verify=True,
-        )
-
-        pending_branch_id = ModWebService._pending_update_target_branch_id(update_info, "latest_experimental")
-
-        self.assertEqual(pending_branch_id, "latest_experimental")
-
-    def test_pending_update_target_branch_id_returns_none_when_branch_is_current(
-        self,
-    ) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
-
-        pending_branch_id = ModWebService._pending_update_target_branch_id(update_info, "public")
-
-        self.assertIsNone(pending_branch_id)
-
-    def test_update_target_select_props_use_compact_standard_menu(self) -> None:
-        props = ModWebService._update_target_select_props()
-
-        self.assertIn("options-dense", props)
-        self.assertIn("popup-content-class=mod-setting-menu", props)
-        self.assertNotIn("use-input", props)
-
-    def test_update_section_view_state_flags_pending_target_and_offers_update_retry(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(
-                AppUpdateBranchState(branch_id="public", label="Stable", selected=True),
-                AppUpdateBranchState(
-                    branch_id="latest_experimental",
-                    label="Experimental",
-                    selected=False,
-                ),
-            ),
-            supports_verify=True,
-            installed_branch_id="public",
-        )
-        status = AppUpdateStatus(
-            state=AppUpdateState.FAILED,
-            summary="SteamCMD could not install the update.",
-            operation_kind=AppUpdateOperationKind.UPDATE,
-            detail="Disk write failure",
-            log_lines=("ERROR! Failed to install app",),
-        )
-        model = replace(
-            self._overview_model_with_config_and_chat(),
-            update_info=update_info,
-            app_stats=NodeAppRuntimeSummary(
-                running=False,
-                enabled=True,
-                version="1.2.3",
-                player_count=None,
-                player_capacity=None,
-                relay_support=ChatRelaySupport.NONE,
-                storage_percent=None,
-                storage_free_bytes=None,
-                storage_total_bytes=None,
-            ),
-        )
-
-        view_state = ModWebService._update_section_view_state(
-            model=model,
-            update_info=update_info,
-            status=status,
-            selected_branch_id="latest_experimental",
-            can_manage_updates=True,
-            dry_preview_active=False,
-        )
-
-        self.assertTrue(view_state.target_change_pending)
-        self.assertEqual(view_state.install_alignment_badge, _ModWebBadgeSpec(text="Different branch installed", tone="purple"))
-        self.assertEqual(view_state.update_button_label, "Retry update")
-        self.assertEqual(view_state.verify_button_label, "Verify / repair")
-        self.assertEqual(view_state.action_status_text, "Target applies on the next action.")
-        self.assertEqual(view_state.status_title, "Update failed")
-        self.assertTrue(view_state.show_log)
-        self.assertFalse(view_state.branch_selection_disabled)
-
-    def test_update_section_view_state_hides_empty_success_log_and_respects_access(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
-        status = AppUpdateStatus(
-            state=AppUpdateState.SUCCEEDED,
-            summary="Verified files.",
-            operation_kind=AppUpdateOperationKind.VERIFY,
-        )
-        model = replace(self._overview_model_with_config_and_chat(), update_info=update_info)
-
-        view_state = ModWebService._update_section_view_state(
-            model=model,
-            update_info=update_info,
-            status=status,
-            selected_branch_id="public",
-            can_manage_updates=False,
-            dry_preview_active=False,
-        )
-
-        self.assertEqual(view_state.status_title, "Latest result")
-        self.assertEqual(view_state.update_button_label, "Update")
-        self.assertEqual(view_state.verify_button_label, "Verify / repair")
-        self.assertFalse(view_state.show_log)
-        self.assertTrue(view_state.branch_selection_disabled)
-        self.assertEqual(view_state.action_status_text, "Requires Sudo access.")
-
-    def test_update_section_shows_progress_once_and_retains_distinct_details(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
-        summary = "Downloading game files — 3.0% (491.64 MiB of 15.75 GiB)"
-        model = self._overview_model_with_config_and_chat()
-        for detail, expected_detail in ((summary, None), ("Warning: retrying download.", "Warning: retrying download.")):
-            with self.subTest(detail=detail):
-                status = AppUpdateStatus(
-                    state=AppUpdateState.RUNNING,
-                    summary=summary,
-                    detail=detail,
-                    operation_kind=AppUpdateOperationKind.UPDATE,
-                    log_lines=(f"stdout: {summary}",),
-                )
-                view_state = ModWebService._update_section_view_state(
-                    model=model,
-                    update_info=update_info,
-                    status=status,
-                    selected_branch_id="public",
-                    can_manage_updates=True,
-                    dry_preview_active=False,
-                )
-                self.assertEqual(view_state.status_summary, summary)
-                self.assertEqual(view_state.status_detail, expected_detail)
-                self.assertEqual(view_state.status, status)
-                self.assertTrue(view_state.show_log)
-
     def test_details_steam_update_preset_resolves_scope_default(self) -> None:
         preset = steam_update_preset_for_scope("sevendays")
 
@@ -3959,262 +3633,6 @@ class ModWebTests(unittest.TestCase):
         assert preset is not None
         self.assertEqual(preset.app_id, 294420)
         self.assertEqual(preset.default_selected_branch, "public")
-
-    def test_update_section_view_state_treats_idle_status_as_no_activity(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
-
-        model = replace(self._overview_model_with_config_and_chat(), update_info=update_info)
-        view_state = ModWebService._update_section_view_state(
-            model=model,
-            update_info=update_info,
-            status=AppUpdateStatus(state=AppUpdateState.IDLE, summary="Ready"),
-            selected_branch_id="public",
-            can_manage_updates=True,
-            dry_preview_active=False,
-        )
-
-        self.assertIsNone(view_state.status)
-        self.assertEqual(view_state.status_title, "Activity")
-        self.assertFalse(view_state.target_change_pending)
-        self.assertIsNone(view_state.action_status_text)
-
-    def test_update_section_badges_hide_idle_status(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-        )
-        model = replace(
-            self._overview_model_with_config_and_chat(),
-            update_info=update_info,
-            update_status=AppUpdateStatus(state=AppUpdateState.IDLE, summary="Ready"),
-        )
-
-        badges = ModWebService._update_section_badges(model)
-
-        self.assertEqual(badges, (_ModWebBadgeSpec(text="Stable", tone="black"),))
-
-    def test_update_status_badge_distinguishes_running_action(self) -> None:
-        status = AppUpdateStatus(
-            state=AppUpdateState.RUNNING,
-            summary="Downloading",
-            operation_kind=AppUpdateOperationKind.UPDATE,
-        )
-
-        self.assertEqual(ModWebService._update_status_badge_text(status), "Running")
-
-    def test_update_progress_text_reports_unavailable_when_percent_missing(
-        self,
-    ) -> None:
-        self.assertEqual(
-            ModWebService._update_progress_text(
-                AppUpdateStatus(
-                    state=AppUpdateState.RUNNING,
-                    summary="Downloading",
-                    operation_kind=AppUpdateOperationKind.UPDATE,
-                )
-            ),
-            "Progress unavailable",
-        )
-
-    def test_update_action_block_reason_reports_verify_provider_limit(self) -> None:
-        self.assertEqual(
-            ModWebService._update_action_block_reason(
-                action=NodeAppMutationAction.VERIFY,
-                can_manage_updates=True,
-                app_running=False,
-                update_running=False,
-                supports_verify=False,
-            ),
-            "Verification is not available for this update provider.",
-        )
-
-    def test_update_action_block_reason_directs_operator_to_stop_the_app(self) -> None:
-        self.assertEqual(
-            ModWebService._update_action_block_reason(
-                action=NodeAppMutationAction.UPDATE,
-                can_manage_updates=True,
-                app_running=True,
-                update_running=False,
-                supports_verify=True,
-            ),
-            "Stop the app to update or verify / repair.",
-        )
-
-    def test_update_action_block_reason_prioritises_running_operation(self) -> None:
-        self.assertEqual(
-            ModWebService._update_action_block_reason(
-                action=NodeAppMutationAction.UPDATE,
-                can_manage_updates=True,
-                app_running=True,
-                update_running=True,
-                supports_verify=True,
-            ),
-            "Another update operation is already running.",
-        )
-
-    def test_update_install_alignment_badge_reports_matching_manifest_branch(
-        self,
-    ) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-            installed_branch_id="public",
-        )
-
-        badge = ModWebService._update_install_alignment_badge(update_info)
-
-        self.assertEqual(
-            badge,
-            _ModWebBadgeSpec(text="Target installed", tone="black"),
-        )
-
-    def test_update_section_badges_exclude_app_id_repeated_in_the_installed_card(
-        self,
-    ) -> None:
-        service = ModWebService()
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            app_id=427520,
-        )
-        model = replace(self._overview_model_with_config_and_chat(), update_info=update_info)
-
-        badges = service._update_section_badges(model)
-
-        self.assertEqual(badges, (_ModWebBadgeSpec(text="Stable", tone="black"),))
-
-    def test_update_install_alignment_badge_reports_branch_drift(self) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(
-                AppUpdateBranchState(branch_id="public", label="Stable", selected=True),
-                AppUpdateBranchState(
-                    branch_id="latest_experimental",
-                    label="Experimental",
-                    selected=False,
-                ),
-            ),
-            supports_verify=True,
-            installed_branch_id="latest_experimental",
-        )
-
-        badge = ModWebService._update_install_alignment_badge(update_info)
-
-        self.assertEqual(
-            badge,
-            _ModWebBadgeSpec(text="Different branch installed", tone="purple"),
-        )
-
-    def test_update_section_view_signature_ignores_irrelevant_runtime_fields(
-        self,
-    ) -> None:
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
-        update_status = AppUpdateStatus(state=AppUpdateState.IDLE, summary="Ready")
-        base_stats = NodeAppRuntimeSummary(
-            running=False,
-            enabled=True,
-            version="1.2.3",
-            player_count=0,
-            player_capacity=20,
-            relay_support=ChatRelaySupport.NONE,
-            storage_percent=None,
-            storage_free_bytes=None,
-            storage_total_bytes=None,
-            footprint_bytes=None,
-            connected_player_names=(),
-        )
-        changed_stats = replace(
-            base_stats,
-            player_count=4,
-            player_capacity=24,
-            connected_player_names=("One", "Two"),
-        )
-        base_model = ModWebBasePageModel(
-            node_name="erin",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=True,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=cast(Any, SimpleNamespace(configs=())),
-            saves=None,
-            app_stats=base_stats,
-            app_start_blocked=False,
-            settings=None,
-            update_info=update_info,
-            update_status=update_status,
-        )
-        changed_model = replace(base_model, app_stats=changed_stats)
-
-        self.assertEqual(
-            ModWebService._update_section_view_signature(base_model),
-            ModWebService._update_section_view_signature(changed_model),
-        )
-
-    def test_update_section_view_signature_tracks_running_and_version(self) -> None:
-        base_stats = NodeAppRuntimeSummary(
-            running=False,
-            enabled=True,
-            version="1.2.3",
-            player_count=0,
-            player_capacity=20,
-            relay_support=ChatRelaySupport.NONE,
-            storage_percent=None,
-            storage_free_bytes=None,
-            storage_total_bytes=None,
-            footprint_bytes=None,
-            connected_player_names=(),
-        )
-        changed_stats = replace(base_stats, running=True, version="1.2.4")
-
-        self.assertNotEqual(
-            ModWebService._update_section_runtime_signature(base_stats),
-            ModWebService._update_section_runtime_signature(changed_stats),
-        )
-
-    def test_dry_update_preview_statuses_cover_running_success_and_failure_states(
-        self,
-    ) -> None:
-        statuses = ModWebService._dry_update_preview_statuses()
-
-        self.assertEqual(len(statuses), 5)
-        self.assertEqual(statuses[0].state, AppUpdateState.RUNNING)
-        self.assertEqual(statuses[0].operation_kind, AppUpdateOperationKind.UPDATE)
-        self.assertEqual(statuses[1].state, AppUpdateState.SUCCEEDED)
-        self.assertEqual(statuses[2].state, AppUpdateState.FAILED)
-        self.assertEqual(statuses[3].operation_kind, AppUpdateOperationKind.VERIFY)
-        self.assertEqual(statuses[4].operation_kind, AppUpdateOperationKind.VERIFY)
-        self.assertIn("stdout: Downloading game files — 42.5%", statuses[0].log_lines)
-        self.assertIn("stdout: Checking installed files — 100.0%", statuses[3].log_lines)
-        self.assertTrue(all("Update state (" not in line for status in statuses for line in status.log_lines))
 
     def test_user_level_helpers_reflect_acl_level(self) -> None:
         with TemporaryDirectory[str]() as tmp:
@@ -5280,9 +4698,6 @@ class ModWebTests(unittest.TestCase):
                     save_write_level=Power_Level.user,
                     map_url="https://example.invalid/map",
                     supports_chat=True,
-                    supports_updates=False,
-                    update_info=None,
-                    update_status=None,
                     color_hex="#22C55E",
                     resource_points=None,
                     title_font_preset=AppTitleFont.AUTO.value,
@@ -9565,8 +8980,7 @@ class ModWebTests(unittest.TestCase):
             app_stats=app_stats,
             system_summary=None,
             previous_app_stats=None,
-            update_info=None,
-            update_status=None,
+            update_progress=None,
             previous_system_summary=NodeSystemSummary(
                 cpu_percent=20,
                 ram_percent=30,
@@ -9576,8 +8990,7 @@ class ModWebTests(unittest.TestCase):
                 storage_free_bytes=20,
                 storage_total_bytes=30,
             ),
-            previous_update_info=None,
-            previous_update_status=None,
+            previous_update_progress=None,
         )
 
         self.assertEqual(
@@ -9648,7 +9061,7 @@ class ModWebTests(unittest.TestCase):
             )
             service._remote_app_runtime_summary_async = AsyncMock(return_value=app_stats)  # type: ignore[method-assign]
             service._remote_app_entry_async = AsyncMock(  # type: ignore[method-assign]
-                return_value=SimpleNamespace(update_info=None, update_status=None)
+                return_value=SimpleNamespace(update_progress=None)
             )
             service._remote_node_system_summary_or_none_async = AsyncMock(return_value=system_summary)  # type: ignore[method-assign]
             session = _FailingClientSession()
@@ -19576,56 +18989,7 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(updated_app_stats.transition_state, NodeAppTransitionState.STOPPING)
         self.assertEqual(updated_app_stats.player_capacity, 20)
 
-    def test_apply_live_app_state_update_updates_update_state_without_runtime_change(
-        self,
-    ) -> None:
-        service = ModWebService()
-        update_info = AppUpdateInfo(
-            provider_kind=AppUpdateProviderKind.STEAMCMD,
-            provider_label="SteamCMD",
-            selected_branch_id="public",
-            selected_branch_label="Stable",
-            branches=(AppUpdateBranchState(branch_id="public", label="Stable", selected=True),),
-            supports_verify=True,
-        )
-        initial_status = AppUpdateStatus(state=AppUpdateState.IDLE, summary="Ready")
-        next_status = AppUpdateStatus(
-            state=AppUpdateState.RUNNING,
-            summary="Downloading",
-            operation_kind=AppUpdateOperationKind.UPDATE,
-            progress_percent=5.0,
-        )
-        model = ModWebBasePageModel(
-            node_name="erin",
-            app_name="minecraft_alpha",
-            app_friendly="Minecraft Alpha",
-            app_color_hex="#22C55E",
-            supports_configs=True,
-            config_read_level=Power_Level.user,
-            config_write_level=Power_Level.sudo,
-            configs=cast(Any, SimpleNamespace(configs=())),
-            saves=None,
-            app_stats=None,
-            app_start_blocked=False,
-            settings=None,
-            update_info=update_info,
-            update_status=initial_status,
-        )
-
-        updated_model, _ = service._apply_live_app_state_update(
-            model=model,
-            event=NodeAppStateStreamEvent.update(
-                app_name="minecraft_alpha",
-                update_info=update_info,
-                update_status=next_status,
-            ),
-            last_system_summary=None,
-        )
-
-        self.assertEqual(updated_model.update_info, update_info)
-        self.assertEqual(updated_model.update_status, next_status)
-
-    def test_app_action_pending_feedback_messages_cover_runtime_and_update_actions(
+    def test_app_action_pending_feedback_messages_cover_runtime_actions(
         self,
     ) -> None:
         self.assertEqual(
@@ -19641,14 +19005,6 @@ class ModWebTests(unittest.TestCase):
             "Killing...",
         )
         self.assertEqual(
-            AppRuntimeToolbar._app_action_pending_label(NodeAppMutationAction.UPDATE),
-            "Updating...",
-        )
-        self.assertEqual(
-            AppRuntimeToolbar._app_action_pending_label(NodeAppMutationAction.VERIFY),
-            "Verify / repair in progress...",
-        )
-        self.assertEqual(
             AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.START, "Minecraft Alpha"),
             "Start requested for Minecraft Alpha.",
         )
@@ -19659,14 +19015,6 @@ class ModWebTests(unittest.TestCase):
         self.assertEqual(
             AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.KILL, "Minecraft Alpha"),
             "Kill requested for Minecraft Alpha.",
-        )
-        self.assertEqual(
-            AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.UPDATE, "Minecraft Alpha"),
-            "Update requested for Minecraft Alpha.",
-        )
-        self.assertEqual(
-            AppRuntimeToolbar._app_action_pending_message(NodeAppMutationAction.VERIFY, "Minecraft Alpha"),
-            "Verify / repair requested for Minecraft Alpha.",
         )
 
     def test_app_action_completion_message_suppresses_duplicate_pending_notification(

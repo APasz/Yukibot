@@ -128,7 +128,6 @@ def test_save_normalises_values_and_preserves_capabilities(editor: Editor) -> No
     assert mutation.startup_cpu_points == saved.values.startup_cpu_points == 0
     assert mutation.startup_ram_points is saved.values.startup_ram_points is None
     assert mutation.steam_update_enabled is None
-    assert mutation.steam_update_selected_branch is None
     assert mutation.relay_notice_player_session is False
     assert mutation.relay_notice_player_death is None
     assert mutation.disabled_activity_provider_ids == ("day",)

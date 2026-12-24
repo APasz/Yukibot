@@ -18,8 +18,6 @@ from .nicegui_protocols import ModWebNotificationType
 from .runtime_imports import (
     AppRuntimeFault,
     AppTitleFont,
-    AppUpdateInfo,
-    AppUpdateStatus,
     Button,
     Callable,
     ChatAuthorKind,
@@ -602,9 +600,7 @@ class ModWebAppLink:
     supports_map: bool = field(default=False, kw_only=True)
     supports_console_actions: bool = field(default=False, kw_only=True)
     supports_chat: bool = field(default=False, kw_only=True)
-    supports_updates: bool = field(default=False, kw_only=True)
     chat_url: str | None = field(default=None, kw_only=True)
-    update_status: AppUpdateStatus | None = field(default=None, kw_only=True)
     runtime_changed: bool = field(default=False, kw_only=True)
     tabs: tuple["ModWebAppTabDefinition", ...] = field(default=(), kw_only=True)
 
@@ -705,7 +701,6 @@ class ModWebBasePageModel:
     map_api_url: str | None = field(default=None, kw_only=True)
     can_write_map_annotations: bool = field(default=False, kw_only=True)
     supports_chat: bool = field(default=False, kw_only=True)
-    supports_updates: bool = field(default=False, kw_only=True)
     client_pack_content_dirty: bool = field(default=False, kw_only=True)
     client_pack_published_version: str | None = field(default=None, kw_only=True)
     client_pack_next_version: str | None = field(default=None, kw_only=True)
@@ -717,8 +712,6 @@ class ModWebBasePageModel:
     client_pack_file_previews: tuple[ClientPackFilePreview, ...] = field(default=(), kw_only=True)
     client_pack_automated_changelog: str = field(default="", kw_only=True)
     chat_url: str | None = field(default=None, kw_only=True)
-    update_info: AppUpdateInfo | None = field(default=None, kw_only=True)
-    update_status: AppUpdateStatus | None = field(default=None, kw_only=True)
     resource_points: NodeAppResourcePointSummary | None = field(default=None, kw_only=True)
     join_address: str | None = field(default=None, kw_only=True)
     join_direct_ip_address: str | None = field(default=None, kw_only=True)
@@ -798,7 +791,6 @@ class ModWebSearchOption:
 
 
 class ModWebAppSectionKind(Enum):
-    UPDATE = "update"
     MODS = "mods"
     CONFIGS = "configs"
     SETTINGS = "settings"
@@ -808,8 +800,6 @@ class ModWebAppSectionKind(Enum):
 
     @property
     def label(self) -> str:
-        if self is ModWebAppSectionKind.UPDATE:
-            return "Update"
         if self is ModWebAppSectionKind.MODS:
             return "Mods"
         if self is ModWebAppSectionKind.CONFIGS:

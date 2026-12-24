@@ -58,6 +58,7 @@ def _build_fake_app(*, friendly: str) -> _FakeApp:
         running=config.ResourcePointSet(),
         startup=None,
     )
+    app.directory = app.cfg.directory
     app._is_running = False
     return app
 

@@ -15,8 +15,6 @@ from .nicegui_protocols import ModWebUi
 from .remote_node_monitor import RemoteNodeAvailability, RemoteNodeMonitorSnapshot
 from .runtime_imports import (
     AbstractEventLoop,
-    AppUpdateInfo,
-    AppUpdateStatus,
     Awaitable,
     BadgeTone,
     Callable,
@@ -60,8 +58,6 @@ from .ui_helpers import ModWebUiHelpersMixin
 
 if TYPE_CHECKING:
     from nicegui.element import Element
-
-_KEEP_PAGE_MODEL_VALUE = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1379,17 +1375,7 @@ class ModWebHomeMixin(ModWebServiceSupport):
         *,
         app_stats: NodeAppRuntimeSummary | None,
         app_start_blocked: bool,
-        update_info: AppUpdateInfo | None | object = _KEEP_PAGE_MODEL_VALUE,
-        update_status: AppUpdateStatus | None | object = _KEEP_PAGE_MODEL_VALUE,
     ) -> ModWebBasePageModel:
-        next_update_info: AppUpdateInfo | None = (
-            model.update_info if update_info is _KEEP_PAGE_MODEL_VALUE else cast(AppUpdateInfo | None, update_info)
-        )
-        next_update_status: AppUpdateStatus | None = (
-            model.update_status
-            if update_status is _KEEP_PAGE_MODEL_VALUE
-            else cast(AppUpdateStatus | None, update_status)
-        )
         return self._page_model_with_tabs(
             replace(
                 model,
@@ -1398,15 +1384,12 @@ class ModWebHomeMixin(ModWebServiceSupport):
                 if app_stats and app_stats.activity_providers
                 else model.activity_providers,
                 app_start_blocked=app_start_blocked,
-                update_info=next_update_info,
-                update_status=next_update_status,
             )
         )
 
     async def _refresh_runtime_model(self, *, model: ModWebBasePageModel, user: ModWebUser) -> ModWebBasePageModel:
         node: ModWebNodeLink = self._remote_node_link(model.node_name)
-        app_entry, app_stats, system_summary = await asyncio.gather(
-            self._remote_app_entry_async(node, model.app_name, user),
+        app_stats, system_summary = await asyncio.gather(
             self._remote_app_runtime_summary_async(node, model.app_name, user),
             self._remote_node_system_summary_or_none_async(
                 node,
@@ -1422,8 +1405,6 @@ class ModWebHomeMixin(ModWebServiceSupport):
                 app_stats=app_stats,
                 start_blocked_app_ids=() if system_summary is None else system_summary.start_blocked_app_ids,
             ),
-            update_info=app_entry.update_info,
-            update_status=app_entry.update_status,
         )
 
     def _app_link_from_entry(self, *, entry: NodeAppEntry, user: ModWebUser, node_name: str) -> ModWebAppLink:
@@ -1484,8 +1465,6 @@ class ModWebHomeMixin(ModWebServiceSupport):
                 supports_blueprints=entry.supports_blueprints,
                 supports_console_actions=entry.supports_console_actions,
                 supports_chat=entry.supports_chat,
-                supports_updates=entry.supports_updates,
                 chat_url=chat_url,
-                update_status=entry.update_status,
             )
         )

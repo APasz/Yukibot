@@ -255,8 +255,7 @@ class NodeRealtimeService:
                 app_name=app.name,
                 app_stats=await self._build_live_app_runtime_summary(app),
                 system_summary=self.stream_system_summary(self._build_system_summary()),
-                update_info=app.update_info,
-                update_status=app.update_status,
+                update_progress=app.update_progress,
             )
             await self._serve_queued_stream(
                 websocket=websocket,
@@ -393,13 +392,10 @@ class NodeRealtimeService:
             system_summary=second.system_summary
             if second.system_summary is not None
             else first.system_summary,
-            update_info=second.update_info
-            if second.update_info is not None or second.update_changed
-            else first.update_info,
-            update_status=(
-                second.update_status
-                if second.update_status is not None or second.update_changed
-                else first.update_status
+            update_progress=(
+                second.update_progress
+                if second.update_progress is not None or second.update_changed
+                else first.update_progress
             ),
         )
 

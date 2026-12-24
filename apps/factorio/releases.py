@@ -67,7 +67,8 @@ def _factorio_platform_build() -> _FactorioPlatformBuild:
         raise ValueError(f"Factorio does not support {host.display_name}.") from None
 
 
-def detect_factorio_version(*, directory: Path) -> AppVersion | None:
+def factorio_base_version(directory: Path) -> tuple[int, ...] | None:
+    """Read the installed release without trusting a previous run's log."""
     info_path: Path = directory / "data" / "base" / _FACTORIO_INFO_JSON_NAME
     if info_path.exists():
         try:
@@ -77,9 +78,15 @@ def detect_factorio_version(*, directory: Path) -> AppVersion | None:
             )
             raw_version = payload.get("version")
             if isinstance(raw_version, str) and raw_version.strip():
-                return AppVersion(main=raw_version.strip())
+                return _parse_factorio_version_text(raw_version, label="Factorio base version")
         except (OSError, ValueError) as xcp:
             log.warning("Failed to inspect Factorio base metadata %s: %s", info_path, xcp)
+    return None
+
+
+def detect_factorio_version(*, directory: Path) -> AppVersion | None:
+    if version := factorio_base_version(directory):
+        return AppVersion(main=factorio_version_text(version))
     log_file: Path = directory / "factorio-current.log"
     if not log_file.exists():
         return None
@@ -91,6 +98,22 @@ def detect_factorio_version(*, directory: Path) -> AppVersion | None:
     except OSError as xcp:
         log.warning("Failed to inspect Factorio log %s: %s", log_file, xcp)
     return None
+
+
+def require_factorio_release(directory: Path, version_text: str) -> AppVersion:
+    """Confirm the archive identity before overlaying any live files."""
+    version = factorio_base_version(directory)
+    if version is None or factorio_version_text(version) != version_text:
+        raise RuntimeError(f"Factorio archive does not match requested version {version_text}.")
+    return AppVersion(main=version_text)
+
+
+def factorio_version_text(version: tuple[int, ...]) -> str:
+    return ".".join(map(str, version))
+
+
+def normalise_factorio_download_version(value: str) -> str:
+    return factorio_version_text(_parse_factorio_version_text(value, label="Factorio download version"))
 
 
 def _parse_factorio_version_text(version_text: str, *, label: str) -> tuple[int, ...]:
@@ -108,7 +131,11 @@ def _factorio_latest_headless_versions(
 ) -> dict[FactorioUpdateBranch, tuple[int, ...]]:
     versions: dict[FactorioUpdateBranch, tuple[int, ...]] = {}
     for branch in _FACTORIO_UPDATE_BRANCHES:
+        if branch.value not in payload:
+            continue
         branch_payload = _json_object(payload.get(branch.value), label=f"Factorio latest releases.{branch.value}")
+        if "headless" not in branch_payload:
+            continue
         raw_version: object | None = branch_payload.get("headless")
         if not isinstance(raw_version, str):
             raise ValueError(f"Factorio latest releases {branch.value}.headless version is invalid.")
@@ -116,6 +143,8 @@ def _factorio_latest_headless_versions(
             raw_version,
             label=f"Factorio latest releases {branch.value}.headless version",
         )
+    if not versions:
+        raise ValueError("Factorio did not list any headless releases.")
     return versions
 
 
@@ -199,12 +228,7 @@ async def download_factorio_release(
     progress: Callable[[int, int | None], None],
 ) -> None:
     """Stream an official release and retain disk writes through cancellation."""
-    version_text = ".".join(
-        map(
-            str,
-            _parse_factorio_version_text(version_text, label="Factorio download version"),
-        )
-    )
+    version_text = normalise_factorio_download_version(version_text)
     url = _factorio_download_url(version_text)
     timeout = aiohttp.ClientTimeout(total=None, connect=60, sock_read=300)
     try:

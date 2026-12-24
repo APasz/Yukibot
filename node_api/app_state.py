@@ -33,6 +33,8 @@ from pydantic import (
 from pydantic.config import ConfigDict
 
 from _audit import audit_log
+from _async_utils import run_blocking
+from apps._logs import LogSource
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from apps._app import App, AppRuntimeFault, AppVersionSource, ChatRelaySupport
@@ -57,7 +59,8 @@ from apps._node_api import (
     required_string,
     string_tuple,
 )
-from apps._updater import AppUpdateInfo, AppUpdateOperationKind, AppUpdateStatus, AppUpdateTarget, UpdateBranchConflict
+from apps._update_models import AppUpdateOperationKind, AppUpdateTarget, UpdateBranchConflict, UpdateCatalogue, UpdateProgress
+from apps._updater import Update_Manager
 from .route_contracts import DiscordHealthSnapshot, HttpExceptionFactory
 from .system import NodeSystemSummary
 from .transport import (
@@ -81,7 +84,6 @@ __all__: tuple[str, ...] = (
     "NodeAppActionRequest",
     "NodeAppUpdateRequest",
     "NodeAppActivityProviderEntry",
-    "NodeAppBranchRequest",
     "NodeAppDetailsRequest",
     "NodeAppEntry",
     "NodeAppFootprintSnapshot",
@@ -132,7 +134,6 @@ class NodeAppMutationAction(StrEnum):
     UPDATE_DETAILS = "update_details"
     UPDATE = "update"
     VERIFY = "verify"
-    SELECT_UPDATE_BRANCH = "select_update_branch"
     SET_STEAM_GAME_SERVER_LOGIN_TOKEN = "set_steam_game_server_login_token"
     CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN = "clear_steam_game_server_login_token"
 
@@ -155,7 +156,6 @@ def required_app_mutation_level(action: NodeAppMutationAction) -> Power_Level:
         NodeAppMutationAction.UPDATE_DETAILS,
         NodeAppMutationAction.UPDATE,
         NodeAppMutationAction.VERIFY,
-        NodeAppMutationAction.SELECT_UPDATE_BRANCH,
     }:
         return Power_Level.sudo
     raise ValueError(f"Unsupported app mutation action: {action}")
@@ -173,7 +173,6 @@ def required_app_mutation_scope(action: NodeAppMutationAction) -> NodeApiScope:
         NodeAppMutationAction.UPDATE_DETAILS,
         NodeAppMutationAction.UPDATE,
         NodeAppMutationAction.VERIFY,
-        NodeAppMutationAction.SELECT_UPDATE_BRANCH,
         NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN,
         NodeAppMutationAction.CLEAR_STEAM_GAME_SERVER_LOGIN_TOKEN,
     }:
@@ -227,17 +226,17 @@ class NodeAppRenameRequest(_NodeAppMutationModel):
 
 
 class NodeAppDetailsRequest(AppDetailsUpdate, _NodeAppMutationModel):
+    # Reject old branch-only writes even though other unknown properties are ignored.
+    steam_update_selected_branch: None = Field(default=None, exclude=True)
     expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     action: Literal[NodeAppMutationAction.UPDATE_DETAILS] = NodeAppMutationAction.UPDATE_DETAILS
 
 
-class NodeAppUpdateRequest(AppUpdateTarget, _NodeAppMutationModel):
+class NodeAppUpdateRequest(_NodeAppMutationModel, AppUpdateTarget):
     action: Literal[NodeAppMutationAction.UPDATE, NodeAppMutationAction.VERIFY]
 
-
-class NodeAppBranchRequest(_NodeAppMutationModel):
-    action: Literal[NodeAppMutationAction.SELECT_UPDATE_BRANCH] = NodeAppMutationAction.SELECT_UPDATE_BRANCH
-    update_branch_id: str = Field(min_length=1)
+    def to_request_payload(self) -> dict[str, object]:
+        return self.transport_payload()
 
 
 class NodeAppTokenRequest(_NodeAppMutationModel):
@@ -261,7 +260,6 @@ type NodeAppMutationRequest = Annotated[
     NodeAppActionRequest
     | NodeAppRenameRequest
     | NodeAppDetailsRequest
-    | NodeAppBranchRequest
     | NodeAppUpdateRequest
     | NodeAppTokenRequest,
     Field(discriminator="action"),
@@ -434,8 +432,7 @@ class NodeAppEntry:
     client_pack_file_previews: NodeRecords[NodeMapping[ClientPackFilePreview]] = ()
     client_pack_automated_changelog: Annotated[StrictStr, AfterValidator(str.strip)] = ""
     runtime_fault: NodeMapping[AppRuntimeFault] | None = None
-    update_info: NodeMapping[AppUpdateInfo] | None = None
-    update_status: NodeMapping[AppUpdateStatus] | None = None
+    update_progress: NodeJsonModel[UpdateProgress] | None = None
     config_read_level: NodePowerLevel = _DEFAULT_REMOTE_CONFIG_READ_LEVEL
     config_write_level: NodePowerLevel = _DEFAULT_REMOTE_CONFIG_WRITE_LEVEL
     save_write_level: NodePowerLevel = Power_Level.sudo
@@ -785,6 +782,31 @@ class NodeAppMutationService:
             requested_at_seconds=time.monotonic(),
         )
 
+    def _require_current_updater(self, app: App, updater: Update_Manager) -> None:
+        if app.updater is not updater or self._require_manager().apps.get(app.name) is not app:
+            raise self._http_exception(409, "Installation changed. Reload the workspace.")
+
+    async def update_catalogue(self, app: App, actor: int, *, refresh: bool) -> UpdateCatalogue:
+        acl = self._require_acl()
+        level = required_app_mutation_level(NodeAppMutationAction.UPDATE)
+        if not acl.can(actor, level):
+            raise self._http_exception(403, "Sudo access required.")
+        updater = app.updater
+        if updater is None:
+            raise self._http_exception(404, "This installation does not support updates.")
+        if refresh:
+            await updater.refresh()
+            self._require_current_updater(app, updater)
+        busy = self._has_active_lifecycle_task(app.name) or app.name.casefold() in self._deleting_app_keys
+        result = await run_blocking(updater.catalogue, busy=busy)
+        acl = self._require_acl()
+        if not acl.can(actor, level):
+            raise self._http_exception(403, "Sudo access required.")
+        self._require_current_updater(app, updater)
+        if LogSource.UPDATE in app.cfg.logs.root_only and not acl.can(actor, Power_Level.root):
+            return result.without_logs()
+        return result
+
     async def mutate(
         self,
         *,
@@ -889,31 +911,26 @@ class NodeAppMutationService:
                 configured=False,
             )
             message = f"Removed Steam game server login token from {app.friendly}."
-        elif isinstance(mutation, NodeAppBranchRequest):
-            if app.updater is None:
-                raise ValueError(f"{app.friendly} does not support updates.")
-            self._log.info(
-                "Node API selecting update branch: node=%s app=%s branch=%s actor=%s",
-                self._node_name(),
-                app.name,
-                mutation.update_branch_id,
-                actor_user_id,
-            )
-            self._require_update_idle(app, "change the update branch for")
-            update_info = app.updater.select_branch(mutation.update_branch_id)
-            message = f"Selected update branch {update_info.selected_branch_label} for {app.friendly}."
         elif isinstance(mutation, NodeAppUpdateRequest):
             if self._has_active_lifecycle_task(app.name):
                 raise http_exception(409, f"Cannot {action.value} {app.friendly}; another state change is in progress.")
             updater = app.updater
             if updater is None:
                 raise ValueError(f"{app.friendly} does not support updates.")
-            if action is NodeAppMutationAction.VERIFY and not updater.supports_verify:
-                raise ValueError(f"{app.friendly} does not support verification.")
+            self._require_update_idle(app, action.value)
+            if app.check_running():
+                raise http_exception(409, "Stop the server before updating or verifying.")
+            await updater.refresh()
             try:
                 # Hand off exclusion to the provider before releasing the manager's reservation.
                 with manager.instance_maintenance(app):
-                    result = updater.start_operation(AppUpdateOperationKind(action.value), mutation)
+                    self._require_current_updater(app, updater)
+                    review = await run_blocking(updater.review, AppUpdateOperationKind(action.value), mutation)
+                    await self._require_acl().perm_check(actor_user_id, required_app_mutation_level(action))
+                    self._require_current_updater(app, updater)
+                    if self._has_active_lifecycle_task(app.name) or app_key in self._deleting_app_keys:
+                        raise http_exception(409, "The installation changed. Refresh and try again.")
+                    result = updater.start_operation(review)
             except UpdateBranchConflict as error:
                 raise http_exception(412, str(error)) from error
             except RuntimeError as error:
@@ -933,6 +950,9 @@ class NodeAppMutationService:
                 app_name=app.name,
                 scope=app.scope,
             )
+            app_stats = None
+        elif isinstance(mutation, NodeAppUpdateRequest):
+            # A stats failure must not turn an accepted background job into a failed submission.
             app_stats = None
         elif action in {
             NodeAppMutationAction.START,
@@ -1068,8 +1088,7 @@ class NodeAppStateStreamEvent:
     update_changed: bool = False
     app_stats: NodeAppRuntimeSummary | None = None
     system_summary: NodeSystemSummary | None = None
-    update_info: AppUpdateInfo | None = None
-    update_status: AppUpdateStatus | None = None
+    update_progress: UpdateProgress | None = None
 
     def __post_init__(self) -> None:
         if not self.app_name.strip():
@@ -1080,7 +1099,7 @@ class NodeAppStateStreamEvent:
             raise ValueError("Node app state stream event app stats require initial or runtime changes.")
         if self.system_summary is not None and not (self.is_initial or self.system_changed):
             raise ValueError("Node app state stream event system summary requires initial or system changes.")
-        if (self.update_info is not None or self.update_status is not None) and not (
+        if self.update_progress is not None and not (
             self.is_initial or self.update_changed
         ):
             raise ValueError("Node app state stream event update state requires initial or update changes.")
@@ -1092,19 +1111,17 @@ class NodeAppStateStreamEvent:
         app_name: str,
         app_stats: NodeAppRuntimeSummary,
         system_summary: NodeSystemSummary | None = None,
-        update_info: AppUpdateInfo | None = None,
-        update_status: AppUpdateStatus | None = None,
+        update_progress: UpdateProgress | None = None,
     ) -> "NodeAppStateStreamEvent":
         return cls(
             app_name=app_name,
             is_initial=True,
             runtime_changed=True,
             system_changed=system_summary is not None,
-            update_changed=update_info is not None or update_status is not None,
+            update_changed=update_progress is not None,
             app_stats=app_stats,
             system_summary=system_summary,
-            update_info=update_info,
-            update_status=update_status,
+            update_progress=update_progress,
         )
 
     @classmethod
@@ -1113,16 +1130,14 @@ class NodeAppStateStreamEvent:
         *,
         app_name: str,
         app_stats: NodeAppRuntimeSummary,
-        update_info: AppUpdateInfo | None = None,
-        update_status: AppUpdateStatus | None = None,
+        update_progress: UpdateProgress | None = None,
     ) -> "NodeAppStateStreamEvent":
         return cls(
             app_name=app_name,
             runtime_changed=True,
-            update_changed=update_info is not None or update_status is not None,
+            update_changed=update_progress is not None,
             app_stats=app_stats,
-            update_info=update_info,
-            update_status=update_status,
+            update_progress=update_progress,
         )
 
     @classmethod
@@ -1141,18 +1156,16 @@ class NodeAppStateStreamEvent:
         app_name: str,
         app_stats: NodeAppRuntimeSummary,
         system_summary: NodeSystemSummary,
-        update_info: AppUpdateInfo | None = None,
-        update_status: AppUpdateStatus | None = None,
+        update_progress: UpdateProgress | None = None,
     ) -> "NodeAppStateStreamEvent":
         return cls(
             app_name=app_name,
             runtime_changed=True,
             system_changed=True,
-            update_changed=update_info is not None or update_status is not None,
+            update_changed=update_progress is not None,
             app_stats=app_stats,
             system_summary=system_summary,
-            update_info=update_info,
-            update_status=update_status,
+            update_progress=update_progress,
         )
 
     @classmethod
@@ -1160,14 +1173,12 @@ class NodeAppStateStreamEvent:
         cls,
         *,
         app_name: str,
-        update_info: AppUpdateInfo | None,
-        update_status: AppUpdateStatus | None,
+        update_progress: UpdateProgress | None,
     ) -> "NodeAppStateStreamEvent":
         return cls(
             app_name=app_name,
             update_changed=True,
-            update_info=update_info,
-            update_status=update_status,
+            update_progress=update_progress,
         )
 
     @classmethod
@@ -1185,12 +1196,8 @@ class NodeAppStateStreamEvent:
                 NodeSystemSummary, payload.get("system_summary"),
                 error="Node app state stream event system summary is invalid.",
             ),
-            update_info=optional_record(
-                AppUpdateInfo, payload.get("update_info"), error="Node app state stream event update info is invalid."
-            ),
-            update_status=optional_record(
-                AppUpdateStatus, payload.get("update_status"), error="Node app state stream event update status is invalid."
-            ),
+            update_progress=UpdateProgress.model_validate(payload["update_progress"])
+            if payload.get("update_progress") is not None else None,
         )
 
     def to_mapping(self) -> dict[str, object]:
@@ -1202,8 +1209,7 @@ class NodeAppStateStreamEvent:
             "update_changed": self.update_changed,
             "app_stats": self.app_stats.to_mapping() if self.app_stats is not None else None,
             "system_summary": self.system_summary.to_mapping() if self.system_summary is not None else None,
-            "update_info": self.update_info.to_mapping() if self.update_info is not None else None,
-            "update_status": self.update_status.to_mapping() if self.update_status is not None else None,
+            "update_progress": self.update_progress.model_dump(mode="json") if self.update_progress is not None else None,
         }
 
 
@@ -1659,8 +1665,7 @@ class NodeAppStateSubscriptionService:
         current_task = asyncio.current_task()
         last_summary: NodeAppRuntimeSummary | None = None
         has_summary = False
-        last_update_info: AppUpdateInfo | None = None
-        last_update_status: AppUpdateStatus | None = None
+        last_update_progress: UpdateProgress | None = None
         has_update_state = False
         try:
             while not self._is_shutting_down():
@@ -1674,8 +1679,7 @@ class NodeAppStateSubscriptionService:
                 try:
                     app = self._resolve_app(app_name)
                     summary = await self._build_live_runtime_summary(app)
-                    update_info = app.update_info if include_update_state else None
-                    update_status = app.update_status if include_update_state else None
+                    update_progress = app.update_progress if include_update_state else None
                 except asyncio.CancelledError:
                     raise
                 except Exception as xcp:
@@ -1689,17 +1693,15 @@ class NodeAppStateSubscriptionService:
                     continue
                 runtime_changed = (not has_summary) or summary != last_summary
                 update_changed = include_update_state and (
-                    (not has_update_state) or update_info != last_update_info or update_status != last_update_status
+                    (not has_update_state) or update_progress != last_update_progress
                 )
                 if (not has_summary) or runtime_changed or update_changed:
-                    event_update_info = update_info if update_changed or not has_summary else None
-                    event_update_status = update_status if update_changed or not has_summary else None
+                    event_update_progress = update_progress if update_changed or not has_summary else None
                     update = (
                         NodeAppStateStreamEvent.initial(
                             app_name=app_name,
                             app_stats=summary,
-                            update_info=event_update_info,
-                            update_status=event_update_status,
+                            update_progress=event_update_progress,
                         )
                         if not has_summary
                         else NodeAppStateStreamEvent(
@@ -1707,8 +1709,7 @@ class NodeAppStateSubscriptionService:
                             runtime_changed=runtime_changed,
                             update_changed=update_changed,
                             app_stats=summary if runtime_changed else None,
-                            update_info=event_update_info if update_changed else None,
-                            update_status=event_update_status if update_changed else None,
+                            update_progress=event_update_progress if update_changed else None,
                         )
                     )
                     for callback in callbacks:
@@ -1723,8 +1724,7 @@ class NodeAppStateSubscriptionService:
                     last_summary = summary
                     has_summary = True
                     if include_update_state:
-                        last_update_info = update_info
-                        last_update_status = update_status
+                        last_update_progress = update_progress
                         has_update_state = True
                 await asyncio.sleep(self._app_runtime_interval_seconds)
         except asyncio.CancelledError:

@@ -4283,7 +4283,7 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-    def test_update_app_details_can_enable_custom_steam_version_from_scope_preset(self) -> None:
+    def test_update_app_details_enables_steam_with_the_scope_default(self) -> None:
         manager = object.__new__(App_Manager)
         original_cwd = Path.cwd()
         with TemporaryDirectory() as temp_dir:
@@ -4307,27 +4307,24 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             manager._lookup = {}
             manager._register_lookup_aliases(app.name, app)
 
-            def _details(*, selected_branch: str) -> AppDetailsUpdate:
-                return AppDetailsUpdate(
-                    friendly_name="Dummy",
-                    notes=None,
-                    lifecycle_notice_started=True,
-                    lifecycle_notice_stopped=True,
-                    lifecycle_notice_crashed=True,
-                    running_cpu_points=3,
-                    running_ram_points=5,
-                    startup_cpu_points=None,
-                    startup_ram_points=None,
-                    steam_update_enabled=True,
-                    steam_update_selected_branch=selected_branch,
-                )
+            details = AppDetailsUpdate(
+                friendly_name="Dummy",
+                notes=None,
+                lifecycle_notice_started=True,
+                lifecycle_notice_stopped=True,
+                lifecycle_notice_crashed=True,
+                running_cpu_points=3,
+                running_ram_points=5,
+                startup_cpu_points=None,
+                startup_ram_points=None,
+                steam_update_enabled=True,
+            )
 
             os.chdir(temp_path)
             try:
                 with patch.object(app, "create_steam_updater", wraps=app.create_steam_updater) as create_updater:
-                    manager.update_app_details(app, _details(selected_branch="alpha_21"))
-                    manager.update_app_details(app, _details(selected_branch="alpha_22"))
-                self.assertEqual(create_updater.call_count, 2)
+                    manager.update_app_details(app, details)
+                create_updater.assert_called_once()
             finally:
                 os.chdir(original_cwd)
 
@@ -4335,13 +4332,10 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(app.cfg.steam_update)
             assert app.cfg.steam_update is not None
             self.assertEqual(app.cfg.steam_update.app_id, 294420)
-            self.assertEqual(app.cfg.steam_update.selected_branch, "alpha_22")
-            branch_ids = [branch.branch_id for branch in app.cfg.steam_update.branches]
-            self.assertIn("public", branch_ids)
-            self.assertEqual(branch_ids[-2:], ["alpha_21", "alpha_22"])
+            self.assertEqual(app.cfg.steam_update.selected_branch, "public")
             self.assertIsNotNone(app.updater)
             self.assertEqual(payload["alpha"]["steam_update"]["app_id"], 294420)
-            self.assertEqual(payload["alpha"]["steam_update"]["selected_branch"], "alpha_22")
+            self.assertEqual(payload["alpha"]["steam_update"]["selected_branch"], "public")
 
     def test_create_instance_requires_admin_password_for_satisfactory(self) -> None:
         manager = object.__new__(App_Manager)

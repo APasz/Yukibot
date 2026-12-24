@@ -40,7 +40,6 @@ from .app_page_names import ModWebAppPageNamesMixin
 from .app_properties import title_font_style
 from .app_runtime import AppRuntimeToolbar
 from .app_page_sevendays import ModWebAppPageSevenDaysMixin
-from .app_page_updates import ModWebAppPageUpdateMixin
 from .constants import (
     _APP_MOD_SORT_QUERY_PARAM,
     _APP_RUNTIME_REFRESH_INTERVAL_SECONDS,
@@ -183,7 +182,6 @@ class ModWebAppPageMixin(
     ModWebAppPageMinecraftMixin,
     ModWebAppPageNamesMixin,
     ModWebAppPageSevenDaysMixin,
-    ModWebAppPageUpdateMixin,
     ModWebServiceSupport,
     ABC,
 ):
@@ -308,8 +306,6 @@ class ModWebAppPageMixin(
         next_system_summary: NodeSystemSummary | None = (
             event.system_summary if event.system_summary is not None else last_system_summary
         )
-        next_update_info = event.update_info if (event.is_initial or event.update_changed) else model.update_info
-        next_update_status = event.update_status if (event.is_initial or event.update_changed) else model.update_status
         app_start_blocked: bool = self._app_start_blocked_remote(
             app_name=model.app_name,
             app_stats=next_app_stats,
@@ -320,8 +316,6 @@ class ModWebAppPageMixin(
                 model,
                 app_stats=next_app_stats,
                 app_start_blocked=app_start_blocked,
-                update_info=next_update_info,
-                update_status=next_update_status,
             ),
             next_system_summary,
         )
@@ -1151,8 +1145,6 @@ class ModWebAppPageMixin(
             return badge_handler(model=model, user=user, tab=tab)
 
         match tab.builtin_kind:
-            case ModWebAppSectionKind.UPDATE:
-                return self._update_section_badges(model=model)
             case ModWebAppSectionKind.MODS:
                 if not isinstance(model, ModWebPageModel):
                     raise TypeError("The Mods section requires a full mod page model.")
@@ -1881,13 +1873,6 @@ class ModWebAppPageMixin(
             return render_handler(ui=ui, model=model, user=user, tab=tab)
 
         match tab.builtin_kind:
-            case ModWebAppSectionKind.UPDATE:
-                return self._render_update_section(
-                    ui=ui,
-                    model=model,
-                    user=user,
-                    refresh_async_runtime_model=refresh_async_runtime_model,
-                )
             case ModWebAppSectionKind.MODS:
                 if not isinstance(model, ModWebPageModel):
                     raise TypeError("The Mods section requires a full mod page model.")

@@ -3696,7 +3696,7 @@ def _serve_preview(port: int) -> None:
     from apps._console import ConsoleResponseSource
     from apps._profile_models import ProfileMigrationRequest
     from apps._setting_models import SettingsEdit
-    from apps._updater import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus
+    from apps._update_models import AppUpdateOperationKind, AppUpdateState, AppUpdateStatus, UpdateProgress
     from checks.app_settings_check import settings_fixture
     from checks.computercraft_check import minecraft_fixture
     from checks.sevendays_spawn_abundance_check import install_ul_fixture, outdoor_fixture
@@ -3987,7 +3987,7 @@ def _serve_preview(port: int) -> None:
             summary="Private log detail",
             progress_percent=42.5 if running else 100.0,
         )
-        event = NodeAppStateStreamEvent.update(app_name=entry.name, update_info=None, update_status=status)
+        event = NodeAppStateStreamEvent.update(app_name=entry.name, update_progress=UpdateProgress.current(status))
         for callback in tuple(runtime_callbacks):
             callback(event)
 

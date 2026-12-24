@@ -99,21 +99,8 @@ from apps._config import (
     ModPlatformMetadata,
     ModrinthModMetadata,
     ModType,
-    SteamUpdateBranch,
-    SteamUpdatePreset,
 )
 from apps._node_api import NodeModUploadSource
-from apps._steam import (
-    cached_steam_update_branches,
-    merge_steam_update_branches,
-    steam_update_preset_for_scope,
-)
-from apps._updater import (
-    AppUpdateInfo,
-    AppUpdateOperationKind,
-    AppUpdateState,
-    AppUpdateStatus,
-)
 from apps.factorio.node_api import (
     NodeFactorioGenerationState,
     NodeFactorioMapExchangeString,
@@ -274,12 +261,6 @@ __all__: tuple[str, ...] = (
     "BulkLauncherMetadataDiscovery",
     "BulkLauncherMetadataEntry",
     "BulkLauncherMetadataStatus",
-    "SteamUpdateBranch",
-    "SteamUpdatePreset",
-    "AppUpdateInfo",
-    "AppUpdateOperationKind",
-    "AppUpdateState",
-    "AppUpdateStatus",
     "AuthorityEndpoint",
     "AuthorityResource",
     "Awaitable",
@@ -462,7 +443,6 @@ __all__: tuple[str, ...] = (
     "assert_never",
     "asyncio",
     "base64",
-    "cached_steam_update_branches",
     "cached_member_role_color",
     "cast",
     "color_int_to_hex",
@@ -478,7 +458,6 @@ __all__: tuple[str, ...] = (
     "json",
     "logging",
     "lru_cache",
-    "merge_steam_update_branches",
     "mimetypes",
     "mod_web_badge_class",
     "parse_qsl",
@@ -490,7 +469,6 @@ __all__: tuple[str, ...] = (
     "required_app_mutation_level",
     "required_app_mutation_scope",
     "required_mod_mutation_level",
-    "steam_update_preset_for_scope",
     "tempfile",
     "threading",
     "time",

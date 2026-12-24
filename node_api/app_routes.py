@@ -12,6 +12,8 @@ from pydantic import ValidationError
 
 from _async_utils import run_blocking
 from apps._app import App
+from apps._update_models import UpdateCatalogue
+from _api_forms import NO_STORE_HEADERS
 from apps.minecraft.node_api import NodeMinecraftRecipeMutationRequest
 from .app_game_service import NodeAppGameService
 from .app_state import (
@@ -228,6 +230,15 @@ def register_app_routes(
             raise auth.websocket_exception_from_http(xcp) from xcp
         await realtime.serve_app_state_stream(websocket, app)
 
+    @nicegui_app.get(f"{api_prefix}/apps/{{app_name}}/update/catalogue")
+    async def _update_catalogue(
+        app_name: str, request: Request, response: Response, refresh: bool = True,
+    ) -> UpdateCatalogue:
+        context = auth.require_access(request, None, app_name=app_name, scopes=(NodeApiScope.APP_MANAGE,))
+        actor = auth.require_actor(context).require_actor_user_id()
+        response.headers.update(NO_STORE_HEADERS)
+        return await mutations.update_catalogue(resolve_app(app_name), actor, refresh=refresh)
+
     @nicegui_app.post(f"{api_prefix}/apps/{{app_name}}/mutate")
     async def _mutate_app(
         app_name: str,
@@ -258,6 +269,8 @@ def register_app_routes(
                 mutation=mutation_request,
                 actor_user_id=actor_user_id,
             )
+        except PermissionError as error:
+            raise http_exception(403, str(error)) from None
         except ValueError as error:
             detail = (
                 _INVALID_APP_MUTATION_REQUEST

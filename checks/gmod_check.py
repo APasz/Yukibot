@@ -22,6 +22,8 @@ from apps._config import App_Config, AppVersion, SteamUpdateBranch, SteamUpdateC
 from apps._mod_catalog import ModSourceKind
 from apps._settings import Settings_Manager
 from apps._updater import SteamCmd_Update_Manager
+from apps._update_models import AppUpdateOperationKind
+from checks.update_helpers import discover_steam, reviewed_target, start_update
 from apps._steam import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
 from apps.gmod import (
     GMOD_DEFAULT_GAMEMODE,
@@ -66,7 +68,7 @@ def _write_gmod_steam_manifest(
     user_config: tuple[str, ...] = ()
     if branch_id != "public":
         user_config = (
-            '    "UserConfig"',
+            '    "MountedConfig"',
             "    {",
             f'        "betakey" "{branch_id}"',
             "    }",
@@ -480,8 +482,7 @@ class GmodIntegrationTests(unittest.TestCase):
             _write_gmod_steam_manifest(directory, build_id=1234567)
 
             app = self._app(directory)
-            with patch("apps._updater.steam_update_branch_cache_is_fresh", return_value=True):
-                update_info = app.update_info
+            update_info = app.update_info
 
         self.assertEqual(app.cfg.version, AppVersion(steam_branch=GMOD_X64_STEAM_BRANCH, steam_build=1234567))
         self.assertEqual(app.version_display, f"Steam {GMOD_X64_STEAM_BRANCH} build 1234567")
@@ -515,12 +516,12 @@ class GmodIntegrationTests(unittest.TestCase):
                     return True
 
                 with patch.object(app.updater, "_run_steamcmd", new=_run_steamcmd):
-                    update_result = await app.updater.update_selected()
+                    await discover_steam(app.updater)
+                    update_result = await start_update(app.updater, AppUpdateOperationKind.UPDATE, reviewed_target(app.updater))
                     self.assertEqual(app.version_display, f"Steam {GMOD_X64_STEAM_BRANCH} build 200")
-                    verify_result = await app.updater.verify_selected()
+                    verify_result = await start_update(app.updater, AppUpdateOperationKind.VERIFY, reviewed_target(app.updater))
 
-                with patch("apps._updater.steam_update_branch_cache_is_fresh", return_value=True):
-                    update_info = app.update_info
+                update_info = app.update_info
                 self.assertEqual(update_result.version_text, f"Steam {GMOD_X64_STEAM_BRANCH} build 200")
                 self.assertEqual(verify_result.version_text, f"Steam {GMOD_X64_STEAM_BRANCH} build 300")
                 self.assertEqual(app.cfg.version, AppVersion(steam_branch=GMOD_X64_STEAM_BRANCH, steam_build=300))
@@ -1129,7 +1130,7 @@ class GmodIntegrationTests(unittest.TestCase):
             app = self._app(directory)
             self.assertIsInstance(app.updater, SteamCmd_Update_Manager)
             assert isinstance(app.updater, SteamCmd_Update_Manager)
-            self.assertTrue(app.updater.supports_verify)
+            self.assertTrue(app.supports_updates)
             steam_update = app.cfg.steam_update
             assert steam_update is not None
             command = app.updater._steamcmd_command(
@@ -1178,8 +1179,9 @@ class GmodIntegrationTests(unittest.TestCase):
             self.assertEqual([branch.branch_id for branch in steam_update.branches], [GMOD_X64_STEAM_BRANCH])
             self.assertEqual(steam_update.selected_branch_config.display_label, "64-bit binaries")
             assert isinstance(app.updater, SteamCmd_Update_Manager)
-            with self.assertRaisesRegex(ValueError, "requires branch"):
-                app.updater.select_branch("public")
+            asyncio.run(discover_steam(app.updater))
+            self.assertFalse(app.updater.info().allows_custom_branch)
+            self.assertEqual([branch.branch_id for branch in app.updater.info().branches], [GMOD_X64_STEAM_BRANCH])
 
     def test_start_requires_the_x64_launcher(self) -> None:
         token = "A0B1C2D3E4F5G6H7I8J9K0L1M2"

@@ -1521,11 +1521,15 @@ class BotConfigurationTests(unittest.TestCase):
         self.assertEqual(loaded.steamcmd_path, "bash ./steamcmd.sh")
         self.assertIn('"steamcmd_path": "bash ./steamcmd.sh"', payload)
 
-    def test_steamcmd_command_prefix_uses_bash_for_shell_script_paths(self) -> None:
-        self.assertEqual(
-            config.steamcmd_command_prefix("./steamcmd.sh"),
-            ("bash", "./steamcmd.sh"),
-        )
+    def test_steamcmd_paths_are_relative_to_node_configuration(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(config, "BOT_CONFIGURATION_PATH", root / "configuration.json"):
+                for path in ("./steamcmd.sh", "steamcmd.sh", str(root / "steamcmd.sh")):
+                    with self.subTest(path=path):
+                        self.assertEqual(config.steamcmd_command_prefix(path), ("bash", str(root / "steamcmd.sh")))
+                self.assertEqual(config.steamcmd_command_prefix("tools/steamcmd"), (str(root / "tools/steamcmd"),))
+                self.assertEqual(config.steamcmd_command_prefix("./steamcmd"), (str(root / "steamcmd"),))
 
     def test_steamcmd_command_prefix_keeps_binary_name_as_direct_command(self) -> None:
         self.assertEqual(

@@ -8,7 +8,6 @@ from apps._app_details import AppDetailsUpdate
 from node_api.app_state import (
     NODE_APP_MUTATION_ADAPTER,
     NodeAppActionRequest,
-    NodeAppBranchRequest,
     NodeAppDetailsRequest,
     NodeAppMutationAction,
     NodeAppRenameRequest,
@@ -39,9 +38,7 @@ def test_every_mutation_action_round_trips_its_transport_payload(
         case NodeAppMutationAction.RENAME:
             payload["friendly_name"] = "Alpha"
         case NodeAppMutationAction.UPDATE | NodeAppMutationAction.VERIFY:
-            payload.update(expected_branch_id="public", update_branch_id="beta")
-        case NodeAppMutationAction.SELECT_UPDATE_BRANCH:
-            payload["update_branch_id"] = "public"
+            payload.update(expected_branch_id="public", update_branch_id="beta", revision="a" * 64)
         case NodeAppMutationAction.SET_STEAM_GAME_SERVER_LOGIN_TOKEN:
             payload["steam_game_server_login_token"] = "token-value"
         case _:
@@ -115,12 +112,17 @@ def test_details_report_malformed_activity_providers_as_validation_errors(value:
 @pytest.mark.parametrize("action", ("update", "verify"))
 @pytest.mark.parametrize("field", ("expected_branch_id", "update_branch_id"))
 def test_update_requires_saved_and_target_branches(action: str, field: str) -> None:
-    payload = {"action": action, "expected_branch_id": "public", "update_branch_id": "beta"}
+    payload = {"action": action, "expected_branch_id": "public", "update_branch_id": "beta", "revision": "a" * 64}
     del payload[field]
     with pytest.raises(ValidationError):
         NODE_APP_MUTATION_ADAPTER.validate_python(payload)
     with pytest.raises(ValidationError):
         NODE_APP_MUTATION_ADAPTER.validate_python({**payload, field: " "})
+
+
+def test_app_properties_cannot_save_a_branch() -> None:
+    with pytest.raises(ValidationError):
+        NODE_APP_MUTATION_ADAPTER.validate_python({**_details_payload(), "steam_update_selected_branch": "beta"})
 
 
 def test_token_validation_errors_do_not_disclose_submitted_secrets() -> None:
@@ -206,12 +208,11 @@ def test_legacy_details_allow_explicit_nulls_and_future_fields() -> None:
     (
         (NodeAppActionRequest, {"action": "rename"}),
         (NodeAppRenameRequest, {"friendly_name": " "}),
-        (NodeAppBranchRequest, {"update_branch_id": " "}),
         (NodeAppTokenRequest, {"steam_game_server_login_token": " "}),
     ),
 )
 def test_action_specific_requests_reject_missing_or_blank_inputs(
-    model: type[NodeAppActionRequest | NodeAppRenameRequest | NodeAppBranchRequest | NodeAppTokenRequest],
+    model: type[NodeAppActionRequest | NodeAppRenameRequest | NodeAppTokenRequest],
     payload: dict[str, str],
 ) -> None:
     with pytest.raises(ValidationError):

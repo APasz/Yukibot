@@ -29,6 +29,7 @@ from web_api.app_installer_routes import create_app_installer_router
 from web_api.properties_routes import create_properties_router
 from node_api.mod import mod_download_scopes, reject_download_publication, required_mod_download_level
 from web_api.config_routes import create_config_router
+from web_api.update_routes import create_update_router
 from web_api.save_routes import create_save_router
 from web_api.mod_routes import create_mod_router
 from web_api.workspace_routes import create_workspace_router
@@ -244,6 +245,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_properties_router(self))
         nicegui_app.include_router(create_mod_router(self))
         nicegui_app.include_router(create_config_router(self))
+        nicegui_app.include_router(create_update_router(self))
         nicegui_app.include_router(create_save_router(self))
         nicegui_app.include_router(create_monitor_router(self))
         nicegui_app.include_router(create_preview_router(self.dev_preview_configuration))

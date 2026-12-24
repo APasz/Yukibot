@@ -389,10 +389,29 @@ On Yuki, the public authority endpoint also falls back to `PUBLIC_BASE_URL`, but
   Omit it or use `null` to allow every supported recipe; use `[]` to disable installs; otherwise list allowed scopes, such as `["satisfactory"]`. The node API enforces this policy.
 - Each node accepts one app install at a time. Different nodes can install concurrently. The installer shows availability and links to the selected node’s active or most recent install.
 - Nodes keep the latest install status and up to 100 sanitised log lines in memory until another install starts or the node restarts. Closing the browser or restarting Portal leaves work on the node running.
-- App updates and verification expose live progress through the app state stream. Update and Verify submit the saved branch (`expected_branch_id`) and requested target (`update_branch_id`) together. If the saved branch has changed, the node returns HTTP 412 and the tab refreshes for review. The node rejects launches, removal, config file writes and save changes during an update or verification.
 - Bulk metadata discovery and apply run per app. Results remain in memory for one hour and belong to the specific instance that produced them.
 
+### Game update API
+
+Update is available through the workspace API while the dashboard tab is deferred. Both Portal and the owning node require Sudo or Root. The [API contracts](web_api/update_routes.py) are under `/api/workspace/{node_name}/{app_name}/update`.
+
+- `GET /catalogue` checks publisher releases and returns the installed and saved branches, available releases, a revision and the latest attempt. Use `?refresh=false` to read local state without querying the publisher. Checks never install anything.
+- `POST /start` accepts `action` (`update` or `verify`), `revision`, `expected_branch_id` (saved) and `update_branch_id` (requested). The server must be stopped. The node rechecks releases and returns HTTP 412 for stale reviews. Refresh and review again before resubmitting. Set `confirm_downgrade` only after reviewing a possible downgrade.
+- Update saves a new target only after success. Verify can change versions on the installed branch. SteamCMD validates files and Factorio reinstalls the current headless release. An unknown or removed branch requires an Update to an available branch first, except for a confirmed custom installation as described below.
+
+The node owns the job and retains only the latest attempt in memory. Closing the client does not cancel the job. Shared app events carry the action and progress percentage. Detailed output respects the instance’s Root-only log policy.
+
+Before SteamCMD can change files or Factorio begins replacing them, the node creates `.yukibot-update-pending` in the instance directory. An interruption or failure after this point blocks launches across restarts. Only a successful Update clears a prior failure. Release checks, failed downloads to staging and rejected archives leave the existing launch policy intact.
+
 ### SteamCMD update targets
+
+Discovery, fresh installs and updates resolve relative SteamCMD paths and shell scripts from the directory containing the node’s `configuration.json`. Absolute paths stay unchanged. Bare executable names such as `steamcmd` use `PATH`.
+
+The installer caches anonymous branch listings for 12 hours. Update requests fresh metadata. Steam installs the current build on the chosen branch. A lower Steam build ID, a switch with incomplete build metadata or an unlisted target requires downgrade confirmation.
+
+Where the game permits it, send `custom_branch=true` for an unlisted target with an optional `beta_password`. Steam must confirm the exact branch in the installed manifest’s `MountedConfig`. A successful Update saves supplied passwords in the instance’s `steam_update.branches` configuration. Protect the instance file and its backups.
+
+For a hidden branch, `custom_verify_available` requires the mounted branch and build to match the last successful custom Update. Send `custom_branch=true` to verify that target. If Verify changes the build, another explicit Update is required before the next hidden-branch Verify. Configuring a branch or password alone never establishes eligibility.
 
 Fresh 7 Days to Die instances offer **Vanilla** and **Undead Legacy** installation profiles. Undead Legacy currently pairs game 2.6 (`v2.6`) with UL 2.7.40. It downloads both pinned official release archives, or accepts an absolute path to a complete ZIP already on the selected node. Existing instances cannot be converted. The regular Steam updater is disabled for this profile while overhaul updating is deferred.
 
@@ -430,15 +449,13 @@ Managed UL client packs support Windows and Proton. Extract the ZIP into a match
 
 The client runtime uses the official release's configuration defaults and verifies loader binaries against pinned sizes and SHA-256 digests. Server BepInEx settings, logs, caches, saves, and dedicated-server launchers are excluded. Client overrides are placed relative to the game root; Windows-incompatible names and conflicting archive paths are rejected. UL remains protected in mod management, while its files, version, loader, launcher, and instructions participate in client-pack publication hashing. Recorded asset digests are verified during that same hashing pass. Existing UL packs need republishing after this layout change.
 
-SteamCMD-backed apps fetch their publisher-provided version and beta branches from Steam app metadata, with each app's result cached for 12 hours. SteamCMD installs the current build on that branch—it cannot pin an arbitrary historical build ID unless the publisher exposes that build as a beta branch. Password-protected or custom branches can be declared in the instance's `steam_update.branches` configuration with `beta_password`.
-
 ### Satisfactory first claim
 
 New Satisfactory servers are claimed from the game client. Use the admin password entered during installation when claiming the server; Yukibot waits for that claim and enables API management automatically afterwards.
 
 ### ETS2 and ATS first setup
 
-Euro Truck Simulator 2 and American Truck Simulator dedicated servers install and update through SteamCMD. New installs enable Steam updates automatically. For existing instances, configure `steam_update` in the instance configuration. Select the target branch in **Update**. Each Yukibot instance receives an isolated data home and its selected connection port; the query port is the next port number. Permit both TCP and UDP for that pair (the default is 27015/27016).
+Euro Truck Simulator 2 and American Truck Simulator dedicated servers install and update through SteamCMD. New installs enable Steam updates automatically. For existing instances, configure `steam_update` in the instance configuration. Use the game update API to change the target branch. Each Yukibot instance receives an isolated data home and its selected connection port; the query port is the next port number. Permit both TCP and UDP for that pair (the default is 27015/27016).
 
 SCS requires a package pair exported by a matching game client. Enable the developer console, load a map and run `export_server_packages`. The [Saves API](frontend/APP_SHELL.md#saves-api) accepts `server_packages.sii` and `server_packages.dat` together in one upload. Yukibot blocks startup until both non-empty files are present.
 

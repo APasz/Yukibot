@@ -804,6 +804,7 @@ class NodeApiService:
             supports_saves=app.supports_save_files,
             supports_configs=bool(configs.roots),
             supports_settings=app.supports_settings,
+            supports_updates=app.supports_updates,
             supports_console_actions=bool(
                 getattr(app, "supports_console_actions", False)
             ),
@@ -859,8 +860,6 @@ class NodeApiService:
         player_capacity: int | None = None,
         connected_player_names: tuple[str, ...] = (),
     ) -> NodeAppEntry:
-        update_info = getattr(app, "update_info", None)
-        update_status = getattr(app, "update_status", None)
         return replace(
             self.build_property_entry(app),
             transition_state=(
@@ -872,7 +871,6 @@ class NodeApiService:
             player_capacity=player_capacity,
             connected_player_names=connected_player_names,
             supports_blueprints=bool(getattr(app, "supports_blueprints", False)),
-            supports_updates=update_info is not None,
             steam_update_supported=app.steam_update_supported,
             supports_sevendays_sandbox_options=bool(
                 getattr(app, "supports_sevendays_sandbox_options", False)
@@ -887,8 +885,7 @@ class NodeApiService:
             client_pack_file_previews=self._client_packs.file_previews(app),
             client_pack_automated_changelog=self._client_packs.automated_changelog(app),
             runtime_fault=getattr(app, "runtime_fault", None),
-            update_info=update_info,
-            update_status=update_status,
+            update_progress=app.update_progress,
             map_url=app.public_map_url,
             supports_map=app.supports_map,
         )

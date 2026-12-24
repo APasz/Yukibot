@@ -18,7 +18,6 @@ from web_api.workspace_shell import WorkspaceSection
 from web_api.home_models import (
     HOME_HEARTBEAT_SECONDS,
     HomeApp,
-    UpdateProgress,
     HomeAppState,
     HomeAvailability,
     HomeCapability,
@@ -223,7 +222,7 @@ class ModWebHomeFrontendMixin(ModWebServiceSupport):
         if player_label is None and entry.player_count is not None:
             player_label = str(entry.player_count)
         return HomeApp(
-            update=UpdateProgress.current(entry.update_status),
+            update=entry.update_progress,
             name=entry.name,
             title=entry.friendly,
             href=href,

@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import os
 import re
+import signal
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, TypeGuard, cast
 
+from _async_utils import wait_with_deferred_cancellation
 from apps._config import SteamUpdateBranch, SteamUpdateConfig, SteamUpdatePreset
 from apps._install_types import STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL as STEAM_GAME_SERVER_LOGIN_TOKEN_MANAGEMENT_URL
 
@@ -20,6 +23,7 @@ log = logging.getLogger(__name__)
 
 STEAM_BRANCH_CACHE_TTL_SECONDS: Final[float] = 12 * 60 * 60
 _STEAM_APP_INFO_TIMEOUT_SECONDS: Final[float] = 30.0
+_STEAM_STOP_TIMEOUT_SECONDS: Final[float] = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,19 +129,7 @@ def cached_steam_update_branches(
             >= STEAM_BRANCH_CACHE_TTL_SECONDS
         ):
             return None
-        return _copy_branches(entry.branches)
-
-
-def steam_update_branch_cache_is_fresh(app_id: int) -> bool:
-    """Return whether a Steam branch listing is cached within its 12-hour lifetime."""
-
-    with _STEAM_BRANCH_CACHE_LOCK:
-        entry = _STEAM_BRANCH_CACHE.get(app_id)
-        return (
-            entry is not None
-            and time.monotonic() - entry.captured_at_seconds
-            < STEAM_BRANCH_CACHE_TTL_SECONDS
-        )
+        return entry.branches
 
 
 async def load_steam_update_branches(
@@ -145,18 +137,20 @@ async def load_steam_update_branches(
     *,
     command_prefix: tuple[str, ...],
     working_directory: Path,
+    refresh: bool = False,
 ) -> tuple[SteamUpdateBranch, ...]:
-    """Load an app's Steam branches, sharing a fresh result for twelve hours."""
-
-    cached = cached_steam_update_branches(steam_update.app_id)
-    if cached is not None:
-        return cached
+    """Only anonymous results may enter the shared installer cache."""
+    if not steam_update.login.anonymous:
+        return await _fetch_steam_update_branches(
+            steam_update=steam_update, command_prefix=command_prefix, working_directory=working_directory,
+        )
 
     loop = asyncio.get_running_loop()
     with _STEAM_BRANCH_CACHE_LOCK:
-        cached = cached_steam_update_branches(steam_update.app_id)
-        if cached is not None:
-            return cached
+        if not refresh:
+            cached = cached_steam_update_branches(steam_update.app_id)
+            if cached is not None:
+                return cached
         task = _STEAM_BRANCH_FETCHES.get(steam_update.app_id)
         if task is None or task.done() or task.get_loop() is not loop:
             task = loop.create_task(
@@ -181,6 +175,8 @@ async def load_steam_update_branches(
 def merge_steam_update_branches(
     discovered_branches: Iterable[SteamUpdateBranch],
     configured_branches: Iterable[SteamUpdateBranch],
+    *,
+    include_unlisted: bool = True,
 ) -> tuple[SteamUpdateBranch, ...]:
     """Merge live Steam branches with local labels and beta-password overrides."""
 
@@ -194,7 +190,7 @@ def merge_steam_update_branches(
         branch_key = discovered_branch.branch_id.casefold()
         configured_branch = configured_by_key.get(branch_key)
         if configured_branch is None:
-            merged_branches.append(discovered_branch.model_copy(deep=True))
+            merged_branches.append(discovered_branch)
         else:
             merged_branches.append(
                 discovered_branch.model_copy(
@@ -204,10 +200,13 @@ def merge_steam_update_branches(
                     }
                 )
             )
+        if branch_key in discovered_keys:
+            raise ValueError("Steam returned duplicate branch identifiers.")
         discovered_keys.add(branch_key)
-    for configured_branch in configured_branch_list:
-        if configured_branch.branch_id.casefold() not in discovered_keys:
-            merged_branches.append(configured_branch.model_copy(deep=True))
+    if include_unlisted:
+        merged_branches.extend(
+            branch for branch in configured_branch_list if branch.branch_id.casefold() not in discovered_keys
+        )
     return tuple(merged_branches)
 
 
@@ -215,7 +214,7 @@ def build_steamcmd_login_arguments(steam_update: SteamUpdateConfig) -> tuple[str
     """Return the SteamCMD login arguments for a configured account."""
 
     login = steam_update.login
-    if login.username.casefold() == "anonymous":
+    if login.anonymous:
         return ("+login", login.username)
     if login.password is None:
         raise ValueError("Steam login password is required for non-anonymous logins.")
@@ -236,6 +235,61 @@ def build_steamcmd_app_info_command(
     return command
 
 
+class SteamCmdLaunchError(RuntimeError):
+    """SteamCMD could not start and has not touched the installation."""
+
+
+async def launch_steamcmd(command: Sequence[str], *, cwd: Path) -> asyncio.subprocess.Process:
+    """Keep ownership through cancellation, even before the OS returns a process handle."""
+    creation = asyncio.create_task(asyncio.create_subprocess_exec(
+        *command, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        start_new_session=os.name == "posix",
+    ))
+    try:
+        cancelled = await wait_with_deferred_cancellation(creation)
+    except (OSError, ValueError) as error:
+        raise SteamCmdLaunchError(f"Could not start SteamCMD ({type(error).__name__}).") from None
+    process = creation.result()
+    if cancelled:
+        await stop_steamcmd(process)
+        raise asyncio.CancelledError
+    return process
+
+
+def _signal_steamcmd(process: asyncio.subprocess.Process, *, kill: bool) -> None:
+    try:
+        if os.name == "posix":
+            # SteamCMD can be a shell script. Its worker inherits the private process group.
+            os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
+        elif kill:
+            process.kill()
+        else:
+            process.terminate()
+    except ProcessLookupError:
+        pass
+
+
+async def stop_steamcmd(process: asyncio.subprocess.Process) -> None:
+    """Reap the process and drain both pipes before releasing its installation."""
+    async def drain(stream: asyncio.StreamReader | None) -> None:
+        if stream is not None:
+            while await stream.read(65536):
+                pass
+
+    async def stop() -> None:
+        _signal_steamcmd(process, kill=False)
+        # A wrapper can exit before its children, leaving its output pipes open.
+        completion = asyncio.gather(process.wait(), drain(process.stdout), drain(process.stderr))
+        try:
+            async with asyncio.timeout(_STEAM_STOP_TIMEOUT_SECONDS):
+                await asyncio.shield(completion)
+        except TimeoutError:
+            _signal_steamcmd(process, kill=True)
+            await completion
+
+    await wait_with_deferred_cancellation(asyncio.create_task(stop()))
+
+
 async def _fetch_steam_update_branches(
     *,
     steam_update: SteamUpdateConfig,
@@ -252,23 +306,13 @@ async def _fetch_steam_update_branches(
         steam_update.app_id,
         working_directory,
     )
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        cwd=str(working_directory),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    process = await launch_steamcmd(command, cwd=working_directory)
     try:
         stdout, stderr = await asyncio.wait_for(
             process.communicate(), timeout=_STEAM_APP_INFO_TIMEOUT_SECONDS
         )
     except BaseException as xcp:
-        if process.returncode is None:
-            try:
-                process.terminate()
-                await process.wait()
-            except ProcessLookupError:
-                pass
+        await stop_steamcmd(process)
         if isinstance(xcp, TimeoutError):
             raise RuntimeError(
                 f"SteamCMD branch discovery timed out for app {steam_update.app_id}."
@@ -281,17 +325,17 @@ async def _fetch_steam_update_branches(
             f"SteamCMD branch discovery failed for app {steam_update.app_id} with exit code {process.returncode}."
         )
     branches = parse_steam_app_info_branches(output, app_id=steam_update.app_id)
-    with _STEAM_BRANCH_CACHE_LOCK:
-        _STEAM_BRANCH_CACHE[steam_update.app_id] = _SteamBranchCacheEntry(
-            branches=_copy_branches(branches),
-            captured_at_seconds=time.monotonic(),
-        )
+    if steam_update.login.anonymous:
+        with _STEAM_BRANCH_CACHE_LOCK:
+            _STEAM_BRANCH_CACHE[steam_update.app_id] = _SteamBranchCacheEntry(
+                branches=branches, captured_at_seconds=time.monotonic(),
+            )
     log.info(
         "Discovered Steam branches: app_id=%s count=%s",
         steam_update.app_id,
         len(branches),
     )
-    return _copy_branches(branches)
+    return branches
 
 
 def parse_steam_app_info_branches(
@@ -332,7 +376,17 @@ def parse_steam_app_info_branches(
             if isinstance(raw_description, str) and raw_description.strip()
             else None
         )
-        branches.append(SteamUpdateBranch(branch_id=raw_branch_id, label=label))
+        raw_build = raw_branch.get("buildid")
+        build = None if raw_build in (None, "", "0") else raw_build
+        if build is not None and (not isinstance(build, str) or not build.isdecimal()):
+            raise ValueError("Steam branch build ID is invalid.")
+        password_required = raw_branch.get("pwdrequired", "0")
+        if password_required not in ("0", "1"):
+            raise ValueError("Steam branch password requirement is invalid.")
+        branches.append(SteamUpdateBranch(
+            branch_id=raw_branch_id, label=label, build_id=int(build) if build is not None else None,
+            password_required=password_required == "1",
+        ))
     if not branches:
         raise ValueError(
             f"Steam app info for {app_id} does not list any depot branches."
@@ -460,6 +514,8 @@ def _parse_steam_keyvalues_block(
         if token == "{":
             raise ValueError(f"{source_label} contains an unexpected opening brace.")
         key = token
+        if key in payload:
+            raise ValueError(f"{source_label} contains a duplicate key {key!r}.")
         index += 1
         if index >= len(tokens):
             raise ValueError(f"{source_label} is missing a value for {key!r}.")
@@ -486,17 +542,14 @@ def _decode_steamcmd_output(value: bytes | None) -> str:
     return "" if value is None else value.decode(encoding="utf-8", errors="replace")
 
 
-def _copy_branches(
-    branches: Iterable[SteamUpdateBranch],
-) -> tuple[SteamUpdateBranch, ...]:
-    return tuple(branch.model_copy(deep=True) for branch in branches)
-
-
 def _discard_completed_steam_branch_fetch(
     *,
     app_id: int,
     task: asyncio.Future[tuple[SteamUpdateBranch, ...]],
 ) -> None:
+    # A shielded discovery can outlive every waiter.
+    if not task.cancelled():
+        task.exception()
     with _STEAM_BRANCH_CACHE_LOCK:
         if _STEAM_BRANCH_FETCHES.get(app_id) is task:
             _STEAM_BRANCH_FETCHES.pop(app_id, None)

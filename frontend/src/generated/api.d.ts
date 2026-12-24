@@ -1594,6 +1594,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/{node_name}/{app_name}/update/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalogue */
+        get: operations["workspace_update_catalogue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/{node_name}/{app_name}/update/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start */
+        post: operations["workspace_update_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/{node_name}/{app_name}/saves/catalogue": {
         parameters: {
             query?: never;
@@ -2002,6 +2036,113 @@ export interface components {
         };
         /** @enum {unknown} */
         AppSettingsPageSize: 8 | 16 | 32 | "all";
+        /** AppUpdateBranchState */
+        AppUpdateBranchState: {
+            /** Branch Id */
+            branch_id: string;
+            /** Label */
+            label: string;
+            /** Version */
+            version?: string | null;
+            /** Build Id */
+            build_id?: number | null;
+            /**
+             * Password Required
+             * @default false
+             */
+            password_required: boolean;
+            /**
+             * Password Saved
+             * @default false
+             */
+            password_saved: boolean;
+            /**
+             * Confirm Downgrade
+             * @default false
+             */
+            confirm_downgrade: boolean;
+            /** Verify Blocked */
+            verify_blocked?: string | null;
+        };
+        /** AppUpdateInfo */
+        AppUpdateInfo: {
+            provider_kind: components["schemas"]["AppUpdateProviderKind"];
+            /** Provider Label */
+            provider_label: string;
+            /** Selected Branch Id */
+            selected_branch_id: string;
+            /** Branches */
+            branches: components["schemas"]["AppUpdateBranchState"][];
+            /** Installed Version */
+            installed_version?: string | null;
+            /** App Id */
+            app_id?: number | null;
+            /** Installed Build Id */
+            installed_build_id?: number | null;
+            /** Installed Branch Id */
+            installed_branch_id?: string | null;
+            /**
+             * Allows Custom Branch
+             * @default false
+             */
+            allows_custom_branch: boolean;
+            /**
+             * Custom Verify Available
+             * @default false
+             */
+            custom_verify_available: boolean;
+            /**
+             * Recovery Required
+             * @default false
+             */
+            recovery_required: boolean;
+        };
+        /**
+         * AppUpdateOperationKind
+         * @enum {string}
+         */
+        AppUpdateOperationKind: "update" | "verify";
+        /**
+         * AppUpdateProviderKind
+         * @enum {string}
+         */
+        AppUpdateProviderKind: "steamcmd" | "factorio";
+        /**
+         * AppUpdateState
+         * @enum {string}
+         */
+        AppUpdateState: "idle" | "running" | "succeeded" | "failed";
+        /** AppUpdateStatus */
+        AppUpdateStatus: {
+            state: components["schemas"]["AppUpdateState"];
+            /** Summary */
+            summary: string;
+            operation_kind?: components["schemas"]["AppUpdateOperationKind"] | null;
+            /** Target Branch Id */
+            target_branch_id?: string | null;
+            /**
+             * Custom Branch
+             * @default false
+             */
+            custom_branch: boolean;
+            /** Previous Version */
+            previous_version?: string | null;
+            /** Resulting Version */
+            resulting_version?: string | null;
+            /** Progress Percent */
+            progress_percent?: number | null;
+            /** Detail */
+            detail?: string | null;
+            /**
+             * Log Lines
+             * @default []
+             */
+            log_lines: string[];
+            /** Started At Unix Ms */
+            started_at_unix_ms?: number | null;
+            /** Finished At Unix Ms */
+            finished_at_unix_ms?: number | null;
+        };
         /**
          * ApplyTiming
          * @enum {string}
@@ -6035,12 +6176,51 @@ export interface components {
             label?: string | null;
             shape: components["schemas"]["SettingShape"];
         };
+        /** UpdateCatalogue */
+        UpdateCatalogue: {
+            info: components["schemas"]["AppUpdateInfo"];
+            revision: components["schemas"]["UpdateRevision"];
+            /** Checked At Unix Ms */
+            checked_at_unix_ms: number | null;
+            /** Blocked */
+            blocked: string | null;
+            /** Can View Logs */
+            can_view_logs: boolean;
+            attempt: components["schemas"]["AppUpdateStatus"] | null;
+        };
+        /** UpdateCommand */
+        UpdateCommand: {
+            /** Expected Branch Id */
+            expected_branch_id: string;
+            /** Update Branch Id */
+            update_branch_id: string;
+            revision: components["schemas"]["UpdateRevision"];
+            /**
+             * Confirm Downgrade
+             * @default false
+             */
+            confirm_downgrade: boolean;
+            /**
+             * Custom Branch
+             * @default false
+             */
+            custom_branch: boolean;
+            /** Beta Password */
+            beta_password?: string | null;
+            action: components["schemas"]["AppUpdateOperationKind"];
+        };
         /** UpdateProgress */
         UpdateProgress: {
             /** Label */
             label: string;
             /** Percent */
             percent: number | null;
+        };
+        UpdateRevision: string;
+        /** UpdateStarted */
+        UpdateStarted: {
+            /** Message */
+            message: string;
         };
         /** UploadArchiveSource */
         UploadArchiveSource: {
@@ -9303,6 +9483,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeFactorioModSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_update_catalogue: {
+        parameters: {
+            query?: {
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCatalogue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workspace_update_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_name: string;
+                app_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStarted"];
                 };
             };
             /** @description Validation Error */

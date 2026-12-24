@@ -140,6 +140,13 @@ class BrowserIdentityPresenter(Protocol):
     def __call__(self, user: ModWebUser, *, settings: ModWebUserSettings | None = None) -> BrowserIdentity: ...
 
 
+class RemoteAppMutation(Protocol):
+    async def __call__(
+        self, node: ModWebNodeLink, app_name: str, mutation: NodeAppMutationRequest, user: ModWebUser,
+        timeout_seconds: float = ...,
+    ) -> NodeAppMutationResult: ...
+
+
 class ModWebServiceSupport:
     _backend: ModWebDashboardBackend = cast(ModWebDashboardBackend, cast(object, None))
     _mirrors: MirrorService | None = None
@@ -782,7 +789,7 @@ class ModWebServiceSupport:
     @overload
     def __getattr__(
         self, name: Literal["_remote_app_mutation_async"]
-    ) -> Callable[[ModWebNodeLink, str, NodeAppMutationRequest, ModWebUser], Awaitable[NodeAppMutationResult]]: ...
+    ) -> RemoteAppMutation: ...
 
     @overload
     def __getattr__(self, name: Literal["_remote_app_entry_async"]) -> Callable[..., Awaitable[NodeAppEntry]]: ...

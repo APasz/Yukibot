@@ -148,6 +148,25 @@ def test_running_update_excludes_launch_and_removal(instance: tuple[App_Manager,
     assert app.directory.exists()
 
 
+def test_interrupted_update_blocks_launch_across_node_restarts(
+    instance: tuple[App_Manager, _DummyApp],
+) -> None:
+    manager, app = instance
+    manager.apps[app.name] = app
+    app.update_guard.begin()
+    # Reconstruct from disk, with no updater or in-memory attempt left.
+    app._update_guard = None
+    blocker = manager.start_blocker(app)
+    assert blocker is not None and blocker.kind is AppStartBlockerKind.UPDATE_REQUIRED
+    assert app.name in manager._admission.summary().blocked_ids
+    with pytest.raises(RuntimeError, match="Run Update"):
+        asyncio.run(manager.launch(app))
+    with manager.instance_maintenance(app):
+        app.update_guard.clear()
+    app._update_guard = None
+    assert manager.start_blocker(app) is None
+
+
 def test_dashboard_launch_propagates_runtime_errors_and_cancellation(
     instance: tuple[App_Manager, _DummyApp],
     monkeypatch: pytest.MonkeyPatch,
