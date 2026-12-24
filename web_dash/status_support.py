@@ -13,7 +13,6 @@ from web_api.status_content import status_svg_markup as _status_svg_markup
 
 from _async_utils import run_blocking
 from _utils import Utilities
-from currency_conversion import CurrencyConverter
 from relay_notices import (
     AppLifecycleNotice,
     AppLifecycleState,
@@ -157,7 +156,6 @@ __all__ = (
     "ChatMediaProvider",
     "ChatMessageReference",
     "ChatReferenceKind",
-    "CurrencyConverter",
     "Decimal",
     "GameDeathKind",
     "GameDeathNotice",

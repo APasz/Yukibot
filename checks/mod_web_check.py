@@ -114,7 +114,8 @@ from chat_hub import (
 from checks.mod_page_helpers import mod_entry, mod_list, page_context
 from apps._names import NameGroup
 from config import BotConfiguration, BotMetadataSnapshot, ModWebServerConfig
-from currency_conversion import CurrencyConversionBatch, CurrencyRateProvider
+from currency_conversion import CurrencyConversionBatch
+from currency_rates import CurrencyRateProvider
 from deployment_metadata import DeploymentMetadata
 from web_dash.browser import browser_deployment
 from font_assets import FontAssetEntry, font_assets
@@ -19463,95 +19464,88 @@ class ModWebTests(unittest.TestCase):
         currency_item = next(item for item in ui.menu_items if item.text == "Currency")
         if currency_item.on_click is None:
             raise AssertionError("Currency menu item is missing a click handler.")
-        with patch(
-            "web_dash.status_currency_converter.CurrencyConverter.cached_ecb_conversion_batch",
-            return_value=CurrencyConversionBatch(
-                amounts={currency: Decimal("1") for currency in config.SUPPORTED_CURRENCY},
+        def currency_batch(amount: str, *, age_days: int = 0) -> CurrencyConversionBatch:
+            age = timedelta(days=age_days)
+            return CurrencyConversionBatch(
+                amounts={currency: Decimal(amount) for currency in config.Currency},
                 provider=CurrencyRateProvider.ECB,
-                as_of=date(2026, 7, 17),
-                age=timedelta(days=7),
-            ),
+                as_of=date(2026, 7, 24) - age,
+                age=age,
+            )
+
+        converter = "web_dash.status_currency_converter.convert_currency"
+        with patch(
+            "web_dash.status_currency_converter.cached_conversion_batch", return_value=currency_batch("1", age_days=7),
         ):
             currency_item.on_click(None)
         self.assertTrue(ui.dialogs[0].opened)
         self.assertTrue(ui.columns[-1].visible)
-        with patch(
-            "web_dash.status_currency_converter.CurrencyConverter.convert_all_with_ecb_metadata",
-            new=AsyncMock(
-                return_value=CurrencyConversionBatch(
-                    amounts={currency: Decimal("1.5") for currency in config.SUPPORTED_CURRENCY},
-                    provider=CurrencyRateProvider.ECB,
-                    as_of=date(2026, 7, 24),
-                    age=timedelta(),
-                )
-            ),
-        ):
 
-            async def _run_currency_timer() -> None:
-                task = cast(Awaitable[None], ui.timers[-1]())
-                await task
+        async def run_currency_timer() -> None:
+            await cast(Awaitable[None], ui.timers[-1]())
 
-            asyncio.run(_run_currency_timer())
+        with patch(converter, return_value=currency_batch("1.5")):
+            asyncio.run(run_currency_timer())
         self.assertIn("ECB rates as of 24 Jul", [label.text for label in ui.labels])
-        self.assertEqual(
-            ui.tables[-1].rows[0],
-            {"symbol": "A$", "currency": "AUD", "amount": "1.500"},
-        )
+        self.assertEqual(ui.tables[-1].rows[0], {"symbol": "A$", "currency": "AUD", "amount": "1.500"})
         self.assertFalse(ui.columns[-1].visible)
         live_fallback_button = next(button for button in ui.buttons if button.text == "Live fallback")
-        if live_fallback_button.on_click is None:
-            raise AssertionError("INDEV live fallback button is missing a click handler.")
+        assert live_fallback_button.on_click is not None
         live_fallback_button.on_click(None)
         self.assertTrue(ui.columns[-1].visible)
-        currency_amount_input = ui.inputs[-1]
-        currency_amount_input.value = "2"
-        with patch(
-            "web_dash.status_currency_converter.CurrencyConverter.convert_all_with_ecb_metadata",
-            new=AsyncMock(
-                return_value=CurrencyConversionBatch(
-                    amounts={currency: Decimal("3") for currency in config.SUPPORTED_CURRENCY},
-                    provider=CurrencyRateProvider.ECB,
-                    as_of=date(2026, 7, 24),
-                    age=timedelta(),
-                )
-            ),
-        ):
+        amount_input = ui.inputs[-1]
+        source_input, target_input = ui.selects[-2:]
 
-            async def _run_amount_update() -> None:
-                amount_handler = cast(
-                    Callable[[object | None], Awaitable[None]],
-                    currency_amount_input.handlers["update:model-value"],
-                )
-                await amount_handler(SimpleNamespace(args="2"))
+        async def update_currency(control: FakeInput, value: object) -> None:
+            control.value = value
+            event = SimpleNamespace(args=value)
+            await cast(Awaitable[None], control.handlers["update:model-value"](event))
 
-            asyncio.run(_run_amount_update())
-        self.assertEqual(
-            ui.tables[-1].rows[0],
-            {"symbol": "A$", "currency": "AUD", "amount": "3.000"},
-        )
-        currency_source_input = ui.selects[-2]
-        source_conversion = AsyncMock(
-            return_value=CurrencyConversionBatch(
-                amounts={currency: Decimal("4") for currency in config.SUPPORTED_CURRENCY},
-                provider=CurrencyRateProvider.ECB,
-                as_of=date(2026, 7, 24),
-                age=timedelta(),
-            )
-        )
-        with patch(
-            "web_dash.status_currency_converter.CurrencyConverter.convert_all_with_ecb_metadata",
-            new=source_conversion,
-        ):
+        async def change_target_during_lookup() -> None:
+            started = asyncio.Event()
+            finish = asyncio.Event()
 
-            async def _run_source_update() -> None:
-                source_handler = cast(
-                    Callable[[object | None], Awaitable[None]],
-                    currency_source_input.handlers["update:model-value"],
-                )
-                await source_handler(SimpleNamespace(args={"value": 4, "label": "GBP"}))
+            async def delayed(**_: object) -> CurrencyConversionBatch:
+                started.set()
+                await finish.wait()
+                return currency_batch("3")
 
-            asyncio.run(_run_source_update())
+            with patch(converter, side_effect=delayed):
+                pending = asyncio.create_task(update_currency(amount_input, "2"))
+                await asyncio.wait_for(started.wait(), timeout=2)
+                target_input.trigger("update:model-value", "CHF")
+                finish.set()
+                await pending
+
+        asyncio.run(change_target_during_lookup())
+        self.assertEqual(ui.tables[-1].rows[0], {"symbol": "A$", "currency": "AUD", "amount": "3.000"})
+        with patch(converter, return_value=currency_batch("4")) as source_conversion:
+            asyncio.run(update_currency(source_input, {"value": 4, "label": "GBP"}))
         source_conversion.assert_awaited_once_with(amount=Decimal("2"), src=config.Currency.GBP)
+        with patch(converter, return_value=None):
+            asyncio.run(update_currency(amount_input, "2"))
+        self.assertTrue(ui.columns[-1].visible)
+        self.assertEqual(ui.tables[-1].rows[0]["amount"], "—")
+        self.assertIn("Reference rates are unavailable.", [label.text for label in ui.labels])
+
+        async def fetch_backup() -> None:
+            fetch = next(button for button in ui.buttons if button.text == "Fetch")
+            callback = cast(Callable[[object | None], Awaitable[None]], fetch.on_click)
+            await callback(None)
+
+        with patch(converter, return_value=currency_batch("7")) as backup:
+            asyncio.run(fetch_backup())
+        backup.assert_awaited_once_with(
+            amount=Decimal("2"), src=config.Currency.GBP, dst=config.Currency.CHF, use_backup=True,
+        )
+        self.assertIn("7.000 CHF · ECB rates as of 24 Jul", [label.text for label in ui.labels])
+        with patch(converter) as invalid_conversion:
+            asyncio.run(update_currency(amount_input, "1,234"))
+            invalid_conversion.assert_not_awaited()
+        self.assertFalse(ui.columns[-1].visible)
+        self.assertNotIn("7.000 CHF · ECB rates as of 24 Jul", [label.text for label in ui.labels])
+        self.assertTrue(any((label.text or "").startswith("Ambiguous amount") for label in ui.labels))
+
         time_item = next(item for item in ui.menu_items if item.text == "Discord Time")
         if time_item.on_click is None:
             raise AssertionError("Time menu item is missing a click handler.")

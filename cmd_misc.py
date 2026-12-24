@@ -20,20 +20,22 @@ import hikari
 import lightbulb
 from pydantic import JsonValue
 
-import _errors
-import config
 from _async_utils import run_blocking
 from _discord import Distils
 from _file import atomic_write_files
 from _json_data import decode_json
 from _security import Access_Control
 from _utils import Utilities
-from currency_conversion import CurrencyConverter
+from currency_amounts import format_currency_amount, parse_currency_input
+from currency_conversion import convert_currency
+from currency_definitions import Currency
+from currency_rates import CurrencyRateProvider
 from standard_drinks import format_standard_drink_range, standard_drink_conversion, standard_drink_units
 
 log = logging.getLogger(__name__)
 
 group_misc = lightbulb.Group("misc", "Misc commands")
+MAX_INLINE_LEN = 1800
 
 
 class TZ_LOCS(StrEnum):
@@ -136,14 +138,18 @@ class CMD_MiscCurrency(
     lightbulb.SlashCommand,
     name="currency",
     description="Convert currency, e.g. 10aud",
-    hooks=[lightbulb.prefab.sliding_window(len(config.SUPPORTED_CURRENCY) * 2, 1, "global")],
+    hooks=[lightbulb.prefab.sliding_window(len(Currency) * 2, 1, "global")],
 ):
     value = lightbulb.string("value", "Amount and currency '10AUD' 'AUD 10' '10+20%aud' 'Aud 10-3'")
     to = lightbulb.string(
         "to",
         "Currency to convert to",
-        choices=[lightbulb.Choice(c.name, c.name) for c in config.SUPPORTED_CURRENCY],
+        choices=[lightbulb.Choice(c.name, c.name) for c in Currency],
         default=None,
+    )
+
+    backup = lightbulb.boolean(
+        "backup", "Allow one shared backup quote for a specific target if rates are stale or missing", default=False,
     )
 
     @lightbulb.invoke
@@ -152,31 +158,34 @@ class CMD_MiscCurrency(
         await ctx.defer()
         log.info("Misc.Currency: %s", ctx.user.display_name)
 
-        token = "".join(character for character in self.value.strip() if character.isalpha()).upper()
-        parsed_amount = CurrencyConverter.parse_amount(re.sub(r"[A-Za-z]", " ", self.value))
-        if parsed_amount is None or parsed_amount.amount == 0:
-            raise _errors.Missing("Number")
-        if not token:
-            raise _errors.Unparseable(f"Input: {self.value}")
-        if (src := config.CURRENCY_MAP.get(token)) is None:
-            raise _errors.Unsupported(f"Currency: {token}")
-        amount = parsed_amount.amount
-        if self.to:
-            targets = [config.Currency[self.to.upper()]]
-            batch = None
+        try:
+            src, parsed = parse_currency_input(self.value)
+            dst = Currency(self.to.upper()) if self.to else None
+            batch = await convert_currency(amount=parsed.amount, src=src, dst=dst, use_backup=self.backup)
+        except (ValueError, RuntimeError) as error:
+            await ctx.respond(str(error))
+            return
+        if batch is None:
+            await ctx.respond(
+                "Reference rates are unavailable. Choose a target and enable `backup` to request a shared quote."
+            )
+            return
+        expression = f" ({parsed.expression})" if parsed.expression else ""
+        lines = [f"**{format_currency_amount(parsed.amount)} {src.name}**{expression} converts to:"]
+        lines.extend(
+            f"{target.name}: {format_currency_amount(amount)}"
+            for target, amount in batch.amounts.items()
+            if dst is not None or target is not src
+        )
+        if batch.is_stale:
+            lines.append(f"⚠ {batch.summary}")
+        elif batch.provider is CurrencyRateProvider.EXCHANGE_RATE_HOST:
+            lines.append(batch.summary)
+        message = "\n".join(lines)
+        if len(message) > MAX_INLINE_LEN:
+            await ctx.respond(lines[0], attachment=hikari.Bytes(message.encode(), "currency.txt"))
         else:
-            targets = [currency for currency in config.SUPPORTED_CURRENCY if currency != src]
-            batch = await CurrencyConverter.convert_all_with_metadata(amount=amount, src=src)
-
-        lines: list[str] = []
-        for target in targets:
-            result = batch.amounts[target] if batch is not None else await CurrencyConverter.convert(amount, src, target)
-            formatted = f"{result:,.3f}" if result is not None else "**error**"
-            lines.append(f"{target.name}: {formatted}")
-
-        expression = f" ({parsed_amount.expression})" if parsed_amount.expression else ""
-        header = f"**{amount:,.3f} {src.name}**{expression} converts to:\n"
-        await ctx.respond(header + "\n".join(sorted(lines)))
+            await ctx.respond(message)
 
 
 @group_misc.register
@@ -243,7 +252,6 @@ class CMD_MiscPFP(
         await ctx.respond(target.display_name, attachment=hikari.Bytes(avatar_bytes, filename))
 
 
-MAX_INLINE_LEN = 1800
 MAX_ITEMS = 10_000
 EMBED_MAX_FIELDS = 25
 EMBED_MAX_TOTAL = 6000

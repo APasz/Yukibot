@@ -28,6 +28,12 @@ from apps._property_models import ResourcePointValue as ResourcePointValue
 from archive_safety import ZipArchiveLimits
 from bot_profiles import BotProfileName as BotProfileName
 from country import Country as Country
+from currency_definitions import (
+    CURRENCY_COUNTRIES as CURRENCY_COUNTRIES,
+    CURRENCY_MAP as CURRENCY_MAP,
+    SUPPORTED_CURRENCY as SUPPORTED_CURRENCY,
+    Currency as Currency,
+)
 from deployment_metadata import DeploymentMetadata, load_deployment_metadata, parse_optional_deployment_revision
 from discord_activity import DiscordActivityField as DiscordActivityField
 from env_files import environment_file_path as _environment_file_path
@@ -303,71 +309,8 @@ class ID_Platforms(enum.StrEnum):
     epic_games = "Epic Games"
 
 
-class Currency(enum.StrEnum):
-    AUD = enum.auto()
-    CHF = enum.auto()
-    DKK = enum.auto()
-    EUR = enum.auto()
-    GBP = enum.auto()
-    HUF = enum.auto()
-    JPY = enum.auto()
-    NOK = enum.auto()
-    SEK = enum.auto()
-    USD = enum.auto()
-
-    @property
-    def symbol(self) -> str:
-        match self:
-            case Currency.AUD:
-                return "A$"
-            case Currency.CHF:
-                return "CHF"
-            case Currency.DKK | Currency.NOK | Currency.SEK:
-                return "kr"
-            case Currency.EUR:
-                return "€"
-            case Currency.GBP:
-                return "£"
-            case Currency.HUF:
-                return "Ft"
-            case Currency.JPY:
-                return "¥"
-            case Currency.USD:
-                return "$"
-
-
-SUPPORTED_CURRENCY: dict[Currency, set[str]] = {
-    Currency.AUD: {"A$", "$A", "AU$", "$AU", "AUD$", "$AUD", "AUD"},
-    Currency.CHF: {"CHF", "SFR", "FR"},
-    Currency.DKK: {"DKK"},
-    Currency.EUR: {"€", "EURO", "EUR"},
-    Currency.GBP: {"£", "GBP"},
-    Currency.HUF: {"Ft", "HUF"},
-    Currency.JPY: {"¥", "JPY", "YEN"},
-    Currency.NOK: {"NOK"},
-    Currency.SEK: {"SEK"},
-    Currency.USD: {"US$", "$US", "$USD", "USD$", "$", "USD"},
-}
-
 STANDARD_DRINK_COUNTRIES: dict[str, Country] = {
     definition.unit: definition.country for definition in STANDARD_DRINK_DEFINITIONS
-}
-CURRENCY_COUNTRIES: dict[Country, Currency] = {
-    Country.AUSTRALIA: Currency.AUD,
-    Country.BELGIUM: Currency.EUR,
-    Country.DENMARK: Currency.DKK,
-    Country.FINLAND: Currency.EUR,
-    Country.FRANCE: Currency.EUR,
-    Country.GERMANY: Currency.EUR,
-    Country.HUNGARY: Currency.HUF,
-    Country.IRELAND: Currency.EUR,
-    Country.JAPAN: Currency.JPY,
-    Country.NETHERLANDS: Currency.EUR,
-    Country.NORWAY: Currency.NOK,
-    Country.SWEDEN: Currency.SEK,
-    Country.SWITZERLAND: Currency.CHF,
-    Country.UNITED_KINGDOM: Currency.GBP,
-    Country.UNITED_STATES: Currency.USD,
 }
 
 
@@ -380,6 +323,7 @@ def supported_conversion_countries() -> tuple[Country, ...]:
 PUBLIC_IP_SOURCE_URL: str = "https://api.ipify.org"
 EXCHANGE_RATE_ADDR: str = "https://api.exchangerate.host/convert"
 CURRENCY_RATE_SNAPSHOT: Path = Path("currency_rates.json")
+CURRENCY_FALLBACK_STATE: Path = Path(".yukibot/currency/fallback.json")
 FILE_USERS: Path = Path("users.json")
 DISCORD_NAMES: Path = Path("discord_names.json")
 USER_SETTINGS: Path = Path("user_settings.json")
@@ -1859,21 +1803,6 @@ MUSIC_YTDLP_COOKIE_FILE = (
 )
 MUSIC_YTDLP_YOUTUBE_EXTRACTOR_ARGS = _env_settings.music_ytdlp_youtube_extractor_args
 
-
-def checksort_currencies(currencies: dict[Currency, set[str]]) -> dict[str, Currency]:
-    """Build alias->code map with uppercase normalisation and collision warning."""
-    mapping: dict[str, Currency] = {}
-    for cur, syms in currencies.items():
-        for sym in syms:
-            key = sym.strip().upper()
-            if key in mapping and mapping[key] != cur:
-                print(f"Currency Collision: {sym}@{cur} > {mapping[key]}")
-                continue
-            mapping[key] = cur
-    return mapping
-
-
-CURRENCY_MAP = checksort_currencies(SUPPORTED_CURRENCY)
 
 UPLOAD_CLEAR_TIME = timedelta(hours=UPLOAD_CLEAR_HOURS)
 TENOR_ADDR = "tenor.com/view"

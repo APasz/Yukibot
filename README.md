@@ -297,6 +297,16 @@ Yuki is always the data authority. It reads and writes `users.json` and `discord
 
 Sister bots also push a typed bot-metadata snapshot to Yuki through the same authority API. The current snapshot includes per-bot OAuth overrides, and the payload is structured to grow into other sections later such as apps, mods, or feature flags.
 
+### Currency
+
+The dashboard and `/misc currency` accept one addition, subtraction or percentage adjustment, such as `10+20%`. Discord accepts a currency code or unambiguous symbol before or after the expression. Both decimal conventions work, including `1,234.50`, `1.234,50`, `1 234,50` and `1’234.50`. For ambiguous inputs like `1,234`, enter `1234` for thousands or `1,2340` for a decimal.
+
+Yuki checks rates on demand once per weekday publication period, starting at 16:10 Brussels time. It tries ECB first and Frankfurter only on failure. It skips external reference requests on weekends. Only Yuki contacts providers. Other instances use the authenticated authority endpoints `GET /authority/currency/reference` and `POST /authority/currency/rate`.
+
+During outages, each profile keeps using its last good sheet. Yuki stores its sheet and refresh attempts in `currency_rates.json`. Remote profiles save their copies under `DATA_AUTHORITY_CACHE_DIR/<profile>/currency_rates.json`, using an existing local sheet on first run. This lets the development cluster share a working directory without overwriting Yuki’s refresh state.
+
+When rates are missing or at least seven days old, use **Fetch** in the dialog or set both `to` and `backup: true` on Discord. The optional exchangerate.host key (`EXG_TOKEN`) belongs on Yuki. Everyone shares two backup attempts per UTC day, including failed calls. Yuki stores the count and 24-hour quotes in `.yukibot/currency/fallback.json`. A cached quote works in either direction. Only the currency pair is sent for a unit quote.
+
 ### Public Address
 
 `PUBLIC_BASE_URL` is the public base users type into a browser or game client to reach the server.

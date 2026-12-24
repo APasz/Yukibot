@@ -87,12 +87,14 @@ class AuthorityClient:
             response.raise_for_status()
             return _json_object(cast(object, response.json()), label="Authority response")
 
-    def post_json(self, path: str, payload: Mapping[str, object]) -> dict[str, object]:
+    def post_json(
+        self, path: str, payload: Mapping[str, object], *, timeout: float | None = None
+    ) -> dict[str, object]:
         with _http_sessions.session().post(
             self._url(path),
             json=cast(Mapping[str, JsonValue], dict(payload)),
             headers=self._headers,
-            timeout=self.timeout,
+            timeout=self.timeout if timeout is None else timeout,
         ) as response:
             response.raise_for_status()
             return _json_object(cast(object, response.json()), label="Authority response")

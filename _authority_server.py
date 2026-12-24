@@ -14,6 +14,9 @@ import config
 from _authority import AUTHORITY_HEALTH_PATH, AuthorityHealth, AuthorityResource, read_json_object, write_json_object
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from config import BotConfiguration, BotMetadataSnapshot
+from currency_conversion import reference_rates
+from currency_fallback import CURRENCY_RATE_PATH, FALLBACK_RESULT, CurrencyPair, fallback_rate
+from currency_rates import REFERENCE_RATES_PATH
 from identity import Name_Cache
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
@@ -71,6 +74,8 @@ class AuthorityServer:
 
         app: Application = web.Application(middlewares=[self._auth_middleware])
         _ = app.router.add_get(path=AUTHORITY_HEALTH_PATH, handler=self._handle_health)
+        _ = app.router.add_get(path=REFERENCE_RATES_PATH, handler=self._handle_reference_rates)
+        _ = app.router.add_post(path=CURRENCY_RATE_PATH, handler=self._handle_currency_rate)
         _ = app.router.add_get(path="/authority/bots", handler=self._handle_bots)
         _ = app.router.add_post(path="/authority/bots/sync", handler=self._handle_bots_sync)
         _ = app.router.add_get(path="/authority/users", handler=self._handle_users)
@@ -115,6 +120,25 @@ class AuthorityServer:
     async def _handle_health(self, request: web.Request) -> web.Response:
         del request
         return web.Response(text=_HEALTH_RESPONSE, content_type="application/json", headers={"Cache-Control": "no-store"})
+
+    async def _handle_reference_rates(self, request: web.Request) -> web.Response:
+        del request
+        rates = await reference_rates.latest()
+        return web.json_response(
+            data={"data": rates.model_dump(mode="json")}, headers={"Cache-Control": "no-store"}
+        )
+
+    async def _handle_currency_rate(self, request: web.Request) -> web.Response:
+        try:
+            pair = CurrencyPair.model_validate_json(await request.read(), strict=True)
+        except ValueError as error:
+            raise web.HTTPBadRequest(text="Invalid currency pair.") from error
+        if not (await reference_rates.latest()).needs_backup:
+            raise web.HTTPConflict(text="Current reference rates are available.")
+        result = await fallback_rate(pair)
+        return web.json_response(
+            data={"data": FALLBACK_RESULT.dump_python(result, mode="json")}, headers={"Cache-Control": "no-store"}
+        )
 
     async def _handle_users(self, request: web.Request) -> web.Response:
         del request

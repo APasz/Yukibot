@@ -3,7 +3,7 @@
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -15,11 +15,10 @@ import cmd_misc as misc
 import config
 from _json_data import decode_json
 from _security import Access_Control
-from currency_conversion import (
-    CurrencyConverter,
-    CurrencyRateProvider,
-    CurrencyRateSnapshot,
-)
+from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH
+from currency_conversion import reference_rates
+from currency_fallback import CurrencyPair, FallbackRate
+from currency_rates import CurrencyRateProvider, CurrencyRateSnapshot, ReferenceRates
 
 
 @pytest.mark.parametrize(
@@ -221,9 +220,10 @@ def test_malformed_guild_store_does_not_overwrite_private_list(tmp_path: Path) -
         assert path.read_text() == "[]"
 
 
-def _convert(to: str | None) -> AsyncMock:
+def _convert(to: str | None, *, value: str = "10AUD", backup: bool = False) -> str:
     command = object.__new__(misc.CMD_MiscCurrency)
-    command.value = "10AUD"
+    command.value = value
+    command.backup = backup
     command.to = to
     respond = AsyncMock()
     ctx = Mock(
@@ -234,7 +234,11 @@ def _convert(to: str | None) -> AsyncMock:
     )
     acl = Mock(spec=Access_Control, perm_check=AsyncMock())
     asyncio.run(misc.CMD_MiscCurrency.invoke(command, ctx, acl))
-    return respond
+    respond.assert_awaited_once()
+    assert respond.await_args is not None
+    message = respond.await_args.args[0]
+    assert isinstance(message, str)
+    return message
 
 
 def test_currency_command_uses_one_snapshot_for_all_targets() -> None:
@@ -242,8 +246,8 @@ def test_currency_command_uses_one_snapshot_for_all_targets() -> None:
     rates = {currency: Decimal("1") for currency in config.SUPPORTED_CURRENCY}
     rates[config.Currency.AUD] = Decimal("2")
     snapshot = CurrencyRateSnapshot(now.date(), now, CurrencyRateProvider.ECB, rates)
-    lookup = AsyncMock(return_value=snapshot)
-    with patch.object(CurrencyConverter, "_rate_snapshot", lookup):
+    lookup = AsyncMock(return_value=ReferenceRates(checked_for=now.date(), snapshot=snapshot))
+    with patch.object(reference_rates, "latest", lookup):
         respond = _convert(None)
     lookup.assert_awaited_once()
     lines = sorted(
@@ -251,19 +255,58 @@ def test_currency_command_uses_one_snapshot_for_all_targets() -> None:
         for currency in rates
         if currency != config.Currency.AUD
     )
-    respond.assert_awaited_once_with("**10.000 AUD** converts to:\n" + "\n".join(lines))
+    assert respond == "**10.000 AUD** converts to:\n" + "\n".join(lines)
 
 
-def test_single_currency_does_not_request_a_batch() -> None:
-    batch = AsyncMock()
-    convert = AsyncMock(return_value=None)
+def test_long_currency_comparison_is_delivered_as_a_complete_attachment() -> None:
+    now = datetime.now(UTC)
+    rates = {currency: Decimal(1) for currency in config.Currency}
+    snapshot = CurrencyRateSnapshot(now.date(), now, CurrencyRateProvider.ECB, rates)
     with (
-        patch.object(CurrencyConverter, "convert_all_with_metadata", batch),
-        patch.object(CurrencyConverter, "convert", convert),
+        patch.object(reference_rates, "latest", return_value=ReferenceRates(checked_for=now.date(), snapshot=snapshot)),
+        patch.object(misc.hikari, "Bytes") as attachment,
     ):
-        respond = _convert("USD")
-    batch.assert_not_awaited()
-    convert.assert_awaited_once_with(
-        Decimal(10), config.Currency.AUD, config.Currency.USD
-    )
-    respond.assert_awaited_once_with("**10.000 AUD** converts to:\nUSD: **error**")
+        message = _convert(None, value="1" * MAX_CURRENCY_EXPRESSION_LENGTH + "AUD")
+    assert len(message) <= misc.MAX_INLINE_LEN
+    attachment.assert_called_once()
+    text = attachment.call_args.args[0].decode()
+    assert len(text) > misc.MAX_INLINE_LEN and text.startswith(message)
+    assert all(f"{currency.name}:" in text for currency in config.Currency if currency is not config.Currency.AUD)
+
+
+@pytest.mark.parametrize("target", [None, "USD"])
+def test_missing_reference_sheet_never_spends_quota_by_default(target: str | None) -> None:
+    empty = ReferenceRates(checked_for=None, snapshot=None)
+    with (
+        patch.object(reference_rates, "latest", return_value=empty) as lookup,
+        patch("currency_conversion.fallback_rate") as fallback,
+    ):
+        response = _convert(target)
+    lookup.assert_awaited_once()
+    fallback.assert_not_awaited()
+    assert "Reference rates are unavailable" in response
+
+
+def test_currency_command_requires_opt_in_for_one_backup_pair() -> None:
+    pair = CurrencyPair(source=config.Currency.AUD, target=config.Currency.USD)
+    now = datetime.now(UTC)
+    quote = FallbackRate(pair=pair, value=Decimal("0.65"), as_of=now.date(), fetched_at=now)
+    with (
+        patch.object(reference_rates, "latest", return_value=ReferenceRates(checked_for=None, snapshot=None)),
+        patch("currency_conversion.fallback_rate", return_value=quote) as fallback,
+    ):
+        assert "different target" in _convert(None, backup=True)
+        response = _convert("USD", value="A$10+20%", backup=True)
+    fallback.assert_awaited_once_with(pair)
+    assert "USD: 7.800" in response
+    assert "exchangerate.host" in response
+
+
+def test_currency_command_warns_on_old_rates_and_gives_ambiguity_hint() -> None:
+    now = datetime.now(UTC)
+    rates = {currency: Decimal(1) for currency in config.Currency}
+    snapshot = CurrencyRateSnapshot(now.date() - timedelta(days=45), now, CurrencyRateProvider.FRANKFURTER, rates)
+    with patch.object(reference_rates, "latest", return_value=ReferenceRates(checked_for=now.date(), snapshot=snapshot)):
+        message = _convert("USD")
+        assert "Frankfurter" in message and "45 days old" in message
+        assert "1234" in _convert("USD", value="1,234AUD")
