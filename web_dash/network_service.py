@@ -84,7 +84,13 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             include_mirrors=config.mirror_hosting_enabled(),
         )
         utilities = tuple(
-            BrowserUtilityLink(label=spec.label, href=spec.href, icon=spec.icon, new_tab=spec.url is None)
+            BrowserUtilityLink(
+                label=spec.label,
+                href=spec.href,
+                icon=spec.icon,
+                new_tab=spec.legacy_panel,
+                dialog=spec.dialog,
+            )
             for spec in actions
         )
         names = identity.Name_Cache()

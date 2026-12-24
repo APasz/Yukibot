@@ -14,9 +14,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from _api_forms import MAX_JSON_FORM_BYTES, NO_STORE_HEADERS, PrivateFormRoute
 from .browser_contracts import (
+    BROWSER_UTILITY_DIALOGS as BROWSER_UTILITY_DIALOGS,
     FRONTEND_ROOT as FRONTEND_ROOT,
     BrowserDeployment as BrowserDeployment,
     BrowserIdentity as BrowserIdentity,
+    BrowserUtilityDialog as BrowserUtilityDialog,
     BrowserUtilityIcon as BrowserUtilityIcon,
     BrowserUtilityLink as BrowserUtilityLink,
 )
@@ -47,6 +49,7 @@ _UPLOAD_PATHS = tuple(compile_path(path)[0] for path in (
 ))
 MAX_BROWSER_JSON_BYTES = MAX_JSON_FORM_BYTES
 SIGN_IN_PATH = "/auth/signin"
+STANDARD_DRINKS_PREFIX = "/api/standard-drinks"
 USER_SETTINGS_PATH = "/mod-web/settings"
 _AUTH_ACTION_PATHS = frozenset({
     SIGN_IN_PATH, "/auth/login", "/auth/dev-login", "/auth/logout", "/auth/error", "/auth/discord/callback",
@@ -123,7 +126,9 @@ class BrowserBodyLimitMiddleware:
         if not isinstance(path, str):
             raise TypeError("ASGI request path must be a string.")
         if method == "POST":
-            if path == "/api/network/reports" or path.startswith(("/api/app-installer/", "/api/chat/")):
+            if path == "/api/network/reports" or path.startswith(
+                ("/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/")
+            ):
                 return True
             if any(pattern.fullmatch(path) for pattern in _UPLOAD_PATHS):
                 return False

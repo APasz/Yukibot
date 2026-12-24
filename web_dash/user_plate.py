@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from _security import Power_Level
-from web_api.browser import USER_SETTINGS_PATH, BrowserUtilityIcon
+from web_api.browser import BROWSER_UTILITY_DIALOGS, USER_SETTINGS_PATH, BrowserUtilityDialog, BrowserUtilityIcon
 
 from .user_settings import ModWebUserPlateAction
 
@@ -22,9 +22,21 @@ class UserPlateActionSpec:
     minimum_level: Power_Level = Power_Level.guest
 
     @property
+    def dialog(self) -> BrowserUtilityDialog | None:
+        return self.action if self.action in BROWSER_UTILITY_DIALOGS else None
+
+    @property
+    def legacy_panel(self) -> bool:
+        return self.url is None and self.dialog is None
+
+    @property
     def href(self) -> str:
         """Link to a page or open an existing utility on the dashboard."""
-        return self.url or f"/mod-web?utility={self.action.value}"
+        if self.url:
+            return self.url
+        # Settings is accessible to authenticated guests, including those without Home access.
+        path = USER_SETTINGS_PATH if self.dialog else "/mod-web"
+        return f"{path}?utility={self.action.value}"
 
 
 _USER_PLATE_ACTION_SPECS: tuple[UserPlateActionSpec, ...] = (

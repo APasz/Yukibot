@@ -1586,6 +1586,68 @@
         }
       }
     },
+    "/api/standard-drinks/config": {
+      "get": {
+        "tags": [
+          "standard-drinks"
+        ],
+        "summary": "Configuration",
+        "operationId": "standard_drinks_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardDrinksConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/standard-drinks/calculate": {
+      "post": {
+        "tags": [
+          "standard-drinks"
+        ],
+        "summary": "Calculate",
+        "operationId": "calculate_standard_drinks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StandardDrinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardDrinkCalculation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/home/config": {
       "get": {
         "tags": [
@@ -5925,6 +5987,25 @@
         "maxLength": 2048,
         "pattern": "(?:^(?:/(?:[^/\\\\\\s\\x00-\\x1f\\x7f][^\\\\\\s\\x00-\\x1f\\x7f]*)?|https?://[^/?#\\s\\\\\\x00-\\x1f\\x7f]+(?:[/?#][^\\s\\\\\\x00-\\x1f\\x7f]*)?)$)(?![\\s\\S])"
       },
+      "AlcoholAmountRange": {
+        "properties": {
+          "minimum": {
+            "type": "string",
+            "title": "Minimum"
+          },
+          "maximum": {
+            "type": "string",
+            "title": "Maximum"
+          }
+        },
+        "type": "object",
+        "required": [
+          "minimum",
+          "maximum"
+        ],
+        "title": "AlcoholAmountRange",
+        "description": "An inclusive alcohol amount interval, expressed in grams or drinks."
+      },
       "AliasConfiguration": {
         "properties": {
           "identity": {
@@ -7029,6 +7110,33 @@
         ],
         "title": "ApplyTiming"
       },
+      "BeverageInput": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "beverage",
+            "title": "Kind"
+          },
+          "volume_millilitres": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Volume Millilitres"
+          },
+          "alcohol_by_volume_percent": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Alcohol By Volume Percent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "volume_millilitres",
+          "alcohol_by_volume_percent"
+        ],
+        "title": "BeverageInput"
+      },
       "BrowserDeployment": {
         "properties": {
           "revision": {
@@ -7220,6 +7328,18 @@
             "type": "boolean",
             "title": "New Tab",
             "default": false
+          },
+          "dialog": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "standard_drinks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dialog"
           }
         },
         "additionalProperties": false,
@@ -8773,6 +8893,22 @@
           "disks"
         ],
         "title": "DiskEdit"
+      },
+      "DrinkBreakdown": {
+        "properties": {
+          "pure_alcohol_grams": {
+            "$ref": "#/components/schemas/AlcoholAmountRange"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/AlcoholAmountRange"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pure_alcohol_grams",
+          "amount"
+        ],
+        "title": "DrinkBreakdown"
       },
       "EditorName": {
         "type": "string",
@@ -18366,6 +18502,241 @@
           "replacements"
         ],
         "title": "SpawnPoolsField"
+      },
+      "StandardDrinkCalculation": {
+        "properties": {
+          "pure_alcohol_grams": {
+            "$ref": "#/components/schemas/AlcoholAmountRange"
+          },
+          "equivalents": {
+            "items": {
+              "$ref": "#/components/schemas/StandardDrinkEquivalent"
+            },
+            "type": "array",
+            "title": "Equivalents"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DrinkBreakdown"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pure_alcohol_grams",
+          "equivalents",
+          "rows"
+        ],
+        "title": "StandardDrinkCalculation"
+      },
+      "StandardDrinkDefinition": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "country": {
+            "$ref": "#/components/schemas/Country"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StandardDrinkDefinitionKind"
+          },
+          "minimum_grams": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum Grams"
+          },
+          "maximum_grams": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum Grams"
+          },
+          "source_name": {
+            "type": "string",
+            "title": "Source Name"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "source_checked_on": {
+            "type": "string",
+            "format": "date",
+            "title": "Source Checked On"
+          },
+          "country_name": {
+            "type": "string",
+            "title": "Country Name",
+            "readOnly": true
+          },
+          "is_convertible": {
+            "type": "boolean",
+            "title": "Is Convertible",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "unit",
+          "country",
+          "kind",
+          "minimum_grams",
+          "maximum_grams",
+          "source_name",
+          "source_url",
+          "source_checked_on",
+          "country_name",
+          "is_convertible"
+        ],
+        "title": "StandardDrinkDefinition",
+        "description": "A national standard-drink definition with its provenance and precision."
+      },
+      "StandardDrinkDefinitionKind": {
+        "type": "string",
+        "enum": [
+          "official",
+          "range",
+          "estimate",
+          "unavailable"
+        ],
+        "title": "StandardDrinkDefinitionKind"
+      },
+      "StandardDrinkEquivalent": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlcoholAmountRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "unit",
+          "amount"
+        ],
+        "title": "StandardDrinkEquivalent"
+      },
+      "StandardDrinkInput": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "standard_drinks",
+            "title": "Kind"
+          },
+          "from_unit": {
+            "type": "string",
+            "maxLength": 2,
+            "minLength": 1,
+            "title": "From Unit"
+          },
+          "amount": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Amount"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "from_unit",
+          "amount"
+        ],
+        "title": "StandardDrinkInput"
+      },
+      "StandardDrinkRequest": {
+        "properties": {
+          "display_unit": {
+            "type": "string",
+            "maxLength": 2,
+            "minLength": 1,
+            "title": "Display Unit"
+          },
+          "rows": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/BeverageInput"
+                },
+                {
+                  "$ref": "#/components/schemas/StandardDrinkInput"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "beverage": "#/components/schemas/BeverageInput",
+                  "standard_drinks": "#/components/schemas/StandardDrinkInput"
+                }
+              }
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_unit",
+          "rows"
+        ],
+        "title": "StandardDrinkRequest"
+      },
+      "StandardDrinksConfiguration": {
+        "properties": {
+          "default_unit": {
+            "type": "string",
+            "title": "Default Unit"
+          },
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/StandardDrinkDefinition"
+            },
+            "type": "array",
+            "title": "Definitions"
+          },
+          "max_rows": {
+            "type": "integer",
+            "title": "Max Rows"
+          },
+          "max_expression_length": {
+            "type": "integer",
+            "title": "Max Expression Length"
+          }
+        },
+        "type": "object",
+        "required": [
+          "default_unit",
+          "definitions",
+          "max_rows",
+          "max_expression_length"
+        ],
+        "title": "StandardDrinksConfiguration"
       },
       "StatusPageConfiguration": {
         "properties": {

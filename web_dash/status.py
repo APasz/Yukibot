@@ -7,7 +7,6 @@ from .status_chat_preview import ModWebStatusChatPreviewMixin
 from .status_currency_converter import ModWebStatusCurrencyConverterMixin
 from .status_notifications import ModWebStatusNotificationsMixin
 from .status_pages import ModWebStatusPagesMixin
-from .status_standard_drinks import ModWebStatusStandardDrinksMixin
 from .status_timestamp import ModWebStatusTimestampMixin
 from .status_unit_converter import ModWebStatusUnitConverterMixin
 from .status_utility_launcher import ModWebStatusUtilityLauncherMixin
@@ -16,7 +15,6 @@ from .status_utility_launcher import ModWebStatusUtilityLauncherMixin
 class ModWebStatusMixin(
     ModWebStatusPagesMixin,
     ModWebStatusUtilityLauncherMixin,
-    ModWebStatusStandardDrinksMixin,
     ModWebStatusCurrencyConverterMixin,
     ModWebStatusTimestampMixin,
     ModWebStatusUnitConverterMixin,

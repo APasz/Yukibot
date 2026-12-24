@@ -9,6 +9,7 @@
     layout = 'modal',
     expandable = false,
     flush = false,
+    outsideScrollbar = false,
     closeLabel = 'Close dialog',
     footer,
     closeOnBackdrop = false,
@@ -23,6 +24,7 @@
     layout?: 'modal' | 'drawer';
     expandable?: boolean;
     flush?: boolean;
+    outsideScrollbar?: boolean;
     closeLabel?: string;
     footer?: Snippet;
     closeOnBackdrop?: boolean;
@@ -76,6 +78,7 @@
   class:drawer={layout === 'drawer'}
   class:flush
   class:expandable
+  class:outside-scrollbar={outsideScrollbar && layout === 'modal'}
   aria-labelledby={titleId}
   aria-busy={busy}
   onpointerdown={(event) => {
@@ -115,8 +118,9 @@
 
 <style>
   dialog {
-    width: min(680px, calc(100% - 24px));
-    max-height: calc(100dvh - 24px);
+    --dialog-inset: 12px;
+    width: min(680px, calc(100% - 2 * var(--dialog-inset)));
+    max-height: calc(100dvh - 2 * var(--dialog-inset));
     margin: auto;
     padding: 0;
     color: var(--mod-text);
@@ -133,7 +137,7 @@
   }
   dialog.expandable:not(.drawer),
   dialog:not(.drawer):has(.dialog-body :global(details)) {
-    margin-block: 12px auto;
+    margin-block: var(--dialog-inset) auto;
   }
   .dialog-heading {
     display: flex;
@@ -145,10 +149,23 @@
     background: var(--mod-card-2);
   }
   .dialog-body {
+    --body-padding: var(--panel-padding);
     min-height: 0;
     overflow-y: var(--dialog-body-overflow, auto);
     scrollbar-gutter: stable both-edges;
-    padding: var(--panel-padding);
+    padding: var(--body-padding);
+  }
+  .outside-scrollbar {
+    container-type: inline-size;
+    overflow: visible;
+  }
+  .outside-scrollbar .dialog-body {
+    /* Extend only the scrollport into the safe part of the viewport gutter. */
+    margin-inline-end: min(0px, env(safe-area-inset-right, 0px) - var(--dialog-inset));
+    display: grid;
+    grid-template-columns: min(100%, 100cqi - 2 * var(--body-padding));
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
   }
   h2 {
     flex: 1 1 8rem;
@@ -207,8 +224,8 @@
     color: var(--mod-muted);
   }
   .drawer .dialog-body {
+    --body-padding: 16px;
     flex: 1;
-    padding: 16px;
     overscroll-behavior: contain;
   }
   @media (max-width: 600px) {
@@ -233,7 +250,7 @@
   }
   .flush .dialog-body {
     --mod-accent-wash: color-mix(in srgb, var(--mod-accent) 8%, var(--mod-card));
-    padding: 0;
+    --body-padding: 0px;
   }
   .drawer.flush h2 {
     font-size: 1.125rem;

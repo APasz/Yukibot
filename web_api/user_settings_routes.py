@@ -6,6 +6,8 @@ from typing import Annotated, Protocol
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
+from _async_utils import run_blocking
+
 from .browser import (
     FRONTEND_ROOT,
     USER_SETTINGS_PATH,
@@ -22,12 +24,12 @@ from .user_settings_models import (
 
 
 class UserSettingsBackend(Protocol):
-    def authorize_user_settings(self, request: Request) -> None: ...
-    async def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration: ...
+    def authorize_utility(self, request: Request) -> object: ...
+    def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration: ...
     async def save_browser_user_settings(
         self, request: Request, payload: UserSettingsProfile
     ) -> UserSettingsSaveResult: ...
-    async def user_settings_timezones(self, request: Request, query: str) -> tuple[UserSettingsTimezoneOption, ...]: ...
+    def user_settings_timezones(self, request: Request, query: str) -> tuple[UserSettingsTimezoneOption, ...]: ...
 
 
 def create_user_settings_router(
@@ -44,16 +46,17 @@ def create_user_settings_router(
 
     @router.get(USER_SETTINGS_PATH, response_model=None, include_in_schema=False)
     async def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
-        return frontend_page(
+        return await run_blocking(
+            frontend_page,
             request,
-            authorize=service().authorize_user_settings,
+            authorize=service().authorize_utility,
             title="Settings",
             frontend_root=frontend_root,
         )
 
     @router.get("/api/user-settings/config", operation_id="user_settings_configuration")
     async def configuration(request: Request) -> UserSettingsConfiguration:
-        return await service().user_settings_configuration(request)
+        return await run_blocking(service().user_settings_configuration, request)
 
     @router.put("/api/user-settings", operation_id="save_browser_user_settings")
     async def save(request: Request, payload: UserSettingsProfile) -> UserSettingsSaveResult:
@@ -65,6 +68,6 @@ def create_user_settings_router(
         request: Request,
         query: Annotated[str, Query(max_length=128)] = "",
     ) -> tuple[UserSettingsTimezoneOption, ...]:
-        return await service().user_settings_timezones(request, query)
+        return await run_blocking(service().user_settings_timezones, request, query)
 
     return router

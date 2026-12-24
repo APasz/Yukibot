@@ -33,10 +33,6 @@ class _UtilityActionSpec:
 
 
 class _UtilityPanelBuilder(Protocol):
-    def _build_user_settings_panel(self, *, ui: ModWebUi, user: ModWebUser) -> _UtilityAction: ...
-
-    def _build_standard_drinks_panel(self, *, ui: ModWebUi, user: ModWebUser) -> _UtilityAction: ...
-
     def _build_currency_converter_panel(self, *, ui: ModWebUi, user: ModWebUser) -> _UtilityAction: ...
 
     def _build_time_formatter_panel(self, *, ui: ModWebUi, user: ModWebUser) -> _UtilityAction: ...
@@ -54,11 +50,6 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
         requested_utility: str | None = None,
     ) -> None:
         panels: _UtilityPanelBuilder = cast(_UtilityPanelBuilder, cast(object, self))
-        open_user_settings: _UtilityAction = panels._build_user_settings_panel(ui=ui, user=user)
-        open_standard_drinks: _UtilityAction = panels._build_standard_drinks_panel(ui=ui, user=user)
-        open_currency_converter: _UtilityAction = panels._build_currency_converter_panel(ui=ui, user=user)
-        open_time_formatter: _UtilityAction = panels._build_time_formatter_panel(ui=ui, user=user)
-        open_unit_converter: _UtilityAction = panels._build_unit_converter_panel(ui=ui)
 
         def _link_action(href: str) -> _UtilityAction:
             def _open() -> None:
@@ -112,36 +103,25 @@ class ModWebStatusUtilityLauncherMixin(ModWebStatusFeatureSupport):
                 )
             )
         panel_actions: dict[ModWebUserPlateAction, _UtilityAction] = {
-            ModWebUserPlateAction.SETTINGS: open_user_settings,
-            ModWebUserPlateAction.STANDARD_DRINKS: open_standard_drinks,
-            ModWebUserPlateAction.CURRENCY: open_currency_converter,
-            ModWebUserPlateAction.DISCORD_TIME: open_time_formatter,
-            ModWebUserPlateAction.UNIT_CONVERTER: open_unit_converter,
+            ModWebUserPlateAction.CURRENCY: panels._build_currency_converter_panel(ui=ui, user=user),
+            ModWebUserPlateAction.DISCORD_TIME: panels._build_time_formatter_panel(ui=ui, user=user),
+            ModWebUserPlateAction.UNIT_CONVERTER: panels._build_unit_converter_panel(ui=ui),
         }
         for spec in available_user_plate_actions(
             has_level=lambda level: self._user_has_level(user, level), include_mirrors=include_mirrors
         ):
-            callback = panel_actions.get(spec.action)
-            if callback is None:
-                if spec.url is None:
-                    raise ValueError(f"Missing utility panel handler: {spec.action.value}")
+            if spec.legacy_panel:
+                callback = panel_actions[spec.action]
+                # Never auto-run links such as logout from a query parameter.
+                if requested_utility == spec.action.value:
+                    ui.timer(0, callback, once=True)
+            else:
                 callback = _link_action(spec.href)
             action_specs.append(
                 _UtilityActionSpec(
                     label=spec.label, icon=spec.icon, action=callback, plate_action=spec.action
                 )
             )
-
-        # Standalone pages link to these panels until each utility is migrated.
-        if requested_utility is not None:
-            for spec in action_specs:
-                if (
-                    spec.plate_action is not None
-                    and spec.plate_action.value == requested_utility
-                    and spec.plate_action in panel_actions
-                ):
-                    ui.timer(0, spec.action, once=True)
-                    break
 
         def _action_handler(action: _UtilityAction) -> Callable[[object], None]:
             def _on_click(_: object) -> None:

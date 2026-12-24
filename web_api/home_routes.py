@@ -13,9 +13,11 @@ from fastapi.responses import (
 )
 
 from _async_utils import run_blocking
+from user_preferences import ModWebUserPlateAction
 
 from .browser import (
     BROWSER_NO_STORE_HEADERS,
+    BROWSER_UTILITY_DIALOGS,
     FRONTEND_ROOT,
     USER_SETTINGS_PATH,
     frontend_page,
@@ -33,6 +35,20 @@ class HomeBackend(Protocol):
     def home_events(self, request: Request) -> AsyncIterator[str]: ...
 
 
+def utility_redirect(request: Request) -> RedirectResponse | None:
+    """Resolve dashboard and legacy bookmarks before rendering either page."""
+    utility = request.query_params.get("utility")
+    if not utility:
+        return None
+    standalone = utility == ModWebUserPlateAction.SETTINGS or utility in BROWSER_UTILITY_DIALOGS
+    destination = USER_SETTINGS_PATH if standalone else LEGACY_UTILITIES_PATH
+    if request.url.path == destination:
+        return None
+    return RedirectResponse(
+        f"{destination}?{request.url.query}", status_code=303, headers=BROWSER_NO_STORE_HEADERS
+    )
+
+
 def create_home_router(
     backend: HomeBackend | None = None, *, frontend_root: Path = FRONTEND_ROOT
 ) -> APIRouter:
@@ -47,15 +63,8 @@ def create_home_router(
     @router.get("/mod-web", response_model=None, include_in_schema=False)
     @router.get("/mod-web/", response_model=None, include_in_schema=False)
     async def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
-        if utility := request.query_params.get("utility"):
-            destination = (
-                USER_SETTINGS_PATH if utility == "settings" else LEGACY_UTILITIES_PATH
-            )
-            return RedirectResponse(
-                f"{destination}?{request.url.query}",
-                status_code=303,
-                headers=BROWSER_NO_STORE_HEADERS,
-            )
+        if redirect := utility_redirect(request):
+            return redirect
         return await run_blocking(
             frontend_page,
             request,

@@ -331,6 +331,9 @@ def test_legacy_utilities_keep_their_query(
         response.headers["location"]
         == "/mod-web/legacy-utilities?utility=discord_time&foo=bar"
     )
+    drinks = client.get("/mod-web?utility=standard_drinks&foo=bar", follow_redirects=False)
+    assert drinks.status_code == 303
+    assert drinks.headers["location"] == "/mod-web/settings?utility=standard_drinks&foo=bar"
 
 
 def test_cache_round_trip_is_private_and_bound_to_the_api_origin(

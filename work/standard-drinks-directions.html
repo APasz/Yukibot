@@ -1,0 +1,442 @@
+<div id="yk-standard-preview" class="viz-dotted-background">
+  <div id="yk-standard" aria-label="Standard drinks calculator">
+    <button type="button" id="sd-reopen" hidden><span data-icon="local_bar"></span>Standard drinks</button>
+    <section id="sd-dialog" role="dialog" aria-labelledby="sd-title">
+      <header>
+        <h2 id="sd-title"><span data-icon="local_bar"></span>Standard drinks</h2>
+        <button type="button" id="sd-reset"><span data-icon="undo"></span><span>Reset</span></button>
+        <button type="button" id="sd-close" aria-label="Close standard drinks"><span data-icon="close"></span></button>
+      </header>
+      <div class="modes" role="group" aria-label="Calculation">
+        <button type="button" data-mode="convert" aria-pressed="false"><span data-icon="repeat"></span>Convert</button>
+        <button type="button" data-mode="estimate" aria-pressed="true"><span data-icon="calculator"></span>Estimate</button>
+      </div>
+      <section id="sd-convert" class="cells" aria-label="Convert standard drinks" hidden>
+        <label><span>Amount</span><input id="sd-amount" inputmode="decimal" autocomplete="off"></label>
+        <label><span>From definition</span><select id="sd-from"></select></label>
+        <div class="measure"><span>Pure alcohol</span><strong id="sd-grams" aria-live="polite"></strong></div>
+      </section>
+      <section id="sd-estimate" class="cells" aria-label="Estimate from beverages">
+        <div class="beverages">
+          <div id="sd-rows"></div>
+          <button type="button" id="sd-add"><span data-icon="plus"></span>Add drink</button>
+        </div>
+        <div class="breakdown">
+          <label><span>Standard drinks in</span><select id="sd-local"></select></label>
+          <div id="sd-total" aria-live="polite">
+            <strong id="sd-count"></strong>
+            <span id="sd-pure"></span>
+          </div>
+          <div id="sd-shares" aria-hidden="true"></div>
+          <div id="sd-parts" aria-label="Drink breakdown"></div>
+        </div>
+      </section>
+      <div id="sd-error" role="alert" hidden></div>
+      <section aria-label="Country comparison">
+        <div class="countries">
+          <h3>Country comparison</h3>
+          <button type="button" id="sd-more" aria-controls="sd-countries" aria-expanded="false">
+            <span id="sd-more-label"></span><span data-icon="chevron-down"></span>
+          </button>
+        </div>
+        <table>
+          <thead>
+            <tr><th scope="col">Country</th><th scope="col">Basis</th><th scope="col">g / drink</th><th scope="col">Drinks</th></tr>
+          </thead>
+          <tbody id="sd-countries"></tbody>
+        </table>
+      </section>
+    </section>
+  </div>
+</div>
+<style>
+#yk-standard-preview {padding:12px;container:stage / inline-size}
+#yk-standard {
+  color-scheme:dark;
+  --mod-card:#08080a;--mod-card-2:#101014;--mod-border:#27272a;--mod-border-hot:#3f3f46;
+  --mod-text:#f4f4f5;--mod-muted:#a1a1aa;--mod-accent:#8b5cf6;
+  --mod-info:#60a5fa;--mod-positive:#4fbf8b;--mod-negative:#f87171;--mod-warning:#f59e0b;
+  --mod-accent-surface:color-mix(in srgb,var(--mod-accent) 22%,#050507);
+  --mod-accent-text:color-mix(in srgb,var(--mod-accent) 36%,white);
+  --mod-accent-strong:color-mix(in srgb,var(--mod-accent) 18%,white);
+  --mod-accent-wash:color-mix(in srgb,var(--mod-accent) 8%,var(--mod-card));
+  --control:40px;--row:42px;--edge:1px solid var(--mod-border);--pad:12px;
+  max-width:680px;margin:0 auto;container:drinks / inline-size;
+  color:var(--mod-text);font:400 13px/1.5 Inter,ui-sans-serif,system-ui,sans-serif;
+  font-synthesis:none;font-variant-numeric:tabular-nums;letter-spacing:0;overflow-wrap:anywhere;
+}
+#yk-standard * {box-sizing:border-box;min-width:0}
+#yk-standard [hidden] {display:none!important}
+#yk-standard :is(h2,h3) {font-family:inherit;color:inherit;line-height:1.5;margin:0;font-weight:750;letter-spacing:-.015em}
+#yk-standard :is(button,select,input) {
+  border:0;border-radius:0;color:inherit;font:inherit;box-shadow:none;letter-spacing:inherit;
+  margin:0;background:transparent;min-height:var(--control);padding:8px var(--pad);
+}
+#yk-standard button {
+  display:inline-flex;justify-content:center;align-items:center;gap:7px;
+  font-size:12px;font-weight:700;line-height:1.4;white-space:nowrap;
+}
+#yk-standard button:disabled {color:var(--mod-muted);opacity:.45}
+#yk-standard button:enabled:hover {background:var(--mod-accent-wash);box-shadow:inset 0 2px var(--mod-accent)}
+#yk-standard :is(button,input,select):focus-visible {outline:2px solid var(--mod-accent);outline-offset:-2px}
+#yk-standard [data-icon] {display:inline-flex;align-items:center;flex-shrink:0}
+#yk-standard svg {width:17px;height:17px;flex:none;vertical-align:middle}
+#yk-standard #sd-dialog,#yk-standard #sd-reopen {border:1px solid var(--mod-border-hot);background:var(--mod-card)}
+#yk-standard #sd-reopen {width:100%;min-height:52px}
+#yk-standard :is(header,.countries) {display:flex;align-items:stretch;background:var(--mod-card-2);border-bottom:var(--edge)}
+#yk-standard header button,#yk-standard .countries button {border-left:var(--edge);min-width:44px}
+#yk-standard h2,#yk-standard h3 {flex:1;padding:10px 16px;display:flex;align-items:center;gap:10px}
+#yk-standard h2 {font-size:18px;min-height:52px}
+#yk-standard h2 svg {color:var(--mod-accent-text);height:20px;width:20px}
+#yk-standard #sd-close {color:var(--mod-muted)}
+#yk-standard .modes {display:flex;border-bottom:1px solid var(--mod-border-hot)}
+#yk-standard .modes button {
+  flex:1;min-height:44px;letter-spacing:.06em;text-transform:uppercase;
+  font-size:11.5px;gap:8px;
+}
+#yk-standard .modes button+button {border-left:var(--edge)}
+#yk-standard .modes button[aria-pressed=true] {
+  box-shadow:inset 0 2px var(--mod-accent);background:var(--mod-accent-surface);color:var(--mod-accent-strong);
+}
+#yk-standard .cells,#yk-standard .drink {
+  display:grid;gap:1px;background:var(--mod-border);
+}
+#yk-standard .cells>* ,#yk-standard .drink>* {background:var(--mod-card)}
+#yk-standard #sd-convert {grid-template-columns:1fr 1.8fr 1.15fr}
+#yk-standard label,#yk-standard .measure {display:grid;align-content:start;gap:0;margin:0;padding:0}
+#yk-standard :is(label,.measure)>span {
+  display:block;font-weight:600;font-size:12px;color:var(--mod-muted);padding:8px var(--pad) 0;
+}
+#yk-standard :is(select,input) {display:block;width:100%;font-size:13.6px;line-height:20px;font-weight:500;caret-color:var(--mod-accent)}
+#yk-standard select {padding-right:30px;appearance:none;text-overflow:ellipsis}
+#yk-standard option {background:var(--mod-card);color:var(--mod-text)}
+#yk-standard label:has(select) {position:relative}
+#yk-standard label>.down {position:absolute;right:10px;bottom:calc(var(--control) / 2 - 8px);display:flex;padding:0;pointer-events:none}
+#yk-standard label:hover,#yk-standard label:focus-within {background:var(--mod-card-2)}
+#yk-standard .measure {background:var(--mod-accent-wash)}
+#yk-standard .measure strong {
+  display:flex;align-items:center;color:var(--mod-accent-text);font-size:17px;
+  padding:4px var(--pad);min-height:var(--control);letter-spacing:-.02em;
+}
+#yk-standard #sd-estimate {grid-template-columns:1.15fr 1fr}
+#yk-standard .beverages {display:flex;flex-direction:column}
+#yk-standard .drink {grid-template-columns:40px 1.1fr 1fr 44px;border-bottom:var(--edge)}
+#yk-standard .ordinal {
+  color:var(--mod-muted);display:grid;place-items:center;background:var(--mod-card-2);
+  font-size:12px;font-weight:670;box-shadow:inset 3px 0 var(--drink-colour);
+}
+#yk-standard .remove {padding:0;color:var(--mod-muted)}
+#yk-standard .remove:enabled:hover {box-shadow:inset 0 2px var(--mod-negative);color:var(--mod-negative)}
+#yk-standard #sd-add {flex:1;width:100%;color:var(--mod-accent-text);max-height:56px}
+#yk-standard .beverages:has(.drink:only-child) #sd-add {max-height:none}
+#yk-standard .breakdown {display:flex;flex-direction:column}
+#yk-standard .breakdown label {border-bottom:var(--edge)}
+#yk-standard #sd-total {display:flex;align-items:baseline;flex-wrap:wrap;gap:0 8px;padding:8px var(--pad);background:var(--mod-accent-wash)}
+#yk-standard #sd-count {font-size:21px;font-weight:750;letter-spacing:-.025em;line-height:1.35;color:var(--mod-accent-text)}
+#yk-standard #sd-pure {font-size:12px;margin-left:auto;color:var(--mod-muted);font-weight:530}
+#yk-standard #sd-shares {display:flex;gap:2px;background:var(--mod-border);height:5px}
+#yk-standard #sd-shares span {background:var(--drink-colour)}
+#yk-standard #sd-parts {flex:auto;display:grid;align-content:start;padding:7px var(--pad)}
+#yk-standard .part {display:grid;align-items:center;grid-template-columns:1.15fr 1fr 1fr;gap:8px;padding:3px 0;font-size:12px}
+#yk-standard .part>span:first-child {display:flex;align-items:center;gap:8px;font-weight:560}
+#yk-standard .part>span:first-child:before {content:'';flex:none;width:7px;height:7px;background:var(--drink-colour)}
+#yk-standard .part>span:nth-child(2) {color:var(--mod-muted);text-align:right}
+#yk-standard .part b {text-align:right;font-weight:650}
+#yk-standard #sd-error {border-top:var(--edge);padding:10px var(--pad);color:#ffb6b6;font-size:12px}
+#yk-standard .countries {border-top:var(--edge)}
+#yk-standard h3 {font-size:15px;min-height:44px}
+#yk-standard #sd-more {color:var(--mod-text);gap:8px}
+#yk-standard [aria-expanded=true] [data-icon="chevron-down"] {transform:rotate(180deg)}
+#yk-standard table {table-layout:fixed;border-collapse:collapse;width:100%;margin:0;text-align:left;border-spacing:0;color:var(--mod-text);font-size:12.8px}
+#yk-standard :is(th,td) {border:none;margin:0;padding:0 10px;vertical-align:middle;white-space:normal;line-height:1.4}
+#yk-standard thead th {
+  padding-block:8px;color:var(--mod-muted);font-size:12px;font-weight:650;text-align:left;
+  background:var(--mod-card-2);border-bottom:var(--edge);
+}
+#yk-standard tr>:first-child {width:40%}
+#yk-standard thead th:first-child {padding-left:var(--pad)}
+#yk-standard tr>:nth-child(2) {width:19%}
+#yk-standard tr>:nth-child(n+3) {text-align:right}
+#yk-standard tr>:last-child {width:22%;padding-right:16px}
+#yk-standard tbody .entry:not(:first-child)>* {border-top:var(--edge)}
+#yk-standard .entry {position:relative;height:var(--row)}
+#yk-standard .entry th {padding:0}
+#yk-standard .entry:has(button:hover),#yk-standard .entry:focus-within {background:var(--mod-card-2)}
+#yk-standard .entry.active {background:var(--mod-accent-wash)}
+#yk-standard .entry button {
+  padding:6px var(--pad);justify-content:start;min-height:var(--row);text-align:left;width:100%;
+  font-weight:570;gap:9px;white-space:normal;font-size:12.8px;
+}
+#yk-standard .entry button:after {content:'';position:absolute;inset:0}
+#yk-standard .entry button:hover {background:transparent;box-shadow:none}
+#yk-standard .entry button svg {width:15px;height:15px;color:var(--mod-muted)}
+#yk-standard .entry button[aria-expanded=false] svg {transform:rotate(-90deg)}
+#yk-standard .entry .unit {font-size:11.8px;color:var(--mod-muted);font-weight:630;width:21px;flex:none}
+#yk-standard .entry.active :is(.unit,button,.equiv) {color:var(--mod-accent-text);font-weight:720}
+#yk-standard .entry .equiv {font-size:14px;font-weight:650}
+#yk-standard .basis {color:var(--mod-muted);font-size:12px}
+#yk-standard .basis.range {color:var(--mod-info)}
+#yk-standard .basis.estimate {color:var(--mod-warning)}
+#yk-standard .entry small {display:none}
+#yk-standard .details td {width:auto;text-align:left;background:var(--mod-card-2);border-top:var(--edge);padding:10px var(--pad);font-size:12px}
+#yk-standard .source {display:flex;align-items:baseline;justify-content:space-between;gap:4px 16px;flex-wrap:wrap;color:var(--mod-muted)}
+#yk-standard .source b {font-weight:600;color:var(--mod-text)}
+#yk-standard .source span {font-size:11.5px;white-space:nowrap}
+@container drinks (max-width:566px) {
+  #yk-standard #sd-estimate {grid-template-columns:1fr}
+  #yk-standard #sd-convert {grid-template-columns:1fr 1.35fr}
+  #yk-standard #sd-convert>label:nth-child(2) {grid-row:1;grid-column:1/-1}
+  #yk-standard .breakdown {display:grid;grid-template-columns:1fr 1fr}
+  #yk-standard .breakdown label {border:0}
+  #yk-standard #sd-total {display:grid;align-content:center;border-left:var(--edge)}
+  #yk-standard #sd-pure {margin:0}
+  #yk-standard #sd-shares,#yk-standard #sd-parts {grid-column:1/-1}
+  #yk-standard .entry .unit {display:none}
+  #yk-standard tr>:first-child {width:38%}
+  #yk-standard tr>:nth-child(2) {width:22%}
+  #yk-standard tr>:last-child {width:21%;padding-right:10px}
+  #yk-standard .entry button {gap:5px}
+}
+@container drinks (max-width:455px) {
+  #yk-standard :is(h2,h3) {padding-inline:12px}
+  #yk-standard h2 {font-size:16px;gap:6px}
+  #yk-standard h3 {font-size:14px}
+  #yk-standard #sd-reset span:last-child {display:none}
+  #yk-standard .drink {grid-template-columns:30px 1.15fr 1fr 44px}
+  #yk-standard .drink :is(input,label>span) {padding-inline:8px}
+  #yk-standard .breakdown {display:block}
+  #yk-standard #sd-total {display:flex;border-top:var(--edge);border-left:0}
+  #yk-standard #sd-pure {margin-left:auto}
+  #yk-standard .entry small {display:block;color:var(--mod-muted);font-size:11px;font-weight:450}
+  #yk-standard tr>:nth-child(2) {display:none}
+  #yk-standard tr>:first-child {width:48%}
+  #yk-standard tr>:last-child {width:28%}
+  #yk-standard .entry button {font-size:12px;padding-inline:8px}
+  #yk-standard .entry .equiv {font-size:13px}
+  #yk-standard :is(td,th) {padding-inline:5px}
+  #yk-standard #sd-more {font-size:11.8px;gap:4px}
+  #yk-standard .countries {flex-wrap:wrap}
+}
+@container stage (max-width:365px) {
+  #yk-standard .drink :is(input,label>span) {padding-inline:6px}
+  #yk-standard h3 {font-size:13px;letter-spacing:-.02em}
+  #yk-standard .countries button {padding-inline:8px}
+  #yk-standard-preview #yk-standard {--pad:10px}
+  #yk-standard #sd-count {font-size:18px}
+  #yk-standard .entry .equiv {font-size:12px;padding-right:7px}
+  #yk-standard tr>:last-child {width:30%}
+  #yk-standard tr>:first-child {width:47%}
+}
+@media (max-width:400px) {
+  #yk-standard-preview {padding-inline:3px}
+}
+@media (pointer:coarse) {
+  #yk-standard {--control:44px}
+  #yk-standard :is(input,select) {font-size:16px}
+  #yk-standard button {min-height:44px}
+}
+</style>
+<script>
+(()=>{
+  const root=document.getElementById('yk-standard');
+  const get=id=>root.querySelector('#sd-'+id);
+  const {definitions,defaults,density,maxRows,maxLength,icons}={"definitions":[{"unit":"AU","kind":"official","minimum_grams":"10","maximum_grams":"10","source_name":"Australian Government standard drinks guide","source_checked_on":"2026-07-25","country_name":"Australia","is_convertible":true},{"unit":"UK","kind":"official","minimum_grams":"8","maximum_grams":"8","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"United Kingdom","is_convertible":true},{"unit":"CH","kind":"range","minimum_grams":"10","maximum_grams":"12","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Switzerland","is_convertible":true},{"unit":"FI","kind":"official","minimum_grams":"12","maximum_grams":"12","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Finland","is_convertible":true},{"unit":"HU","kind":"official","minimum_grams":"10","maximum_grams":"10","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Hungary","is_convertible":true},{"unit":"US","kind":"official","minimum_grams":"14","maximum_grams":"14","source_name":"National Institute on Alcohol Abuse and Alcoholism","source_checked_on":"2026-07-25","country_name":"United States","is_convertible":true},{"unit":"BE","kind":"unavailable","minimum_grams":null,"maximum_grams":null,"source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Belgium","is_convertible":false},{"unit":"DK","kind":"official","minimum_grams":"12","maximum_grams":"12","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Denmark","is_convertible":true},{"unit":"FR","kind":"official","minimum_grams":"10","maximum_grams":"10","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"France","is_convertible":true},{"unit":"DE","kind":"official","minimum_grams":"15","maximum_grams":"15","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Germany","is_convertible":true},{"unit":"IE","kind":"official","minimum_grams":"10","maximum_grams":"10","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Ireland","is_convertible":true},{"unit":"JP","kind":"estimate","minimum_grams":"19.75","maximum_grams":"19.75","source_name":"What Is Moderate Drinking? Defining Drinks and Drinking Levels","source_checked_on":"2026-07-25","country_name":"Japan","is_convertible":true},{"unit":"NL","kind":"official","minimum_grams":"10","maximum_grams":"10","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Netherlands","is_convertible":true},{"unit":"NO","kind":"range","minimum_grams":"12","maximum_grams":"14","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Norway","is_convertible":true},{"unit":"SE","kind":"official","minimum_grams":"12","maximum_grams":"12","source_name":"WHO Global Health Observatory","source_checked_on":"2026-07-25","country_name":"Sweden","is_convertible":true}],"defaults":{"from_unit":"AU","amount":"1","beverage":{"volume_millilitres":"375","alcohol_by_volume_percent":"4.9"}},"density":0.789,"maxRows":64,"maxLength":256,"icons":{"local_bar":"M3 3h18l-9 10z M12 13v8 M7 21h10 M7 6h10","chevron-down":"m6 9 6 6 6-6","trash":"M4 7h16 M6 7l1 14h10l1-14 M9 7V4h6v3 M10 11v6 M14 11v6","undo":"M9 4 3 10l6 6 M3 10h10a7 7 0 0 1 7 7v3","close":"m6 6 12 12 M6 18 18 6","plus":"M12 5v14 M5 12h14","repeat":"M16 2l4 4-4 4 M20 6H7a4 4 0 0 0-4 4v2 M8 22l-4-4 4-4 M4 18h13a4 4 0 0 0 4-4v-2","calculator":"M4 2h16v20H4z M7 5h10v4H7z M8 13h.2 M12 13h.2 M16 13h.2 M8 17h.2 M12 17h.2 M16 17h.2"}};
+  const byUnit=new Map(definitions.map(d=>[d.unit,d]));
+  const supported=unit=>byUnit.get(unit)?.is_convertible===true;
+  const format=new Intl.NumberFormat('en-AU',{maximumFractionDigits:2,roundingMode:'halfEven'});
+  const readable=n=>n>=1e9||n>0&&n<0.005?n.toExponential(2):format.format(n);
+  const interval=([lo,hi])=>lo===hi?readable(lo):readable(lo)+'–'+readable(hi);
+  const bounds=d=>[Number(d.minimum_grams),Number(d.maximum_grams)];
+  const localDrink={volume:defaults.beverage.volume_millilitres,abv:defaults.beverage.alcohol_by_volume_percent};
+  const sample={mode:'estimate',from:defaults.from_unit,local:defaults.from_unit,amount:defaults.amount,
+    drinks:[localDrink,{volume:'30',abv:'40'}],all:false,open:[],closed:false};
+  const palette=['accent','positive','info','warning'];
+  const compactUnits=['US','UK','CH','JP','NO'];
+  const icon=name=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="'+icons[name]+'"/></svg>';
+  root.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon));
+  for(const select of root.querySelectorAll('select')){
+    for(const d of definitions.filter(d=>d.is_convertible)){
+      select.add(new Option(d.country_name+' · '+interval(bounds(d))+' g'+(d.kind==='estimate'?' est.':''),d.unit));
+    }
+    select.insertAdjacentHTML('afterend','<span class="down">'+icon('chevron-down')+'</span>');
+  }
+  get('amount').maxLength=maxLength;
+  let state;
+  function restore(saved){
+    const next=saved?.privateContent?.calculator;
+    if(state&&next&&JSON.stringify(next)===JSON.stringify(state))return;
+    const valid=v=>typeof v==='string'&&v.length<=maxLength;
+    const ok=next&&['convert','estimate'].includes(next.mode)&&supported(next.from)&&supported(next.local)&&
+      valid(next.amount)&&Array.isArray(next.drinks)&&next.drinks.length>0&&next.drinks.length<=maxRows&&
+      next.drinks.every(d=>valid(d?.volume)&&valid(d?.abv))&&Array.isArray(next.open)&&next.open.every(u=>byUnit.has(u))&&
+      typeof next.all==='boolean'&&typeof next.closed==='boolean';
+    state=structuredClone(ok?next:sample);
+    draw();
+  }
+  function save(){
+    const snapshot={modelContent:null,privateContent:{calculator:state}};
+    if(new TextEncoder().encode(JSON.stringify(snapshot)).length<=16384)
+      window.openai?.setWidgetState?.(snapshot)?.catch(()=>{});
+  }
+  function expression(text,label){
+    const decimal=/^(?:\d+(?:\.\d*)?|\.\d+)$/;
+    const n=text.split('+').reduce((sum,term)=>sum+term.split(/[x×*]/).reduce((product,part)=>{
+      if(!decimal.test(part.trim()))throw Error('Check '+label+'. Enter a number or use + and ×.');
+      return product*Number(part);
+    },1),0);
+    if(!Number.isFinite(n))throw Error('Check '+label+'. The result is too large.');
+    return n;
+  }
+  function calculate(){
+    const converting=state.mode==='convert';
+    const selected=byUnit.get(converting?state.from:state.local);
+    const count=converting?expression(state.amount,'the amount'):null;
+    const drinks=converting?[]:state.drinks.map((d,i)=>{
+      const label='drink '+(i+1);
+      const ml=expression(d.volume,label+' volume');
+      const abv=expression(d.abv,label+' ABV');
+      if(abv>100)throw Error('Drink '+(i+1)+' ABV cannot exceed 100%.');
+      return ml*(abv/100)*density;
+    });
+    const total=drinks.reduce((sum,n)=>sum+n,0);
+    const grams=converting?bounds(selected).map(n=>n*count):[total,total];
+    function equivalent(d,g=grams){
+      if(!d.is_convertible)return '—';
+      if(converting&&selected===d)return readable(count);
+      return interval([g[0]/d.maximum_grams,g[1]/d.minimum_grams]);
+    }
+    return {grams,drinks,total,selected,equivalent};
+  }
+  function colour(i){return 'var(--mod-'+palette[i%palette.length]+')'}
+  function rows(){
+    get('rows').innerHTML=state.drinks.map((d,i)=>{
+      const input=(name,label)=>'<label><span>'+label+'</span><input data-key="'+name+'" aria-label="'+label+' for drink '+(i+1)+'" maxlength="'+maxLength+'" autocomplete="off" inputmode="decimal"></label>';
+      return '<div class="drink" data-row="'+i+'" style="--drink-colour:'+colour(i)+'"><span class="ordinal">'+(i+1)+'</span>'+
+        input('volume','Volume (mL)')+input('abv','ABV (%)')+
+        '<button type="button" class="remove" aria-label="Remove drink '+(i+1)+'" '+(state.drinks.length===1?'disabled':'')+'>'+icon('trash')+'</button></div>';
+    }).join('');
+    get('rows').querySelectorAll('input').forEach(el=>el.value=state.drinks[el.closest('.drink').dataset.row][el.dataset.key]);
+    get('add').disabled=state.drinks.length>=maxRows;
+  }
+  function countries(){
+    const selected=state.mode==='convert'?state.from:state.local;
+    const shortlist=[...new Set([selected,defaults.from_unit,...compactUnits])].slice(0,5).map(unit=>byUnit.get(unit));
+    const visible=state.all?definitions:shortlist;
+    get('more').setAttribute('aria-expanded',String(state.all));
+    get('more-label').textContent=state.all?'Show fewer':'Show all '+definitions.length;
+    get('countries').innerHTML=visible.map(d=>{
+      const kind=d.kind.charAt(0).toUpperCase()+d.kind.slice(1);
+      const open=state.open.includes(d.unit),id='sd-basis-'+d.unit;
+      const checked=new Date(d.source_checked_on+'T00:00:00Z').toLocaleDateString('en-AU',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
+      return '<tr class="entry'+(selected===d.unit?' active':'')+'"><th scope="row"><button type="button" aria-label="'+d.country_name+' source" aria-expanded="'+open+'" aria-controls="'+id+'" data-unit="'+d.unit+'">'+
+        icon('chevron-down')+'<span class="unit">'+d.unit+'</span><span>'+d.country_name+'<small class="basis '+d.kind+'">'+kind+'</small></span></button></th>'+
+        '<td class="basis '+d.kind+'">'+kind+'</td><td>'+(d.is_convertible?interval(bounds(d)):'—')+'</td><td class="equiv" data-for="'+d.unit+'"></td></tr>'+
+        '<tr class="details" id="'+id+'" '+(open?'':'hidden')+'><td colspan="4"><div class="source"><b>'+d.source_name+'</b><span>Checked '+checked+'</span></div></td></tr>';
+    }).join('');
+  }
+  function refresh(){
+    let result;
+    const notice=get('error');
+    try {result=calculate(); notice.hidden=true; notice.textContent=''}
+    catch(error){notice.textContent=error.message;notice.hidden=false}
+    get('countries').querySelectorAll('[data-for]').forEach(cell=>{
+      cell.textContent=result?result.equivalent(byUnit.get(cell.dataset.for)):'—';
+    });
+    get('grams').textContent=result?interval(result.grams)+' g':'—';
+    if(state.mode!=='estimate')return;
+    get('count').textContent=result?result.equivalent(result.selected)+' '+result.selected.unit+' drinks':'—';
+    get('pure').textContent=result?readable(result.total)+' g pure alcohol':'';
+    get('parts').innerHTML=result?result.drinks.map((g,i)=>
+      '<div class="part" style="--drink-colour:'+colour(i)+'"><span>Drink '+(i+1)+'</span><span>'+readable(g)+' g</span><b>'+result.equivalent(result.selected,[g,g])+'</b></div>').join(''):'';
+    get('shares').innerHTML=result?result.drinks.map((g,i)=>g>0?
+      '<span style="--drink-colour:'+colour(i)+';flex:'+g+'"></span>':'').join(''):'';
+  }
+  function draw(){
+    get('reopen').hidden=!state.closed;
+    get('dialog').hidden=state.closed;
+    root.querySelectorAll('[data-mode]').forEach(button=>{
+      const active=button.dataset.mode===state.mode;
+      button.setAttribute('aria-pressed',String(active));
+      get(button.dataset.mode).hidden=!active;
+    });
+    get('reset').setAttribute('aria-label','Reset '+state.mode+' inputs');
+    get('amount').value=state.amount;
+    get('from').value=state.from;
+    get('local').value=state.local;
+    rows();
+    countries();
+    refresh();
+  }
+  root.addEventListener('input',event=>{
+    const el=event.target;
+    if(el.tagName!=='INPUT')return;
+    if(el===get('amount'))state.amount=el.value;
+    else state.drinks[el.closest('.drink').dataset.row][el.dataset.key]=el.value;
+    refresh();
+  });
+  root.addEventListener('change',event=>{
+    const el=event.target;
+    if(el.tagName==='SELECT'){
+      if(el===get('from'))state.from=el.value;
+      else state.local=el.value;
+      countries();
+      refresh();
+    }
+    save();
+  });
+  root.addEventListener('click',event=>{
+    const button=event.target.closest('button');
+    if(!button||button.disabled)return;
+    let focus;
+    if(button.dataset.mode)state.mode=button.dataset.mode;
+    else if(button.dataset.unit){
+      const unit=button.dataset.unit;
+      const open=!state.open.includes(unit);
+      state.open=open?[...state.open,unit]:state.open.filter(u=>u!==unit);
+      button.setAttribute('aria-expanded',String(open));
+      get('basis-'+unit).hidden=!open;
+      save();
+      return;
+    }else if(button===get('add')){
+      state.drinks.push({volume:'0',abv:'0'});
+      focus=()=>{const input=get('rows').lastElementChild.querySelector('input');input.focus();input.select()};
+    }else if(button.classList.contains('remove')){
+      state.drinks.splice(Number(button.closest('.drink').dataset.row),1);
+      focus=()=>get('add').focus({preventScroll:true});
+    }else if(button===get('more'))state.all=!state.all;
+    else if(button===get('reset')){
+      if(state.mode==='convert'){state.amount=defaults.amount;state.from=defaults.from_unit}
+      else {state.drinks=[{...localDrink}];state.local=defaults.from_unit}
+    }else if(button===get('close')||button===get('reopen')){
+      state.closed=!state.closed;
+      focus=()=>get(state.closed?'reopen':'close').focus({preventScroll:true});
+    }
+    draw();
+    focus?.();
+    save();
+  });
+  root.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!state.closed){get('close').click();return}
+    if(!e.target.dataset.mode||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    const mode=e.key==='Home'?'convert':e.key==='End'?'estimate':state.mode==='estimate'?'convert':'estimate';
+    const button=root.querySelector('[data-mode="'+mode+'"]');
+    button.click();
+    button.focus();
+  });
+  restore(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals',e=>{
+    const globals=e.detail?.globals;
+    if(globals&&'widgetState' in globals)restore(globals.widgetState);
+  });
+  if(globalThis.Tweak){
+    const appearance={accent:'#8b5cf6',row:42};
+    const tweaks=new Tweak({container:root,onChange:()=>{
+      root.style.setProperty('--mod-accent',appearance.accent);
+      root.style.setProperty('--row',appearance.row+'px');
+    }});
+    tweaks.addColorPicker(appearance,'accent',{label:'Accent',reference:'--mod-accent'});
+    tweaks.addSlider(appearance,'row',{label:'Country row height',min:36,max:52,step:2,unit:'px'});
+  }
+})();
+</script>

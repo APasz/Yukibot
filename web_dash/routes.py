@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from re import Pattern
 from typing import Literal
 
 from fastapi.exceptions import RequestValidationError
@@ -10,7 +9,6 @@ from fastapi.exception_handlers import http_exception_handler
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.routing import compile_path
 from starlette.types import Receive, Scope, Send
 
 from computercraft_mirror import COMPUTERCRAFT_MIRROR_INSTALLER
@@ -36,12 +34,13 @@ from web_api.mod_routes import create_mod_router
 from web_api.workspace_routes import create_workspace_router
 from web_api.chat_routes import create_chat_router
 from web_api.monitor_routes import create_monitor_router
-from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router
+from web_api.home_routes import LEGACY_UTILITIES_PATH, create_home_router, utility_redirect
 from web_api.mirrors_routes import create_mirrors_router
 from web_api.browser import BROWSER_NO_STORE_HEADERS, BrowserBodyLimitMiddleware, browser_log_url, safe_next_path, sign_in_url
 from web_api.network_routes import create_network_router
 from web_api.preview_routes import create_preview_router, require_dev_previews
 from web_api.signin_routes import create_signin_router
+from web_api.standard_drinks_routes import create_standard_drinks_router
 from web_api.status_models import StatusPageError
 from web_api.status_pages import STATUS_PAGE_HEADER
 from web_api.status_routes import create_status_router
@@ -68,7 +67,7 @@ from .monitoring import ModWebMonitoringMixin
 from .home_frontend import ModWebHomeFrontendMixin
 from .mirrors import ModWebMirrorsMixin
 from .network_service import ModWebNetworkMixin
-from .nicegui_protocols import ModWebFastApiApp, ModWebLifecycle, ModWebNotificationType, ModWebRouteCallable, ModWebRouteUi
+from .nicegui_protocols import ModWebFastApiApp, ModWebLifecycle, ModWebNotificationType, ModWebRouteUi
 from .status_aliases import ModWebStatusAliasesMixin
 from .status_user_settings import ModWebStatusUserSettingsMixin
 from .runtime_imports import (
@@ -234,12 +233,6 @@ class ModWebRoutesMixin(
         app.on_shutdown(self._on_shutdown)
 
     def _register_routes(self, *, nicegui_app: ModWebFastApiApp, ui: ModWebRouteUi) -> None:
-        protected_pages: list[Pattern[str]] = []
-
-        def protected_page(path: str) -> Callable[[ModWebRouteCallable], ModWebRouteCallable]:
-            protected_pages.append(compile_path(path)[0])
-            return ui.page(path)
-
         nicegui_app.add_middleware(_ModWebGZipMiddleware, minimum_size=500, compresslevel=6)
         nicegui_app.add_middleware(BrowserBodyLimitMiddleware)
         nicegui_app.include_router(create_network_router(self))
@@ -257,6 +250,7 @@ class ModWebRoutesMixin(
         nicegui_app.include_router(create_status_router(self.status_recovery))
         nicegui_app.include_router(create_aliases_router(self))
         nicegui_app.include_router(create_user_settings_router(self))
+        nicegui_app.include_router(create_standard_drinks_router(self))
         nicegui_app.include_router(create_app_installer_router(self))
         if config.mirror_hosting_enabled():
             nicegui_app.include_router(create_mirrors_router(self))
@@ -303,14 +297,13 @@ class ModWebRoutesMixin(
                 )
                 return redirect
 
-            if (
-                request.method in {"GET", "HEAD"}
-                and any(pattern.fullmatch(request.url.path) for pattern in protected_pages)
-                and not await run_blocking(self.signed_in, request)
-            ):
-                return RedirectResponse(
-                    sign_in_url(self._request_path(request)), status_code=303, headers=BROWSER_NO_STORE_HEADERS
-                )
+            if request.method in {"GET", "HEAD"} and request.url.path == LEGACY_UTILITIES_PATH:
+                if not await run_blocking(self.signed_in, request):
+                    return RedirectResponse(
+                        sign_in_url(self._request_path(request)), status_code=303, headers=BROWSER_NO_STORE_HEADERS
+                    )
+                if target := utility_redirect(request):
+                    return target
 
             response = await call_next(request)
             # NiceGUI terminal timeouts bypass its page-exception hook.
@@ -914,7 +907,7 @@ class ModWebRoutesMixin(
                     headers={"Cache-Control": cache_control},
                 )
 
-        @protected_page(LEGACY_UTILITIES_PATH)
+        @ui.page(LEGACY_UTILITIES_PATH)
         async def _home_page(request: Request) -> None:
             traffic_log.info("Rendering mod web home page")
             user = await self._authorised_page_user(ui=ui, request=request, required_level=Power_Level.visitor)

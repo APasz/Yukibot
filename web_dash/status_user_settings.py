@@ -1,10 +1,8 @@
-"""Account preferences services and the legacy Settings entry point."""
+"""Account preferences and guest utility defaults."""
 
 from __future__ import annotations
 
 import asyncio
-import json
-from collections.abc import Callable
 
 from fastapi import HTTPException, Request
 
@@ -12,6 +10,7 @@ import config
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Power_Level
 from _utils import Utilities
+from country import Country
 from mod_web_auth import ModWebUser
 from user_appearance import APPEARANCE_COLOR_SPECS, default_appearance_colors
 from user_preferences import (
@@ -20,7 +19,6 @@ from user_preferences import (
     UserSettingsConflictError,
     user_settings_revision,
 )
-from web_api.browser import USER_SETTINGS_PATH
 from web_api.user_settings_models import (
     UserSettingsActionOption,
     UserSettingsColorOption,
@@ -31,22 +29,9 @@ from web_api.user_settings_models import (
     UserSettingsTimezoneOption,
 )
 
-from .nicegui_protocols import ModWebUi
 from .service_base import ModWebServiceSupport
 from .user_plate import user_plate_action_spec
 from .user_settings import ModWebUserPlateAction, ModWebUserSettings
-
-
-_SETTINGS_NAVIGATION_JAVASCRIPT = f"""
-const destination = {json.dumps(USER_SETTINGS_PATH)};
-const isLegacySettingsLink = new URLSearchParams(window.location.search)
-    .getAll('utility').includes({json.dumps(ModWebUserPlateAction.SETTINGS.value)});
-if (isLegacySettingsLink) {{
-    window.location.replace(destination);
-}} else {{
-    window.location.assign(destination);
-}}
-"""
 
 
 def _settings_profile(user_id: int, values: ModWebUserSettings) -> UserSettingsProfile:
@@ -57,27 +42,16 @@ def _settings_profile(user_id: int, values: ModWebUserSettings) -> UserSettingsP
 
 
 class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
-    def _user_settings_viewer(self, request: Request) -> ModWebUser:
+    def authorize_utility(self, request: Request) -> ModWebUser:
         return self._require_http_user(request=request, required_level=Power_Level.guest)
 
-    def authorize_user_settings(self, request: Request) -> None:
-        self._user_settings_viewer(request)
+    def utility_country(self, request: Request) -> Country | None:
+        user = self.authorize_utility(request)
+        return self._backend.user_settings_for(user_id=user.discord_id).country
 
-    def _build_user_settings_panel(self, *, ui: ModWebUi, user: ModWebUser) -> Callable[[], None]:
-        """Keep existing plate buttons and utility deep links pointing to the new page."""
-        del user
-
-        def open_settings() -> None:
-            ui.run_javascript(
-                _SETTINGS_NAVIGATION_JAVASCRIPT,
-                timeout=0.5,
-            )
-
-        return open_settings
-
-    async def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration:
-        user = self._user_settings_viewer(request)
-        values = await run_blocking(self._backend.user_settings_for, user_id=user.discord_id, refresh=True)
+    def user_settings_configuration(self, request: Request) -> UserSettingsConfiguration:
+        user = self.authorize_utility(request)
+        values = self._backend.user_settings_for(user_id=user.discord_id, refresh=True)
         defaults = default_appearance_colors()
         return UserSettingsConfiguration(
             identity=self.browser_identity_for(user, settings=values),
@@ -104,21 +78,20 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
     async def save_browser_user_settings(
         self, request: Request, payload: UserSettingsProfile
     ) -> UserSettingsSaveResult:
-        user = self._user_settings_viewer(request)
-        task = asyncio.create_task(self._save_browser_user_settings(user, payload))
+        task = asyncio.create_task(run_blocking(self._save_browser_user_settings, request, payload))
         if await wait_with_deferred_cancellation(task):
             raise asyncio.CancelledError
         return task.result()
 
-    async def _save_browser_user_settings(
-        self, user: ModWebUser, payload: UserSettingsProfile
+    def _save_browser_user_settings(
+        self, request: Request, payload: UserSettingsProfile
     ) -> UserSettingsSaveResult:
         """Keep writes serialized through authority sync, including disconnected requests."""
+        user = self.authorize_utility(request)
         # Resolve fallible account metadata before committing any preference changes.
         identity = self.browser_identity_for(user, settings=payload.values)
         try:
-            changed = await run_blocking(
-                self._backend.save_user_settings,
+            changed = self._backend.save_user_settings(
                 user_id=user.discord_id,
                 settings=payload.values,
                 expected_revision=payload.revision,
@@ -133,9 +106,9 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
             changed=changed,
         )
 
-    async def user_settings_timezones(self, request: Request, query: str) -> tuple[UserSettingsTimezoneOption, ...]:
-        self._user_settings_viewer(request)
-        options = await run_blocking(Utilities.timezone_selection_options, query)
+    def user_settings_timezones(self, request: Request, query: str) -> tuple[UserSettingsTimezoneOption, ...]:
+        self.authorize_utility(request)
+        options = Utilities.timezone_selection_options(query)
         return tuple(
             UserSettingsTimezoneOption(
                 value=option.value,

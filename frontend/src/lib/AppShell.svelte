@@ -1,14 +1,19 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { Deployment, Identity } from './types';
+  import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import NotificationHost from './notifications/NotificationHost.svelte';
   import { notificationsFor } from './notifications/runtime';
   import type { NotificationCenter, NotificationView } from './notifications/center';
+
+  type Utility = Identity['utilities'][number];
+
   let accountNav = $state<HTMLElement>();
   let shortcuts = $state<HTMLDivElement>();
   let utilities = $state<HTMLDetailsElement>();
+  let activeDialog = $state<Utility['dialog']>();
   let buildInfo = $state<HTMLDivElement>();
   let buildInfoVisible = $state(false);
   let notificationBottomInset = $state(0);
@@ -114,8 +119,40 @@
   });
 
   function closeMenu(): void {
-    if (utilities) utilities.open = false;
+    if (utilities?.open) utilities.open = false;
   }
+
+  function openUtility(
+    event: MouseEvent & { currentTarget: HTMLAnchorElement },
+    utility: Utility,
+  ): void {
+    closeMenu();
+    if (
+      !utility.dialog ||
+      event.button !== 0 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    if (utilities?.contains(event.currentTarget)) utilities.querySelector('summary')?.focus();
+    activeDialog = utility.dialog;
+  }
+
+  $effect(() => {
+    if (!showHeader || !identity) return;
+    const url = new URL(window.location.href);
+    // Starlette resolves repeated query parameters to the last value.
+    const requested = url.searchParams.getAll('utility').at(-1);
+    if (!requested) return;
+    const utility = identity.utilities.find((link) => link.dialog === requested);
+    if (!utility) return;
+    activeDialog = utility.dialog;
+    url.searchParams.delete('utility');
+    history.replaceState(history.state, '', url);
+  });
 
   function showBuildInfo(): void {
     buildInfoVisible = true;
@@ -150,6 +187,24 @@
     if (!buildInfo || !path.includes(buildInfo)) hideBuildInfo();
   }}
 />
+
+{#snippet utilityLink(utility: Utility, pinned: boolean)}
+  {@const iconOnly = pinned && identity?.pinned_utilities_icon_only && utility.icon != null}
+  <a
+    class:icon-button={iconOnly}
+    href={utility.href}
+    onclick={(event) => openUtility(event, utility)}
+    aria-haspopup={utility.dialog ? 'dialog' : undefined}
+    target={utility.new_tab ? '_blank' : undefined}
+    rel={utility.new_tab ? 'noopener' : undefined}
+    aria-current={utility.href === currentPage ? 'page' : undefined}
+    aria-label={iconOnly ? utility.label : undefined}
+    title={iconOnly ? utility.label : utility.new_tab ? 'Opens in a new tab' : undefined}
+  >
+    {#if utility.icon}<Icon name={utility.icon} />{/if}
+    {#if !iconOnly}{utility.label}{/if}
+  </a>
+{/snippet}
 
 {#if children}<a class="skip-link" href="#main-content">Skip to content</a>{/if}
 <div
@@ -211,20 +266,7 @@
         {#if identity?.pinned_utilities?.length}
           <div class="account-shortcuts" aria-label="Pinned actions" bind:this={shortcuts}>
             {#each identity.pinned_utilities as utility}
-              {@const iconOnly =
-                identity.pinned_utilities_icon_only === true && utility.icon != null}
-              <a
-                class:icon-button={iconOnly}
-                href={utility.href}
-                target={utility.new_tab ? '_blank' : undefined}
-                rel={utility.new_tab ? 'noopener' : undefined}
-                aria-current={utility.href === currentPage ? 'page' : undefined}
-                aria-label={iconOnly ? utility.label : undefined}
-                title={iconOnly ? utility.label : undefined}
-                >{#if utility.icon}<Icon
-                    name={utility.icon}
-                  />{/if}{#if !iconOnly}{utility.label}{/if}</a
-              >
+              {@render utilityLink(utility, true)}
             {/each}
           </div>
         {/if}
@@ -238,15 +280,9 @@
             >
             <div class="utility-menu-items">
               <span class="eyebrow">Utilities</span>
-              {#each identity?.utilities ?? [] as utility}<a
-                  href={utility.href}
-                  onclick={closeMenu}
-                  target={utility.new_tab ? '_blank' : undefined}
-                  rel={utility.new_tab ? 'noopener' : undefined}
-                  title={utility.new_tab ? 'Opens in a new tab' : undefined}
-                  aria-current={utility.href === currentPage ? 'page' : undefined}
-                  >{#if utility.icon}<Icon name={utility.icon} />{/if}{utility.label}</a
-                >{/each}
+              {#each identity.utilities as utility}
+                {@render utilityLink(utility, false)}
+              {/each}
             </div>
           </details>
         {/if}
@@ -294,6 +330,15 @@
     </footer>
   {/if}
 </div>
+{#if activeDialog === 'standard_drinks'}
+  {#await import('./standard-drinks/StandardDrinksDialog.svelte') then { default: StandardDrinksDialog }}
+    <StandardDrinksDialog onclose={() => (activeDialog = null)} />
+  {:catch}
+    <Dialog title="Standard drinks" onclose={() => (activeDialog = null)}>
+      <p role="alert">Couldn’t load the calculator. Check your connection and reopen it.</p>
+    </Dialog>
+  {/await}
+{/if}
 {#key center}<NotificationHost
     {center}
     content={notificationContent}

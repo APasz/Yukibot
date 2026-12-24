@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -19,11 +20,11 @@ from checks.name_cache_check import isolated_name_cache
 from mod_web_auth import ModWebUser
 from user_preferences import UserSettingsAuthorityUpgradeRequiredError
 from web_api.browser import MAX_BROWSER_JSON_BYTES, BrowserBodyLimitMiddleware
+from web_api.home_routes import create_home_router
 from web_api.user_settings_models import UserSettingsConfiguration, UserSettingsProfile
 from web_api.user_settings_routes import create_user_settings_router
 from web_dash.backend import ModWebDashboardBackend
 from web_dash.service import ModWebService
-from web_dash.status_user_settings import _SETTINGS_NAVIGATION_JAVASCRIPT
 from web_dash.user_settings import (
     ModWebTimestampSettings,
     ModWebUserPlateAction,
@@ -58,6 +59,7 @@ def settings(tmp_path: Path) -> Iterator[SettingsFixture]:
     app = FastAPI()
     app.add_middleware(BrowserBodyLimitMiddleware)
     app.include_router(create_user_settings_router(service, frontend_root=assets))
+    app.include_router(create_home_router(service, frontend_root=assets))
     with (
         patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.LOCAL),
         patch.object(config, "mirror_hosting_enabled", return_value=False),
@@ -130,26 +132,25 @@ def test_settings_configuration_accepts_legacy_return_queries(settings: Settings
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_SETTINGS_BROWSER"), reason="Opt-in Chromium integration check")
 @pytest.mark.parametrize("legacy", [False, True])
-def test_settings_navigation_preserves_browser_back(legacy: bool) -> None:
+def test_settings_navigation_preserves_browser_back(settings: SettingsFixture, legacy: bool) -> None:
     from playwright.sync_api import expect, sync_playwright
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
+    with settings_server(settings) as base_url, sync_playwright() as playwright:
+        with playwright.chromium.launch(
             executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
-        )
-        try:
-            page = browser.new_page()
-            page.route("http://settings.test/**", lambda route: route.fulfill(content_type="text/html", body="<!doctype html>"))
-            origin = "http://settings.test/origin"
-            home = "http://settings.test/mod-web?node=erin" + ("&utility=settings" if legacy else "") + "#apps"
+        ) as browser:
+            page = browser.new_page(base_url=base_url, extra_http_headers=AUTH)
+            origin = f"{base_url}/mod-web/settings?node=erin#apps"
             page.goto(origin)
-            page.goto(home)
-            page.evaluate(_SETTINGS_NAVIGATION_JAVASCRIPT)
-            expect(page).to_have_url("http://settings.test/mod-web/settings")
+            if legacy:
+                page.goto("/mod-web?utility=settings")
+                expect(page).to_have_url(f"{base_url}/mod-web/settings?utility=settings")
+            else:
+                page.get_by_label("Utilities", exact=True).click()
+                page.locator(".utility-menu").get_by_role("link", name="Settings", exact=True).click()
+                expect(page).to_have_url(f"{base_url}/mod-web/settings")
             page.go_back()
-            expect(page).to_have_url(origin if legacy else home)
-        finally:
-            browser.close()
+            expect(page).to_have_url(origin)
 
 
 def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
@@ -788,12 +789,9 @@ def check_colour_picker(page: Page, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 1000})
 
 
-@pytest.mark.skipif(
-    not os.environ.get("YUKIBOT_SETTINGS_BROWSER"),
-    reason="Opt-in Chromium integration check",
-)
-@pytest.mark.parametrize("width", [320, 760, 1440])
-def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: SettingsFixture, width: int) -> None:
+@contextmanager
+def settings_server(settings: SettingsFixture) -> Iterator[str]:
+    """Serve a compiled Svelte shell with temporary account storage."""
     import shutil
     import socket
     import threading
@@ -801,9 +799,8 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
 
     import uvicorn
     from fastapi.staticfiles import StaticFiles
-    from playwright.sync_api import expect, sync_playwright
 
-    client, store, _, assets = settings
+    client, _, _, assets = settings
     dist = Path(__file__).resolve().parents[1] / "frontend/dist"
     shutil.copy2(dist / "index.html", assets / "index.html")
     assert isinstance(client.app, FastAPI)
@@ -820,6 +817,23 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             raise RuntimeError("Browser test server did not start.")
         time.sleep(0.01)
     try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("YUKIBOT_SETTINGS_BROWSER"),
+    reason="Opt-in Chromium integration check",
+)
+@pytest.mark.parametrize("width", [320, 760, 1440])
+def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: SettingsFixture, width: int) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    _, store, _, _ = settings
+    with settings_server(settings) as base_url:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
                 executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
@@ -843,7 +857,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
                 lambda request: writes.append(request.url) if request.method == "PUT" else None,
             )
             page.route("**/api/user-settings/config", lambda route: route.abort(), times=1)
-            page.goto(f"http://127.0.0.1:{port}/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
+            page.goto(f"{base_url}/mod-web/settings?next_path=%2Fmod-web%3Fnode%3Derin%23apps")
             notice = page.locator(".notification-stack article")
             expect(notice).to_contain_text("Settings")
             notice.get_by_role("button", name="Retry").click()
@@ -1005,7 +1019,3 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert errors == []
             browser.close()
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        assert not thread.is_alive()

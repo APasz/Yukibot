@@ -19434,6 +19434,7 @@ class ModWebTests(unittest.TestCase):
         )
         for label, destination in (
             ("Install App", "/mod-web/app-installer"),
+            ("Settings", "/mod-web/settings"),
             ("Network", "/mod-web/network"),
             ("About", "/auth/about"),
         ):
@@ -19448,43 +19449,17 @@ class ModWebTests(unittest.TestCase):
                 on_click(None)
                 self.assertEqual(ui.navigated_to[-1], destination)
         ui.navigated_to.clear()
-        install_item = next(item for item in ui.menu_items if item.text == "Install App")
-        if install_item.on_click is None:
-            raise AssertionError("Install App menu item is missing a click handler.")
-        install_item.on_click(None)
-        self.assertEqual(ui.navigated_to, ["/mod-web/app-installer"])
-        settings_item = next(item for item in ui.menu_items if item.text == "Settings")
-        if settings_item.on_click is None:
-            raise AssertionError("Settings menu item is missing a click handler.")
-        with patch.object(ui, "run_javascript", create=True) as navigate:
-            settings_item.on_click(None)
-        self.assertIn('"/mod-web/settings"', navigate.call_args.args[0])
-        self.assertNotIn("next_path", navigate.call_args.args[0])
-        standard_drinks_item = next(item for item in ui.menu_items if item.text == "Standard drinks")
-        if standard_drinks_item.on_click is None:
-            raise AssertionError("Standard drinks menu item is missing a click handler.")
-        standard_drinks_item.on_click(None)
-        self.assertTrue(ui.dialogs[0].opened)
-        unavailable_definition_row = next(row for row in ui.tables[0].rows if row["basis"] == "Unavailable")
-        self.assertEqual(unavailable_definition_row["grams"], "")
-        self.assertEqual(unavailable_definition_row["amount"], "")
-        standard_amount_input = ui.inputs[-3]
-        volume_input = ui.inputs[-2]
-        standard_amount_input.trigger("update:model-value", "1+1")
-        self.assertEqual(ui.tables[0].rows[0]["amount"], "2")
-        volume_input.trigger("update:model-value", "250x2")
-        self.assertEqual(standard_amount_input.value, "1.89")
-        self.assertEqual(ui.tables[0].rows[0]["amount"], "1.89")
-        add_drink_button = next(button for button in ui.buttons if button.text == "Add drink")
-        if add_drink_button.on_click is None:
-            raise AssertionError("Add drink button is missing a click handler.")
-        add_drink_button.on_click(None)
-        second_volume_input = ui.inputs[-2]
-        second_abv_input = ui.inputs[-1]
-        second_volume_input.trigger("update:model-value", "250")
-        second_abv_input.trigger("update:model-value", "4")
-        self.assertEqual(standard_amount_input.value, "2.68")
-        self.assertEqual(ui.tables[0].rows[0]["amount"], "2.68")
+        for label, destination in (
+            ("Install App", "/mod-web/app-installer"),
+            ("Settings", "/mod-web/settings"),
+            ("Standard drinks", "/mod-web/settings?utility=standard_drinks"),
+        ):
+            with self.subTest(menu_item=label):
+                callback = next(item.on_click for item in ui.menu_items if item.text == label)
+                assert callback is not None
+                callback(None)
+                self.assertEqual(ui.navigated_to[-1], destination)
+        ui.navigated_to.clear()
         currency_item = next(item for item in ui.menu_items if item.text == "Currency")
         if currency_item.on_click is None:
             raise AssertionError("Currency menu item is missing a click handler.")
@@ -19498,7 +19473,7 @@ class ModWebTests(unittest.TestCase):
             ),
         ):
             currency_item.on_click(None)
-        self.assertTrue(ui.dialogs[1].opened)
+        self.assertTrue(ui.dialogs[0].opened)
         self.assertTrue(ui.columns[-1].visible)
         with patch(
             "web_dash.status_currency_converter.CurrencyConverter.convert_all_with_ecb_metadata",
@@ -19581,7 +19556,7 @@ class ModWebTests(unittest.TestCase):
         if time_item.on_click is None:
             raise AssertionError("Time menu item is missing a click handler.")
         time_item.on_click(None)
-        self.assertTrue(ui.dialogs[2].opened)
+        self.assertTrue(ui.dialogs[1].opened)
         self.assertTrue(
             {"Now", "Tomorrow 9:00", "+1 hour", "+1 day", "+1 week", "Close"}.issubset(
                 {button.text for button in ui.buttons}
@@ -19650,7 +19625,7 @@ class ModWebTests(unittest.TestCase):
         if about_item.on_click is None:
             raise AssertionError("About menu item is missing a click handler.")
         about_item.on_click(None)
-        self.assertEqual(ui.navigated_to, ["/mod-web/app-installer", "/aliases", "/auth/about"])
+        self.assertEqual(ui.navigated_to, ["/aliases", "/auth/about"])
 
         required_levels: dict[ModWebUserPlateAction, Power_Level] = {
             ModWebUserPlateAction.ALIASES: Power_Level.visitor,
@@ -19685,19 +19660,6 @@ class ModWebTests(unittest.TestCase):
                     [*expected_labels, "Utilities"],
                 )
                 self.assertEqual(restricted_ui.tooltips, [*expected_labels, "Utilities"])
-
-    def test_legacy_settings_action_opens_the_svelte_page_without_return_context(self) -> None:
-        service = ModWebService()
-        javascript = Mock()
-        ui = SimpleNamespace(run_javascript=javascript)
-        user = ModWebUser(discord_id=42, username="Finch", global_name=None, avatar_hash=None)
-
-        service._build_user_settings_panel(ui=cast(ModWebUi, cast(object, ui)), user=user)()
-
-        javascript.assert_called_once()
-        code = javascript.call_args.args[0]
-        self.assertIn('"/mod-web/settings"', code)
-        self.assertNotIn("next_path", code)
 
     def test_user_appearance_palette_sets_initial_variables_inline(self) -> None:
         style_html = ModWebService._user_appearance_style_html(

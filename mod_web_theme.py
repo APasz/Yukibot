@@ -4774,27 +4774,21 @@ class ModWebTheme:
                 .mod-update-log-details[open] .mod-update-log-summary::after {{
                     content: "−";
                 }}
-                .mod-standard-drink-table,
                 .mod-currency-table,
                 .mod-unit-conversion-table {{
                     background: transparent !important;
                 }}
-                .mod-standard-drink-table .q-table__container,
                 .mod-currency-table .q-table__container,
                 .mod-unit-conversion-table .q-table__container,
-                .mod-standard-drink-table .q-table__middle,
                 .mod-currency-table .q-table__middle,
                 .mod-unit-conversion-table .q-table__middle,
-                .mod-standard-drink-table .q-table,
                 .mod-currency-table .q-table,
                 .mod-unit-conversion-table .q-table {{
                     background: transparent !important;
                     color: var(--mod-text) !important;
                 }}
-                .mod-standard-drink-table .q-table thead tr,
                 .mod-currency-table .q-table thead tr,
                 .mod-unit-conversion-table .q-table thead tr,
-                .mod-standard-drink-table .q-table th,
                 .mod-currency-table .q-table th,
                 .mod-unit-conversion-table .q-table th {{
                     background: rgba(39, 39, 49, 0.7) !important;
@@ -4804,10 +4798,8 @@ class ModWebTheme:
                     letter-spacing: 0.07em;
                     text-transform: uppercase;
                 }}
-                .mod-standard-drink-table .q-table tbody tr,
                 .mod-currency-table .q-table tbody tr,
                 .mod-unit-conversion-table .q-table tbody tr,
-                .mod-standard-drink-table .q-table td,
                 .mod-currency-table .q-table td,
                 .mod-unit-conversion-table .q-table td {{
                     background: transparent !important;
@@ -4815,20 +4807,16 @@ class ModWebTheme:
                     font-size: 0.78rem !important;
                     font-weight: 600 !important;
                 }}
-                .mod-standard-drink-table .q-table tbody tr:not(:last-child) > td,
                 .mod-currency-table .q-table tbody tr:not(:last-child) > td,
                 .mod-unit-conversion-table .q-table tbody tr:not(:last-child) > td {{
                     border-bottom-color: rgba(82, 82, 91, 0.28) !important;
                 }}
-                .mod-standard-drink-table .q-table tbody tr:hover > td,
                 .mod-currency-table .q-table tbody tr:hover > td,
                 .mod-unit-conversion-table .q-table tbody tr:hover > td {{
                     background: var(--mod-accent-faint) !important;
                 }}
-                .mod-standard-drink-table .q-table th:first-child,
                 .mod-currency-table .q-table th:first-child,
                 .mod-unit-conversion-table .q-table th:first-child,
-                .mod-standard-drink-table .q-table td:first-child,
                 .mod-currency-table .q-table td:first-child,
                 .mod-unit-conversion-table .q-table td:first-child {{
                     text-align: left !important;
@@ -4899,11 +4887,6 @@ class ModWebTheme:
                     text-overflow: ellipsis;
                     text-transform: none;
                     white-space: nowrap;
-                }}
-                .mod-standard-drink-divider {{
-                    width: 100%;
-                    height: 1px;
-                    background: rgba(113, 113, 122, 0.42);
                 }}
                 .mod-unit-conversion-option {{
                     min-height: 2.2rem !important;

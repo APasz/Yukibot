@@ -35,6 +35,7 @@ from web_api.mirrors_routes import create_mirrors_router  # noqa: E402
 from web_api.network_routes import create_network_router  # noqa: E402
 from web_api.preview_routes import FrontendFailurePreview, create_preview_router  # noqa: E402
 from web_api.signin_routes import create_signin_router  # noqa: E402
+from web_api.standard_drinks_routes import create_standard_drinks_router  # noqa: E402
 from web_api.status_models import StatusPageConfiguration, StatusPageDocument  # noqa: E402
 from web_api.status_content import frontend_failure_configuration, http_error_configuration  # noqa: E402
 from web_api.status_pages import frontend_fallback_html  # noqa: E402
@@ -99,6 +100,7 @@ def main() -> None:
     application.include_router(create_signin_router())
     application.include_router(create_status_router())
     application.include_router(create_user_settings_router())
+    application.include_router(create_standard_drinks_router())
     application.include_router(create_home_router())
     application.include_router(create_map_router())
 

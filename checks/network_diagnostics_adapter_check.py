@@ -74,13 +74,16 @@ def test_network_account_keeps_identity_and_authorized_utilities(level: Power_Le
     assert all(link.icon == icons[link.label] for link in account.utilities)
     assert utilities["Discord Time"] == "/mod-web?utility=discord_time"
     assert utilities["Log out"] == "/auth/logout"
+    drinks = next(link for link in account.utilities if link.label == "Standard drinks")
+    assert drinks.dialog == "standard_drinks" and not drinks.new_tab
+    assert drinks.href == "/mod-web/settings?utility=standard_drinks"
     assert next(link for link in account.utilities if link.label == "Discord Time").new_tab
     assert not next(link for link in account.utilities if link.label == "Log out").new_tab
     assert ("Install App" in utilities) == (level >= Power_Level.sudo)
     assert ("Mirrors" in utilities) == (level >= Power_Level.user)
 
 
-@pytest.mark.parametrize("requested", ["discord_time", "settings", "log_out", "install_app", "unknown"])
+@pytest.mark.parametrize("requested", ["discord_time", "settings", "standard_drinks", "log_out", "install_app", "unknown"])
 def test_standalone_utility_links_only_open_requested_panels(requested: str) -> None:
     service = ModWebService()
     user = ModWebUser(123, "Player", None, None)
@@ -90,16 +93,14 @@ def test_standalone_utility_links_only_open_requested_panels(requested: str) -> 
         patch.object(config, "INDEV", False),
         patch.object(service, "_user_has_level", return_value=False),
         patch.object(service._backend, "user_settings_for", return_value=ModWebUserSettings()),
-        patch.object(service, "_build_user_settings_panel", return_value=opener),
         patch.object(service, "_build_time_formatter_panel", return_value=opener),
-        patch.object(service, "_build_standard_drinks_panel"),
         patch.object(service, "_build_currency_converter_panel"),
         patch.object(service, "_build_unit_converter_panel"),
     ):
         service._render_user_utility_launcher(
             ui=cast(ModWebRouteUi, browser_ui), user=user, requested_utility=requested
         )
-    if requested in {"discord_time", "settings"}:
+    if requested == "discord_time":
         browser_ui.timer.assert_called_once_with(0, opener, once=True)
     else:
         browser_ui.timer.assert_not_called()

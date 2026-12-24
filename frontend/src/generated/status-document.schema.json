@@ -199,6 +199,19 @@
           "default": false,
           "title": "New Tab",
           "type": "boolean"
+        },
+        "dialog": {
+          "anyOf": [
+            {
+              "const": "standard_drinks",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dialog"
         }
       },
       "required": [

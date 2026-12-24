@@ -44,14 +44,17 @@
       close();
       return;
     }
-    const popupWidth = Math.min(bounds.width, width - gutter * 2);
+    // The shell already accounts for the scrollbar. Keep the full control
+    // aligned when visible, even if its right edge is inside the usual gutter.
+    const inset = bounds.left >= left && bounds.right <= left + width ? 0 : gutter;
+    const popupWidth = Math.min(bounds.width, width - inset * 2);
     popup.style.width = `${popupWidth}px`;
     const desiredHeight = Math.min(280, popup.scrollHeight + 2);
     const below = Math.max(0, top + height - gutter - bounds.bottom);
     const above = Math.max(0, bounds.top - top - gutter);
     side = below < desiredHeight && above > below ? 'north' : 'south';
     popup.style.maxHeight = `${Math.min(desiredHeight, side === 'north' ? above : below)}px`;
-    popup.style.left = `${Math.max(left + gutter, Math.min(bounds.left, left + width - gutter - popupWidth))}px`;
+    popup.style.left = `${Math.max(left + inset, Math.min(bounds.left, left + width - inset - popupWidth))}px`;
     popup.style.top = `${side === 'north' ? bounds.top - popup.getBoundingClientRect().height : bounds.bottom}px`;
   }
 

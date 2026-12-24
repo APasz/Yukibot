@@ -621,6 +621,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/standard-drinks/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Configuration */
+        get: operations["standard_drinks_configuration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/standard-drinks/calculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calculate */
+        post: operations["calculate_standard_drinks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/home/config": {
         parameters: {
             query?: never;
@@ -1822,6 +1856,16 @@ export interface components {
             repository_url: string;
         };
         ActionUrl: string;
+        /**
+         * AlcoholAmountRange
+         * @description An inclusive alcohol amount interval, expressed in grams or drinks.
+         */
+        AlcoholAmountRange: {
+            /** Minimum */
+            minimum: string;
+            /** Maximum */
+            maximum: string;
+        };
         /** AliasConfiguration */
         AliasConfiguration: {
             identity: components["schemas"]["BrowserIdentity"];
@@ -2200,6 +2244,18 @@ export interface components {
          * @enum {string}
          */
         ApplyTiming: "immediate" | "restart" | "new-world";
+        /** BeverageInput */
+        BeverageInput: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "beverage";
+            /** Volume Millilitres */
+            volume_millilitres: string;
+            /** Alcohol By Volume Percent */
+            alcohol_by_volume_percent: string;
+        };
         /** BrowserDeployment */
         BrowserDeployment: {
             /** Revision */
@@ -2273,6 +2329,8 @@ export interface components {
              * @default false
              */
             new_tab: boolean;
+            /** Dialog */
+            dialog?: "standard_drinks" | null;
         };
         /** CapacityEdit */
         CapacityEdit: {
@@ -2842,6 +2900,11 @@ export interface components {
             secondary: string | null;
             /** Disks */
             disks: components["schemas"]["DiskChoice"][];
+        };
+        /** DrinkBreakdown */
+        DrinkBreakdown: {
+            pure_alcohol_grams: components["schemas"]["AlcoholAmountRange"];
+            amount: components["schemas"]["AlcoholAmountRange"];
         };
         EditorName: string;
         /** ErrorPagePreview */
@@ -6045,6 +6108,82 @@ export interface components {
             /** Replacements */
             replacements: string[];
         };
+        /** StandardDrinkCalculation */
+        StandardDrinkCalculation: {
+            pure_alcohol_grams: components["schemas"]["AlcoholAmountRange"];
+            /** Equivalents */
+            equivalents: components["schemas"]["StandardDrinkEquivalent"][];
+            /** Rows */
+            rows: components["schemas"]["DrinkBreakdown"][];
+        };
+        /**
+         * StandardDrinkDefinition
+         * @description A national standard-drink definition with its provenance and precision.
+         */
+        StandardDrinkDefinition: {
+            /** Unit */
+            unit: string;
+            country: components["schemas"]["Country"];
+            kind: components["schemas"]["StandardDrinkDefinitionKind"];
+            /** Minimum Grams */
+            minimum_grams: string | null;
+            /** Maximum Grams */
+            maximum_grams: string | null;
+            /** Source Name */
+            source_name: string;
+            /** Source Url */
+            source_url: string;
+            /**
+             * Source Checked On
+             * Format: date
+             */
+            source_checked_on: string;
+            /** Country Name */
+            readonly country_name: string;
+            /** Is Convertible */
+            readonly is_convertible: boolean;
+        };
+        /**
+         * StandardDrinkDefinitionKind
+         * @enum {string}
+         */
+        StandardDrinkDefinitionKind: "official" | "range" | "estimate" | "unavailable";
+        /** StandardDrinkEquivalent */
+        StandardDrinkEquivalent: {
+            /** Unit */
+            unit: string;
+            amount: components["schemas"]["AlcoholAmountRange"] | null;
+        };
+        /** StandardDrinkInput */
+        StandardDrinkInput: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "standard_drinks";
+            /** From Unit */
+            from_unit: string;
+            /** Amount */
+            amount: string;
+        };
+        /** StandardDrinkRequest */
+        StandardDrinkRequest: {
+            /** Display Unit */
+            display_unit: string;
+            /** Rows */
+            rows: (components["schemas"]["BeverageInput"] | components["schemas"]["StandardDrinkInput"])[];
+        };
+        /** StandardDrinksConfiguration */
+        StandardDrinksConfiguration: {
+            /** Default Unit */
+            default_unit: string;
+            /** Definitions */
+            definitions: components["schemas"]["StandardDrinkDefinition"][];
+            /** Max Rows */
+            max_rows: number;
+            /** Max Expression Length */
+            max_expression_length: number;
+        };
         /** StatusPageConfiguration */
         StatusPageConfiguration: {
             /** Title */
@@ -7624,6 +7763,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserSettingsTimezoneOption"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    standard_drinks_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandardDrinksConfiguration"];
+                };
+            };
+        };
+    };
+    calculate_standard_drinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StandardDrinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandardDrinkCalculation"];
                 };
             };
             /** @description Validation Error */

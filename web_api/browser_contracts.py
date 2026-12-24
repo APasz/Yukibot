@@ -1,12 +1,13 @@
 """Browser identity, deployment metadata, and document response constants."""
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
 from deployment_metadata import parse_deployment_revision
 from mod_web_theme import BadgeTone
+from user_preferences import ModWebUserPlateAction
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
@@ -27,6 +28,10 @@ type BrowserUtilityIcon = Literal[
 ]
 
 
+BrowserUtilityDialog = Literal[ModWebUserPlateAction.STANDARD_DRINKS]
+BROWSER_UTILITY_DIALOGS: tuple[BrowserUtilityDialog, ...] = get_args(BrowserUtilityDialog)
+
+
 class BrowserUtilityLink(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -34,6 +39,7 @@ class BrowserUtilityLink(BaseModel):
     href: str
     icon: BrowserUtilityIcon | None = None
     new_tab: bool = False
+    dialog: BrowserUtilityDialog | None = None
 
 
 class BrowserIdentity(BaseModel):
